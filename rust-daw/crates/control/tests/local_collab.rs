@@ -13,6 +13,11 @@ use std::os::fd::AsFd;
 use std::process::{self, Child, Command, Stdio};
 use std::time::Duration;
 
+// A concurrent fork may keep a duplicate PipeReader alive until exec
+// closes CLOEXEC descriptors. Never check for immediate EPIPE in that window.
+// Only coordinates this test binary; the two peers still run concurrently.
+static FORK_OR_CLOSE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 const ALICE: Peer = Peer(11);
 const BOB: Peer = Peer(22);
 const FRAMES: usize = 64;
@@ -378,6 +383,7 @@ fn two_process_session() {
         return;
     }
     let (local, guest) = Link::pair().unwrap();
+    let spawning = FORK_OR_CLOSE.lock().unwrap();
     let mut child = Guest(Some(
         Command::new(std::env::current_exe().unwrap())
             .args([
@@ -394,6 +400,7 @@ fn two_process_session() {
             .spawn()
             .unwrap(),
     ));
+    drop(spawning);
     let pid = child.0.as_ref().unwrap().id();
     assert_ne!(pid, process::id());
     alice(local);
@@ -556,6 +563,7 @@ fn revoke_and_broken_write_preserve_the_local_take() {
             panic!()
         };
         if broken {
+            let _closing = FORK_OR_CLOSE.lock().unwrap();
             drop(peer);
             assert!(matches!(session.send_audio(p), Err(Error::Io(_))));
         } else {
