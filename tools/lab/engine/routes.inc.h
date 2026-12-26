@@ -1,4 +1,83 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+
+// INST-01. The strip stays in place. Never drop a patched output or
+// reconfigure a downstream hand-wired insert under a different channel count.
+void change_instrument (Strip const& r, Insert const& fx, Json const& a, uint64_t& revision) {
+    require (graph_editable () && stopped () && !capture && requested_scene<0,"stop_first");
+    require (std::dynamic_pointer_cast<MidiTrack> (r) && r->the_instrument ()==fx &&
+             !r->strict_io () && !fx->has_sidechain () && fx->get_count ()==1,"instrument_wiring");
+    bool octet=a.contains ("instrument") && a["instrument"]=="octet";
+    uint32_t width=octet ? 16 : 2;
+    require ((octet || (a.contains ("instrument") && a["instrument"]=="reasonable")) &&
+             a.contains ("outputs") && a["outputs"].is_number_unsigned () &&
+             a["outputs"]==width,"incompatible_pins");
+    std::string const drum="urn:dawlab:octet", synth="https://community.ardour.org/node/7596";
+    require (fx->plugin ()->unique_id ()==(octet ? synth : drum) &&
+             r->n_outputs ().n_audio ()==(octet ? 2u : 16u) &&
+             fx->output_streams ()==r->n_outputs (),"instrument_wiring");
+    auto plug=find_plugin (session,octet ? drum : synth,LV2);
+    require (plug && plug->unique_id ()==(octet ? drum : synth),"missing_plugin");
+    auto fresh=std::make_shared<PluginInsert> (session,*r,plug);
+    auto id=fx->id ().to_s (), next=fresh->id ().to_s ();
+    auto original=r->n_outputs ();
+    auto bypass=r->panner_shell ()->bypassed ();
+    edit ({[this,r,id,next,original,width,octet,bypass,fresh,restore=std::shared_ptr<XMLNode> ()](double forward) mutable {
+        require (graph_editable () && stopped () && !capture && requested_scene<0,"stop_first");
+        auto old=pin_target (r,forward ? id : next);
+        require (old==r->the_instrument () && !old->has_sidechain (),"instrument_wiring");
+        uint32_t desired=forward ? width : original.n_audio ();
+        for (auto c=desired;c<r->n_outputs ().n_audio ();++c)
+            require (!r->output ()->audio (c)->connected (),"instrument_wiring");
+        bool after=false;
+        for (auto const& p:visible_chain (r)) {
+            if (p==old) { after=true; continue; }
+            if (!after || p==r->amp () || p==r->peak_meter ()) continue;
+            auto fx=std::dynamic_pointer_cast<PluginInsert> (p);
+            require (fx && fx->plugin () && fx->plugin ()->unique_id ()=="urn:ardour:a-comp" &&
+                     !fx->custom_cfg () && !fx->has_sidechain () && fx->thru_map ().n_total ()==0 &&
+                     fx->get_count ()==r->n_outputs ().n_audio (),"instrument_wiring");
+            for (uint32_t n=0;n<fx->get_count ();++n) {
+                bool in=false, out=false;
+                require (fx->input_map (n).get (DataType::AUDIO,0,&in)==n && in &&
+                         fx->output_map (n).get (DataType::AUDIO,0,&out)==n && out,"instrument_wiring");
+            }
+        }
+        auto recreate=[&](XMLNode const& state) {
+            auto sub=std::make_shared<PluginInsert> (session,*r);
+            sub->set_owner (r.get ());
+            require (!sub->set_state (state,PBD::Stateful::current_state_version),"plugin_state");
+            sub->set_owner (nullptr);
+            return sub;
+        };
+        auto sub=fresh ? fresh : recreate (*restore);
+        require (sub->id ().to_s ()==(forward ? next : id),"plugin_state");
+        auto before=r->n_outputs ();
+        auto saved=std::shared_ptr<XMLNode> (&old->get_state ());
+        auto resize=[&](ChanCount const& ports) {
+            if (r->n_outputs ()==ports) return;
+            PBD::Mutex::Lock lock (session.engine ().process_lock ());
+            require (!r->output ()->ensure_io (ports,false),"incompatible_pins");
+        };
+        require (!r->replace_processor (old,sub),"incompatible_pins");
+        try {
+            auto ports=original;
+            ports.set_audio (desired);
+            require (sub->output_streams ()==ports,"incompatible_pins");
+            resize (ports);
+        } catch (...) {
+            auto prev=recreate (*saved);
+            require (!r->replace_processor (sub,prev),"plugin_state");
+            resize (before);
+            throw;
+        }
+        r->panner_shell ()->set_bypassed (forward ? octet : bypass);
+        refresh_instruments ();
+        fresh.reset ();
+        restore=std::move (saved);
+        await_graph ();
+        session.set_dirty ();
+    },0,1},revision);
+}
 // EDIT-01, IO-05. Session owns naming, presentation order, track playlists
 // and processor construction. Only the command thread changes this graph.
 bool valid_channel_name (std::string const& name) const {
@@ -230,6 +309,7 @@ Change plan_channels (Json const& a, std::shared_ptr<RouteList> rows, bool audio
             }
         }
         tracks = session.get_tracks ();
+        if (octet) refresh_instruments ();
         await_graph ();
         session.set_dirty ();
     },0,1};
