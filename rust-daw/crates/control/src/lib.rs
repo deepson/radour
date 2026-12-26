@@ -1170,6 +1170,11 @@ impl Surface {
                     json!({"route":id,"slot":id,"path":{"type":"string","enum":["in","out","thru"]},"instance":int(0,63),"pin":int(0,511),"channel":int(0,127),"enabled":{"type":"boolean"}}),
                 ),
                 (
+                    "console.instrument",
+                    "Replace the bundled instrument on a stopped MIDI track, retaining its slot position. Use outputs=16 for octet and 2 for reasonable. Keep the first stereo pair. Disconnect other outputs before shrinking. Refuses incompatible downstream wiring.",
+                    json!({"route":id,"slot":id,"instrument":{"type":"string","enum":["reasonable","octet"]},"outputs":{"type":"integer","enum":[2,16]}}),
+                ),
+                (
                     "console.pin_wire",
                     "Wire one audio or MIDI pin on an effect or instrument. Zero-based instance, pin and channel within type. For thru use instance 0, output pin and input channel. Replaces the previous output driver. Implicit MIDI bypass is protected. Stopped, one undo.",
                     json!({"route":id,"slot":id,"type":{"type":"string","enum":["audio","midi"]},"path":{"type":"string","enum":["in","out","thru"]},"instance":int(0,63),"pin":int(0,511),"channel":int(0,127),"enabled":{"type":"boolean"}}),
@@ -2169,7 +2174,7 @@ mod live_catalog {
     #[test]
     fn no_remote_arming_and_strict_live_values() {
         let tools = Surface::Live.catalog();
-        assert_eq!(tools.len(), 362);
+        assert_eq!(tools.len(), 363);
         let bits = json!({"type":"integer","enum":[16,24,32]});
         assert!(Tool::valid_field(&bits, &json!(24)));
         for invalid in [json!(17), json!("24"), json!(24.5)] {
