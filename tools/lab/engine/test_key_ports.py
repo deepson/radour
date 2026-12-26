@@ -99,6 +99,14 @@ def exercise(call, invoke, key, click, double, wait_for, page, shot, voice, effe
     time.sleep(.45)
     assert detector()==[1] and linked("capture_key"),wiring()
     assert invoke("console.pin_sidechain",**target,enabled=False)["isError"]
+    call("console.pin_ports",**target,count=2)
+    for _ in range(10):
+        assert detector()==[1,0] and linked("capture_key")
+        call("edit.undo")
+        assert detector()==[1] and linked("capture_key")
+        call("edit.redo")
+    call("edit.undo")
+    print("PASS ten detector port undo/redo cycles while the first key stays connected",flush=True)
     wet=signal()
     assert 0<wet<dry*.45,(dry,wet)
     print("PASS virtual capture input, peak change in dB",20*math.log10(wet/dry),flush=True)

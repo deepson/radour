@@ -483,7 +483,8 @@ void connect_click () {
 			auto& lane=take_lanes.back ();
 			for (auto const& p:entry["ports"]) {
 				require (p.is_string () && !p.get_ref<std::string const&> ().empty () &&
-				         !session.engine ().port_is_mine (p.get<std::string> ()),"invalid_port");
+				         (!session.engine ().port_is_mine (p.get<std::string> ()) ||
+				          io_record_source (t,lane.ports.size (),p.get<std::string> ())),"invalid_port");
 				lane.ports.push_back (p.get<std::string> ());
 			}
 			if (!patched && !batch && !t->input ()->audio (0)->connected ()) {

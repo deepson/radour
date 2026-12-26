@@ -98,12 +98,14 @@ pub(super) fn remembered(a: End, b: End, midi: bool) -> bool {
         (End::Strip(r, n), End::External(p)) | (End::External(p), End::Strip(r, n))
             if !r.master =>
         {
-            r.port_hints.iter().any(|h| {
-                h.input == matches!(a, End::External(_))
-                    && h.midi == midi
-                    && h.channel == n
-                    && h.name == p
-            })
+            let input = matches!(a, End::External(_));
+            (!midi
+                && r.io_processors
+                    .iter()
+                    .any(|fx| fx.input == input && fx.channel == n && fx.hint == p))
+                || r.port_hints
+                    .iter()
+                    .any(|h| h.input == input && h.midi == midi && h.channel == n && h.name == p)
         }
         _ => false,
     }
@@ -162,6 +164,22 @@ pub(super) fn connection(a: End, b: End, midi: bool) -> Option<(bool, Action)> {
                 &r.external_out
             };
             let on = ports.iter().any(|(ch, name)| *ch == n && name == p);
+            // Keep an existing direct tap removable. All new JACK connections
+            // on a processed channel use its external end.
+            if !midi
+                && !on
+                && let Some(fx) = r
+                    .io_processors
+                    .iter()
+                    .find(|x| x.input == input && x.channel == n)
+            {
+                let on = fx.ports.iter().any(|name| name == p);
+                return Some((
+                    on,
+                    Action::Console(json!({"op":"device.io_patch","route":r.id,
+                    "input":input,"channel":n,"slot":fx.slot,"port":p,"enabled":!on})),
+                ));
+            }
             Some((
                 on,
                 Action::Console(

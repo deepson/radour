@@ -943,6 +943,21 @@ impl Surface {
                     json!({"route":id,"mode":{"type":"string","enum":["unity","silent","copy"]}}),
                 ),
                 (
+                    "console.io_add",
+                    "Add mono ACE EQ to a free audio input before recording, or to an audio output after the strip. Channel is zero-based. The outer JACK end is patched locally.",
+                    json!({"route":id,"input":{"type":"boolean"},"channel":{"type":"integer","minimum":0,"maximum":255}}),
+                ),
+                (
+                    "console.io_level",
+                    "Set ACE EQ Master Gain in dB at an existing audio port. Use the slot ID and direction from io_processors.",
+                    json!({"route":id,"slot":id,"input":{"type":"boolean"},"channel":{"type":"integer","minimum":0,"maximum":255},"value":{"type":"number","minimum":-20,"maximum":20}}),
+                ),
+                (
+                    "console.io_remove",
+                    "Remove a port effect after disconnecting its external port locally. Does not touch the strip's other channels.",
+                    json!({"route":id,"slot":id,"input":{"type":"boolean"},"channel":{"type":"integer","minimum":0,"maximum":255}}),
+                ),
+                (
                     "console.port_insert",
                     "Add a bypassed, unpatched mono or stereo JACK insert while stopped. Inputs, returns, latency measurement and enable are available only in the local mixer.",
                     json!({"route":id,"post":{"type":"boolean"}}),
@@ -2236,7 +2251,7 @@ mod live_catalog {
     #[test]
     fn no_remote_arming_and_strict_live_values() {
         let tools = Surface::Live.catalog();
-        assert_eq!(tools.len(), 375);
+        assert_eq!(tools.len(), 378);
         let bits = json!({"type":"integer","enum":[16,24,32]});
         assert!(Tool::valid_field(&bits, &json!(24)));
         for invalid in [json!(17), json!("24"), json!(24.5)] {

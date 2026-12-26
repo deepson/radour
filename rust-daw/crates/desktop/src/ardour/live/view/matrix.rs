@@ -94,6 +94,25 @@ pub(super) fn endpoints(
             })
         }
         // Missing endpoints are labels only. No action may outlive a JACK port.
+        for p in &r.io_processors {
+            if !midi
+                && p.input == input
+                && channels.contains(&p.channel)
+                && !p.hint.is_empty()
+                && !ports.contains(&p.hint)
+                && !connections::external_ports(s, input, false, page != 2).contains(&p.hint)
+            {
+                rows.push(Row {
+                    label: format!(
+                        "Нет порта EQ {} · {}",
+                        p.channel + 1,
+                        keyboard::caption(&p.hint)
+                    ),
+                    cells: Vec::new(),
+                    forget: None,
+                });
+            }
+        }
         for h in &r.port_hints {
             if h.input == input
                 && h.midi == midi
