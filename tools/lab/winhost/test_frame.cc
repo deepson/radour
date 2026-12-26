@@ -6,6 +6,7 @@
 #include <thread>
 #include <vector>
 #include "src/common/communication/dawlab_frame.h"
+#include "src/plugin/bridges/supervision.h"
 
 int main() {
     using Socket=asio::local::stream_protocol::socket;
@@ -106,6 +107,17 @@ int main() {
         assert(dawlab::read_ack(a.native_handle())==(scenario==0));
         assert(!dawlab::read_ack(a.native_handle()));
     }
+    {
+        dawlab::ClientHealth a("mix","prefix"), b("mix","prefix"), c("mix","other");
+        dawlab::ClientHealth d("other","prefix"), e(std::nullopt,"prefix");
+        a.late(1000000000);
+        assert(b.defer() && !c.defer() && !d.defer() && !e.defer());
+        assert(!b.lost());
+        a.fail();
+        assert(b.lost() && !c.lost() && !d.lost() && !e.lost());
+        assert(dawlab::failed_instances==2);
+    }
+    assert(!dawlab::ClientHealth("mix","prefix").lost() && dawlab::failed_instances==0);
     // Budget the actual configured quantum. Verify uses a separate worker.
     setenv("DAWLAB_HOST_LIVE", "1", 1);
     dawlab::Budget audio;

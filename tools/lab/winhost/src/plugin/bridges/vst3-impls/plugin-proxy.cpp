@@ -232,7 +232,7 @@ Vst3PluginProxyImpl::process(Steinberg::Vst::ProcessData& data) {
         }
         return Steinberg::kResultOk;
     };
-    if (bridge_.health_.failed) return bypass();
+    if (bridge_.health_.lost() || bridge_.health_.defer()) return bypass();
     // We'll synchronize the scheduling priority of the audio thread on the Wine
     // plugin host with that of the host's audio thread every once in a while
     std::optional<int> new_realtime_priority = std::nullopt;
@@ -495,7 +495,7 @@ tresult PLUGIN_API Vst3PluginProxyImpl::getState(Steinberg::IBStream* state) {
             bridge_.send_mutually_recursive_message(Vst3PluginProxy::GetState{
                 .instance_id = instance_id(), .state = state});
 
-        if (bridge_.health_.failed && saved_state_) {
+        if (bridge_.health_.lost() && saved_state_) {
             int32 written = 0;
             if (saved_state_->size() > INT32_MAX) return Steinberg::kResultFalse;
             const auto size = static_cast<int32>(saved_state_->size());
@@ -701,7 +701,7 @@ tresult PLUGIN_API Vst3PluginProxyImpl::getParamStringByValue(
     Steinberg::Vst::ParamValue valueNormalized /*in*/,
     Steinberg::Vst::String128 string /*out*/) {
     if (string) {
-        if (bridge_.health_.failed) {
+        if (bridge_.health_.lost()) {
             constexpr char16_t message[] = u"VST ERR";
             std::copy(std::begin(message), std::end(message), string);
             return Steinberg::kResultOk;

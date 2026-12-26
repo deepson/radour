@@ -23,6 +23,7 @@
 #include "../../common/logging/vst3.h"
 #include "../../common/mutual-recursion.h"
 #include "common.h"
+#include "supervision.h"
 #include "vst3-impls/plugin-factory-proxy.h"
 
 // Forward declarations
@@ -48,13 +49,13 @@ class Vst3PluginProxyImpl;
  */
 class Vst3PluginBridge : PluginBridge<Vst3Sockets<std::jthread>> {
    public:
-    dawlab::Health health_;
+    dawlab::ClientHealth health_{config_.group, info_.normalize_wine_prefix().string()};
 
     // Control traffic has a longer deadline than live DSP. No exceptions may
     // escape an ABI callback or a proxy destructor after peer loss.
     template <typename Fn>
     auto guarded(Fn send) -> decltype(send()) {
-        if (!health_.failed) {
+        if (!health_.lost()) {
             try {
                 dawlab::Deadline timeout(5000000000);
                 return send();

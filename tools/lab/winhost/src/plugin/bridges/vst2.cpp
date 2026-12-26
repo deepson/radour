@@ -657,7 +657,7 @@ void Vst2PluginBridge::do_process(T** inputs, T** outputs, int sample_frames) {
             }
         }
     };
-    if (health_.failed) return bypass();
+    if (health_.lost()) return bypass();
     if (pending_ack_) {
         // The previous live cycle bypassed on a scheduling overrun. Accept
         // only a complete old ACK already queued now. Discard its audio
@@ -668,6 +668,7 @@ void Vst2PluginBridge::do_process(T** inputs, T** outputs, int sample_frames) {
             return bypass();
         }
     }
+    if (health_.defer()) return bypass();
     // During audio processing we'll write the inputs to shared memory buffers,
     // and we'll then send this request alongside it with additional information
     // needed to process audio
@@ -740,7 +741,8 @@ void Vst2PluginBridge::do_process(T** inputs, T** outputs, int sample_frames) {
         const bool live = budget_.live && request.current_process_level != 4;
         if (!sockets_.host_plugin_process_replacing_.exchange_ack(
                 request, live ? &pending_ack_ : nullptr)) {
-            if (!pending_ack_) health_.fail();
+            if (pending_ack_) health_.late(budget_.audio_ns());
+            else health_.fail();
             return bypass();
         }
     }
@@ -867,7 +869,7 @@ intptr_t dispatch_proxy(AEffect* plugin,
                         void* data,
                         float option) {
     auto& bridge = get_bridge_instance(*plugin);
-    if (!bridge.health_.failed) {
+    if (!bridge.health_.lost()) {
         try {
             dawlab::Deadline timeout(opcode == effProcessEvents ? bridge.budget_.audio_ns() : 5000000000);
             const auto result = bridge.dispatch(plugin, opcode, index, value, data, option);
@@ -923,7 +925,7 @@ void process_double_replacing_proxy(AEffect* plugin,
 
 void set_parameter_proxy(AEffect* plugin, int index, float value) {
     auto& bridge = get_bridge_instance(*plugin);
-    if (bridge.health_.failed) return;
+    if (bridge.health_.lost()) return;
     try {
         dawlab::Deadline timeout(bridge.budget_.audio_ns());
         bridge.set_parameter(plugin, index, value);
@@ -936,7 +938,7 @@ void set_parameter_proxy(AEffect* plugin, int index, float value) {
 float get_parameter_proxy(AEffect* plugin, int index) {
     auto& bridge = get_bridge_instance(*plugin);
     const bool cached = index >= 0 && index < bridge.parameter_count_;
-    if (!bridge.health_.failed) {
+    if (!bridge.health_.lost()) {
         try {
             dawlab::Deadline timeout(bridge.budget_.audio_ns());
             float value = bridge.get_parameter(plugin, index);
