@@ -14,12 +14,21 @@ void device_bundle (Strip const& r, Json const& a, uint64_t& revision) {
     DataType type=a["type"]=="audio" ? DataType::AUDIO : DataType::MIDI;
     auto io=input ? r->input () : r->output ();
     auto first=a["channel"].get<uint32_t> ();
-    std::shared_ptr<Send> send;
-    if (a["op"]=="device.send_pair") {
+    Proc processor;
+    if (a["op"]=="device.insert_pair") {
+        require (stopped () && type==DataType::AUDIO && !first &&
+                 a.contains ("slot") && a["slot"].is_string (),"invalid_port");
+        auto pi=port_insert (r,a["slot"].get<std::string> ());
+        io=input ? pi->input () : pi->output ();
+        require (!pi->enabled () && a["ports"].size ()==io->n_ports ().n_audio () &&
+                 a["ports"].size ()<=2,"insert_wiring");
+        processor=pi;
+    } else if (a["op"]=="device.send_pair") {
         require (!input && type==DataType::AUDIO && !first && a["ports"].size ()==2 &&
                  a.contains ("slot") && a["slot"].is_string (),"invalid_port");
-        send=stereo_send (find_aux (r,a["slot"].get<std::string> ()));
+        auto send=stereo_send (find_aux (r,a["slot"].get<std::string> ()));
         require (bool (send),"unknown_send");
+        processor=send;
         io=send->output ();
     } else require (!a.contains ("slot"),"invalid_port");
     require (first+a["ports"].size ()<=io->n_ports ().get (type),"bank_width");
@@ -35,6 +44,11 @@ void device_bundle (Strip const& r, Json const& a, uint64_t& revision) {
         require (name.size ()<=1024 && name!=virtual_port && !session.engine ().port_is_mine (name) &&
                  available.erase (name)==1,"port_unavailable");
         auto local=io->ports ()->port (type,ch);
+        if (enable && a["op"]=="device.insert_pair") {
+            std::vector<std::string> now;
+            local->get_connections (now);
+            require (now.empty () || (now.size ()==1 && now[0]==name),"patch_conflict");
+        }
         if (local->connected_to (name)!=enable) changes.emplace_back (ch,name);
         ++ch;
     }
@@ -70,7 +84,7 @@ void device_bundle (Strip const& r, Json const& a, uint64_t& revision) {
         require (restored,"bundle_changed");
         throw Rejected {"patch_failed"};
     }
-    auto hints=send ? send->extra_xml (port_hints_node,true) : r->extra_xml (port_hints_node,true);
+    auto hints=processor ? processor->extra_xml (port_hints_node,true) : r->extra_xml (port_hints_node,true);
     for (auto const& entry:changes)
         port_hint (*hints,input,type==DataType::MIDI,entry.first,entry.second,enable);
     session.set_dirty ();

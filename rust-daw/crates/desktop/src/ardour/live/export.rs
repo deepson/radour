@@ -153,6 +153,19 @@ impl Desk {
         if start < 0 || start >= end || end > s.end {
             return Err("Недопустимый диапазон");
         }
+        // The worker reopens the session on the offline backend. A
+        // live insert would have no external return there.
+        if a["format"] != "midi"
+            && self
+                .state
+                .music
+                .console
+                .iter()
+                .flat_map(|r| &r.slots)
+                .any(|slot| slot.port_insert.is_some() && slot.enabled)
+        {
+            return Err("Запишите живой возврат и выключите внешнюю вставку перед экспортом");
+        }
         if a["format"] == "analysis" {
             if !self
                 .state

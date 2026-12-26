@@ -80,6 +80,7 @@ pub(super) struct Dialog {
     kind: Kind,
     master: bool,
     octet_master: bool,
+    pair: Option<[String; 2]>,
 }
 
 fn format_name(width: u8) -> &'static str {
@@ -108,7 +109,10 @@ impl Dialog {
     }
     fn apply(&mut self, menu: Menu, n: u8) {
         match menu {
-            Menu::Width => self.width = n,
+            Menu::Width => {
+                self.width = n;
+                self.pair = None;
+            }
             Menu::Position => self.placement = n,
             Menu::Instrument => self.instrument = n,
         }
@@ -121,7 +125,9 @@ impl Dialog {
         self.kind == Kind::Midi && self.instrument == 3
     }
     fn to_master(&self) -> bool {
-        if self.octet() {
+        if self.pair.is_some() {
+            false
+        } else if self.octet() {
             self.octet_master
         } else {
             self.master && (!self.midi() || self.instrument != 1)
@@ -165,6 +171,7 @@ impl Dialog {
             self.instrument = 2;
         }
         self.kind = kind;
+        self.pair = None;
     }
     fn focus(&mut self, name: bool) {
         self.edit_name = name;
@@ -462,24 +469,76 @@ impl Dialog {
                     && (!self.midi() || self.instrument != 1),
                 |p| {
                     p.child(
-                        pack().child(caption("Выход")).child(
-                            button(
-                                "channel-patch",
-                                if self.to_master() {
-                                    "Мастер L+R  ▾"
-                                } else {
-                                    "Не подключать  ▾"
-                                },
-                                |d| {
-                                    if d.octet() {
-                                        d.octet_master = !d.octet_master
+                        pack()
+                            .child(caption("Выход"))
+                            .child(
+                                button(
+                                    "channel-patch",
+                                    if self.pair.is_some() {
+                                        "Пара JACK  ▾"
+                                    } else if self.to_master() {
+                                        "Мастер L+R  ▾"
                                     } else {
-                                        d.master = !d.master
-                                    }
-                                },
+                                        "Не подключать  ▾"
+                                    },
+                                    |d| {
+                                        if d.pair.take().is_some() {
+                                            d.master = false;
+                                        } else if d.octet() {
+                                            d.octet_master = !d.octet_master
+                                        } else {
+                                            d.master = !d.master
+                                        }
+                                    },
+                                )
+                                .w(px(140.)),
                             )
-                            .w(px(140.)),
-                        ),
+                            .when(
+                                matches!(self.kind, Kind::Audio | Kind::Bus) && self.width <= 2,
+                                |p| {
+                                    let name = self.pair.as_ref().map_or_else(
+                                        || "Выбрать пару JACK →".to_string(),
+                                        |pair| {
+                                            format!(
+                                                "{} / {}",
+                                                pair[0],
+                                                pair[1]
+                                                    .split_once(':')
+                                                    .map_or(&pair[1][..], |x| x.1)
+                                            )
+                                        },
+                                    );
+                                    p.child(
+                                        tool(
+                                            cx,
+                                            "channel-jack",
+                                            name,
+                                            self.pair.is_some(),
+                                            |v, _, _| {
+                                                let Some(state) = v.state.as_ref() else {
+                                                    return;
+                                                };
+                                                let Some(d) = v.channels.as_mut() else { return };
+                                                let pairs = &state.ports.pairs;
+                                                let next = d
+                                                    .pair
+                                                    .as_ref()
+                                                    .and_then(|current| {
+                                                        pairs.iter().position(|p| p == current)
+                                                    })
+                                                    .map_or(0, |i| i + 1);
+                                                d.pair = pairs.get(next).cloned();
+                                                d.master = false;
+                                                if pairs.is_empty() {
+                                                    v.status = "Нет доступной пары JACK".into()
+                                                }
+                                            },
+                                        )
+                                        .max_w(px(192.))
+                                        .truncate(),
+                                    )
+                                },
+                            ),
                     )
                 },
             )
@@ -748,6 +807,7 @@ impl Live {
             kind: Kind::Audio,
             master: true,
             octet_master: false,
+            pair: None,
         })
     }
     fn submit_channels(&mut self, keep: bool) {
@@ -761,7 +821,10 @@ impl Live {
             return;
         }
         let mut a = form.status();
-        if form.kind == Kind::Vca {
+        if let Some(ports) = &form.pair {
+            a["op"] = json!("device.create_pair");
+            a["ports"] = json!(ports);
+        } else if form.kind == Kind::Vca {
             a = json!({"op":"console.vca_create","name":form.name.trim(),"count":form.number()});
         } else if a.get("at").is_some() {
             a["op"] = json!("console.create_at");
@@ -771,6 +834,8 @@ impl Live {
         self.send(Action::Console(a));
         if !keep {
             self.channels = None
+        } else if let Some(d) = self.channels.as_mut() {
+            d.pair = None;
         }
     }
     pub(super) fn channels_key(&mut self, k: &Keystroke, cx: &mut Context<Self>) -> bool {

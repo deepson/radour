@@ -1143,7 +1143,7 @@ impl Desk {
             Action::Restart | Action::Close => return Err("Закрытие выполняется локально".into()),
             _ => {
                 let clock = matches!(&cmd,Action::Music(a) if a["op"]=="music.clock");
-                let topology = matches!(&cmd,Action::Console(a) if a["op"]=="console.room" || a["op"]=="console.create" || a["op"]=="console.create_at" || a["op"]=="console.duplicate" || a["op"]=="console.remove_tracks" || a["op"]=="console.playlist" || a["op"]=="console.playlists" || a["op"]=="console.freeze")
+                let topology = matches!(&cmd,Action::Console(a) if a["op"]=="console.room" || a["op"]=="console.create" || a["op"]=="console.create_at" || a["op"]=="device.create_pair" || a["op"]=="console.duplicate" || a["op"]=="console.remove_tracks" || a["op"]=="console.playlist" || a["op"]=="console.playlists" || a["op"]=="console.freeze")
                     || matches!(&cmd,Action::Clip(a) if a["op"]=="clip.import_batch" && a["track"]=="new");
                 // The processor list and the clip overlay expose the same GainControl.
                 // Match by processor ID. Plugin port 0 and send gain are unrelated.
@@ -1841,6 +1841,17 @@ fn edit_hint(code: &str) -> Option<&'static str> {
         "output_busy" => {
             "На последнем выходе есть связь или сохранённое назначение. Сначала отключите его"
         }
+        "insert_protected" => {
+            "Сначала отключите внешнюю вставку и её связи. Для дублирования удалите вставку"
+        }
+        "insert_connected" => "Сначала выключите внешнюю вставку и отсоедините обе стороны",
+        "insert_wiring" => {
+            "Выключите вставку. Проверьте посыл и возврат каждого канала, снимите готовность к записи"
+        }
+        "insert_measure" => {
+            "Нет устойчивого возврата. Проверьте первый канал и полярность. Прежняя задержка сохранена"
+        }
+        "insert_realtime" => "Запишите живой возврат и выключите внешнюю вставку перед экспортом",
         "send_connected" => "Перед удалением отсоедините выходы посыла в меню JACK",
         "duplicate_key" => "С этой полосы уже есть посыл на выбранный вход",
         "occupied_sidechain" => "Для посыла выберите свободный вход боковой цепи",

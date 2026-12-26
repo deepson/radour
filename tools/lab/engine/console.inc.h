@@ -233,6 +233,7 @@ std::string stereo_mode (Strip const& r) const {
 
 #include "foldback.inc.h"
 #include "sends.inc.h"
+#include "port_insert.inc.h"
 
 static char const* meter_tag (MeterPoint point) {
     switch (point) {
@@ -404,12 +405,13 @@ Json console () const {
         Json slots = Json::array ();
         for (auto const& p : visible_chain (r)) {
             auto fx = std::dynamic_pointer_cast<PluginInsert> (p);
+            auto pi=std::dynamic_pointer_cast<PortInsert> (p);
             bool fader = p == r->amp ();
             std::string kind = fader ? "fader" : p==r->peak_meter () ? "meter" : fx ? (effect (p) ? "fx" : "instrument") :
-                std::dynamic_pointer_cast<Send> (p) ? "send" : "processor";
+                std::dynamic_pointer_cast<Send> (p) ? "send" : pi ? "port" : "processor";
             slots.push_back ({{"id", p->id ().to_s ()}, {"name", p->name ()}, {"kind", kind},
                 {"frozen",freeze && freeze->freeze_includes (p->id ())}, {"pins",pin_snapshot (fx)},
-                {"aux", aux_snapshot (p)}, {"alias", fx ? insert_label (p->id ().to_s ()) : ""},
+                {"aux", aux_snapshot (p)}, {"port_insert",insert_snapshot (pi)}, {"alias", fx ? insert_label (p->id ().to_s ()) : ""},
                 {"uri", fx && fx->plugin () ? fx->plugin ()->unique_id () : ""},
                 {"enabled", p->enabled ()}, {"inputs", p->input_streams ().n_audio ()},
                 {"outputs", p->output_streams ().n_audio ()},
@@ -419,7 +421,7 @@ Json console () const {
                 {"instances",fx ? fx->get_count () : 0},
                 {"midi_in",p->input_streams ().n_midi ()},{"midi_out",p->output_streams ().n_midi ()},
                 {"vst3",fx && fx->plugin () && fx->plugin ()->get_info ()->type==VST3},
-                {"latency",fx ? fx->signal_latency () : 0},
+                {"latency",fx ? fx->signal_latency () : pi ? pi->effective_latency () : 0},
                 {"meters", effect (p) ? meter_ports (fx) : Json::array ()},
                 {"controls", effect (p) ? strip_controls (fx) : mix_lanes (r,p)}});
         }
@@ -969,12 +971,13 @@ void place_effect (Strip const& r, std::string const& id, size_t from, size_t to
         size_t src = v ? from : to, dst = v ? to : from;
         require (std::max (src,dst) < desired.size (), "unknown_target");
         auto fx = std::next (desired.begin (),src);
-        require ((*fx)->id ().to_s () == id && (effect (*fx) || editable_send (*fx) || *fx==r->peak_meter ()), "unknown_effect");
+        require ((*fx)->id ().to_s () == id && (effect (*fx) || editable_send (*fx) || std::dynamic_pointer_cast<PortInsert> (*fx) || *fx==r->peak_meter ()), "unknown_effect");
         auto low = std::next (desired.begin (),std::min (src,dst));
         auto high = std::next (desired.begin (),std::max (src,dst)+1);
         for (auto it = low; it != high; ++it) {
             auto const& p = *it;
-            require ((p == r->amp () || p==r->peak_meter () || effect (p) || editable_send (p)) &&
+            require ((p == r->amp () || p==r->peak_meter () || effect (p) ||
+                      editable_send (p) || std::dynamic_pointer_cast<PortInsert> (p)) &&
                      p->input_streams () == p->output_streams () &&
                      p->input_streams () == (*fx)->input_streams (), "incompatible_pins");
         }
@@ -1013,7 +1016,7 @@ void console_edit (Json const& a, uint64_t& revision) {
     if (a.is_object () && a.contains ("op") && (a["op"]=="console.group" || a["op"]=="console.ungroup")) return change_links (a,revision);
     if (a.is_object () && a.contains ("op") && a["op"] == "console.reorder") return reorder_channels (a, revision);
     if (a.is_object () && a.contains ("op") && (a["op"] == "console.duplicate" || a["op"] == "console.remove_tracks")) return change_routes (a,revision);
-    if (a.is_object () && a.contains ("op") && (a["op"] == "console.create" || a["op"]=="console.create_at")) return add_channels (a, revision);
+    if (a.is_object () && a.contains ("op") && (a["op"] == "console.create" || a["op"]=="console.create_at" || a["op"]=="device.create_pair")) return add_channels (a, revision);
     if (a.is_object () && a.contains ("op") && a["op"] == "console.playlists") return edit_playlist_set (a, revision);
     require (a.is_object () && a.contains ("op") && a["op"].is_string () && a.contains ("route") && a["route"].is_string ());
     auto routes = session.get_routes ();
@@ -1037,6 +1040,23 @@ void console_edit (Json const& a, uint64_t& revision) {
         show_windows (target,r->name (),a["enabled"].get<bool> (),scale);
         session.set_dirty ();
         return;
+    }
+    // PortInsert::configure_io resizes the native send and return
+    // unconditionally. Never discard a live channel or stored label by
+    // changing topology ahead of it. Equal-width reorders are checked
+    // separately by place_effect and are safe.
+    static std::set<std::string> const reshape={
+        "console.insert_chain","console.insert","console.insert_at","console.clone","console.clone_at",
+        "console.remove","console.instrument","console.pin_count","console.pin_sidechain","console.strict_io"
+    };
+    if (reshape.count (a["op"].get<std::string> ()) ||
+        (a["op"]=="console.pin_memory" && a.contains ("mode") && a["mode"]=="recall") ||
+        (a["op"]=="console.freeze" && flag ())) {
+        for (auto const& p:visible_chain (r)) if (auto pi=std::dynamic_pointer_cast<PortInsert> (p)) {
+            auto hints=pi->extra_xml (port_hints_node);
+            require (!pi->enabled () && !pi->input ()->connected () && !pi->output ()->connected () &&
+                     (!hints || hints->children ().empty ()),"insert_protected");
+        }
     }
     if (a["op"]=="console.freeze") return freeze_edit (r,flag ()!=0.,revision);
     if (frozen_track (r)) {
@@ -1139,7 +1159,10 @@ void console_edit (Json const& a, uint64_t& revision) {
         ++revision;
     } else if (a["op"]=="device.forget") {
         forget_device (a,r,revision);
-    } else if (a["op"]=="device.bundle" || a["op"]=="device.send_pair") {
+    } else if (a["op"]=="console.port_insert" || a["op"]=="console.port_remove" ||
+               a["op"]=="device.insert_enable" || a["op"]=="device.insert_measure") {
+        edit_loop (r,a,revision);
+    } else if (a["op"]=="device.bundle" || a["op"]=="device.send_pair" || a["op"]=="device.insert_pair") {
         device_bundle (r,a,revision);
     } else if (a["op"]=="console.patch_bank") {
         patch_bank (r,a,revision);
@@ -1361,7 +1384,8 @@ void console_edit (Json const& a, uint64_t& revision) {
         auto it = std::find_if (old.begin (), old.end (), [&] (Proc const& p) { return p->id ().to_s () == a["slot"]; });
         if (it!=old.end () && a["op"].get<std::string> ().rfind ("console.curve_",0)==0)
             return edit_fx_lane (a,r,*it,revision);
-        if (a["op"]=="console.place" && it!=old.end () && (editable_send (*it) || *it==r->peak_meter ())) {
+        if (a["op"]=="console.place" && it!=old.end () && (editable_send (*it) ||
+            std::dynamic_pointer_cast<PortInsert> (*it) || *it==r->peak_meter ())) {
             require (stopped () && requested_scene < 0 && !capture,"stop_first");
             size_t from=std::distance (old.begin (),it), to=insertion_index (old,a);
             return place_effect (r,(*it)->id ().to_s (),from,to-(to>from),revision);

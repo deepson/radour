@@ -16,50 +16,41 @@ static void port_hint (XMLNode& hints, bool input, bool midi, uint32_t channel, 
     item->set_property ("name",name);
 }
 
-// The route owns the hints, so renaming it cannot redirect a saved label.
-// Detector labels live on their own insert. Keep them separate from the
-// route's main IO and never promote send labels into route inputs.
+// Keep labels on their owning strip, effect, send or external insert.
+// Never merge independent IO collections with the strip's own ports.
+static void remember_io (XMLNode& owner,XMLNode& processor,bool detector=false) {
+    auto extra=owner.child ("Extra");
+    auto hints=extra ? extra->child (port_hints_node) : nullptr;
+    for (auto io : processor.children ("IO")) {
+        bool input=attr (*io,"direction")=="Input";
+        if (detector && !input) continue;
+        uint32_t audio=0, midi=0;
+        for (auto port : io->children ("Port")) {
+            auto type=attr (*port,"type");
+            if (type!="audio" && (detector || type!="midi")) continue;
+            auto ch=type=="midi" ? midi++ : audio++;
+            for (auto link : port->children ("ExtConnection")) {
+                auto name=attr (*link,"other");
+                if (attr (*link,"for")!="JACK" || name.empty ()) continue;
+                if (!extra) extra=owner.add_child ("Extra");
+                if (!hints) hints=extra->add_child (port_hints_node);
+                port_hint (*hints,input,type=="midi",ch,name,true);
+            }
+        }
+    }
+}
+
 static void remember_ports (XMLNode& root) {
     auto routes=root.child ("Routes");
     if (!routes) return;
     for (auto r : routes->children ("Route")) {
-        for (auto fx:r->children ("Processor")) for (auto sc:fx->children ("Processor")) {
-            if (attr (*sc,"type")!="sidechain") continue;
-            for (auto io:sc->children ("IO")) {
-                if (attr (*io,"direction")!="Input") continue;
-                uint32_t i=0;
-                for (auto port:io->children ("Port")) {
-                    if (attr (*port,"type")!="audio") continue;
-                    for (auto link:port->children ("ExtConnection")) {
-                        auto name=attr (*link,"other");
-                        if (attr (*link,"for")!="JACK" || name.empty ()) continue;
-                        auto extra=fx->child ("Extra");
-                        if (!extra) extra=fx->add_child ("Extra");
-                        auto hints=extra->child (port_hints_node);
-                        if (!hints) hints=extra->add_child (port_hints_node);
-                        port_hint (*hints,true,false,i,name,true);
-                    }
-                    ++i;
-                }
-            }
-        }
-        auto extra=r->child ("Extra");
-        auto hints=extra ? extra->child (port_hints_node) : nullptr;
-        for (auto io : r->children ("IO")) {
-            bool input=attr (*io,"direction")=="Input";
-            uint32_t audio=0, midi=0;
-            for (auto port : io->children ("Port")) {
-                auto type=attr (*port,"type");
-                if (type!="audio" && type!="midi") continue;
-                auto ch=type=="midi" ? midi++ : audio++;
-                for (auto link : port->children ("ExtConnection")) {
-                    auto name=attr (*link,"other");
-                    if (attr (*link,"for")!="JACK" || name.empty ()) continue;
-                    if (!extra) extra=r->add_child ("Extra");
-                    if (!hints) hints=extra->add_child (port_hints_node);
-                    port_hint (*hints,input,type=="midi",ch,name,true);
-                }
-            }
+        remember_io (*r,*r);
+        for (auto fx:r->children ("Processor")) {
+            auto type=attr (*fx,"type");
+            if (type=="port" || (type=="send" && attr (*fx,"selfdestruct")!="1"))
+                remember_io (*fx,*fx);
+            for (auto sc:fx->children ("Processor"))
+                if (attr (*sc,"type")=="sidechain") remember_io (*fx,*sc,true);
         }
     }
 }
