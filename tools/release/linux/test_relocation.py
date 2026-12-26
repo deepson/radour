@@ -19,7 +19,7 @@ def main():
     for system in ("/usr", "/bin", "/lib", "/lib64", "/etc"):
         if Path(system).exists():
             cmd += ["--ro-bind", system, system]
-    for folder in ("bin", "examples", "host"):
+    for folder in ("bin", "examples", "host", "start.sh"):
         private = kit / folder
         if private.is_symlink() or any(p.is_symlink() for p in private.rglob("*")):
             parser.error(f"unexpected link in {private}")
