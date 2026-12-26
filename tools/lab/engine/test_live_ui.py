@@ -748,8 +748,18 @@ def test_window():
                     print("PASS GPUI pinout clicks and drags for replication, fanout, thru and separate detector",flush=True)
                     patch=dict(**target,source=source,out=0,**{"in":0})
                     assert invoke("console.pin_patch",**(patch|dict(source=track)),enabled=True)["isError"]
+                    call("transport.play",playing=True)
+                    wait_for(playing=True)
                     call("console.pin_patch",**patch,enabled=True)
                     routed=pins()
+                    call("edit.undo")
+                    assert pins()["sc"]==[[]]
+                    call("edit.redo")
+                    assert pins()==routed and call("session.status")["playing"]
+                    assert invoke("console.pin_count",**target,count=1)["isError"]
+                    call("transport.play",playing=False)
+                    wait_for(playing=False)
+                    print("PASS rolling detector patch, Undo/Redo and refusal of a running replication",flush=True)
                     assert routed["sc"]==[[[source,0]]] and routed["incoming"][1]==[0,1],routed
                     assert invoke("console.pin_sidechain",**target,enabled=False)["isError"]
                     assert invoke("console.remove",**target)["isError"]
@@ -3383,7 +3393,19 @@ def test_window():
                     before=voice()["patch"]
                     click(452,183)
                     shot("ports-list")
-                    key("Escape")
+                    assert len([p for p in before if p[0]==0])==1
+                    # Alt moves only the selected source channel. The other
+                    # output remains on its original route throughout.
+                    control(True,b"Alt_L")
+                    try:
+                        click(505,273)
+                    finally:
+                        control(False,b"Alt_L")
+                    time.sleep(.35)
+                    assert sorted(voice()["patch"])==sorted([[0,second,0]]+[p for p in before if p[0]!=0]),voice()["patch"]
+                    call("edit.undo")
+                    assert voice()["patch"]==before
+                    print("PASS quick picker Alt reassign and Undo",flush=True)
                     click(452,183,3)
                     shot("ports-graph")
                     click(724,255)
@@ -16354,7 +16376,7 @@ def test_window():
                 return call("music.snapshot")
             if os.getenv("PIN_ROUTING") == "1":
                 from runpy import run_path
-                return run_path("/routing.py")["exercise"](call, invoke, wait_for, click, control, launch, app, children, width)
+                return run_path("/routing.py")["exercise"](call, invoke, wait_for, click, control, launch, app, children, width, key)
             original = score()
             assert original['ppqn']==1920 and original['scenes']==[0,1] and len(original['buses'])==8
             clip = next(c for c in original['clips'] if c['name']=='Keys')

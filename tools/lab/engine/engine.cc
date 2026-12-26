@@ -603,6 +603,9 @@ class Surface {
 	struct Change {
 		std::function<void (double)> apply;
 		double before, after;
+		// Only changes whose apply() rechecks graph_editable() and
+		// leaves the processor list and port counts intact may opt in.
+		bool live_wiring = false;
 	};
 	std::vector<Change> history;
 	size_t cursor = 0;
@@ -1242,7 +1245,10 @@ public:
 			clip_edit (args[5], revision);
 			return snapshot ();
 		}
-		require (stopped (), "stop_first");
+		bool const live_history = live && graph_editable () &&
+		    ((op == "mixer.undo" && cursor > 0 && history[cursor - 1].live_wiring) ||
+		     (op == "mixer.redo" && cursor < history.size () && history[cursor].live_wiring));
+		require (stopped () || live_history, "stop_first");
 		if (op == "transport.seek") {
 			require (args[5].is_number_unsigned () && session.current_end_sample () >= 0 &&
 			         args[5].get<uint64_t> () <= static_cast<uint64_t> (session.current_end_sample ()));
@@ -1444,6 +1450,8 @@ public:
 			ops.push_back ("console.edit");
 			ops.push_back ("console.pin_wire");
 			ops.push_back ("console.pin_map");
+			ops.push_back ("console.pin_live");
+			ops.push_back ("console.patch_bank");
 			ops.push_back ("console.create_octet");
 			ops.push_back ("console.instrument");
 			ops.push_back ("console.port_hints");

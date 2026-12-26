@@ -1165,6 +1165,13 @@ impl Surface {
                     json!({"route":id,"out":int(0,255),"target":id,"in":int(0,255),"enabled":{"type":"boolean"}}),
                 ),
                 (
+                    "console.patch_bank",
+                    "Add, remove or replace consecutive internal wires in one undo. All indices zero-based, count=1..32, no crossing strip boundaries. For replace specify old_target and old_in explicitly. Others require old_target empty and old_in=0. Other connections are kept. Works while rolling.",
+                    json!({"route":id,"out":int(0,255),"target":id,"in":int(0,255),"count":int(1,32),
+                           "type":{"type":"string","enum":["audio","midi"]},"mode":{"type":"string","enum":["add","remove","replace"]},
+                           "old_target":{"type":"string","minLength":0,"maxLength":64},"old_in":int(0,255)}),
+                ),
+                (
                     "console.pin",
                     "Wire audio on an effect. Zero-based instance and pin. For in/out, channel is the strip input/output. Sidechain inputs follow normal inputs. For thru, instance=0, pin=strip output and channel=strip input. An output has one driver.",
                     json!({"route":id,"slot":id,"path":{"type":"string","enum":["in","out","thru"]},"instance":int(0,63),"pin":int(0,511),"channel":int(0,127),"enabled":{"type":"boolean"}}),
@@ -1176,12 +1183,12 @@ impl Surface {
                 ),
                 (
                     "console.pin_wire",
-                    "Wire one audio or MIDI pin on an effect or instrument. Zero-based instance, pin and channel within type. For thru use instance 0, output pin and input channel. Replaces the previous output driver. Implicit MIDI bypass is protected. Stopped, one undo.",
+                    "Wire one audio or MIDI pin on an effect or instrument. Zero-based instance, pin and channel within type. For thru use instance 0, output pin and input channel. Replaces the previous output driver. Implicit MIDI bypass is protected. Audio-only wiring works during playback. One undo.",
                     json!({"route":id,"slot":id,"type":{"type":"string","enum":["audio","midi"]},"path":{"type":"string","enum":["in","out","thru"]},"instance":int(0,63),"pin":int(0,511),"channel":int(0,127),"enabled":{"type":"boolean"}}),
                 ),
                 (
                     "console.pin_map",
-                    "Replace all wiring of one type on a stopped insert. Flatten incoming/outgoing by instance then plugin pin, thru by strip output. Values are zero-based channels or -1 for disconnected. Exact widths from console.snapshot. One driver per output. One undo.",
+                    "Replace all wiring of one type. Stop transport for MIDI. Flatten incoming/outgoing by instance then plugin pin, thru by strip output. Values are zero-based channels or -1 for disconnected. Exact widths from console.snapshot. One driver per output. One undo.",
                     json!({"route":id,"slot":id,"type":{"type":"string","enum":["audio","midi"]},"instances":int(1,64),
                         "incoming":{"type":"array","maxItems":512,"items":int(-1,127)},
                         "outgoing":{"type":"array","maxItems":512,"items":int(-1,127)},
@@ -2174,7 +2181,7 @@ mod live_catalog {
     #[test]
     fn no_remote_arming_and_strict_live_values() {
         let tools = Surface::Live.catalog();
-        assert_eq!(tools.len(), 363);
+        assert_eq!(tools.len(), 364);
         let bits = json!({"type":"integer","enum":[16,24,32]});
         assert!(Tool::valid_field(&bits, &json!(24)));
         for invalid in [json!(17), json!("24"), json!(24.5)] {

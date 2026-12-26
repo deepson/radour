@@ -423,7 +423,7 @@ impl Live {
                                 v.floating = None;
                             }
                             if let Some(cmd) = cmd.take() {
-                                v.send(cmd)
+                                v.patch_selected(cmd, e.modifiers.control, e.modifiers.alt)
                             }
                             cx.notify()
                         }),

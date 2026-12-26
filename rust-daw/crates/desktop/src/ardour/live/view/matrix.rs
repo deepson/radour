@@ -229,12 +229,12 @@ impl Live {
                             ))
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(move |v, _: &MouseDownEvent, _, cx| {
+                                cx.listener(move |v, e: &MouseDownEvent, _, cx| {
                                     cx.stop_propagation();
                                     if !v.waiting
                                         && let Some(a) = command.take()
                                     {
-                                        v.send(a)
+                                        v.patch_selected(a, e.modifiers.control, e.modifiers.alt)
                                     }
                                     cx.notify();
                                 }),
@@ -303,8 +303,10 @@ impl Live {
                         "Обновляю подключения…"
                     } else if paired {
                         "Нажмите на пару для переключения выхода мастера"
+                    } else if page == 0 {
+                        "Щелчок — связь    ·    Ctrl — пара    ·    Alt — заменить назначение"
                     } else {
-                        "●  Соединено     ·     Нажмите на пересечение для переключения"
+                        "●  Соединено     ·     ○  Сохранено, подключить вручную"
                     },
                     MUTED,
                 )

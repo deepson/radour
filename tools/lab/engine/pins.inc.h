@@ -113,6 +113,7 @@ void install_wires (Insert const& fx, PinState const& state) {
     // Displace all old output owners first. sanitize_maps() rejects
     // double occupancy and would otherwise drop one side of a swap.
     PBD::Mutex::Lock lock (session.engine ().process_lock ());
+    fx->set_thru_map (ChanMapping ());
     for (uint32_t n=0;n<fx->get_count ();++n) fx->set_output_map (n,ChanMapping ());
     for (uint32_t n=0;n<fx->get_count ();++n) {
         fx->set_input_map (n,state.in[n]);
@@ -142,7 +143,7 @@ void patch_sc (Json const& a, Strip const& r, Insert const& fx, uint64_t& revisi
     auto i=a["in"].get<uint32_t> (), o=a["out"].get<uint32_t> ();
     bool old=src->output ()->audio (o)->connected_to (fx->sidechain_input ()->audio (i).get ());
     edit ({[this,src,r,id=fx->id ().to_s (),i,o](double on) {
-        require (stopped () && !capture,"stop_first");
+        require (graph_editable (),"stop_first");
         auto target=pin_target (r,id);
         require (target->has_sidechain () && i<target->sidechain_input_ports ().n_audio () &&
                  o<src->n_outputs ().n_audio (),"invalid_port");
@@ -155,7 +156,7 @@ void patch_sc (Json const& a, Strip const& r, Insert const& fx, uint64_t& revisi
         owner.await ([&] {return from->connected_to (to.get ())==bool (on);},"sidechain patch timeout");
         await_graph ();
         session.set_dirty ();
-    },double (old),double (a["enabled"].get<bool> ())},revision);
+    },double (old),double (a["enabled"].get<bool> ()),true},revision);
 }
 
 // Replace one data type as a single transaction. Validate the entire request
@@ -191,7 +192,9 @@ static void replace_pin_plane (Json const& a, Insert const& fx, PinState& next, 
 }
 
 void pin_edit (Json const& a, Strip const& r, Insert const& fx, uint64_t& revision) {
-    require (!capture && stopped () && requested_scene<0,"stop_first");
+    bool audio_wire=a["op"]=="console.pin" || a["op"]=="console.pin_patch" ||
+        ((a["op"]=="console.pin_wire" || a["op"]=="console.pin_map") && a.contains ("type") && a["type"]=="audio");
+    require (graph_editable () && (audio_wire || stopped ()),"stop_first");
     require (pin_capable (fx),"incompatible_pins");
     if (a["op"]=="console.pin_key") {
         require (a.contains ("source") && a["source"].is_string (),"invalid_sender");
@@ -269,9 +272,9 @@ void pin_edit (Json const& a, Strip const& r, Insert const& fx, uint64_t& revisi
         if (sc==previous.sc) return;
     } else require (a["op"]=="console.pin_default","invalid_port");
     auto mode=a["op"].get<std::string> ();
-    edit ({[this,r,id=fx->id ().to_s (),previous,next,mode,count,sc,
+    edit ({[this,r,id=fx->id ().to_s (),previous,next,mode,count,sc,audio_wire,
             saved=std::shared_ptr<PinState> ()](double forward) mutable {
-        require (!capture && stopped (),"stop_first");
+        require (graph_editable () && (audio_wire || stopped ()),"stop_first");
         auto target=pin_target (r,id);
         bool clean=!session.dirty ();
         auto original=PinState (target);
@@ -300,5 +303,5 @@ void pin_edit (Json const& a, Strip const& r, Insert const& fx, uint64_t& revisi
         }
         if (mode=="console.pin_count" || mode=="console.pin_sidechain") await_graph ();
         session.set_dirty ();
-    },0,1},revision);
+    },0,1,audio_wire},revision);
 }
