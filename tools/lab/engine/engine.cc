@@ -1466,6 +1466,7 @@ public:
 			ops.push_back ("console.pin_ports");
 			ops.push_back ("console.strict_io");
 			ops.push_back ("console.output_count");
+			ops.push_back ("console.pan_bypass");
 			ops.push_back ("console.send_link");
 			ops.push_back ("console.send_external");
 			ops.push_back ("device.send_pair");

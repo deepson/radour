@@ -707,6 +707,8 @@ pub struct Strip {
     #[serde(default)]
     pub stereo_mode: String,
     #[serde(default)]
+    pub pan_bypass: bool,
+    #[serde(default)]
     pub width: Option<f64>,
     #[serde(default)]
     pub width_writable: bool,
@@ -1028,6 +1030,7 @@ impl Music {
                         && (l.lane_driven(1)
                             || (l.trim.unwrap_or(1.) - r.trim.unwrap_or(1.)).abs() < 0.00001)
                         && l.stereo_mode == r.stereo_mode
+                        && l.pan_bypass == r.pan_bypass
                         && l.width.is_some() == r.width.is_some()
                         && (l.lane_driven(4)
                             || (l.width.unwrap_or(0.) - r.width.unwrap_or(0.)).abs() < 0.000001)
@@ -1607,6 +1610,7 @@ impl Engine {
                 | "console.pin_ports"
                 | "console.strict_io"
                 | "console.output_count"
+                | "console.pan_bypass"
                 | "console.send_link"
                 | "console.send_external"
                 | "device.send_pair"
@@ -2026,6 +2030,7 @@ fi
                     json!({"op":"console.pin_ports"}),
                     json!({"op":"console.strict_io"}),
                     json!({"op":"console.output_count"}),
+                    json!({"op":"console.pan_bypass"}),
                     json!({"op":"console.send_link"}),
                     json!({"op":"console.send_external"}),
                     json!({"op":"device.send_pair"}),

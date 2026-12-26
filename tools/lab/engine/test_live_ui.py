@@ -16502,6 +16502,9 @@ def test_window():
             state = wait_for(recording=False, playing=False)
             def score():
                 return call("music.snapshot")
+            if os.getenv("PIN_CHANNELS") == "1":
+                from runpy import run_path
+                return run_path("/channels.py")["exercise"](call,invoke,click,app,width,key)
             if os.getenv("PIN_ROUTING") == "1":
                 from runpy import run_path
                 return run_path("/routing.py")["exercise"](call, invoke, wait_for, click, control, launch, app, children, width, key)
@@ -17422,6 +17425,7 @@ def run():
     parser.add_argument("--port-insert",action="store_true",help="Native PortInsert and round trip over a delayed JACK loop")
     parser.add_argument("--external-send",action="store_true",help="Native stereo JACK send and two internal Aux returns")
     parser.add_argument("--key-ports",action="store_true",help="External audio detector in a private JACK graph")
+    parser.add_argument("--pin-channels",action="store_true",help="Render all 1/2/8/16 ACE copies and trace input fan-out on Octet")
     parser.add_argument("--pin-routing", action="store_true", help="Exercise instrument pins on isolated impulses with --music --launcher --dpi 2")
     parser.add_argument("--report",type=Path)
     parser.add_argument("--trim", action="store_true", help="compensate one period of the test graph")
@@ -17471,6 +17475,8 @@ def run():
         if not args.workspace or not args.launcher or args.ducking:
             parser.error("--ace-ducking requires --workspace --launcher and runs separately from --ducking")
         args.parity = True
+    if args.pin_channels and (args.pin_routing or args.workspace or not args.music or not args.launcher or args.dpi!=2):
+        parser.error("--pin-channels requires --music --launcher --dpi 2 without --pin-routing")
     if args.pin_routing and (args.workspace or not args.music or not args.launcher or args.dpi != 2):
         parser.error("--pin-routing requires --music --launcher --dpi 2")
     if args.record_formats: args.stereo_take=True
@@ -17555,6 +17561,11 @@ def run():
         if args.ace_ducking:
             cmd += ["--ro-bind", Path(__file__).with_name("test_signal_path.py").resolve(), "/signal_path.py",
                     "--setenv", "ACE_DUCKING", "1"]
+        if args.pin_channels:
+            import test_pin_routes
+            test_pin_routes.prepare(root / "Music")
+            cmd += ["--ro-bind",Path(__file__).with_name("test_pin_channels.py").resolve(),"/channels.py",
+                    "--setenv","PIN_CHANNELS","1"]
         if args.pin_routing:
             import test_pin_routes
             test_pin_routes.prepare(root / "Music")
@@ -17775,7 +17786,7 @@ def run():
             timeout=330 if args.lsp_vst or args.native_ui or args.response_bank else 210 if args.parity or args.plugins else (150 if args.workspace else 75)
             if args.capture_run == "series":
                 timeout += 30 * args.capture_takes
-            if args.pin_routing:
+            if args.pin_routing or args.pin_channels:
                 timeout = 150
             if args.midi_export or args.ducking:
                 proc=sp.run(cmd,stderr=sp.STDOUT,stdout=sp.PIPE,timeout=timeout)
