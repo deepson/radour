@@ -2320,6 +2320,9 @@ Session::toggle_all_tracks_record_enabled ()
 void
 Session::disable_record (bool rt_context, bool force)
 {
+	if (!rt_context) {
+		_transport_fsm->request_rearm (false);
+	}
 	RecordState rs;
 
 	if ((rs = (RecordState) _record_status.load ()) != Disabled) {
@@ -2369,8 +2372,10 @@ Session::maybe_enable_record (bool rt_context)
 		return;
 	}
 
+	if (!rt_context) {
+		_transport_fsm->request_rearm (true);
+	}
 	_record_status.store (Enabled);
-
 
 	/* Save pending state of which sources the next record will use,
 	 * which gives us some chance of recovering from a crash during the record.

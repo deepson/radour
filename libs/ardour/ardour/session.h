@@ -325,6 +325,8 @@ public:
 
 	samplecnt_t capture_duration () const { return _capture_duration; }
 	unsigned int capture_xruns () const { return _capture_xruns; }
+	/** Monotonic count of failed per-track capture commits in this session. */
+	uint32_t capture_write_errors () const;
 	unsigned int export_xruns () const { return _export_xruns; }
 
 	void refill_all_track_buffers ();
@@ -1502,6 +1504,10 @@ private:
 	Location*               _session_range_location; ///< session range, or 0 if there is nothing in the session yet
 	bool                    _session_range_is_free;
 	bool                    _silent;
+	friend class DiskWriter;
+	void report_capture_write_error ();
+	samplecnt_t punch_tail_frames () const;
+	void finish_punch_stop (bool complete);
 	samplecnt_t             _remaining_latency_preroll;
 	size_t                  _last_touched_mixer_scene_idx;
 

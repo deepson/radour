@@ -101,6 +101,7 @@ TransportFSM::init ()
 void
 TransportFSM::hard_stop ()
 {
+	_punch_stop = {};
 	_motion_state = Stopped;
 	_last_locate.target = max_samplepos;
 	current_roll_after_locate_status = std::nullopt;

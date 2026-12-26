@@ -88,6 +88,7 @@ void
 Session::realtime_stop (bool abort, bool clear_state)
 {
 	ENSURE_PROCESS_THREAD;
+	_transport_fsm->punch_stop () = {};
 
 	DEBUG_TRACE (DEBUG::Transport, string_compose ("realtime stop @ %1 speed = %2\n", _transport_sample, _transport_fsm->transport_speed()));
 	PostTransportWork todo = PostTransportStop;
@@ -193,6 +194,7 @@ Session::locate (samplepos_t target_sample, bool for_loop_end, bool force, bool 
 
 	// Update Timecode time
 	_transport_sample = target_sample;
+	_transport_fsm->punch_stop () = {};
 	_nominal_jack_transport_sample = std::nullopt;
 
 	/* Note that loop wrap-around locates do not need to call "seek" */
@@ -1410,9 +1412,22 @@ Session::follow_playhead_priority ()
 	}
 }
 
+uint32_t
+Session::capture_write_errors () const
+{
+	return _transport_fsm->capture_failures ();
+}
+
+void
+Session::report_capture_write_error ()
+{
+	_transport_fsm->note_capture_failure ();
+}
+
 void
 Session::non_realtime_stop (bool abort, int on_entry, bool& finished, bool will_locate)
 {
+	uint32_t const errors_before = capture_write_errors ();
 	struct tm* now;
 	time_t     xnow;
 	bool       did_record;
@@ -1661,7 +1676,9 @@ Session::non_realtime_stop (bool abort, int on_entry, bool& finished, bool will_
 		}
 	}
 
-	if (!abort && did_record) {
+	/* Keep the save request for healthy tracks in a partially failed
+	 * take. Completion specifically means all channels were committed. */
+	if (!abort && did_record && errors_before == capture_write_errors ()) {
 		RecordPassCompleted (); /* EMIT SIGNAL */
 	}
 
@@ -1952,6 +1969,7 @@ Session::engine_running ()
 void
 Session::xrun_recovery ()
 {
+	_transport_fsm->note_xrun ();
 	++_xrun_count;
 
 	Xrun (_transport_sample); /* EMIT SIGNAL */

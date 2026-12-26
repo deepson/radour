@@ -47,6 +47,29 @@ public:
 
 	bool recordable () const { return _flags & Recordable; }
 
+	/* Between process cycles only. An idle writer has no value. A negative
+	 * result vetoes waiting for any route in this capture pass. */
+	std::optional<samplecnt_t> pending_punch_audio (samplepos_t pos) const {
+		if (!_was_recording) {
+			return std::nullopt;
+		}
+		if (!record_enabled () || _loop_location || _alignment_style != ExistingMaterial ||
+		    !_xruns.empty () || !_capture_start_sample || *_capture_start_sample < 0 ||
+		    pos < *_capture_start_sample || _first_recordable_sample < *_capture_start_sample ||
+		    _last_recordable_sample == max_samplepos || _last_recordable_sample <= _first_recordable_sample ||
+		    _playback_offset < 0 || _playback_offset > _last_recordable_sample) {
+			return -1;
+		}
+		samplecnt_t const duration = _last_recordable_sample - _first_recordable_sample;
+		if (pos - *_capture_start_sample < duration || _capture_captured <= 0 || _capture_captured > duration) {
+			return -1;
+		}
+		/* If the count and frozen interval disagree, e.g. after a gap or
+		 * a playback-offset change, more rolling cannot repair the take. */
+		samplecnt_t const left = duration - _capture_captured;
+		return (!left || left == _last_recordable_sample - _playback_offset - pos) ? left : -1;
+	}
+
 	static samplecnt_t chunk_samples () { return _chunk_samples; }
 	static samplecnt_t default_chunk_samples ();
 	static void        set_chunk_samples (samplecnt_t n) { _chunk_samples = n; }
@@ -162,6 +185,9 @@ protected:
 			resize (buffer_size);
 		}
 		std::shared_ptr<CapturePreview> preview;
+		/* Butler only. A partial write cannot be retried at the original
+		 * offset. Continue draining other channels into recoverable files. */
+		bool write_failed { false };
 		void resize (samplecnt_t);
 	};
 
