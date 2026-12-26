@@ -92,5 +92,54 @@ def exercise(call, invoke, console, view, export):
     call("edit.undo")
     assert comp()["pins"]["keys"]==links
     print("PASS independent Voice and Room key sends, duplicate rejection and preserved send IDs",flush=True)
+    # Two independent copies of one mono effect on identical program
+    # material. First feed only one detector, then swap their assignments.
+    call("console.enable", **target,enabled=False)
+    stereo=bus("StereoKey")
+    call("console.patch_bank", **dict(loop,route=bed,target=stereo))
+    call("console.insert",route=stereo,uri="urn:ardour:a-comp",post=False)
+    def dual():
+        return next(s for s in strip("StereoKey")["slots"] if s["uri"]=="urn:ardour:a-comp")
+    pair=dict(route=stereo,slot=dual()["id"])
+    assert dual()["instances"]==2
+    for label,value in [("attack",3.),("release",70.),("threshold",-43.),("ratio",8.),("sidechain",1.)]:
+        port=next(p for p in dual()["controls"] if label in p["label"].lower())
+        call("console.value",**pair,index=port["index"],value=value)
+    call("console.pin_sidechain",**pair,enabled=True)
+    single=dual()["pins"]
+    assert len(single["sc"])==1
+    call("console.pin_ports",**pair,count=2)
+    assert dual()["pins"]["sc"]==[[],[]]
+    assert dual()["pins"]["incoming"]==single["incoming"]
+    call("edit.undo")
+    assert dual()["pins"]==single
+    call("edit.redo")
+    mapping=dict(**pair,type="audio",instances=2,outgoing=[0,1],thru=[-1,-1])
+    call("console.pin_map",**mapping,incoming=[0,2,1,3])
+    quiet=export("QuietKeys",stereo)
+    assert len(quiet)==768000
+    call("console.pin_patch",**pair,source=dry,out=0,enabled=True,**{"in":0})
+    left=export("KeyLeft",stereo)
+    call("console.pin_map",**mapping,incoming=[0,3,1,2])
+    right=export("KeyRight",stereo)
+    def energy(x,side):
+        return sum(f*f for f in x[240000+side:304000:2])
+    for buf,side in [(left,0),(right,1)]:
+        attenuation=[10*math.log10(energy(buf,k)/energy(quiet,k)) for k in (0,1)]
+        print("RESULT ACE stereo detector",side,attenuation,flush=True)
+        assert attenuation[side]<-4. and abs(attenuation[1-side])<.1
+    call("console.pin_send",**pair,source=room,**{"in":1})
+    both=dual()["pins"]
+    assert both["sc"]==[[[dry,0]],[]] and both["keys"][1][0][0]==room
+    rev=view()["revision"]
+    assert invoke("console.pin_ports",**pair,count=1)["isError"]
+    assert view()["revision"]==rev and dual()["pins"]==both
+    call("edit.undo")
+    call("console.pin_ports",**pair,count=1)
+    assert dual()["pins"]["incoming"]==[[0,None],[1,2]],dual()["pins"]
+    call("edit.undo")
+    assert dual()["pins"]["incoming"]==[[0,3],[1,2]]
+    call("console.pin_send",**pair,source=room,**{"in":1})
+    print("PASS per-copy detectors, swapped attenuation, protected port removal and Undo",flush=True)
     call("session.save")
     print("PASS Voice bus → ACE Reverb and independent ACE detector, feedback rejection, PCM, Undo/Redo", flush=True)

@@ -5300,6 +5300,32 @@ def test_window():
                         run_path("/signal_path.py")["exercise"](call,invoke,console,view,export_route)
                         click(width-17,14)
                         assert app.wait(timeout=20)==0
+                        saved,=set(Path("exports").glob("dawlab-*/Studio/Studio.ardour"))-references
+                        Path("keys.lua").write_text("""
+                            local found=false
+                            for _,r in ipairs(daw.console.snapshot({}).strips) do
+                                if r.name=="StereoKey" then
+                                    for _,p in ipairs(r.slots) do
+                                        if p.uri=="urn:ardour:a-comp" then
+                                            local m=p.pins
+                                            assert(p.instances==2 and #m.sc==2)
+                                            assert(m.incoming[1][2]==3 and m.incoming[2][2]==2)
+                                            assert(#m.sc[1]==1 and #m.keys[2]==1)
+                                            found=true
+                                        end
+                                    end
+                                end
+                            end
+                            assert(found)
+                            return 2
+                        """)
+                        script=sp.Popen(launch[:3]+[str(saved.absolute()),"--live","--lua","/test/keys.lua"],stdout=sp.PIPE,text=True)
+                        children.append(script)
+                        assert float(script.stdout.readline())==2
+                        time.sleep(.6)
+                        click(width-17,14)
+                        assert script.wait(timeout=12)==0
+                        print("PASS reopened two independent detector assignments in Lua",flush=True)
                         return
                     def export(label):
                         return export_route(label,route)
