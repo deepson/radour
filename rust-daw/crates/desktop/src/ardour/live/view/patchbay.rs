@@ -1104,6 +1104,7 @@ impl Live {
                     return div();
                 };
                 title(&slot.name);
+                let bus = route.bus;
                 let pre = route
                     .slots
                     .iter()
@@ -1177,6 +1178,25 @@ impl Live {
                         false,
                         Action::Console(json!({"op":"console.send_remove","route":id,"slot":key})),
                     );
+                }
+                if slot.kind == "instrument" && slot.pins.is_some() && !slot.frozen && !bus {
+                    let change = match slot.uri.as_str() {
+                        "urn:dawlab:octet" => {
+                            Some(("ACE Reasonable Synth · 2 выхода", "reasonable", 2))
+                        }
+                        "https://community.ardour.org/node/7596" => {
+                            Some(("Octet · 16 выходов", "octet", 16))
+                        }
+                        _ => None,
+                    };
+                    if let Some((name, instrument, outputs)) = change {
+                        add(
+                            format!("Заменить на {name}"),
+                            false,
+                            Action::Console(json!({"op":"console.instrument",
+                            "slot":key,"route":id,"instrument":instrument,"outputs":outputs})),
+                        );
+                    }
                 }
                 if slot.pins.is_some() && !slot.frozen {
                     let route = id.clone();

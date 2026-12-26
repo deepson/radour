@@ -10,7 +10,10 @@ std::shared_ptr<Plugin> sampler;
 mutable std::array<int, 32> spectrum {};
 #include "rta.inc.h"
 
-void start_analysis () {
+// Re-resolve the inline display after insert replacement and history edits.
+// A removed plugin must not be kept alive as the source of the pad meters.
+bool refresh_instruments () {
+	sampler.reset ();
 	bool midi = false;
 	for (auto const& track : *tracks) {
 		if (!std::dynamic_pointer_cast<MidiTrack> (track)) continue;
@@ -19,7 +22,11 @@ void start_analysis () {
 		if (p && p->plugin () && p->plugin ()->unique_id () == "urn:dawlab:octet" &&
 		    p->plugin ()->has_inline_display ()) sampler = p->plugin ();
 	}
-	if (!midi || !session.master_out ()) return;
+	return midi;
+}
+
+void start_analysis () {
+	if (!refresh_instruments () || !session.master_out ()) return;
 	auto d = session.master_out ()->main_outs ();
 	unsigned count = std::min (2u, d->input_streams ().n_audio ());
 	if (!count || d->analysis_active ()) return;

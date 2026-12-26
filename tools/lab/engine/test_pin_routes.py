@@ -79,6 +79,35 @@ def exercise(call, invoke, wait_for, click, control, launch, app, children, widt
     call("edit.undo")
     print("PASS Octet creation, no implicit master or device, Undo/Redo", flush=True)
 
+    # The full drum route cannot shrink to stereo. On the Keys track the
+    # automatic mono compressor must follow the synth without moving.
+    original = strip("Keys")
+    rev = revision()
+    assert invoke("console.instrument", **target, instrument="reasonable",outputs=2)["isError"]
+    assert strip("Octet") == track and revision() == rev
+    call("console.insert",route=original["id"],uri="urn:ardour:a-comp",post=False)
+    before = strip("Keys")
+    synth, compressor = before["slots"][:2]
+    assert compressor["instances"]==2
+    arg = dict(route=original["id"],slot=synth["id"],instrument="octet",outputs=16)
+    assert invoke("console.instrument", **dict(arg,outputs=2))["isError"]
+    call("console.instrument", **arg)
+    changed = strip("Keys")
+    replacement, adapted = changed["slots"][:2]
+    assert replacement["uri"]=="urn:dawlab:octet" and replacement["pins"]==initial
+    assert adapted["id"]==compressor["id"] and adapted["instances"]==16
+    assert changed["patch"]==original["patch"] and changed["outputs"]==16
+    call("edit.undo")
+    assert strip("Keys")["slots"]==before["slots"] and strip("Keys")["outputs"]==2
+    call("edit.redo")
+    assert strip("Keys")["slots"]==changed["slots"]
+    call("console.instrument", route=original["id"],slot=replacement["id"],instrument="reasonable",outputs=2)
+    assert strip("Keys")["patch"]==original["patch"] and strip("Keys")["outputs"]==2
+    for _ in range(3):
+        call("edit.undo")
+    assert strip("Keys")["slots"]==original["slots"]
+    print("PASS replace synth with Octet and back, adapt ACE, retain stereo pair and protect wired stems",flush=True)
+
     midi = dict(**target, type="midi", path="in", instance=0, pin=0, channel=0)
     call("console.pin_wire", **midi, enabled=False)
     assert pins()["midi"]["incoming"] == [[None]] and pins()["outgoing"] == [identity]

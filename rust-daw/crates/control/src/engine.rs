@@ -1520,7 +1520,7 @@ impl Engine {
     pub fn console_edit(&mut self, v: &Version, edit: Value) -> Result<Snapshot> {
         // Never reinterpret a typed pin request as an audio-only edit.
         let required = match edit["op"].as_str() {
-            Some(op @ ("console.pin_wire" | "console.pin_map")) => Some(op),
+            Some(op @ ("console.pin_wire" | "console.pin_map" | "console.instrument")) => Some(op),
             Some("console.create_at") if edit["instrument"] == "octet" => {
                 Some("console.create_octet")
             }
@@ -1896,6 +1896,7 @@ fi
                 for edit in [
                     json!({"op":"console.pin_map"}),
                     json!({"op":"console.pin_wire"}),
+                    json!({"op":"console.instrument"}),
                     json!({"op":"console.create_at","instrument":"octet"}),
                 ] {
                     assert!(matches!(e.console_edit(&v,edit),
