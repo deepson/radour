@@ -627,7 +627,34 @@ pub struct PortHint {
 }
 
 #[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
+pub struct PortEffect {
+    pub slot: String,
+    pub channel: u32,
+    pub input: bool,
+    pub uri: String,
+    pub value: f64,
+    pub connected: bool,
+    #[serde(default, skip_serializing)]
+    pub local: String,
+    #[serde(default, skip_serializing)]
+    pub ports: Vec<String>,
+    #[serde(default, skip_serializing)]
+    pub hint: String,
+}
+impl PortEffect {
+    // The local JACK end is deliberately unplugged on reopen.
+    fn same_saved(&self, other: &Self) -> bool {
+        self.slot == other.slot
+            && self.channel == other.channel
+            && self.input == other.input
+            && self.uri == other.uri
+            && (self.value - other.value).abs() < 0.0001
+    }
+}
+#[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
 pub struct Strip {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub io_processors: Vec<PortEffect>,
     /// Disconnected names stay local, just like live external endpoints.
     #[serde(default, skip_serializing)]
     pub port_hints: Vec<PortHint>,
@@ -1004,6 +1031,8 @@ impl Music {
                         && l.color == r.color
                         && l.meter_point == r.meter_point
                         && l.meter_type == r.meter_type
+                        && l.io_processors.len() == r.io_processors.len()
+                        && l.io_processors.iter().all(|p| r.io_processors.iter().any(|q| p.same_saved(q)))
                         && l.patch == r.patch
                         && l.midi_patch == r.midi_patch
                         && l.midi_inputs == r.midi_inputs
@@ -1611,6 +1640,10 @@ impl Engine {
                 | "console.send_external"
                 | "device.send_pair"
                 | "device.create_pair"
+                | "console.io_add"
+                | "console.io_level"
+                | "console.io_remove"
+                | "device.io_patch"
                 | "console.port_insert"
                 | "console.port_remove"
                 | "device.insert_pair"
@@ -1887,6 +1920,42 @@ impl Drop for Engine {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn port_effect_keeps_identity_and_gain_but_external_names_stay_local() {
+        let local: PortEffect = serde_json::from_value(json!({
+            "slot":"87", "channel":1, "input":true, "uri":"urn:ardour:a-eq","value":-6.,
+            "connected":true,"ports":["Probe:out"],"hint":"Probe:out","local":"DAW Lab:IO/Pre"
+        }))
+        .unwrap();
+        let exported = serde_json::to_value(&local).unwrap();
+        for key in ["ports", "hint", "local"] {
+            assert!(exported.get(key).is_none());
+        }
+        let mut reopened: PortEffect = serde_json::from_value(exported).unwrap();
+        reopened.connected = false;
+        assert!(local.same_saved(&reopened));
+        for other in [
+            PortEffect {
+                value: 0.,
+                ..reopened.clone()
+            },
+            PortEffect {
+                channel: 0,
+                ..reopened.clone()
+            },
+            PortEffect {
+                input: false,
+                ..reopened.clone()
+            },
+            PortEffect {
+                slot: "88".into(),
+                ..reopened
+            },
+        ] {
+            assert!(!local.same_saved(&other));
+        }
+    }
+
+    #[test]
     fn native_gain_json_remains_exact_across_control_hops() {
         // Ardour 9.8 gain at 83.5/103 down the automation lane.
         let raw = r#"{"play":true,"step":false,"beats":false,"points":[[228960,0.1893203854560852,0.027238260954618454]]}"#;
@@ -2031,6 +2100,10 @@ fi
                     json!({"op":"console.send_external"}),
                     json!({"op":"device.send_pair"}),
                     json!({"op":"device.create_pair"}),
+                    json!({"op":"console.io_add"}),
+                    json!({"op":"console.io_level"}),
+                    json!({"op":"console.io_remove"}),
+                    json!({"op":"device.io_patch"}),
                     json!({"op":"console.port_insert"}),
                     json!({"op":"console.port_remove"}),
                     json!({"op":"device.insert_pair"}),

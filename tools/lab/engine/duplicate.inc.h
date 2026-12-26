@@ -90,6 +90,10 @@ void change_routes (Json const& a,uint64_t& revision) {
             require (t->freeze_state ()!=Track::Frozen && t->playlist () && !t->playlist ()->shared () &&
                      !t->playlist ()->frozen (),"protected_track");
         }
+        if (!session.io_plugs ()->empty ()) for (bool input:{true,false}) {
+            auto width=(input ? r->n_inputs () : r->n_outputs ()).n_audio ();
+            for (uint32_t i=0;i<width;++i) require (!io_point (r,input,i),"io_fx_connected");
+        }
         for (auto const& p:visible_chain (r)) {
             auto fx=std::dynamic_pointer_cast<PluginInsert> (p);
             require (!std::dynamic_pointer_cast<PortInsert> (p),"insert_protected");

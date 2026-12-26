@@ -84,6 +84,9 @@
 | `console.room_listen` | `mode` принимает `sip`, `pfl` или `afl`. Действует до выхода из движка, как и `background`. При активном солировании смена отклоняется. |
 | `console.foldback` | `route` — ID сценического монитора. Создайте его через `console.create_at` с `kind="foldback"`, `channels=1` или `2`, `at="last"`, `target=""`, `instrument="none"`, `master=false`. В `tracks` передайте 1…32 разных ID моно- или стереоисточников, в `mode` выберите `pre`, `post` или `remove`. Смена места сохраняет ID посыла, уровень и панораму. Вся группа занимает один шаг отмены. |
 | `console.foldback_mix` | `route` — ID монитора, `mode` принимает `copy`, `silent` или `unity`. Скопировать основные уровни в соответствующие посылы, заглушить посылы или выставить 0 дБ. |
+| console.io_add | route, input, channel. Добавить моно ACE EQ перед записью (true) или после выхода полосы (false). Каналы с нуля. В списке io_processors видны slot, input, channel, uri, value и connected. Подключить внешний порт можно только в GPUI. |
+| console.io_level | route, input, channel, slot, value. Общий уровень ACE EQ на порте от −20 до +20 дБ. |
+| console.io_remove | route, input, channel, slot. Удалить эффект со свободной внешней стороной. Все три операции требуют остановки и поддерживают отмену. |
 | console.port_insert | route, post. На остановке добавить выключенную внешнюю вставку до или после фейдера обычной аудиополосы. В port_insert поля width, sends, returns и measured (задержка в сэмплах). Коммутация, тестовый сигнал и включение доступны локально в микшере. |
 | console.port_remove | route, slot. Удалить выключенную внешнюю вставку без подключений. При Undo подключения устройств не создаются. |
 | `console.send_external` | На остановке создаёт стереопосыл JACK для звуковой полосы. Поля route и post. Вначале уровень равен нулю, назначения пустые. В `aux.target` возвращается `JACK:ID`. Внешние порты выбираются локально. Перед удалением отключите действующие связи. |

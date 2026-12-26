@@ -79,7 +79,12 @@ impl Live {
                     let port = &r.external_in[0].1;
                     if s.ports.inputs.contains(port) {
                         self.input = Some(port.clone());
-                    } else if !s.ports.app_sources.contains(port) {
+                    } else if !s.ports.app_sources.contains(port)
+                        && !r
+                            .io_processors
+                            .iter()
+                            .any(|p| p.input && p.local == *port && p.connected)
+                    {
                         return Err("Обновите список входов".into());
                     }
                 } else {

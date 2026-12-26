@@ -678,6 +678,8 @@ def test_window():
                         return saved
                     if os.getenv("SUMMING")=="1":
                         run_path("/summing.py")["exercise"](call,invoke,key,wait_view,wait_for,shot,reopen,children)
+                    elif os.getenv("IO_PLUG")=="1":
+                        run_path("/io_plug.py")["exercise"](call,invoke,key,click,wait_view,wait_for,page,view,shot,voice,reopen,children)
                     elif os.getenv("CREATE_PAIR")=="1":
                         run_path("/create_pair.py")["exercise"](call,invoke,key,click,wait_view,page,view,shot,reopen)
                     elif os.getenv("PORT_INSERT")=="1":
@@ -16695,7 +16697,7 @@ def test_window():
         x.XCloseDisplay(display)
 
 
-def check_workspace(root, report, edits=False, plugins=False, sends=False, lanes=False, levels=False, pins=False, strokes=False, exports=False, dense=False, region_fx=False, region_line=False, fx_slices=False, vcas=False, loudness=False, insert_pass=False, insert_bank=False, gain_strip=False, import_midi=False, insert_chain=False, vst_bank=False, host=None, track_freeze=False, lsp_vst=False):
+def check_workspace(root, report, edits=False, plugins=False, sends=False, lanes=False, levels=False, pins=False, strokes=False, exports=False, dense=False, region_fx=False, region_line=False, fx_slices=False, vcas=False, loudness=False, insert_pass=False, insert_bank=False, gain_strip=False, import_midi=False, insert_chain=False, vst_bank=False, host=None, track_freeze=False, lsp_vst=False, io_plug=False):
     """Match the edited copy to stock Ardour, then isolate the audible effect of order."""
     import hashlib
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
@@ -16784,6 +16786,10 @@ def check_workspace(root, report, edits=False, plugins=False, sends=False, lanes
         rendered=[p for p in files if ET.parse(p).find("Routes/Route[@name='Ника']//AutomationList[@automation-id='pan-azimuth'][@state='Play']") is not None]
         assert len(rendered)==2
         edited=rendered[0]
+    elif io_plug:
+        rendered=[p for p in files if len(ET.parse(p).findall("IOPlugins/IOPlug"))==2]
+        assert len(rendered)==2,rendered
+        edited=rendered[0]
     elif pins:
         rendered=[p for p in files if ET.parse(p).find("Routes/Route[@name='Ян']/Processor[@type='send'][@selfdestruct='1']") is not None]
         assert len(rendered)==2,rendered
@@ -16843,7 +16849,18 @@ def check_workspace(root, report, edits=False, plugins=False, sends=False, lanes
                 xml=ET.parse(path)
                 route=xml.find("Routes/Route[@name='Ника']")
                 region=xml.find("Playlists/Playlist/Region[@name='Ника · 01']")
-                if dry=="vst-bypass":
+                if dry=="unplug":
+                    points=xml.find("IOPlugins")
+                    names={p.get("name") for p in points.findall("IOPlug/IO")}
+                    removed=[]
+                    for port in route.findall("IO/Port"):
+                        for edge in port.findall("Connection"):
+                            if edge.get("other").rsplit("/",1)[0] in names:
+                                removed.append(edge)
+                                port.remove(edge)
+                    assert len(removed)==2
+                    points.clear()
+                elif dry=="vst-bypass":
                     xml.find(f"Routes/Route[@name='{track}']").remove(xml.find(chain_path))
                 elif dry=="chain-bypass":
                     for p in xml.findall(chain_path):p.set("active","0")
@@ -16951,6 +16968,12 @@ def check_workspace(root, report, edits=False, plugins=False, sends=False, lanes
                 sp.run([system/"utils/ardour9-export",*args],check=True,env=env,timeout=90,capture_output=True)
             return payload(out,"float",768000)
         stock=reference("stock")
+        if io_plug:
+            assert stock==data,"port FX saved graph differs from stock"
+            assert reference("unplug",dry="unplug")==stock,"isolated monitoring tap leaked to master"
+            print("PASS 768000 stereo frames equal to stock with IOPlug and without external taps",
+                  hashlib.sha256(data).hexdigest(),flush=True)
+            return
         if vst_bank:
             # At 48 kHz / 1024, stock Dummy sometimes runs more silent
             # callbacks before freewheel. RNNoise has a 480-frame hop.
@@ -17338,6 +17361,7 @@ def run():
     parser.add_argument("--audio-return",action="store_true",help="External JACK audio client with real stereo capture")
     parser.add_argument("--port-groups",action="store_true",help="Named external JACK groups across two sessions")
     parser.add_argument("--summing",action="store_true",help="Measure fan-out and the sum of two buses on one virtual JACK pair")
+    parser.add_argument("--io-plug",action="store_true",help="Measure native input and output ACE EQ across a recorded take")
     parser.add_argument("--create-pair",action="store_true",help="Create audio strips with explicit stereo, master or no assignment")
     parser.add_argument("--port-insert",action="store_true",help="Native PortInsert and round trip over a delayed JACK loop")
     parser.add_argument("--external-send",action="store_true",help="Native stereo JACK send and two internal Aux returns")
@@ -17355,7 +17379,7 @@ def run():
         if not args.workspace or not args.launcher or args.dpi!=2:
             parser.error("--port-groups requires --workspace --launcher --dpi 2")
         args.parity=args.stereo_take=args.eight_inputs=True
-    if args.external_send or args.port_insert or args.create_pair or args.summing: args.key_ports=True
+    if args.external_send or args.port_insert or args.create_pair or args.io_plug or args.summing: args.key_ports=True
     if args.key_ports:
         if not args.workspace or not args.launcher or args.dpi!=2:
             parser.error("--key-ports requires --workspace --launcher --dpi 2")
@@ -17429,6 +17453,9 @@ def run():
         if args.summing:
             cmd += ["--ro-bind",Path(__file__).with_name("test_summing.py").resolve(),"/summing.py",
                     "--setenv","SUMMING","1"]
+        if args.io_plug:
+            cmd += ["--ro-bind",Path(__file__).with_name("test_io_plug.py").resolve(),"/io_plug.py",
+                    "--setenv","IO_PLUG","1"]
         if args.create_pair:
             cmd += ["--ro-bind",Path(__file__).with_name("test_create_pair.py").resolve(),"/create_pair.py",
                     "--setenv","CREATE_PAIR","1"]
@@ -17693,7 +17720,7 @@ def run():
                 from video_test import verify
                 verify(args.tree.resolve(), args.fixture.resolve().parent/"bin/daw-video", root)
             if args.pcm:
-                check_workspace(args.tree.resolve(),root/"exports",args.edits,args.plugins,args.sends,args.strip_lanes or args.strip_pass,args.levels,args.pins,args.strokes,args.exports,args.dense,args.region_fx,args.region_line,args.fx_slices,args.vcas,args.loudness,args.insert_pass,args.insert_bank,args.gain_strip,args.import_midi,args.insert_chain,args.vst_bank,args.host.resolve(),args.track_freeze,args.lsp_vst)
+                check_workspace(args.tree.resolve(),root/"exports",args.edits,args.plugins,args.sends,args.strip_lanes or args.strip_pass,args.levels,args.pins,args.strokes,args.exports,args.dense,args.region_fx,args.region_line,args.fx_slices,args.vcas,args.loudness,args.insert_pass,args.insert_bank,args.gain_strip,args.import_midi,args.insert_chain,args.vst_bank,args.host.resolve(),args.track_freeze,args.lsp_vst,args.io_plug)
         finally:
             if args.report:
                 shutil.copytree(root/"exports",args.report)

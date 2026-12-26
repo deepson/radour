@@ -40,6 +40,7 @@
 #include "ardour/runtime_functions.h"
 #include "ardour/port_set.h"
 #include "ardour/port_insert.h"
+#include "ardour/io_plug.h"
 #include "ardour/mtdm.h"
 #include "ardour/audiofilesource.h"
 #include "ardour/audioregion.h"
@@ -339,7 +340,14 @@ void inspect (XMLNode const& node, fs::path const& media, bool native, unsigned&
 		         && node.get_property ("count",count) && count>0 && count<=32, "unsupported_plugin");
 		++plugins;
 	} else if (tag == "IOPlugins" && !node.children ().empty ()) {
-		throw Rejected {"unsupported_plugin"};
+		// Native LV2 IOPlug is distinct from a strip insert. Never load an
+		// arbitrary module from this branch of an imported session.
+		require (native && node.children ().size ()<=32,"unsupported_plugin");
+		for (auto io:node.children ()) {
+			require (io->name ()=="IOPlug" && attr (*io,"type")=="lv2" &&
+			         attr (*io,"unique-id")=="urn:ardour:a-eq","unsupported_plugin");
+			++plugins;
+		}
 	} else if (tag == "Option") {
 		auto key = attr (node, "name");
 		auto value = attr (node, "value");
@@ -396,7 +404,7 @@ void detach_hardware (XMLNode& node, bool io = false) {
 	for (auto child : node.children ()) detach_hardware (*child,node.name ()=="IO");
 }
 
-float check_copy (fs::path const& file, bool live, bool verify, bool render_copy, unsigned& plugins, ExpectedRegionFx& expected, std::set<std::string>& required_vst) {
+float check_copy (fs::path const& file, bool live, bool verify, bool render_copy, unsigned& io_count, unsigned& plugins, ExpectedRegionFx& expected, std::set<std::string>& required_vst) {
 	auto dir = file.parent_path ();
 	require (fs::is_regular_file (dir / ".dawlab-copy-v1"), "copy_required");
 	std::string marker;
@@ -425,6 +433,7 @@ float check_copy (fs::path const& file, bool live, bool verify, bool render_copy
 	require (!media.empty () && !fs::exists (dir / "sounds"), "unsupported_media_layout");
 	require (!fs::exists (dir / ".dawlab-recording.json"), "recovery_required");
 	inspect (*tree.root (), media, live || verify, plugins, expected, required_vst);
+	if (auto io=tree.root ()->child ("IOPlugins")) io_count=io->children ().size ();
 	if (live || render_copy) {
 		if (live) remember_ports (*tree.root ());
 		detach_hardware (*tree.root ());
@@ -969,6 +978,7 @@ public:
 		DAWLab::load_session_key (s); // Also accept a worker linked to the preceding libardour.
 		s.allow_auto_play (false);
 		owner.await ([&] { return stopped (); });
+		verify_port_processors ();
 		if (live) {
 			session.LatencyUpdated.connect_same_thread (latency_signal, [flag=latency_changed] (bool) {
 				flag->store (true, std::memory_order_release);
@@ -1449,6 +1459,10 @@ public:
 			ops.push_back ("console.send_external");
 			ops.push_back ("device.send_pair");
 			ops.push_back ("device.create_pair");
+			ops.push_back ("console.io_add");
+			ops.push_back ("console.io_remove");
+			ops.push_back ("console.io_level");
+			ops.push_back ("device.io_patch");
 			ops.push_back ("console.port_insert");
 			ops.push_back ("console.port_remove");
 			ops.push_back ("device.insert_pair");
@@ -1501,7 +1515,8 @@ public:
 		} else {
 			require (PluginManager::instance ().load_studio_catalog ({}), "plugin_catalog");
 		}
-		auto rate = check_copy (file, live, verify, render_copy, plugins, expected, required_vst);
+		unsigned io_count=0;
+		auto rate = check_copy (file, live, verify, render_copy, io_count, plugins, expected, required_vst);
 		SnapshotFile snapshot (file);
 		for (auto const& id:required_vst) {
 			require (admitted_strip (id),"missing_plugin");
@@ -1558,6 +1573,7 @@ public:
 		ui.await ([&] { return engine->processed_samples () >= warm; });
 		snapshot.restore (session);
 		require (!plugins || session.unknown_processors ().empty (), "missing_plugin");
+		require (session.io_plugs ()->size ()==io_count,"missing_plugin");
 		verify_region_fx (expected);
 		Surface surface (session, ui, snapshot, live, verify, plugins);
 		send ({{"result", true}});

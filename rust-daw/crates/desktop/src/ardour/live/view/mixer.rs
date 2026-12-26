@@ -2351,6 +2351,9 @@ impl Live {
             }
             return Ok(());
         }
+        if r.io_processors.iter().any(|p| p.input && !p.connected) {
+            return Err("Подключите источник к эффекту на входе".into());
+        }
         if !r.recordable {
             return Err("Проверьте доступность дорожки и подключение аудиовходов".into());
         }

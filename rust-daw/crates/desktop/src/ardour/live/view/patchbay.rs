@@ -1692,6 +1692,9 @@ impl Live {
                             if let Some((on, action)) = row.cells.into_iter().next() {
                                 let label = if page == 0 {
                                     row.label
+                                } else if matches!(&action,Action::Console(a) if a["op"]=="device.io_patch")
+                                {
+                                    format!("Через EQ · {}", row.label)
                                 } else {
                                     format!("JACK   ·   {}", row.label)
                                 };
@@ -1699,6 +1702,48 @@ impl Live {
                             } else {
                                 missing.push(label(row.label, MUTED).h(px(25.)).truncate());
                             }
+                        }
+                    }
+                    if !route.master && !route.foldback && !side.midi {
+                        let input = side.input;
+                        let channel = *ch;
+                        let point = route
+                            .io_processors
+                            .iter()
+                            .find(|p| p.input == input && p.channel == channel);
+                        let when = if input {
+                            "до записи"
+                        } else {
+                            "после полосы"
+                        };
+                        if let Some(p) = point {
+                            title(&format!("ACE EQ {when} · {:+.1} дБ", p.value));
+                            let slot = &p.slot;
+                            if !apps {
+                                for gain in [-12., -6., 0., 6.] {
+                                    add(
+                                        format!("ACE EQ · {gain:+.0} дБ"),
+                                        (p.value - gain).abs() < 0.001,
+                                        Action::Console(
+                                            json!({"op":"console.io_level","route":id,"input":input,"channel":channel,"slot":slot,"value":gain}),
+                                        ),
+                                    );
+                                }
+                                add(
+                                    "Убрать ACE EQ с порта".into(),
+                                    false,
+                                    Action::Console(
+                                        json!({"op":"console.io_remove","route":id,"input":input,"channel":channel,"slot":slot}),
+                                    ),
+                                );
+                            }
+                        } else if !apps {
+                            add(
+                                format!("＋ ACE EQ {when}"),
+                                false,
+                                Action::Console(json!({"op":"console.io_add",
+                                "route":id,"input":input,"channel":channel})),
+                            );
                         }
                     }
                     entries.extend(missing);

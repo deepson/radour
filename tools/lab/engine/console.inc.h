@@ -344,6 +344,7 @@ using PatchMap = std::map<std::string,std::pair<std::string,uint32_t>>;
 struct Patches {
     Json internal = Json::array (), from = Json::array (), to = Json::array ();
 };
+#include "io_plug.inc.h"
 Patches connections (Strip const& r, DataType type, PatchMap const& inputs) const {
     Patches result;
     for (uint32_t ch=0; ch<r->n_inputs ().get (type); ++ch) {
@@ -401,6 +402,7 @@ Json console () const {
         }
         auto audio = connections (r,DataType::AUDIO,inputs);
         auto midi = connections (r,DataType::MIDI,midi_inputs);
+        auto points=port_processors (r,audio);
         auto freeze=std::dynamic_pointer_cast<AudioTrack> (r);
         Json slots = Json::array ();
         for (auto const& p : visible_chain (r)) {
@@ -431,7 +433,7 @@ Json console () const {
         rows.push_back ({{"id", r->id ().to_s ()}, {"name", r->name ()}, {"order", r->presentation_info ().order ()},
             {"comment",r->comment ()}, {"color", r->presentation_info ().color () >> 8}, {"hidden", r->is_hidden ()}, {"active",r->active ()},
             {"port_hints",port_hints (r)},
-            {"external_in",audio.from}, {"external_out",audio.to}, {"patch",audio.internal},
+            {"io_processors",points},{"external_in",audio.from}, {"external_out",audio.to}, {"patch",audio.internal},
             {"midi_external_in",midi.from}, {"midi_external_out",midi.to}, {"midi_patch",midi.internal},
             {"midi_inputs",r->n_inputs ().n_midi ()}, {"midi_outputs",r->n_outputs ().n_midi ()}, {"master", r->is_master ()}, {"bus", !std::dynamic_pointer_cast<Track> (r)},
             {"frozen",frozen_track (r)}, {"playlists", take_lists (track)},{"foldback",r->is_foldbackbus ()},{"cue_sends",cue_snapshot (r)},
@@ -1168,12 +1170,18 @@ void console_edit (Json const& a, uint64_t& revision) {
             ports = app_ports (input, ports,type);
         require (!session.engine ().port_is_mine (name) && std::find (ports.begin (),ports.end (),name) != ports.end (), "invalid_port");
         if (src->connected_to (name) == enable) return;
+        if (enable && type==DataType::AUDIO)
+            if (auto fx=io_point (r,input,a["channel"].get<uint32_t> ()))
+                require (!input && !jack_end (fx)->audio (0)->connected_to (name),"io_fx_connected");
         require ((enable ? io->connect (src,name) : io->disconnect (src,name)) == 0, "patch_failed");
         owner.await ([&] { return src->connected_to (name) == enable; }, "device connection timeout");
         port_hint (*r->extra_xml (port_hints_node,true),input,type==DataType::MIDI,
                    a["channel"].get<uint32_t> (),name,enable);
         session.set_dirty ();
         ++revision;
+    } else if (a["op"]=="console.io_add" || a["op"]=="console.io_remove" ||
+               a["op"]=="console.io_level" || a["op"]=="device.io_patch") {
+        edit_io_plug (r,a,revision);
     } else if (a["op"]=="device.forget") {
         forget_device (a,r,revision);
     } else if (a["op"]=="console.port_insert" || a["op"]=="console.port_remove" ||
