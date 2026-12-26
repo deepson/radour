@@ -676,7 +676,9 @@ def test_window():
                         rpc("notifications/initialized",{},True)
                         wait_for(recording=False,playing=False)
                         return saved
-                    if os.getenv("SUMMING")=="1":
+                    if os.getenv("PIN_LOAD")=="1":
+                        run_path("/pin_load.py")["exercise"](call,invoke,voice,wait_for,wait_view,reopen)
+                    elif os.getenv("SUMMING")=="1":
                         run_path("/summing.py")["exercise"](call,invoke,key,wait_view,wait_for,shot,reopen,children)
                     elif os.getenv("IO_PLUG")=="1":
                         run_path("/io_plug.py")["exercise"](call,invoke,key,click,wait_view,wait_for,page,view,shot,voice,reopen,children)
@@ -17360,6 +17362,7 @@ def run():
     parser.add_argument("--music",action="store_true")
     parser.add_argument("--audio-return",action="store_true",help="External JACK audio client with real stereo capture")
     parser.add_argument("--port-groups",action="store_true",help="Named external JACK groups across two sessions")
+    parser.add_argument("--pin-load",action="store_true",help="Measure native ACE replica timing and a 64-way input map on an idle host")
     parser.add_argument("--summing",action="store_true",help="Measure fan-out and the sum of two buses on one virtual JACK pair")
     parser.add_argument("--io-plug",action="store_true",help="Measure native input and output ACE EQ across a recorded take")
     parser.add_argument("--create-pair",action="store_true",help="Create audio strips with explicit stereo, master or no assignment")
@@ -17379,7 +17382,7 @@ def run():
         if not args.workspace or not args.launcher or args.dpi!=2:
             parser.error("--port-groups requires --workspace --launcher --dpi 2")
         args.parity=args.stereo_take=args.eight_inputs=True
-    if args.external_send or args.port_insert or args.create_pair or args.io_plug or args.summing: args.key_ports=True
+    if args.external_send or args.port_insert or args.create_pair or args.io_plug or args.summing or args.pin_load: args.key_ports=True
     if args.key_ports:
         if not args.workspace or not args.launcher or args.dpi!=2:
             parser.error("--key-ports requires --workspace --launcher --dpi 2")
@@ -17450,6 +17453,9 @@ def run():
         if args.port_groups:
             cmd += ["--ro-bind",Path(__file__).with_name("test_bundles.py").resolve(),"/bundles.py",
                     "--setenv","PORT_GROUPS","1"]
+        if args.pin_load:
+            cmd += ["--ro-bind",Path(__file__).with_name("test_pin_load.py").resolve(),"/pin_load.py",
+                    "--setenv","PIN_LOAD","1"]
         if args.summing:
             cmd += ["--ro-bind",Path(__file__).with_name("test_summing.py").resolve(),"/summing.py",
                     "--setenv","SUMMING","1"]
