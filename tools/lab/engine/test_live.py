@@ -81,8 +81,12 @@ def arrangement(folder, tracks, regions, ace):
 
 
 class Peer:
-    def __init__(self, path, mode):
-        self.p = sp.Popen(["/host/dawlab-engine", path, mode], env={"XDG_RUNTIME_DIR": "/test/runtime"},
+    def __init__(self, path, mode, *, fault=False):
+        env = {"XDG_RUNTIME_DIR": "/test/runtime"}
+        if fault:
+            assert Path("/test/capture-commit-test").is_file() and not Path("/dev/snd").exists()
+            env["LD_PRELOAD"] = "/write-fault.so"
+        self.p = sp.Popen(["/host/dawlab-engine", path, mode], env=env,
                           stdin=sp.PIPE, stdout=sp.PIPE)
         self.n = self.rev = 0
         self.token = ""
@@ -272,7 +276,12 @@ def inside():
             workers.append(sp.Popen([app],stderr=sp.DEVNULL))
             time.sleep(.65)
         sp.run(["pw-link","null-output:monitor_FL","synthetic-input:input_MONO"],check=True,timeout=4)
-        capture(*json.loads(os.environ["LAB_TEST"]))
+        settings = json.loads(os.environ["LAB_TEST"])
+        if Path("/test/capture-commit-test").exists():
+            import runpy
+            runpy.run_path("/capture_commit.py")["exercise"](Peer, settings[0])
+        else:
+            capture(*settings)
     finally:
         for worker in reversed(workers):
             worker.terminate()
@@ -296,7 +305,17 @@ def run():
     ap.add_argument("--ace",action="store_true")
     ap.add_argument("--long",action="store_true")
     ap.add_argument("--series",action="store_true",help="24 short takes at one position with varying arm times")
+    ap.add_argument("--commit", choices=("rearm", "seekroll", "fail", "fail-only", "series"),
+                    help="exact punch boundaries, failed writes or recording workload in a private graph")
+    ap.add_argument("--takes", type=int, default=100)
+    ap.add_argument("--regions", type=int, default=10000)
+    ap.add_argument("--csv", type=Path, help="new timings file for --commit series")
     a=ap.parse_args()
+    if a.commit and (a.stress or a.ace or a.long or a.series or not 1 <= a.takes <= 250
+                     or not 1 <= a.regions <= 15000 or a.quantum not in (128, 256, 512, 1024)):
+        ap.error("use an isolated capture scenario with 1..250 takes and 1..15000 regions")
+    if a.csv and (a.commit != "series" or a.csv.exists()):
+        ap.error("use --csv with --commit series and a new path")
     if a.series and (a.stress or a.ace or a.long):
         ap.error("--series uses one dry track and short takes")
     settings=(a.quantum,200 if a.stress else 1,20 if a.stress else 1,a.ace,186 if a.long else .6,a.series)
@@ -309,18 +328,47 @@ def run():
         config.mkdir(parents=True)
         (config/"90-test.conf").write_text(two_sinks(CONFIG).replace("QUANTUM",str(a.quantum)))
         folder=pcm.seed_session(work,a.studio_bin.resolve(),pcm.reference_audio()["24"])
-        arrangement(folder,*settings[1:4])
+        if a.commit == "series":
+            arrangement(folder, 1, 1, False)
+            # Keep all old regions outside the synthetic recording interval.
+            from importlib.util import module_from_spec, spec_from_file_location
+            spec = spec_from_file_location("bench_stop", Path(__file__).resolve().parents[1]/"perf/bench_stop.py")
+            bench = module_from_spec(spec)
+            spec.loader.exec_module(bench)
+            bench.make_fixture(folder, work/"series", a.regions)
+            folder = work/"series"
+        else:
+            arrangement(folder,*settings[1:4])
+        if a.commit:
+            # Punch coordinates are samples here. BeatTime stores positions as
+            # ticks and legitimately rounds off-grid boundaries.
+            document = ET.parse(folder/"Base.ardour")
+            document.find("Config/Option[@name='default-time-domain']").set("value", "AudioTime")
+            document.write(folder/"Base.ardour", encoding="utf-8")
         shutil.copytree(folder,stage/"Base")
         args=["bwrap","--die-with-parent","--unshare-net","--unshare-pid","--clearenv"]
         for path in ("/usr","/bin","/lib","/lib64","/etc",str(a.tree.resolve()/"build"),str(a.tree.resolve()/"share")):
             if Path(path).exists():
                 args.extend(["--ro-bind",path,path])
+        if a.commit:
+            (stage/"capture-commit-test").write_text(json.dumps([a.commit, a.takes, a.regions]))
+            args += ["--ro-bind", Path(__file__).resolve().with_name("capture_commit.py"), "/capture_commit.py"]
+            if a.commit.startswith("fail"):
+                fault = work/"write-fault.so"
+                sp.run(["g++", "-std=c++17", "-shared", "-fPIC",
+                        Path(__file__).resolve().with_name("test_capture_failure.cc"), "-o", fault, "-ldl"], check=True)
+                args += ["--ro-bind", fault, "/write-fault.so"]
         sp.run(args+["--dev","/dev","--proc","/proc","--tmpfs","/tmp","--tmpfs","/run",
                      "--bind",stage,"/test","--ro-bind",a.host.resolve().parent,"/host",
                      "--ro-bind",Path(__file__).resolve(),"/live.py","--setenv","XDG_RUNTIME_DIR","/test/runtime",
                      "--setenv","HOME","/test/home","--setenv","PATH","/usr/bin:/bin","--setenv","LANG","C.UTF-8",
                      "--setenv","LAB_TEST",json.dumps(settings),"--chdir","/test",
-                     "dbus-run-session","--","python3","-IB","/live.py","--private"],check=True,timeout=90+settings[4])
+                     "dbus-run-session","--","python3","-IB","/live.py","--private"],check=True,timeout=90+settings[4]+(a.takes*15 if a.commit == "series" else 0))
+        if a.commit:
+            if a.csv:
+                with a.csv.open("xb") as dest:
+                    dest.write((stage/"timings.csv").read_bytes())
+            return
         session=stage/"Base"
         files=session/"interchange/Base/audiofiles"
         raw=pcm32(files/"Take-1.wav")

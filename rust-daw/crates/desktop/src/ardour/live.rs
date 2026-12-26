@@ -288,6 +288,39 @@ struct Desk {
     changed: bool,
     xruns: u32,
 }
+fn capture_write_failed(error: &engine::Error) -> bool {
+    matches!(error, engine::Error::Rejected { code, .. } if code == "capture_write_failed")
+}
+
+// Only local notifications convert this rejection to text. Remote requests
+// and close still receive an error instead of a successful take.
+fn capture_notice(result: DawResult<String>) -> DawResult<String> {
+    match result {
+        Err(err) if err.downcast_ref::<engine::Error>().is_some_and(capture_write_failed) => {
+            Ok("Ошибка записи на диск. Проверьте свободное место и каналы в failed-take-*/capture.json в папке сессии".into())
+        }
+        other => other,
+    }
+}
+
+#[test]
+fn only_the_local_capture_notice_handles_a_partial_commit() {
+    let rejected = |code: &str| {
+        Err(engine::Error::Rejected {
+            code: code.into(),
+            version: engine::Version {
+                instance: "test".into(),
+                revision: 3,
+            },
+        }
+        .into())
+    };
+    let msg = capture_notice(rejected("capture_write_failed")).unwrap();
+    assert!(msg.contains("Ошибка записи") && msg.contains("capture.json"));
+    assert!(capture_notice(rejected("save_failed")).is_err());
+    assert!(capture_notice(Err("host lost".into())).is_err());
+}
+
 impl Desk {
     fn open(host: &Path, file: &Path, residual: u32, options: &CueOptions) -> DawResult<Self> {
         let mut engine = Engine::open_live(host, file)?;
@@ -379,12 +412,29 @@ impl Desk {
             .as_ref()
             .filter(|_| music.punch_in)
             .map_or(at, |m| m.frame);
-        let snap = if discard {
-            self.engine.abort_record()?
+        let result = if discard {
+            self.engine.abort_record()
         } else {
-            self.engine.finish_record()?
+            self.engine.finish_record()
         };
-        self.state.snap = snap;
+        self.state.snap = match result {
+            Ok(snap) => snap,
+            Err(e @ engine::Error::Rejected { .. }) if capture_write_failed(&e) => {
+                // A failed lane and its intact partners share one revision. Resync
+                // before accepting another command, even when the stop was automatic.
+                self.state.snap = self.engine.snapshot()?;
+                self.state.punch = None;
+                self.lead_capture = None;
+                self.loop_capture = false;
+                self.state.group_take.clear();
+                self.state.midi_take = None;
+                self.update_disk()?;
+                self.state.music = Arc::new(self.engine.music(&self.state.snap.version)?);
+                self.state.ports = self.engine.live_ports()?;
+                return Err(e.into());
+            }
+            Err(e) => return Err(e.into()),
+        };
         self.state.punch = None;
         self.update_disk()?;
         self.state.music = Arc::new(self.engine.music(&self.state.snap.version)?);
@@ -1964,7 +2014,7 @@ impl Job {
                             | Action::Step(_)
                             | Action::Visible(_)
                     );
-                    let msg = match d.execute(cmd) {
+                    let msg = match capture_notice(d.execute(cmd)) {
                         Ok(msg) => {
                             if let Some(edit)=preset {self.tx.send(Event::Preset(edit)).map_err(|_|"Окно закрыто")?;}
                             msg
@@ -2006,7 +2056,7 @@ impl Job {
                 Err(engine::Error::Rejected { code, .. })
                     if code == "input_lost" && d.state.punch.is_some() =>
                 {
-                    let saved = d.finish()?;
+                    let saved = capture_notice(d.finish())?;
                     d.publish(&self.tx)?;
                     self.tx
                         .send(Event::Done(format!(
@@ -2062,7 +2112,7 @@ impl Job {
                 continue;
             }
             if d.state.punch.is_some() && !meter.recording && !(punching && meter.rolling) {
-                let saved = d.finish()?;
+                let saved = capture_notice(d.finish())?;
                 d.publish(&self.tx)?;
                 self.tx
                     .send(Event::Done(format!("Запись прервана. {saved}")))

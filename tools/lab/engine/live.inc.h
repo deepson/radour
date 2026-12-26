@@ -197,6 +197,8 @@
 		await_graph ();
 	}
 
+	uint32_t take_write_errors = 0;
+
 	fs::path journal () const {
 		return file.path ().parent_path () / ".dawlab-recording.json";
 	}
@@ -517,6 +519,7 @@ void connect_click () {
 		require ((loops || start >= session.transport_sample ()) && (!in || start < session.current_end_sample ())
 		         && (!out || marker->end_sample () > start + correction), "punch_position");
 		require (!fs::exists (journal ()), "recovery_required");
+		take_write_errors = session.capture_write_errors ();
 		file.validate (session);
 		attach_master ();
 		if (counting) connect_click ();
@@ -583,7 +586,7 @@ void connect_click () {
 		}, "record roll timeout");
 	}
 
-	void finish_take (bool discard = false) {
+	bool finish_take (bool discard = false) {
 		// The driver already supplied its own latency. Only a measured residual
 		// is compensated here. Capture the tail before shortening the region.
 		const auto requested = session.transport_sample ();
@@ -596,6 +599,10 @@ void connect_click () {
 			session.request_stop (true);
 			owner.await ([&] { return stopped () && !session.butler ()->transport_work_requested (); });
 		} else stop ();
+		// The transport can stand still while the butler is still flushing.
+		// Never disarm or inspect the playlist before the writer has finished.
+		owner.await ([&] { return stopped () && !session.butler ()->transport_work_requested (); }, "take flush timeout");
+		bool const write_failed = session.capture_write_errors () != take_write_errors;
 		lap_signal.disconnect ();
 		{
 			PBD::Mutex::Lock lock (session.engine ().process_lock ());
@@ -628,7 +635,7 @@ void connect_click () {
 			for (auto const& item:*list) if (!lane.before.erase (item->id ().to_s ())) lane.layers.push_back (item);
 			require (lane.before.empty () && (loop_capture || lane.layers.size ()<=1),"unexpected_capture");
 			if (lane.layers.empty ()) {
-				require (lane.midi () || cancelled,"no_samples");
+				require (lane.midi () || cancelled || write_failed,"no_samples");
 				continue;
 			}
 			// A MIDI track with no events may have no layers. Audio sources
@@ -666,7 +673,17 @@ void connect_click () {
 		midi_writer.reset ();
 		if (end>0) extend_range (session.locations ()->session_range_location (),end);
 		file.save (session,true);
-		if (track_take) propose_take ();
+		if (track_take && !write_failed) propose_take ();
 		take_lanes.clear ();
+		if (write_failed) {
+			// The file save above preserves independent, healthy tracks. Keep a
+			// unique inventory for manual salvage of partial source channels.
+			// If making the archive fails, the original crash journal stays put.
+			auto pattern = (journal ().parent_path () / "failed-take-XXXXXX").string ();
+			if (!mkdtemp (pattern.data ())) throw std::runtime_error ("cannot archive failed take");
+			fs::rename (journal (), fs::path (pattern) / "capture.json");
+			return false;
+		}
 		fs::remove (journal ());
+		return true;
 	}

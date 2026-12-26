@@ -1,0 +1,138 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Private live-host tests. Run using test_live.py --commit, never on a user JACK graph."""
+import csv
+import json
+import math
+import os
+from pathlib import Path
+import time
+
+START = 12013
+END = START + 12503
+
+
+def wait_out(call):
+    deadline = time.monotonic() + 4
+    while time.monotonic() < deadline:
+        status = call("transport.status")
+        assert status["rolling"] and status["record_enabled"], status
+        if status["sample"] >= END:
+            return
+        time.sleep(.002)
+    raise TimeoutError("transport did not reach punch-out")
+
+
+def record(call, folder, mode, port):
+    old = call("session.regions")
+    call("music.edit", {"op": "transport.set_punch", "start": START, "end": END})
+    call("music.edit", {"op": "transport.punch", "in_enabled": True, "out_enabled": True})
+    call("transport.seek", START - 4096)
+    call("take.start", port, 0)
+    wait_out(call)
+    if mode == "fail-only":
+        time.sleep(.15)
+    failure = mode.startswith("fail")
+    call("take.finish", error="capture_write_failed" if failure else None)
+    if failure:
+        assert old == call("session.regions"), "partial take on playlist"
+        archive, = folder.glob("failed-take-*/capture.json")
+        source = json.loads(archive.read_text())["path"]
+        assert (folder / source).is_file()
+        assert not (folder / ".dawlab-recording.json").exists()
+    status = call("transport.status")
+    assert status["stopped"] and not status["record_enabled"] and status["sample"] >= END
+    call("transport.seek", START - 6144)
+    if mode == "seekroll":
+        call("transport.play")
+        status = call("transport.status")
+        assert status["rolling"] and not status["record_enabled"]
+        call("transport.stop")
+        call("transport.seek", START - 6144)
+    call("take.start", port, 0)
+    wait_out(call)
+    result = call("take.finish")["transport"]
+    assert result["stopped"] and not result["record_enabled"] and not result["capture_xruns"]
+    rows = call("session.regions")
+    fresh = [r for r in rows if r not in old]
+    assert len(rows) == len(old) + len(fresh) and len(fresh) == (1 if failure else 2), fresh
+    assert all((r["start"], r["offset"], r["length"]) == (START, 0, END - START) for r in fresh), fresh
+    assert not (folder / ".dawlab-recording.json").exists()
+    print("PASS JACK", mode, "frames", [r["length"] for r in fresh], "xruns", result["xruns"], flush=True)
+    return rows
+
+
+def series(call, port, count, regions):
+    """Time the real host replies, including a complete region-list refresh and re-arm.
+    The client is a protocol driver, so these numbers exclude GPUI paint latency.
+    """
+    now = time.monotonic_ns
+    data = []
+    before = call("session.regions")
+    assert len(before) == regions
+    first_xruns = call("transport.status")["xruns"]
+    target = port
+    pos = START
+    call("transport.seek", pos)
+    assert call("take.start", target, 0)["transport"]["recording"]
+    for i in range(count):
+        time.sleep(.15)
+        assert call("transport.status")["recording"]
+        stop = now()
+        result = call("take.finish")["transport"]
+        reply = now()
+        assert result["stopped"] and not result["record_enabled"]
+        rows = call("session.regions")
+        read = now()
+        assert len(rows) == regions + i + 1
+        if not i:
+            identifiers = {r["id"] for r in before}
+            row, = [r for r in rows if r["id"] not in identifiers]
+            target = {"track": row["track_id"], "input": port}
+        newest = [r for r in rows if r["track_id"] == target["track"]]
+        assert len(newest) == i + 1 and any(r["start"] == pos and r["length"] >= 4096 for r in newest)
+        pos += 113
+        call("transport.seek", pos)
+        assert call("take.start", target, 0)["transport"]["recording"]
+        ready = now()
+        data.append([i + 1, (reply-stop)//1000, (read-stop)//1000, (ready-stop)//1000,
+                     result["capture_xruns"], result["xruns"]-first_xruns])
+        if i % 10 == 0:
+            print("TAKE", *data[-1], flush=True)
+    # This additional arm measures readiness after the last Stop. Do not retain it.
+    call("take.abort")
+    assert by_id(rows) == by_id(call("session.regions"))
+    fields = ("take", "finish_us", "read_us", "next_us", "capture_xruns", "total_xruns")
+    with Path("/test/timings.csv").open("x") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(fields)
+        writer.writerows(data)
+    for idx in (1, 2, 3):
+        values = sorted(r[idx] for r in data)
+        print(fields[idx], "p50/p95/p99/max ms", *[values[math.ceil(q*len(data))-1]/1000 for q in (.5,.95,.99,1)])
+    print("capture XRUN", sum(r[4] for r in data), "total XRUN", data[-1][5],
+          "ready >1s", sum(r[3] > 1000000 for r in data), flush=True)
+    return rows
+
+
+def by_id(rows):
+    return sorted(rows, key=lambda row: row["id"])
+
+
+def exercise(peer, quantum):
+    folder = Path("/test/Base")
+    assert not Path("/dev/snd").exists() and os.environ["XDG_RUNTIME_DIR"] == "/test/runtime"
+    mode, count, regions = json.loads(Path("/test/capture-commit-test").read_text())
+    path = folder / "Base.ardour"
+    (folder / ".dawlab-copy-v1").write_text(path.name)
+    engine = peer(path, "--live", fault=mode.startswith("fail"))
+    port, = engine.call("live.ports")["inputs"]
+    assert engine.call("session.snapshot")["block_size"] == quantum
+    if mode == "series":
+        rows = series(engine.call, port, count, regions)
+    else:
+        rows = record(engine.call, folder, mode, port)
+    engine.close()
+    verifier = peer(path, "--verify")
+    assert by_id(rows) == by_id(verifier.call("session.regions"))
+    verifier.close()
+    print("PASS reopen", len(rows), flush=True)

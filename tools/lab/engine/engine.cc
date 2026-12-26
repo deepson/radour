@@ -1113,8 +1113,9 @@ public:
 				return snapshot ();
 			}
 			if (capture && (op == "take.finish" || op == "take.abort" || op == "session.close" || op == "transport.stop")) {
-				finish_take (op=="take.abort");
+				bool const complete = finish_take (op=="take.abort");
 				++revision;
+				require (complete, "capture_write_failed");
 				if (op == "take.finish" || op == "take.abort") return snapshot ();
 			}
 			if (capture) {
