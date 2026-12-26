@@ -217,6 +217,8 @@ def test_window():
             assert not Path("home/.config/daw-lab/live-v1.json").exists()
             references=set(Path("exports").glob("dawlab-*/Studio/Studio.ardour"))
             print("PASS GPUI --reference, isolated profile",flush=True)
+        if Path("capture.json").is_file() and json.loads(Path("capture.json").read_text())[0].endswith("jump"):
+            launch += ["--subs", "/workspace/local/GPUI/examples/Studio.ass", "--lead-ms", "250"]
         app = sp.Popen(launch + ["--mcp"], stdin=sp.PIPE, stdout=sp.PIPE, text=True)
         children.append(app)
         rpc("initialize", dict(protocolVersion="2025-11-25", capabilities={},
@@ -289,6 +291,8 @@ def test_window():
                     keys = ([b"Shift_L"] if shift else []) + [b"space"]
                     if shift == "loop":
                         keys = [b"Alt_L", b"Shift_L", b"r"]
+                    if shift == "next":
+                        keys = [b"Alt_L", b"Right"]
                     for down in (1, 0):
                         for name in keys if down else reversed(keys):
                             code = x.XKeysymToKeycode(display, x.XStringToKeysym(name))
@@ -17415,7 +17419,7 @@ def run():
     parser.add_argument("--pin-routing", action="store_true", help="Exercise instrument pins on isolated impulses with --music --launcher --dpi 2")
     parser.add_argument("--report",type=Path)
     parser.add_argument("--trim", action="store_true", help="compensate one period of the test graph")
-    parser.add_argument("--capture-run", choices=("rearm", "seekroll", "fail", "fail-only", "fail-short", "series", "gap", "loop-gap"))
+    parser.add_argument("--capture-run", choices=("rearm", "seekroll", "fail", "fail-only", "fail-short", "jump", "fail-jump", "series", "gap", "loop-gap"))
     parser.add_argument("--mesa-threads", type=int, help="limit Mesa software rendering in the private fixture")
     parser.add_argument("--capture-takes", type=int, default=100)
     parser.add_argument("--capture-regions", type=int, default=10000)
@@ -17603,6 +17607,8 @@ def run():
             cmd += ["--setenv","MEDIA",root]
         if args.capture_run:
             import capture_ui
+            if args.capture_run.endswith("jump"):
+                cmd += ["--ro-bind", args.fixture.resolve()/"Studio.ass", "/workspace/local/GPUI/examples/Studio.ass"]
             cmd += capture_ui.prepare(root, args.capture_run, args.capture_takes, args.capture_regions)
         if args.mesa_threads:
             cmd += ["--setenv", "LP_NUM_THREADS", str(args.mesa_threads)]

@@ -273,6 +273,7 @@ pub(super) fn run(
                         arming: false,
                         record_targets: Vec::new(),
                         stop_after_arm: None,
+                        saving_take: SavingTake::Idle,
                         closing: false,
                         failed: false,
                         status: "Подготовка рабочей копии и графа JACK…".into(),
@@ -380,6 +381,59 @@ pub(super) fn run(
         cx.activate(true)
     })
 }
+// Single local navigation intent while finishing a take. Never buffer Record.
+#[derive(Default)]
+enum SavingTake {
+    #[default]
+    Idle,
+    Waiting,
+    Navigate(i8),
+}
+impl SavingTake {
+    fn defer(&mut self, step: i8) -> bool {
+        if matches!(self, Self::Idle) {
+            return false;
+        }
+        *self = Self::Navigate(step);
+        true
+    }
+    fn cancel(&mut self) -> bool {
+        if !matches!(self, Self::Navigate(_)) {
+            return false;
+        }
+        *self = Self::Waiting;
+        true
+    }
+    fn finish(&mut self, saved: bool) -> Option<i8> {
+        match std::mem::take(self) {
+            Self::Navigate(step) if saved => Some(step),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod deferred_tests {
+    use super::SavingTake;
+    #[test]
+    fn one_cue_after_acknowledged_stop_only() {
+        let mut pending = SavingTake::Idle;
+        assert!(!pending.defer(1));
+        pending = SavingTake::Waiting;
+        assert!(pending.defer(1) && pending.defer(-1));
+        assert_eq!(pending.finish(true), Some(-1));
+        assert_eq!(pending.finish(true), None);
+        pending = SavingTake::Waiting;
+        assert!(pending.defer(0));
+        assert!(pending.cancel());
+        assert_eq!(pending.finish(true), None);
+        pending = SavingTake::Waiting;
+        assert!(pending.defer(1));
+        assert_eq!(pending.finish(false), None);
+        assert!(!pending.defer(1));
+    }
+}
+
 struct Live {
     focus: FocusHandle,
     tx: Arc<SyncSender<Action>>,
@@ -403,6 +457,7 @@ struct Live {
     arming: bool,
     record_targets: Vec<String>,
     stop_after_arm: Option<Action>,
+    saving_take: SavingTake,
     closing: bool,
     failed: bool,
     status: String,
@@ -589,6 +644,16 @@ impl Live {
             self.status = "Идёт запись автоматизации  ·  пробел завершает, Esc отменяет".into();
             return;
         }
+        if let Action::Step(step) = cmd
+            && self.saving_take.defer(step)
+        {
+            self.status = "Перейду к реплике после сохранения дубля · Esc отменяет переход".into();
+            return;
+        }
+        if matches!(cmd, Action::Stop | Action::AbortCapture) && self.saving_take.cancel() {
+            self.status = "Переход отменён · сохраняю дубль".into();
+            return;
+        }
         if self.arming && matches!(cmd, Action::Stop | Action::AbortCapture) {
             if self.stop_after_arm.is_none() {
                 self.stop_after_arm = Some(cmd);
@@ -694,7 +759,13 @@ impl Live {
             Action::Seek(t) => Some(*t),
             _ => None,
         };
+        let stopping =
+            matches!(cmd, Action::Stop) && self.state.as_ref().is_some_and(|s| s.punch.is_some());
         if self.tx.try_send(cmd).is_ok() {
+            if stopping {
+                self.saving_take = SavingTake::Waiting;
+                self.status = "Сохраняю дубль…".into();
+            }
             self.seeking = seek;
             if seek.is_some() {
                 self.play_clock = play_clock::PlayClock::default();
@@ -853,6 +924,7 @@ impl Live {
                 }
                 Err(mpsc::TryRecvError::Empty) => return true,
             };
+            let take_saved = matches!(event, Event::TakeSaved(_));
             match event {
                 Event::Workspace((op, args, reply)) => {
                     if op == "workspace.status" {
@@ -1130,6 +1202,7 @@ impl Live {
                     self.offline = true;
                     self.arming = false;
                     self.stop_after_arm = None;
+                    self.saving_take = SavingTake::Idle;
                     self.input = None;
                     self.status = message;
                 }
@@ -1279,7 +1352,8 @@ impl Live {
                         panel.accept_preset(&edit);
                     }
                 }
-                Event::Done(msg) => {
+                Event::Done(msg) | Event::TakeSaved(msg) => {
+                    let step = self.saving_take.finish(take_saved);
                     self.finish_queue(&msg);
                     if let Some(line) = self.region_line.as_mut() {
                         line.preview = None;
@@ -1304,12 +1378,19 @@ impl Live {
                     if !msg.is_empty() {
                         self.status = msg;
                     }
+                    if let Some(step) = step
+                        && !self.closing
+                        && !self.offline
+                    {
+                        self.send(Action::Step(step));
+                    }
                 }
                 Event::Verified => {
                     cx.quit();
                     return false;
                 }
                 Event::Failed(msg) => {
+                    self.saving_take = SavingTake::Idle;
                     self.failed = true;
                     self.state = None;
                     self.status = if msg.contains("missing_vst") {
@@ -1522,6 +1603,10 @@ impl Live {
                 self.end_shuttle();
                 self.shuttle_to(0.);
             }
+            return;
+        }
+        if k.keystroke.key == "escape" && self.saving_take.cancel() {
+            self.status = "Переход отменён · сохраняю дубль".into();
             return;
         }
         if k.keystroke.key == "escape" && cx.stop_active_drag(w) {

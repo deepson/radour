@@ -99,6 +99,7 @@ enum Event {
     Meter(engine::LiveMeter, std::time::Instant),
     Offline(String),
     Done(String),
+    TakeSaved(String),
     Preset(Value),
     Inputs(Value),
     Load(Value),
@@ -2133,7 +2134,12 @@ impl Job {
                             | Action::Step(_)
                             | Action::Visible(_)
                     );
-                    let msg = match capture_notice(d.execute(cmd)) {
+                    // Only an acknowledged local Stop may unlock one deferred cue.
+                    // Disconnects, cancellation, short writes and XRUNs keep their warning.
+                    let stopping = recording && matches!(cmd, Action::Stop);
+                    let result = d.execute(cmd);
+                    let saved = stopping && result.is_ok() && d.last_capture_xruns == 0;
+                    let msg = match capture_notice(result) {
                         Ok(msg) => {
                             if let Some(edit)=preset {self.tx.send(Event::Preset(edit)).map_err(|_|"Окно закрыто")?;}
                             msg
@@ -2161,7 +2167,13 @@ impl Job {
                         Err(err) => return Err(err),
                     };
                     d.publish(&self.tx)?;
-                    self.tx.send(Event::Done(msg)).map_err(|_| "Окно закрыто")?;
+                    self.tx
+                        .send(if saved {
+                            Event::TakeSaved(msg)
+                        } else {
+                            Event::Done(msg)
+                        })
+                        .map_err(|_| "Окно закрыто")?;
                 }
                 Err(RecvTimeoutError::Timeout) => (),
             }

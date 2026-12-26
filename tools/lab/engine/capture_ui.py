@@ -308,12 +308,30 @@ def run(call, app, voice, send, close, tap):
         baseline = call("session.status")["xruns"]
         original = call("session.regions")["value"]
         fail = mode.startswith("fail")
+        jumping = mode.endswith("jump")
+        if jumping:
+            call("transport.auto_play", enabled=False)
+            sheet = call("cue.list", first=0)
+            assert sheet["items"][1]["locate"] == 156000, sheet
         for i in range(2):
             arm()
             observe(True, True, end)
             if mode == "fail-only" and i == 0:
                 time.sleep(.15)
-            state = stop()
+            if jumping and i == 0:
+                # The navigation keystroke arrives before Stop can publish the new snapshot.
+                send(False)
+                send("next")
+                state = sync()
+                deadline = time.monotonic() + (1 if fail else 5)
+                while state["frame"] != 156000 and time.monotonic() < deadline:
+                    time.sleep(.05)
+                    state = call("session.status")
+                assert not state["recording"] and not state["playing"]
+                assert (state["frame"] == 156000) == (not fail), ("post-stop cue",mode,state["frame"])
+                print("PASS GPUI queued cue after Stop", mode, state["frame"], flush=True)
+            else:
+                state = stop()
             assert state.get("failed_takes", 0) == int(fail), state
             rows = call("session.regions")["value"]
             new = [r for r in rows if r not in original]
