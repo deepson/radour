@@ -1557,7 +1557,7 @@ impl Engine {
             Some(
                 op @ ("console.pin_wire" | "console.pin_map" | "console.instrument"
                 | "console.patch_bank" | "console.pin_memory" | "console.pin_ports"
-                | "console.pin_mix" | "device.pin_patch"),
+                | "console.pin_mix" | "device.pin_patch" | "device.bundle" | "device.forget"),
             ) => Some(op),
             Some("console.create_at") if edit["instrument"] == "octet" => {
                 Some("console.create_octet")
@@ -1964,6 +1964,8 @@ fi
                     json!({"op":"console.pin_ports"}),
                     json!({"op":"console.pin_memory"}),
                     json!({"op":"device.pin_patch"}),
+                    json!({"op":"device.bundle"}),
+                    json!({"op":"device.forget"}),
                     json!({"op":"console.create_at","instrument":"octet"}),
                 ] {
                     assert!(matches!(e.console_edit(&v,edit),

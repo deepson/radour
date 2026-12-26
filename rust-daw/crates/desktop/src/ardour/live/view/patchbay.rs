@@ -1591,7 +1591,24 @@ impl Live {
                         };
                         let target = id.clone();
                         let other = id.clone();
-                        b.when(side.other().count(route) > 0, |b| {
+                        let selected = id.clone();
+                        let channel = match picker {
+                            Picker::Ports(_, _, ch) | Picker::Apps(_, _, ch) => *ch,
+                            _ => 0,
+                        };
+                        b.when(!route.master, |b| {
+                            b.child(
+                                tool(
+                                    cx,
+                                    "port-groups",
+                                    "Группы…",
+                                    false,
+                                    move |v, _, _| v.open_bundles(selected.clone(), side, channel),
+                                )
+                                .text_size(px(11.)),
+                            )
+                        })
+                        .when(side.other().count(route) > 0, |b| {
                             b.child(
                                 tool(
                                     cx,

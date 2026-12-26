@@ -9,6 +9,7 @@ use patchbay::Side;
 pub(super) struct Row {
     pub label: String,
     pub cells: Vec<(bool, Action)>,
+    pub forget: Option<Value>,
 }
 
 // The quick picker and local matrix use the same cells as the global patchbay.
@@ -26,6 +27,7 @@ pub(super) fn endpoints(
         for pair in &s.ports.pairs {
             rows.push(Row {
                 label: format!("{}  /  {}", pair[0], pair[1]),
+                forget: None,
                 cells: vec![(pair == &s.ports.active_output, Action::Output(pair.clone()))],
             });
         }
@@ -57,6 +59,7 @@ pub(super) fn endpoints(
             {
                 rows.push(Row {
                     label: format!("{}   ·   {}", other.name, n + 1),
+                    forget: None,
                     cells: cells(End::Strip(other, n)),
                 })
             }
@@ -86,6 +89,7 @@ pub(super) fn endpoints(
                 } else {
                     format!("○ {} · {caption}", hints.join(","))
                 },
+                forget: None,
                 cells: links,
             })
         }
@@ -104,6 +108,7 @@ pub(super) fn endpoints(
                         keyboard::caption(&h.name)
                     ),
                     cells: Vec::new(),
+                    forget: Some(json!({"op":"device.forget","route":r.id,"input":input,"type":if midi {"midi"}else{"audio"},"channel":h.channel,"port":h.name})),
                 });
             }
         }
@@ -196,12 +201,32 @@ impl Live {
                 })
                 .hover(|d| d.bg(dialog_style::hover(0x484b4f)))
                 .child(
-                    label(row.label, if active { INK } else { MUTED })
+                    label(row.label.clone(), if active { INK } else { MUTED })
+                        .id(("matrix-caption", i))
+                        .tooltip(move |_, app| {
+                            app.new(|_| icons::Hint(row.label.clone().into())).into()
+                        })
                         .truncate()
                         .pl_1()
                         .w(px(272.))
                         .flex_none(),
                 );
+            if let Some(command) = row.forget {
+                line = line.child(
+                    tool(
+                        cx,
+                        ("forget-label", i),
+                        "Shift · забыть",
+                        false,
+                        move |v, w, _| {
+                            if !v.waiting && w.modifiers().shift {
+                                v.send(Action::Console(command.clone()))
+                            }
+                        },
+                    )
+                    .text_size(px(11.)),
+                );
+            }
             for (on, action) in row.cells {
                 let command = std::cell::RefCell::new(Some(action));
                 line =

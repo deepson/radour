@@ -311,6 +311,7 @@ impl Timing {
     }
 }
 mod bounce;
+mod bundles;
 mod finder;
 mod groups;
 pub(super) mod normalize;
@@ -339,6 +340,7 @@ enum Popup {
     Onsets(Box<onsets::Panel>),
     TimeFx(Box<timefx::Panel>),
     Pins(Box<pins::Panel>),
+    Bundles(Box<bundles::Panel>),
     Repeat,
     Bounce(Box<bounce::Panel>),
     Rows,
@@ -1268,6 +1270,16 @@ impl Live {
             self.floating = Some(f);
             return true;
         }
+        if let Popup::Bundles(ref mut panel) = f.menu {
+            if key != "f5" {
+                panel.key(k, cx);
+            }
+            self.floating = Some(f);
+            if key == "f5" {
+                self.send(Action::Ports);
+            }
+            return true;
+        }
         if let Popup::Connections(grid) = f.menu {
             grid.key(self, k);
             return true;
@@ -1684,6 +1696,7 @@ impl Live {
             Popup::Silence(panel) => return panel.render(self, cx, f),
             Popup::TimeFx(panel) => return panel.render(self, cx, f),
             Popup::Pins(panel) => return panel.render(self, cx),
+            Popup::Bundles(panel) => return panel.render(self, cx),
             Popup::Alias(..) => input = Some("Подпись · очистить для сброса".into()),
             Popup::ClipTags(_) => input = Some("Метки области".into()),
             Popup::MidiRegion(at) => {

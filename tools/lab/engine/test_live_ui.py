@@ -673,6 +673,27 @@ def test_window():
                     assert script.wait(timeout=12)==0
                     print("PASS saved cuts and independent Lua analysis, strip and undo",flush=True)
                     return
+                if os.getenv("AUDIO_RETURN")=="1":
+                    from runpy import run_path
+                    run_path("/audio_return.py")["exercise"](call,key,wait_for,wait_view,children,references)
+                    click(width-17,14)
+                    assert app.wait(timeout=12)==0
+                    return
+                if os.getenv("PORT_GROUPS")=="1":
+                    from runpy import run_path
+                    def restart():
+                        nonlocal app
+                        click(width-17,14)
+                        assert app.wait(timeout=12)==0
+                        app=sp.Popen(launch+["--mcp"],stdin=sp.PIPE,stdout=sp.PIPE,text=True)
+                        children.append(app)
+                        rpc("initialize",dict(protocolVersion="2025-11-25",capabilities={},clientInfo=dict(name="live",version="1")))
+                        rpc("notifications/initialized",{},True)
+                        wait_for(recording=False,playing=False)
+                    run_path("/bundles.py")["exercise"](call,invoke,key,click,shot,children,restart)
+                    click(width-17,14)
+                    assert app.wait(timeout=12)==0
+                    return
                 if os.getenv("KEY_PORTS")=="1":
                     from runpy import run_path
                     def reopen():
@@ -686,7 +707,7 @@ def test_window():
                         rpc("notifications/initialized",{},True)
                         wait_for(recording=False,playing=False)
                         return saved
-                    run_path("/key_ports.py")["exercise"](call,invoke,key,click,double,wait_for,page,shot,voice,effects,reopen,children)
+                    run_path("/key_ports.py")["exercise"](call,invoke,key,click,double,wait_for,page,shot,voice,effects,reopen,children,control)
                     click(width-17,14)
                     assert app.wait(timeout=12)==0
                     return
@@ -17313,6 +17334,8 @@ def run():
     parser.add_argument("--dual", action="store_true")
     parser.add_argument("--pcm", action="store_true",help="compare workspace edit to local stock Ardour 9")
     parser.add_argument("--music",action="store_true")
+    parser.add_argument("--audio-return",action="store_true",help="External JACK audio client with real stereo capture")
+    parser.add_argument("--port-groups",action="store_true",help="Named external JACK groups across two sessions")
     parser.add_argument("--key-ports",action="store_true",help="External audio detector in a private JACK graph")
     parser.add_argument("--pin-routing", action="store_true", help="Exercise instrument pins on isolated impulses with --music --launcher --dpi 2")
     parser.add_argument("--report",type=Path)
@@ -17326,13 +17349,22 @@ def run():
     if args.mesa_threads is not None and not 1 <= args.mesa_threads <= 64:
         parser.error("--mesa-threads must be between 1 and 64")
     if args.capture_run:
-        if args.midi_return or args.ace_ducking or args.key_ports or args.pin_routing or args.stereo_take or args.group_take:
+        if (args.midi_return or args.audio_return or args.port_groups or args.ace_ducking or args.key_ports
+                or args.pin_routing or args.stereo_take or args.group_take):
             parser.error("--capture-run needs an independent mono project")
         if not (args.workspace and args.launcher and args.dpi == 2 and 1 <= args.capture_takes <= 250):
             parser.error("--capture-run requires --workspace --launcher --dpi 2 and 1..250 takes")
         args.parity = True
     if args.capture_csv and (args.capture_run != "series" or args.capture_csv.exists()):
         parser.error("--capture-csv requires series and a new file")
+    if args.audio_return:
+        if not args.workspace or not args.launcher or args.dpi!=2:
+            parser.error("--audio-return requires --workspace --launcher --dpi 2")
+        args.parity=True
+    if args.port_groups:
+        if not args.workspace or not args.launcher or args.dpi!=2:
+            parser.error("--port-groups requires --workspace --launcher --dpi 2")
+        args.parity=args.stereo_take=args.eight_inputs=True
     if args.key_ports:
         if not args.workspace or not args.launcher or args.dpi!=2:
             parser.error("--key-ports requires --workspace --launcher --dpi 2")
@@ -17387,7 +17419,16 @@ def run():
                 cmd += ["--ro-bind", path, path]
         for name in ("Xvfb", "xvfb-run"):
             cmd += ["--ro-bind", Path(shutil.which(name)).resolve(), "/xbin/" + name]
-        if args.key_ports:
+        if args.audio_return:
+            sp.run(["g++","-std=c++17","-O2",Path(__file__).with_name("test_audio_return.cc"),
+                    "-ljack","-o",root/"stereofx"],check=True)
+            cmd += ["--ro-bind",root/"stereofx","/stereofx",
+                    "--ro-bind",Path(__file__).with_name("test_audio_return.py").resolve(),"/audio_return.py",
+                    "--setenv","AUDIO_RETURN","1"]
+        if args.port_groups:
+            cmd += ["--ro-bind",Path(__file__).with_name("test_bundles.py").resolve(),"/bundles.py",
+                    "--setenv","PORT_GROUPS","1"]
+        if args.key_ports or args.port_groups:
             sp.run(["g++","-std=c++17","-O2",Path(__file__).with_name("test_key_probe.cc"),
                     "-ljack","-o",root/"keyprobe"],check=True)
             cmd += ["--ro-bind",root/"keyprobe","/keyprobe",
