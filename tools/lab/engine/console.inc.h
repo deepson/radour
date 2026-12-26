@@ -426,6 +426,7 @@ Json console () const {
         auto monitor=track ? track->monitoring_control () : nullptr;
         rows.push_back ({{"id", r->id ().to_s ()}, {"name", r->name ()}, {"order", r->presentation_info ().order ()},
             {"comment",r->comment ()}, {"color", r->presentation_info ().color () >> 8}, {"hidden", r->is_hidden ()}, {"active",r->active ()},
+            {"port_hints",port_hints (r)},
             {"external_in",audio.from}, {"external_out",audio.to}, {"patch",audio.internal},
             {"midi_external_in",midi.from}, {"midi_external_out",midi.to}, {"midi_patch",midi.internal},
             {"midi_inputs",r->n_inputs ().n_midi ()}, {"midi_outputs",r->n_outputs ().n_midi ()}, {"master", r->is_master ()}, {"bus", !std::dynamic_pointer_cast<Track> (r)},
@@ -1094,7 +1095,16 @@ void console_edit (Json const& a, uint64_t& revision) {
         require (a.contains ("channel") && a["channel"].is_number_unsigned () && a["channel"]<256,"invalid_port");
         return link_keyboard (r,a["channel"].get<uint32_t> (),flag (),revision);
     } else if (a["op"] == "device.input_bank") {
-        return input_bank (r,a,revision);
+        auto before=revision;
+        input_bank (r,a,revision);
+        if (revision!=before) {
+            auto hints=r->extra_xml (port_hints_node,true);
+            for (uint32_t ch=0;ch<a["ports"].size ();++ch) {
+                port_hint (*hints,true,false,ch,a["ports"][ch].get<std::string> (),flag ());
+            }
+            session.set_dirty ();
+        }
+        return;
     } else if (a["op"] == "device.patch" || a["op"] == "device.midi_patch") {
         DataType type=a["op"]=="device.patch" ? DataType::AUDIO : DataType::MIDI;
         // Device membership is local to this run. No restore from the undo
@@ -1116,6 +1126,9 @@ void console_edit (Json const& a, uint64_t& revision) {
         if (src->connected_to (name) == enable) return;
         require ((enable ? io->connect (src,name) : io->disconnect (src,name)) == 0, "patch_failed");
         owner.await ([&] { return src->connected_to (name) == enable; }, "device connection timeout");
+        port_hint (*r->extra_xml (port_hints_node,true),input,type==DataType::MIDI,
+                   a["channel"].get<uint32_t> (),name,enable);
+        session.set_dirty ();
         ++revision;
     } else if (a["op"] == "console.patch" || a["op"] == "console.midi_patch") {
         DataType type=a["op"]=="console.patch" ? DataType::AUDIO : DataType::MIDI;

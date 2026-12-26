@@ -547,7 +547,18 @@ impl Playlist {
 }
 
 #[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
+pub struct PortHint {
+    pub input: bool,
+    pub midi: bool,
+    pub channel: u32,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
 pub struct Strip {
+    /// Disconnected names stay local, just like live external endpoints.
+    #[serde(default, skip_serializing)]
+    pub port_hints: Vec<PortHint>,
     #[serde(default)]
     pub foldback: bool,
     #[serde(default)]

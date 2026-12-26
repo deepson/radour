@@ -372,6 +372,8 @@ void inspect (XMLNode const& node, fs::path const& media, bool native, unsigned&
 	}
 }
 
+#include "port_hints.inc.h"
+
 // Do not reconnect a microphone or external client on session open. Internal
 // connections remain intact. This runs only on the explicit working copy.
 void detach_hardware (XMLNode& node, bool io = false) {
@@ -418,6 +420,7 @@ float check_copy (fs::path const& file, bool live, bool verify, bool render_copy
 	require (!fs::exists (dir / ".dawlab-recording.json"), "recovery_required");
 	inspect (*tree.root (), media, live || verify, plugins, expected, required_vst);
 	if (live || render_copy) {
+		if (live) remember_ports (*tree.root ());
 		detach_hardware (*tree.root ());
 		auto tmp = file.string () + ".detached";
 		require (!fs::exists (tmp) && tree.write (tmp), "prepare_failed");
@@ -1425,6 +1428,7 @@ public:
 			ops.push_back ("console.pin_wire");
 			ops.push_back ("console.pin_map");
 			ops.push_back ("console.create_octet");
+			ops.push_back ("console.port_hints");
 			ops.push_back ("console.preview");
 			ops.push_back ("console.meter_preferences");
 			ops.push_back ("console.spectrum");
