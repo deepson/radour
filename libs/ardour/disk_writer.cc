@@ -1283,6 +1283,7 @@ DiskWriter::transport_stopped_wallclock (struct tm& when, time_t twhen, bool abo
 	int err = 0;
 	SourceList audio_srcs;
 	SourceList midi_srcs;
+	XrunPositions source_xruns;
 	ChannelList::const_iterator chan;
 	std::shared_ptr<ChannelList const> c = channels.reader();
 	bool mark_write_completed = false;
@@ -1361,6 +1362,20 @@ DiskWriter::transport_stopped_wallclock (struct tm& when, time_t twhen, bool abo
 		goto out;
 	}
 
+	/* Each lap of a loop starts its own capture counter. The audio
+	 * file, however, stores all laps consecutively. Convert once on
+	 * the butler thread, with the same offsets as Track uses for the
+	 * individual regions. Do not include gaps on the timeline. */
+	if (!c->empty ()) {
+		samplecnt_t offset = c->front ()->write_source->last_capture_start_sample ();
+		for (auto const* part : capture_info) {
+			for (auto const xrun : part->xruns) {
+				source_xruns.push_back (offset + xrun);
+			}
+			offset += part->samples;
+		}
+	}
+
 	/* figure out the name for this take */
 
 	for (chan = c->begin(); chan != c->end(); ++chan) {
@@ -1389,7 +1404,7 @@ DiskWriter::transport_stopped_wallclock (struct tm& when, time_t twhen, bool abo
 		}
 
 		(*chan)->write_source->stamp (twhen);
-		(*chan)->write_source->set_captured_xruns (capture_info.front()->xruns);
+		(*chan)->write_source->set_captured_xruns (source_xruns);
 		(*chan)->write_source->set_captured_marks (_session.pending_source_markers);
 	}
 
