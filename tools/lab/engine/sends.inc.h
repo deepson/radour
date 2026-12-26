@@ -2,6 +2,7 @@
 // Native Aux and sidechain deliveries. Keep main connections untouched.
 // Route::add_aux_send and Route::set_processor_state in libs/ardour/route.cc
 // define construction and restoration. Re-resolve by ID across XML recreation.
+#include "external_sends.inc.h"
 using Aux = std::shared_ptr<InternalSend>;
 
 Aux aux (Proc const& p) const {
@@ -11,13 +12,15 @@ Aux aux (Proc const& p) const {
 
 std::shared_ptr<Send> editable_send (Proc const& p) const {
     if (auto s=aux (p)) return s;
+    if (auto s=stereo_send (p)) return s;
     return key_send (p);
 }
 // IO-07. Never write a linked panner from a send. That control is
 // the route's main pan. Key sends are detector feeds and have no pan UI.
 std::shared_ptr<AutomationControl> aux_azimuth (std::shared_ptr<Send> const& s) const {
     auto internal=aux (s);
-    if (!internal || internal->target_route ()->n_inputs ().n_audio ()!=2 ||
+    if ((!internal && !stereo_send (s)) ||
+        (internal && internal->target_route ()->n_inputs ().n_audio ()!=2) ||
         !s->input_streams ().n_audio () || s->input_streams ().n_audio ()>2 ||
         !s->has_panner ()) return {};
     auto shell=s->panner_shell ();
@@ -33,9 +36,11 @@ Json aux_snapshot (Proc const& p) const {
     auto s = editable_send (p);
     if (!s) return nullptr;
     auto c = s->gain_control ();
-    auto target=aux (p) ? aux (p)->target_route ()->id ().to_s () : "SC:"+s->id ().to_s ();
+    auto external=stereo_send (p);
+    auto target=aux (p) ? aux (p)->target_route ()->id ().to_s () : (external ? "JACK:" : "SC:")+s->id ().to_s ();
     Json result={{"target",target}, {"gain",c->get_value ()},
                  {"max",c->upper ()}, {"writable",writable (c)}};
+    if (external) result["jack"]=send_ports (external);
     if (auto pan=aux_azimuth (s)) {
         bool linked=s->panner_linked_to_route ();
         result["panning"]={{"linked",linked},{"position",pan->get_value ()},
@@ -94,6 +99,10 @@ void aux_history (Strip const& r, Strip const& dest, bool post, std::string id, 
 
 void edit_aux (Strip const& r, Json const& a, uint64_t& revision) {
     require (!r->is_singleton () && !r->is_foldbackbus () && r->n_outputs ().n_audio (), "invalid_sender");
+    if (a["op"]=="console.send_external") {
+        require (a.contains ("post") && a["post"].is_boolean (),"invalid_sender");
+        return external_history (r,a["post"],{},revision);
+    }
     if (a["op"] == "console.send") {
         require (a.contains ("target") && a["target"].is_string () && a.contains ("post") && a["post"].is_boolean ());
         Strip dest;
@@ -151,6 +160,7 @@ void edit_aux (Strip const& r, Json const& a, uint64_t& revision) {
         },double (s->enabled ()),double (a["enabled"].get<bool> ())},revision);
     } else if (a["op"] == "console.send_remove") {
         if (key_send (s)) return remove_key (r,s,revision);
+        if (stereo_send (s)) return external_history (r,false,id,revision);
         auto dest=aux (s)->target_route ();
         s.reset ();
         aux_history (r,dest,false,id,revision);

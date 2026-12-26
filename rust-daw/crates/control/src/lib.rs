@@ -943,6 +943,11 @@ impl Surface {
                     json!({"route":id,"mode":{"type":"string","enum":["unity","silent","copy"]}}),
                 ),
                 (
+                    "console.send_external",
+                    "Add an unpatched, silent stereo send to a mono/stereo audio route before or after its fader while stopped. JACK patching is local-only. Disconnect the external device in the mixer before removing the send.",
+                    json!({"route":id,"post":{"type":"boolean"}}),
+                ),
+                (
                     "console.send_link",
                     "While stopped, link stereo send pan to the source strip or disengage the link. Use a send with aux.panning. Leaves gain and main strip pan untouched.",
                     json!({"route":id,"slot":id,"enabled":{"type":"boolean"}}),
@@ -2211,7 +2216,7 @@ mod live_catalog {
     #[test]
     fn no_remote_arming_and_strict_live_values() {
         let tools = Surface::Live.catalog();
-        assert_eq!(tools.len(), 370);
+        assert_eq!(tools.len(), 371);
         let bits = json!({"type":"integer","enum":[16,24,32]});
         assert!(Tool::valid_field(&bits, &json!(24)));
         for invalid in [json!(17), json!("24"), json!(24.5)] {
