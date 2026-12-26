@@ -56,16 +56,7 @@ def compile_fixture(probe):
                 "-ldl", "-lcrypto"], cwd=probe, check=True)
 
 
-def measure(opt, root, order):
-    probe, profile = root/"probe", root/"private"
-    probe.mkdir()
-    (profile/"run").mkdir(mode=0o700, parents=True)
-    compile_fixture(probe)
-    wrappers = probe/"wrappers"
-    wrappers.mkdir()
-    (wrappers/"Gain.dll").symlink_to("/profile/wine/drive_c/VstPlugins/Gain.dll")
-    for config in ("dawlab.toml", "yabridge.toml"):
-        (wrappers/config).write_text('["*"]\ngroup="bench"\n')
+def sandbox(opt, probe, profile, wrappers):
     env = dict(HOME="/profile", WINEPREFIX="/profile/wine", WINELOADER="/wine/bin/wine",
                WINESERVER="/wine/bin/wineserver", WINEDLLOVERRIDES="mscoree,mshtml=;winemenubuilder.exe=",
                WINEDEBUG="-all", LC_ALL="C.UTF-8", LAB_PROBE="sandbox", XDG_RUNTIME_DIR="/profile/run",
@@ -86,15 +77,40 @@ def measure(opt, root, order):
         cmd.extend(["--dev-bind", "/dev/ntsync", "/dev/ntsync"])
     for p in ("/usr", "/bin", "/lib", "/lib64", "/etc"):
         cmd.extend(["--ro-bind", p, p])
-    for src, dst in [(runtime/"wine", "/wine"), (opt.gpui.resolve()/"host", "/dsp"),
+    for src, dst in [((opt.wine or runtime/"wine").resolve(strict=True), "/wine"), (opt.gpui.resolve()/"host", "/dsp"),
                      (opt.xbin.resolve(), "/xbin")]:
         cmd.extend(["--ro-bind", src, dst])
     if opt.compare:
         cmd.extend(["--ro-bind", runtime/"yabridge", "/stock"])
     for k, v in env.items():
         cmd.extend(["--setenv", k, v])
-    cmd.extend(["--chdir", "/probe", "--", "xvfb-run", "-a", "-s",
-                "-screen 0 1280x900x24 -nolisten tcp", "bash", "-ec", SCRIPT, "bench", *order])
+    return cmd
+
+
+DISPLAY = """
+set -eu
+export DISPLAY=:3
+Xvfb :3 -screen 0 1280x720x24 -nolisten tcp >/tmp/xvfb.log 2>&1 &
+for i in {1..100}; do
+    if [[ -S /tmp/.X11-unix/X3 ]]; then break; fi
+    sleep .03
+done
+[[ -S /tmp/.X11-unix/X3 ]] || { cat /tmp/xvfb.log >&2; exit 1; }
+"""
+
+
+def measure(opt, root, order):
+    probe, profile = root/"probe", root/"private"
+    probe.mkdir()
+    (profile/"run").mkdir(mode=0o700, parents=True)
+    compile_fixture(probe)
+    wrappers = probe/"wrappers"
+    wrappers.mkdir()
+    (wrappers/"Gain.dll").symlink_to("/profile/wine/drive_c/VstPlugins/Gain.dll")
+    for config in ("dawlab.toml", "yabridge.toml"):
+        (wrappers/config).write_text('["*"]\ngroup="bench"\n')
+    cmd = sandbox(opt, probe, profile, wrappers)
+    cmd.extend(["--chdir", "/probe", "--", "bash", "-ec", DISPLAY + SCRIPT, "bench", *order])
     result = sp.run(cmd, text=True, capture_output=True,
                     timeout=120 + 2 * len(order) * opt.block * opt.cycles / 48000)
     if result.returncode:
@@ -116,6 +132,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gpui", type=Path, required=True)
     parser.add_argument("--xbin", type=Path, default=Path("/usr/bin"))
+    parser.add_argument("--wine", type=Path, help="Wine root with bin/wine and bin/wineserver")
+    parser.add_argument("--paired", action="store_true", help="compare two policies of this build via private JACK")
+    parser.add_argument("--gui", action="store_true", help="show and verify all four Win32 editors")
+    parser.add_argument("--pairs", type=int, default=1, help="alternating AB/BA pairs")
+    parser.add_argument("--results", type=Path, help="write and resume verified individual arms")
+    parser.add_argument("--limit", type=int, help="maximum number of new arms, excluding the native check")
+    parser.add_argument("--stop-file", type=Path, help="stop before the next arm if this file appears")
     parser.add_argument("--block", type=int, default=128, choices=[32, 64, 128, 256, 512, 1024])
     parser.add_argument("--cycles", type=int, default=2000)
     parser.add_argument("--compare", action="store_true", help="include the previous kit bridge as control")
@@ -123,8 +146,18 @@ def main():
     mode.add_argument("--rtkit", action="store_true", help="expose the system bus to this synthetic test")
     mode.add_argument("--normal", action="store_true", help="disable DAW Lab priority requests")
     opt = parser.parse_args()
-    if not 1 <= opt.cycles <= 100000:
-        parser.error("Choose between 1 and 100000 blocks")
+    if not 1 <= opt.cycles <= 1000000:
+        parser.error("Choose between 1 and 1000000 blocks")
+    if opt.paired:
+        if opt.compare or opt.block not in (64, 128) or not 1 <= opt.pairs <= 100:
+            parser.error("--paired requires block 64/128, 1..100 pairs and no --compare")
+        if opt.limit is not None and (not opt.results or opt.limit < 1):
+            parser.error("--limit requires a positive count and --results")
+        import paired
+        paired.run(opt, sandbox, DISPLAY)
+        return
+    if opt.gui or opt.results or opt.pairs != 1 or opt.limit or opt.stop_file:
+        parser.error("use --paired for the JACK series options")
     order = ["native", "stock", "lab", "lab", "stock"] if opt.compare else ["native", "lab"]
     with tempfile.TemporaryDirectory() as tmp:
         rows, policies = measure(opt, Path(tmp), order)

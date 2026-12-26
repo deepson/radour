@@ -662,11 +662,18 @@ void Vst2PluginBridge::do_process(T** inputs, T** outputs, int sample_frames) {
         // The previous live cycle bypassed on a scheduling overrun. Accept
         // only a complete old ACK already queued now. Discard its audio
         // before writing the new inputs. Never wait twice for a hung worker.
-        pending_ack_ = false;
-        if (!sockets_.host_plugin_process_replacing_.drain_ack()) {
-            health_.fail();
+        bool untouched = false;
+        if (!sockets_.host_plugin_process_replacing_.drain_ack(untouched)) {
+            // The very next cycle may start only microseconds after the
+            // first timeout. A short grace period for nonblocking retries
+            // avoids turning a single scheduling stall into permanent loss.
+            if (untouched && dawlab::monotonic_ns() < pending_until_)
+                health_.late(budget_.audio_ns());
+            else
+                health_.fail();
             return bypass();
         }
+        pending_ack_ = false;
     }
     if (health_.defer()) return bypass();
     // During audio processing we'll write the inputs to shared memory buffers,
@@ -741,8 +748,12 @@ void Vst2PluginBridge::do_process(T** inputs, T** outputs, int sample_frames) {
         const bool live = budget_.live && request.current_process_level != 4;
         if (!sockets_.host_plugin_process_replacing_.exchange_ack(
                 request, live ? &pending_ack_ : nullptr)) {
-            if (pending_ack_) health_.late(budget_.audio_ns());
-            else health_.fail();
+            if (pending_ack_) {
+                pending_until_ = dawlab::monotonic_ns() + 50000000;
+                health_.late(budget_.audio_ns());
+            } else {
+                health_.fail();
+            }
             return bypass();
         }
     }
