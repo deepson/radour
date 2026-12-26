@@ -160,7 +160,12 @@ void edit_aux (Strip const& r, Json const& a, uint64_t& revision) {
         },double (s->enabled ()),double (a["enabled"].get<bool> ())},revision);
     } else if (a["op"] == "console.send_remove") {
         if (key_send (s)) return remove_key (r,s,revision);
-        if (stereo_send (s)) return external_history (r,false,id,revision);
+        if (stereo_send (s)) {
+            // Drop this lookup before external_history waits for the graph.
+            // Otherwise IO destruction only begins *after* the wait.
+            s.reset ();
+            return external_history (r,false,id,revision);
+        }
         auto dest=aux (s)->target_route ();
         s.reset ();
         aux_history (r,dest,false,id,revision);

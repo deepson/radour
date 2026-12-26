@@ -112,8 +112,13 @@ def exercise(call,invoke,key,click,wait_for,page,shot,voice,reopen,children):
     assert wiring()==[[],[]]
     assert slot()["id"]==arg["slot"] and slot()["aux"]["panning"]["position"]==1.
     assert slot()["aux"]["gain"]==.5
-    call("console.send_remove",**arg)
-    call("edit.undo")
-    assert slot()["id"]==arg["slot"] and wiring()==[[],[]]
+    # Submit Undo as soon as removal acknowledges. Polling the graph here
+    # would mask a race with deferred JACK port destruction.
+    for _ in range(12):
+        call("console.send_remove",**arg)
+        call("edit.undo")
+        assert slot()["id"]==arg["slot"] and wiring()==[[],[]]
+        assert slot()["aux"]["panning"]["position"]==1. and slot()["aux"]["gain"]==.5
+    print("PASS 12 immediate external send removals and undo with preserved IDs, pan and gain",flush=True)
     probe.communicate("q",timeout=4)
     print("PASS external send reopened with labels, no automatic JACK connection, removal and undo",flush=True)

@@ -156,7 +156,10 @@ def exercise(call,invoke,key,click,wait_for,wait_view,page,shot,voice,reopen,chi
     shot("loop-missing")
     select(0,"disable")
     assert not slot()["enabled"]
-    call("console.port_remove",**arg)
-    call("edit.undo")
-    assert data()==dict(measured=measured,width=1,returns=0,sends=0)
+    for _ in range(12):
+        call("console.port_remove",**arg)
+        call("edit.undo")
+        assert not slot()["enabled"]
+        assert data()==dict(measured=measured,width=1,returns=0,sends=0)
+    print("PASS 12 immediate PortInsert removals and undo without reconnecting JACK",flush=True)
     print("PASS missing return after restart, native latency and labels, offline removal and undo",flush=True)
