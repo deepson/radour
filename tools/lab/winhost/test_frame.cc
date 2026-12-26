@@ -41,4 +41,45 @@ int main() {
     try { dawlab::receive(rx,v); } catch(const std::runtime_error&) { rejected=true; }
     assert(rejected);
     writer.join();
+
+    // Exercise both the stream reader and the bounded native DSP exchange.
+    for (auto size : {dawlab::maximum + 1, dawlab::initial + uint64_t(2)}) {
+        Socket a(ctx), b(ctx);
+        asio::local::connect_pair(a,b);
+        dawlab::Header head{dawlab::magic,size};
+        std::array<unsigned char,192> bytes{};
+        std::memcpy(bytes.data(),&head,sizeof(head));
+        asio::write(a,asio::buffer(bytes));
+        a.close();
+        rejected=false;
+        try {
+            dawlab::Deadline timeout(50000000);
+            dawlab::receive(b,v);
+        } catch (const std::runtime_error&) { rejected=true; }
+        assert(rejected);
+    }
+    for (int scenario=0; scenario<5; ++scenario) {
+        Socket a(ctx), b(ctx);
+        asio::local::connect_pair(a,b);
+        std::array<unsigned char,192> bytes{};
+        dawlab::Header head{dawlab::magic,uint64_t(scenario==1)};
+        if (scenario==2) head[0]^=1;
+        std::memcpy(bytes.data(),&head,sizeof(head));
+        if (scenario==3) b.close();
+        else if (scenario==4) asio::write(b,asio::buffer(bytes,17)); // peer stalls mid-frame
+        else for (auto& byte:bytes) asio::write(b,asio::buffer(&byte,1));
+        uint8_t sample=23;
+        dawlab::Deadline timeout(5000000);
+        const auto start=dawlab::monotonic_ns();
+        assert(dawlab::exchange_ack(a.native_handle(),&sample,1)==(scenario==0));
+        if (!scenario) assert(dawlab::receive(b,v)==1 && v[0]==sample);
+        if (scenario==4) assert(dawlab::monotonic_ns()-start>=4000000);
+    }
+    {
+        dawlab::Health first, second;
+        first.fail();
+        first.fail();
+        assert(first.failed && !second.failed && dawlab::failed_instances==1);
+    }
+    assert(dawlab::failed_instances==0);
 }
