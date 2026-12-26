@@ -50,8 +50,27 @@ pub(super) struct Panel {
     sc: Option<usize>,
     external: bool,
     bank: usize,
+    scroll: ScrollHandle,
 }
 impl Panel {
+    pub(super) fn navigate(&self, key: &str) -> bool {
+        let start = px(0.);
+        let end = -self.scroll.max_offset().x;
+        let x = self.scroll.offset().x;
+        let page = self.scroll.bounds().size.width - px(32.);
+        let offset = match key {
+            "home" => start,
+            "end" => end,
+            "left" => x + px(60.),
+            "right" => x - px(60.),
+            "pageup" => x + page,
+            "pagedown" => x - page,
+            _ => return false,
+        };
+        self.scroll
+            .set_offset(point(offset.clamp(end, start), px(0.)));
+        true
+    }
     fn target<'a>(&self, s: &'a State) -> Option<(&'a Strip, &'a Slot, &'a PinLayout)> {
         let r = s.music.console.iter().find(|r| r.id == self.route)?;
         let slot = r.slots.iter().find(|p| p.id == self.slot)?;
@@ -151,23 +170,35 @@ impl Panel {
         let width = (n as f32 * stride + 32.)
             .max(frame)
             .max(inputs.max(outputs) as f32 * 17. + 32.);
+        // Eight ports fit vertically without moving the audio pins or
+        // making the dialog taller. More detectors get their own columns.
+        let extra = (sidechains.saturating_sub(1) / 8) as f32 * 17.;
         let bed = width - 32.;
         let step = bed / n.max(1) as f32;
         let mut nodes = vec![];
         let mut wires = vec![];
-        let mut graph = div().relative().flex_none().w(px(width)).h(px(174.)).child(
-            div()
-                .absolute()
-                .left(px(16.))
-                .top(px(42.))
-                .w(px(bed))
-                .h(px(117.))
-                .rounded_md()
-                .bg(dialog_style::button(0x4c4c4e)),
-        );
+        let mut graph = div()
+            .relative()
+            .flex_none()
+            .w(px(width + extra))
+            .h(px(174.))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(16.))
+                    .top(px(42.))
+                    .w(px(bed))
+                    .h(px(117.))
+                    .rounded_md()
+                    .bg(dialog_style::button(0x4c4c4e)),
+            );
         let input = |i: usize| {
             if i >= inputs as usize {
-                (width - 10., 51. + (i - inputs as usize) as f32 * 15.)
+                let j = i - inputs as usize;
+                (
+                    width - 10. + (j / 8) as f32 * 17.,
+                    48. + (j % 8) as f32 * 16.,
+                )
             } else {
                 (16. + (i as f32 + 0.5) * bed / inputs.max(1) as f32, 37.)
             }
@@ -282,6 +313,7 @@ impl Panel {
             .child(
                 div()
                     .id("port-bed")
+                    .track_scroll(&self.scroll)
                     .size_full()
                     .overflow_x_scroll()
                     .child(graph),
@@ -467,10 +499,25 @@ impl Panel {
             (slot.inputs, slot.outputs, "Аудио")
         };
         let stride = ((plane.sinks.len().max(plane.sources.len()) + 1) as f32 * 17.).max(59.);
-        let frame = (count as f32 * stride + 32.)
+        let sidechains = if self.midi {
+            plane.sidechains.unwrap_or(0) as usize
+        } else {
+            m.sc.len()
+        };
+        let content = (count as f32 * stride + 32.)
             .max(inputs.max(outputs) as f32 * 17. + 32.)
-            .max(151.)
-            .min((v.dimensions.0 - 350.).clamp(151., 550.));
+            .max(151.);
+        let frame = content.min((v.dimensions.0 - 350.).clamp(151., 550.));
+        let wide = content > frame || sidechains > 8;
+        let pins = m.audio.sinks.len()
+            + m.audio.sources.len()
+            + m.midi
+                .as_ref()
+                .map_or(0, |p| p.sinks.len() + p.sources.len());
+        let limit = (512 / pins.max(1)).min(64);
+        let capacity = format!(
+            "До {limit} копий · не более 64 экземпляров и 512 пинов аудио и MIDI на вставку"
+        );
         let width = frame + 343.;
         let left = (v.dimensions.0 - width - 2.).clamp(0., 314.5);
         let x = frame + 173.;
@@ -516,7 +563,9 @@ impl Panel {
                 .w(px(137.)),
             )
             .child(
-                label(format!("Экземпляры    {count}"), INK)
+                label(format!("Копии   {count} / {limit}"), INK)
+                    .id("replica-limit")
+                    .tooltip(move |_, app| app.new(|_| icons::Hint(capacity.clone().into())).into())
                     .absolute()
                     .top(px(31.))
                     .left(px(9.))
@@ -625,7 +674,7 @@ impl Panel {
             .into_iter()
             .enumerate()
         {
-            let enabled = manual && (1..=64).contains(&n);
+            let enabled = manual && (1..=limit).contains(&n);
             d = d.child(
                 tool(cx, ("pin-count", i), text, false, move |v, _, _| {
                     if enabled {
@@ -653,6 +702,7 @@ impl Panel {
                         move |v, _, _| {
                             if let Some(p) = v.pins_mut() {
                                 p.midi = midi;
+                                p.scroll.set_offset(point(px(0.), px(0.)));
                                 p.chosen = None;
                                 p.sc = None;
                             }
@@ -674,7 +724,9 @@ impl Panel {
                 )
             })
             .unwrap_or_else(|| {
-                if outputs >= 2 && plane.kind.is_some() {
+                if wide {
+                    "← →  прокрутка    ·    Home / End  к краям    ·    Ctrl+Z  отмена".into()
+                } else if outputs >= 2 && plane.kind.is_some() {
                     "Щелчок или перетаскивание · Shift + два выхода меняет их местами".into()
                 } else {
                     "Соедините два порта. Повторный выбор снимает связь.".into()
@@ -959,6 +1011,7 @@ impl Live {
                 sc: None,
                 external: false,
                 bank: 0,
+                scroll: ScrollHandle::new(),
             })),
             point(px(0.), px(0.)),
             String::new(),

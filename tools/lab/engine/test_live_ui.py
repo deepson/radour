@@ -683,7 +683,7 @@ def test_window():
                 if os.getenv("PIN_VARIANTS")=="1":
                     from runpy import run_path
                     variants=run_path("/pin_variants.py")
-                    ids=variants["exercise"](call,invoke,console,view,key,wait_for,page,click,double,shot)
+                    ids=variants["exercise"](call,invoke,console,view,key,wait_for,page,click,double,shot,control)
                     click(width-17,14)
                     assert app.wait(timeout=12)==0
                     saved,=set(Path("exports").glob("dawlab-*/Studio/Studio.ardour"))-references

@@ -5,7 +5,7 @@ import subprocess as sp
 import time
 
 
-def exercise(call,invoke,console,view,key,wait_for,page,click,double,shot):
+def exercise(call,invoke,console,view,key,wait_for,page,click,double,shot,control):
     assert Path.cwd()==Path("/test") and not Path("/dev/snd").exists()
 
     def strip(name):
@@ -162,6 +162,51 @@ def exercise(call,invoke,console,view,key,wait_for,page,click,double,shot):
     assert all(row[3] for row in shape(name)),(shape(name),view()["notice"])
     call("edit.undo")
     assert shape(name)==original
+
+    # A click on a late replica must target that plugin even if the
+    # matching strip input is on another page of the wiring diagram.
+    def history(redo=False):
+        control(True)
+        try:key("z",shift=redo)
+        finally:control(False)
+        time.sleep(.28)
+
+    voice=dict(route=strip(name)["id"],slot=effects(name)[0]["id"])
+    call("console.pin_count",**voice,count=16)
+    time.sleep(.4)
+    previous=shape(name)
+    assert previous[0][0]==16 and previous[0][4][15][0] is None
+    key("End")
+    shot("pins-end")
+    click(966,110)
+    key("Home")
+    time.sleep(.32)
+    click(959,65)
+    time.sleep(.4)
+    changed=shape(name)
+    assert changed[0][4][15][0]==0 and changed[0][4][:15]==previous[0][4][:15],changed
+    history()
+    assert shape(name)==previous
+    history(True)
+    assert shape(name)==changed
+    history()
+    history()
+    assert shape(name)==original
+    call("console.pin_sidechain",**voice,enabled=True)
+    for count in range(2,10):call("console.pin_ports",**voice,count=count)
+    time.sleep(.45)
+    key("End")
+    shot("pins-nine-keys")
+    # Second column is now visible at the original right edge.
+    click(612,76)
+    click(550,110)
+    time.sleep(.4)
+    assert shape(name)[0][4]==[[0,9]],shape(name)
+    history()
+    assert shape(name)[0][4]==[[0,1]]
+    for _ in range(9):call("edit.undo")
+    assert shape(name)==original
+    print("PASS End/Home, replica 16, sidechain 9 and Undo/Redo in the pin editor",flush=True)
     key("Escape")
     key("Escape")
     time.sleep(.4)
