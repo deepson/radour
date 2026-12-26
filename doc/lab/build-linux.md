@@ -50,6 +50,24 @@ tools/release/build-linux.sh --smoke
 
 Сборка рассчитана на собственные плагины ACE и Octet. Закрытые плагины, Wine, окружение Windows VST и старые дополнительные наборы плагинов в этот сценарий не входят. Пункты интерфейса для дополнительных компонентов могут требовать установки соответствующего комплекта. Историческая команда `./run.sh --box` относится к отдельным поставкам.
 
+## Хост Windows VST
+
+При наличии доверенного локального комплекта DAW Lab Linux 67 можно подготовить независимую установку с Wine. Сначала соберите базовую программу, чтобы получить два сканера из `local/Studio`. Понадобятся Python 3.12+, GCC с C++20, Wine development с `wineg++`, Ninja, patch, заголовки D-Bus, libsystemd и XCB. Исходники клиентов и рабочего процесса находятся в [winhost](../../tools/lab/winhost/README.md). Девять входных архивов SDK и заголовочных библиотек перечислены в [SHA256SUMS](../../tools/lab/winhost/SHA256SUMS). Команда `inputs.py` без ключа `--fetch` работает без сети. С этим ключом она скачивает недостающее с GitHub.
+
+```bash
+python3 -B tools/lab/winhost/inputs.py local/winhost-sources --fetch
+python3 -B tools/release/linux/wine_kit.py --parent local/windows \
+  --from-kit /путь/к/DAW-Lab-Linux-67
+bash tools/release/build-linux.sh --tree . --output local/windows/GPUI \
+  --winhost-sources local/winhost-sources
+bash tools/release/build-linux.sh --smoke --output local/windows/GPUI
+local/windows/GPUI/start.sh --ardour local/windows/GPUI/examples/Studio/Studio.ardour --live
+```
+
+Первая команда подготовки комплекта проверяет контрольные суммы файлов Wine, DXVK и VKD3D-Proton по локальному манифесту. Источник комплекта должен быть вам известен. Чужие префиксы, плагины и исполняемые файлы yabridge не копируются. Сканеры берутся из текущей установки Studio. Папка `DAW-Lab-Linux-67` рядом с `GPUI` сохраняет идентификатор каталога плагинов. Если комплект там уже есть, пропустите подготовку или проверьте его командой `python3 -B tools/release/linux/wine_kit.py --parent local/windows`. Самостоятельная сборка распространяемого Wine и проверка прав на его поставку остаются в плане.
+
+После запуска откройте Windows VST в параметрах, выберите префикс, выполните поиск и активируйте каталог. Для установки через EXE выбирайте только доверенный файл. Сканирование с активацией загружает код плагинов. Перед открытием существующего префикса в другой версии Wine сделайте резервную копию. Поддержка конкретных коммерческих плагинов требует проверки.
+
 ## Запуск
 
 Для живого режима нужны Wayland или X11, графический драйвер GPUI и активный JACK либо PipeWire с совместимостью JACK. Частота сервера должна совпадать с частотой сессии, в примерах 48 кГц. При выборочном подключении JACK через PipeWire можно использовать `pw-jack ./run.sh --gpui --cinema`. Выберите выход в матрице коммутации.

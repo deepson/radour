@@ -43,7 +43,7 @@ summary{display:flex;align-items:baseline;gap:12px;cursor:pointer;list-style:non
 <li>Открыть микшер рядом с редактором, настроить посылы, шины и пины плагинов. Сравнить встроенные ACE, инструмент Octet, MIDI, piano roll и сцены.</li>
 <li>Переключать четыре палитры и раскладки. Работать через Lua или MCP по stdio. Посмотреть монтажный пример с FilmCraft.</li>
 </ul>
-<p>Код GTK входит в форк и сохраняет возможности исходного редактора. Интерфейс GPUI развивается по <a href="#progress">матрице паритета</a>. Перенос движка на Rust продолжается. Внешняя сборка Windows VST, Wine, Proton, коммерческие плагины и старые комплекты DAW Lab в исходный выпуск не входят.</p>
+<p>Код GTK входит в форк и сохраняет возможности исходного редактора. Интерфейс GPUI развивается по <a href="#progress">матрице паритета</a>. Перенос движка на Rust продолжается. Хост Windows VST2/VST3 <a href="#linux">собирается отдельно</a> из кода форка и проверяемых архивов зависимостей. Бинарные пакеты Wine, Proton, коммерческие плагины и старые комплекты DAW Lab в исходный выпуск не входят.</p>
 <h2>Сборка и установка</h2>
 <p>На новом компьютере понадобятся Git с поддержкой SHA-256, Bash, C++17, Python 3.10+, <a href="https://rustup.rs/">rustup</a> и доступ к сети при первой сборке. Пример для Ubuntu 24.04 с Universe. Для других систем см. <a href="#linux">зависимости и назначение каталогов</a>.</p>
 <pre><code class="language-bash"># В распакованном архиве откройте radour-0.2 и пропустите следующие две команды.
@@ -1500,6 +1500,18 @@ tools/release/build-linux.sh --smoke
 </table></div>
 <p><strong>Храните рабочие копии отдельно при переносе или очистке проекта.</strong> Хост использует пути к дереву Waf, а <code>host/lib</code> содержит ссылки на локальные библиотеки. После переноса на другой компьютер соберите всё заново. Для переноса работы сохраняйте целиком папки сессий с медиафайлами и отдельно связанные внешние материалы. Каталог <code>local/</code> исключён из Git.</p>
 <p>Сборка рассчитана на собственные плагины ACE и Octet. Закрытые плагины, Wine, окружение Windows VST и старые дополнительные наборы плагинов в этот сценарий не входят. Пункты интерфейса для дополнительных компонентов могут требовать установки соответствующего комплекта. Историческая команда <code>./run.sh --box</code> относится к отдельным поставкам.</p>
+<h2>Хост Windows VST</h2>
+<p>При наличии доверенного локального комплекта DAW Lab Linux 67 можно подготовить независимую установку с Wine. Сначала соберите базовую программу, чтобы получить два сканера из <code>local/Studio</code>. Понадобятся Python 3.12+, GCC с C++20, Wine development с <code>wineg++</code>, Ninja, patch, заголовки D-Bus, libsystemd и XCB. Исходники клиентов и рабочего процесса находятся в <a href="tools/lab/winhost/README.md">winhost</a>. Девять входных архивов SDK и заголовочных библиотек перечислены в <a href="tools/lab/winhost/SHA256SUMS">SHA256SUMS</a>. Команда <code>inputs.py</code> без ключа <code>--fetch</code> работает без сети. С этим ключом она скачивает недостающее с GitHub.</p>
+<pre><code class="language-bash">python3 -B tools/lab/winhost/inputs.py local/winhost-sources --fetch
+python3 -B tools/release/linux/wine_kit.py --parent local/windows \
+  --from-kit /путь/к/DAW-Lab-Linux-67
+bash tools/release/build-linux.sh --tree . --output local/windows/GPUI \
+  --winhost-sources local/winhost-sources
+bash tools/release/build-linux.sh --smoke --output local/windows/GPUI
+local/windows/GPUI/start.sh --ardour local/windows/GPUI/examples/Studio/Studio.ardour --live
+</code></pre>
+<p>Первая команда подготовки комплекта проверяет контрольные суммы файлов Wine, DXVK и VKD3D-Proton по локальному манифесту. Источник комплекта должен быть вам известен. Чужие префиксы, плагины и исполняемые файлы yabridge не копируются. Сканеры берутся из текущей установки Studio. Папка <code>DAW-Lab-Linux-67</code> рядом с <code>GPUI</code> сохраняет идентификатор каталога плагинов. Если комплект там уже есть, пропустите подготовку или проверьте его командой <code>python3 -B tools/release/linux/wine_kit.py --parent local/windows</code>. Самостоятельная сборка распространяемого Wine и проверка прав на его поставку остаются в плане.</p>
+<p>После запуска откройте Windows VST в параметрах, выберите префикс, выполните поиск и активируйте каталог. Для установки через EXE выбирайте только доверенный файл. Сканирование с активацией загружает код плагинов. Перед открытием существующего префикса в другой версии Wine сделайте резервную копию. Поддержка конкретных коммерческих плагинов требует проверки.</p>
 <h2>Запуск</h2>
 <p>Для живого режима нужны Wayland или X11, графический драйвер GPUI и активный JACK либо PipeWire с совместимостью JACK. Частота сервера должна совпадать с частотой сессии, в примерах 48 кГц. При выборочном подключении JACK через PipeWire можно использовать <code>pw-jack ./run.sh --gpui --cinema</code>. Выберите выход в матрице коммутации.</p>
 <pre><code class="language-bash">./run.sh --gpui --cinema
@@ -7576,7 +7588,7 @@ python3 tools/verify.py --bin target/debug
 </template>
 <template id="p-lua"><h1>Управление редактором из Lua и MCP</h1>
 <p>Режимы <code>--lua</code> и <code>--mcp</code> открывают редактор с окном GPUI. Каждый запуск управляет своим экземпляром и его текущим проектом. Одновременно выбирается один режим. С <code>--render</code> эти ключи несовместимы. Без выбранного источника можно работать с демонстрационным проектом.</p>
-<p>У демонстрационного проекта <strong>16 инструментов</strong>. В режиме <code>--live</code> действует отдельный каталог из <strong>360 команд</strong>, включая 20 музыкальных. Команда <code>./run.sh --gpui --music --mcp</code> открывает сессию с двумя инструментами LV2. Поля музыкальных операций и пример Lua приведены в <a href="doc/lab/lanes/gpui-music.md">инструкции M2</a>. Реестр, проверка типов и диапазонов общие для обоих интерфейсов. Запуск Lua из MCP, shell, файловые операции, произвольные плагины вне комплекта и управление произвольной отдельной сессией в каталог не входят. План дальнейшего переноса описан в <a href="#api">спецификации API</a>.</p>
+<p>У демонстрационного проекта <strong>16 инструментов</strong>. В режиме <code>--live</code> действует отдельный каталог из <strong>363 команд</strong>, включая 20 музыкальных. Команда <code>./run.sh --gpui --music --mcp</code> открывает сессию с двумя инструментами LV2. Поля музыкальных операций и пример Lua приведены в <a href="doc/lab/lanes/gpui-music.md">инструкции M2</a>. Реестр, проверка типов и диапазонов общие для обоих интерфейсов. Запуск Lua из MCP, shell, файловые операции, произвольные плагины вне комплекта и управление произвольной отдельной сессией в каталог не входят. План дальнейшего переноса описан в <a href="#api">спецификации API</a>.</p>
 <h2>Управление живым окном M3 и монтажом V1</h2>
 <p>Запуск <code>./run.sh --gpui --workspace --mcp</code> даёт клиенту доступ к живой копии сессии. Параметр окружения <code>DAW_MCP_READ_ONLY=1</code> ограничивает MCP чтением. Имена, типы и диапазоны описаны в <a href="rust-daw/crates/control/src/lib.rs">реестре</a>. В таблице приведены обязательные поля аргумента, для запроса без полей передавайте пустой объект.</p>
 <div class="scroll"><table>
@@ -7813,7 +7825,7 @@ python3 tools/verify.py --bin target/debug
 </tr>
 <tr>
 <td><code>console.create_at</code></td>
-<td>Поля <code>console.create</code> плюс <code>at</code> из <code>first</code>, <code>before</code>, <code>after</code>, <code>last</code>, <code>target</code> с ID опорного канала для относительной позиции либо пустой строкой и <code>instrument</code>. Для аудио укажите <code>none</code>. Для <code>midi</code> и <code>midi_bus</code> укажите <code>channels=1</code> и либо <code>none</code> с <code>master=false</code> для передачи событий, либо <code>reasonable</code> для ACE Reasonable Synth и стереовыхода. Связи MIDI настраиваются отдельно через <code>console.midi_patch</code>.</td>
+<td>Поля <code>console.create</code> плюс <code>at</code> из <code>first</code>, <code>before</code>, <code>after</code>, <code>last</code>, <code>target</code> с ID опорного канала для относительной позиции либо пустой строкой и <code>instrument</code>. Для аудио укажите <code>none</code>. Для <code>midi</code> и <code>midi_bus</code> укажите <code>channels=1</code> и либо <code>none</code> с <code>master=false</code> для передачи событий, либо <code>reasonable</code> для ACE Reasonable Synth и стереовыхода. Для MIDI-дорожки можно указать <code>octet</code>. Он даёт восемь независимых стереопар и сквозной MIDI. Для раздельных шин выберите <code>master=false</code>. При <code>master=true</code> все пары суммируются. Связи MIDI настраиваются отдельно через <code>console.midi_patch</code>.</td>
 </tr>
 <tr>
 <td><code>console.create</code></td>
@@ -8340,8 +8352,20 @@ python3 tools/verify.py --bin target/debug
 <td><code>route</code>, <code>slot</code>, <code>instance</code>, <code>path</code>, <code>pin</code>, <code>channel</code>, <code>enabled</code>. Индексы от нуля. Для <code>in</code> пин получает вход полосы, за основными входами идут входы боковой цепи. Для <code>out</code> пин ведёт на выход полосы. Для <code>thru</code> задайте <code>instance=0</code>, <code>pin</code> равен выходу, <code>channel</code> равен входу. У выхода один источник.</td>
 </tr>
 <tr>
+<td><code>console.instrument</code></td>
+<td>Замена встроенного инструмента на остановленной MIDI-дорожке. Укажите <code>route</code>, <code>slot</code>, <code>instrument</code> и <code>outputs</code>. Для <code>octet</code> требуется 16, для <code>reasonable</code> — 2. Сохраняет первую пару. При переходе на стерео сначала отключите выходы 3–16. Ручная карта следующей вставки и посылы блокируют замену. Один шаг Undo.</td>
+</tr>
+<tr>
+<td><code>console.pin_wire</code></td>
+<td>Поля <code>console.pin</code> и обязательный <code>type</code> со значением <code>audio</code> или <code>midi</code>. Типы адресуются раздельно, в том числе у инструментов. При включении выходного пина предыдущий источник этого выхода отключается. Неявный сквозной MIDI 0 → 0 защищён.</td>
+</tr>
+<tr>
+<td><code>console.pin_map</code></td>
+<td>Заменяет все связи одного типа за один шаг истории. Передайте <code>route</code>, <code>slot</code>, <code>type</code>, текущее число <code>instances</code>, массивы <code>incoming</code> и <code>outgoing</code> по экземплярам в порядке локальных пинов, <code>thru</code> по выходам полосы. Каналы с нуля, свободное место задаётся числом −1. Другой тип сохраняется. При неверной длине, недоступном буфере, занятом выходе или устаревшем хосте команда отклоняется.</td>
+</tr>
+<tr>
 <td><code>console.pin_count</code></td>
-<td><code>route</code>, <code>slot</code>, <code>count</code>. Ноль возвращает автоконфигурацию, 1…64 включает ручной режим. До 512 аудиопинов на вставку в сумме. Схема должна быть совместима с маршрутом и плагином.</td>
+<td><code>route</code>, <code>slot</code>, <code>count</code>. Ноль возвращает автоконфигурацию, 1…64 включает ручной режим. До 512 аудио- и MIDI-пинов на вставку в сумме. Схема должна быть совместима с маршрутом и плагином.</td>
 </tr>
 <tr>
 <td><code>console.pin_default</code></td>
