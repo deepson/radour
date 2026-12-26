@@ -1,0 +1,270 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Real libardour capture, Windows VST and export in test_windows_gpui's private namespaces."""
+import array
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess as sp
+import tempfile
+import time
+
+from test_live import Peer
+
+HOST = Path("/kit/GPUI/host")
+LEVELS = [.25, .5]
+FRAMES = 768000
+MODULES = ("ClickProbe.dll", "ClickProbe3.vst3")
+
+
+def duplicate(source):
+    target = Path(tempfile.mkdtemp(dir="/tmp"))/"Studio"
+    shutil.copytree(source.parent, target)
+    (target/".dawlab-copy-v1").write_text(source.name)
+    return target/source.name
+
+
+def open_peer(session, live):
+    p = Peer.__new__(Peer)
+    p.p = sp.Popen([HOST/"dawlab-engine", session, "--live" if live else "--verify"],
+                   env=dict(os.environ, DAWLAB_HOST_LIVE="1", DAWLAB_WINDOWS_DATA_HOME=os.environ["XDG_DATA_HOME"]),
+                   stdin=sp.PIPE, stdout=sp.PIPE)
+    p.n = p.rev = 0
+    p.token = ""
+    hello = p.call("hello")
+    assert ("export.start" in hello["ops"]) == (not live), hello["ops"]
+    p.call("session.open" if live else "session.open_render_copy")
+    return p
+
+
+def master(p):
+    return next(row for row in p.call("music.snapshot")["console"] if row["name"] == "Master")
+
+
+def slots(p):
+    return [s for s in master(p)["slots"] if s["windows"]]
+
+
+def levels(p):
+    return [s["controls"][0]["value"] for s in slots(p)]
+
+
+def set_gain(p, index, value):
+    item = slots(p)[index]
+    p.call("console.edit", dict(op="console.value", route=master(p)["id"], slot=item["id"],
+                                index=item["controls"][0]["index"], value=value))
+    deadline = time.monotonic() + 1
+    while levels(p)[index] != value:
+        assert time.monotonic() < deadline, (index, value, slots(p))
+        time.sleep(.025)
+
+
+def fixture():
+    session = duplicate(Path("/examples/Studio/Studio.ardour"))
+    p = open_peer(session, True)
+    effects = p.call("music.snapshot")["effects"]
+    for fmt in ("Windows VST2", "Windows VST3"):
+        effect, = [e for e in effects if e.get("format") == fmt]
+        p.call("console.edit", dict(op="console.insert", route=master(p)["id"], uri=effect["uri"], post=False))
+    for i, value in enumerate(LEVELS):
+        set_gain(p, i, value)
+    assert levels(p) == LEVELS, levels(p)
+    p.call("session.save")
+    p.close()
+    return session
+
+
+def targets(grouped):
+    # Only the two generated modules in our PID namespace. Never signal a
+    # caller-selected PID, another prefix or any processes by name alone.
+    assert Path("/proc/1/root/test/dry-input").samefile("/test/dry-input")
+    result = {}
+    for maps in Path("/proc").glob("[0-9]*/maps"):
+        try:
+            text = maps.read_text(errors="replace")
+            if "/kit/GPUI/host/dawlab-wine.exe.so" not in text:
+                continue
+            for key in MODULES:
+                if "/" + key in text:
+                    assert key not in result, result
+                    result[key] = int(maps.parent.name)
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+    assert set(result) == set(MODULES) and len(set(result.values())) == (1 if grouped else 2), result
+    return result
+
+
+def inject(pid, sig):
+    fd = os.pidfd_open(pid)
+    try:
+        signal.pidfd_send_signal(fd, sig)
+    finally:
+        os.close(fd)
+
+
+def close_faulted(p, pid, sig, grouped):
+    # A group detaches and normally exits once all clients disconnect. A
+    # SIGSTOPed group cannot run that cleanup. Hold the original pidfd and
+    # clean up only this test process, *after* verifying engine shutdown.
+    if not grouped or sig != signal.SIGSTOP:
+        p.close()
+        return
+    fd = os.pidfd_open(pid)
+    try:
+        p.close()
+        try:
+            signal.pidfd_send_signal(fd, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    finally:
+        os.close(fd)
+
+
+def read_pcm(path):
+    data = sp.check_output(["ffmpeg", "-loglevel", "error", "-i", path, "-f", "f32le", "-"])
+    return array.array("f", data)
+
+
+def render(session, fault=None, grouped=False, pause=False):
+    f = duplicate(session)
+    p = open_peer(f, False)
+    assert levels(p) == LEVELS, levels(p)
+    if pause:
+        fault = (MODULES[0], signal.SIGSTOP)
+    if fault:
+        module, sig = fault
+        pid = targets(grouped)[module]
+    job = p.call("export.start", dict(start=0, end=FRAMES, format="wav", bits=32, normalize=False,
+                                      dither=False, peak=-1., label="Fault", routes=[]))
+    sent = 0
+    deadline = time.monotonic() + 30
+    while job["state"] == "running":
+        if fault and not sent and FRAMES//4 <= job["done"] < FRAMES:
+            sent = job["done"]
+            inject(pid, sig)
+            if pause:
+                time.sleep(.05)
+                inject(pid, signal.SIGCONT)
+        assert time.monotonic() < deadline, job
+        job = p.call("export.poll")
+        time.sleep(.001)
+    if pause:
+        assert sent, job
+    elif fault:
+        assert sent and job["state"] == "failed" and job.get("reason") == "windows_host_failed", (sent, job)
+        assert not job.get("files") and not (f.parent/"export/Fault").exists(), job
+        print("PASS export rejected", module, sig.name, sent, job["reason"], flush=True)
+        close_faulted(p, pid, sig, grouped)
+        return
+    assert job["state"] == "finished", job
+    p.close()
+    samples = read_pcm(f.parent/"export"/job["folder"]/job["files"][0])
+    assert len(samples) == 2*FRAMES and max(samples) > .0001
+    return samples
+
+
+def record(session, fault, grouped):
+    if fault:
+        module, sig = fault
+    f = duplicate(session)
+    audio = f.parent/"interchange/Studio/audiofiles"
+    original = set(audio.iterdir())
+    p = open_peer(f, True)
+    assert levels(p) == (LEVELS if fault else [])
+    before = p.call("session.regions")
+    port, = p.call("live.ports")["inputs"]
+    hosts = targets(grouped) if fault else {}
+    p.call("transport.seek", 0)
+    assert p.call("take.start", port, 0)["transport"]["recording"]
+    time.sleep(.35)
+    middle = p.call("transport.status")
+    assert middle["recording"] and middle["sample"] > 0
+    if fault:
+        inject(hosts[module], sig)
+    time.sleep(.45)
+    end = p.call("transport.status")
+    assert end["recording"] and end["sample"] > middle["sample"] + 12000
+    result = p.call("take.finish")
+    assert result["transport"]["capture_xruns"] == 0, result["transport"]
+    rows = p.call("session.regions")
+    assert len(rows) == len(before) + 1
+    row, = [r for r in rows if r["id"] not in {b["id"] for b in before}]
+    if fault:
+        displays = [s["controls"][0]["display"] for s in slots(p)]
+        failed = [d == "VST ERR" for d in displays]
+        assert failed == [grouped or m == module for m in MODULES], displays
+        print("PASS failed slots visible", failed, flush=True)
+    if fault and not grouped:
+        neighbor = 1-MODULES.index(module)
+        assert Path("/proc", str(hosts[MODULES[neighbor]]), "maps").exists()
+        set_gain(p, neighbor, .75)
+        assert levels(p)[neighbor] == .75
+        set_gain(p, neighbor, LEVELS[neighbor])
+    if fault:
+        close_faulted(p, hosts[module], sig, grouped)
+    else:
+        p.close()
+    path, = [x for x in set(audio.iterdir())-original if x.suffix.lower() == ".wav"]
+    data = read_pcm(path)
+    assert row["length"] > 24000 and row["offset"] + row["length"] <= len(data), (row, len(data))
+    first = int(data[0]*1048576)
+    assert 1 <= first <= 524287, first
+    for i, value in enumerate(data):
+        expected = (first-1+i) % 524287 + 1
+        assert value*1048576 == expected, (i, value, expected, len(data))
+    print("PASS dry WAV", (module, sig.name) if fault else "control", len(data), "samples", "xruns", end["capture_xruns"],
+          "hosts", hosts, "sha256", hashlib.sha256(data).hexdigest(), flush=True)
+    # Check the auto-saved copy itself, including the recovered processor
+    # state, then mute just the new take to compare to the pre-fault mix.
+    reopened = open_peer(f, True)
+    assert levels(reopened) == (LEVELS if fault else []), levels(reopened)
+    assert row in reopened.call("session.regions")
+    reopened.call("mixer.mute", row["track_id"], True)
+    reopened.call("session.save")
+    reopened.close()
+    return f
+
+
+def exercise(directory, mode):
+    if (Path(__file__) != Path("/winhost/faults.py") or Path.cwd() != Path("/test")
+            or os.environ["HOME"] != "/test/home" or Path("/dev/snd").exists()):
+        raise RuntimeError("private fixture only")
+    if mode == "dry":
+        session = duplicate(Path("/examples/Studio/Studio.ardour"))
+    else:
+        result = json.loads(sp.check_output([HOST/"dawlab-windows", "--sync"]))
+        assert result["activated"] and result["count"] == 2, result
+        session = fixture()
+        reference = render(session)
+        print("reference PCM", hashlib.sha256(reference).hexdigest(), flush=True)
+        if mode == "all":
+            assert render(session, pause=True) == reference
+            print("PASS offline 50 ms delay, live flag in parent, exact PCM", flush=True)
+    with sp.Popen(["/test/dry-input"], stdin=sp.PIPE, stdout=sp.PIPE, text=True) as source:
+        output = source.stdout.readline().strip()
+        assert output == "dry-oracle:signal", output
+        sp.run(["pw-link", output, "synthetic-input:input_MONO"], check=True, timeout=5)
+        try:
+            if mode == "dry":
+                record(session, None, False)
+                return
+            for grouped in (False, True):
+                if grouped:
+                    (directory/"host.json").write_text('{"group":2}')
+                for module in MODULES[:1] if grouped else MODULES:
+                    for sig in (signal.SIGKILL, signal.SIGSTOP):
+                        name = ("group" if grouped else "v2" if module == MODULES[0] else "v3")
+                        name += "-crash" if sig == signal.SIGKILL else "-hang"
+                        if mode != "all" and mode != name:
+                            continue
+                        print("RUN", name, flush=True)
+                        fault = (module, sig)
+                        saved = record(session, fault, grouped)
+                        assert render(saved) == reference, "recovered recording changed reference mix"
+                        render(saved, fault, grouped)
+                        assert render(saved) == reference, "recovered export changed reference mix"
+                        print("PASS", name, "restored slots and exact PCM", len(reference), flush=True)
+        finally:
+            source.stdin.close()
