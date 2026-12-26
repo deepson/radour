@@ -27,15 +27,15 @@ summary{display:flex;align-items:baseline;gap:12px;cursor:pointer;list-style:non
 @media(max-width:850px){aside{display:none;width:min(290px,86vw);z-index:7;top:64px;box-shadow:4px 10px 60px #000b}aside.open{display:block}main{margin-left:0}#menu{display:block}header .overline{display:none}header input{flex:1}article{padding-top:28px}.filter input{flex-basis:100%}.filter select{flex-grow:1}details .status{margin-left:0}summary{flex-wrap:wrap;gap:7px}summary strong{flex:1;min-width:135px}p:first-of-type{font-size:16px}}
 @media print{aside,header,.filter,button{display:none}main,article{margin:0;padding:0}*{background:white!important;color:black!important}.scroll{overflow:visible}table{min-width:0}}
 </style></head>
-<body><aside id="side"><a class="brand" href="#start"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="8" fill="#263e33"/><path d="M5 18h3m3-6v12m5-18v24m5-20v16m5-10v4m4-2h1" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>Radour</a><nav><h2>В студии</h2><a href="#start">Radour 0.1</a><a href="#quick">Первая сессия</a><a href="#legacy">Архив DAW Lab</a><a href="#checked">Что проверено</a><a href="#hosts">Плагины и Wine</a><a href="#monitor">Видеомонитор</a><a href="#mcp">MCP для Ardour</a><h2>Разработка</h2><a href="#roadmap">Дорожная карта</a><a href="#linux">Сборка Linux</a><a href="#credit">Авторы</a><a href="#progress-log">Журнал разработки</a><a href="#steps">План и приёмка</a><a href="#stop">Пауза после записи</a><a href="#pending">Прототип сохранения</a><a href="#stop-phases">Этапы сохранения</a><a href="#spec">Спецификация</a><a href="#audit">Аудит архитектуры</a><a href="#ideas">11 идей для Ardour</a><a href="#web">Браузер и сеть</a><a href="#collab">Совместная работа</a><h2>Перенос на Rust</h2><a href="#jobs">Задачи команды</a><a href="#matrix">Матрица функций</a><a href="#client">Клиент GPUI</a><a href="#tests">Проверки клиента</a><a href="#schedule">Сроки и этапы</a><a href="#progress">Оценка прототипа</a><a href="#lua">Lua и MCP клиента</a><a href="#api">Модель команд</a><a href="#fader">Шкала фейдера</a><a href="#pins">Карты пинов</a><a href="#cache">Хост и кэш</a><a href="#video">FilmCraft</a><a href="#fork">История форка</a><a href="#heritage">Происхождение</a></nav></aside>
+<body><aside id="side"><a class="brand" href="#start"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="8" fill="#263e33"/><path d="M5 18h3m3-6v12m5-18v24m5-20v16m5-10v4m4-2h1" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>Radour</a><nav><h2>В студии</h2><a href="#start">Radour 0.2</a><a href="#release">Изменения версии</a><a href="#quick">Первая сессия</a><a href="#legacy">Архив DAW Lab</a><a href="#checked">Что проверено</a><a href="#hosts">Плагины и Wine</a><a href="#monitor">Видеомонитор</a><a href="#mcp">MCP для Ardour</a><h2>Разработка</h2><a href="#roadmap">Дорожная карта</a><a href="#linux">Сборка Linux</a><a href="#credit">Авторы</a><a href="#progress-log">Журнал разработки</a><a href="#steps">План и приёмка</a><a href="#stop">Пауза после записи</a><a href="#pending">Прототип сохранения</a><a href="#stop-phases">Этапы сохранения</a><a href="#spec">Спецификация</a><a href="#audit">Аудит архитектуры</a><a href="#ideas">11 идей для Ardour</a><a href="#web">Браузер и сеть</a><a href="#collab">Совместная работа</a><h2>Перенос на Rust</h2><a href="#jobs">Задачи команды</a><a href="#matrix">Матрица функций</a><a href="#client">Клиент GPUI</a><a href="#tests">Проверки клиента</a><a href="#schedule">Сроки и этапы</a><a href="#progress">Оценка прототипа</a><a href="#lua">Lua и MCP клиента</a><a href="#api">Модель команд</a><a href="#fader">Шкала фейдера</a><a href="#pins">Карты пинов</a><a href="#cache">Хост и кэш</a><a href="#video">FilmCraft</a><a href="#fork">История форка</a><a href="#heritage">Происхождение</a></nav></aside>
 <main><header><button id="menu" aria-label="Содержание" aria-expanded="false">☰</button><span class="overline">Форк Ardour 9.8 · Linux</span><input id="search" type="search" aria-label="Поиск по руководству" placeholder="Поиск по руководству"></header>
 <article id="view"></article></main>
 <dialog id="zoom"><img id="image" alt=""></dialog>
-<template id="p-start"><h1>Radour 0.1</h1>
+<template id="p-start"><h1>Radour 0.2</h1>
 <p>Свободная цифровая звуковая рабочая станция для Linux. Независимый форк <a href="https://ardour.org/">Ardour 9.8</a> с интерфейсом <strong>Rust + GPUI</strong>, движком <strong>libardour</strong> и инструментами для озвучки, музыкального производства и работы с видео.</p>
 <p><a href="https://github.com/deepson/radour/releases">Выпуски</a> · <a href="#quick">Первая сессия</a> · <a href="#linux">Сборка Linux</a> · <a href="#roadmap">Дорожная карта</a> · <a href="AGENTS.md">Разработка</a> · <a href="#credit">Авторы</a></p>
-<p><img src="docs/release/radour-0.1.png" alt="Radour в Wayland. Учебная сессия Studio с видеолинейкой, репликами и цепочкой канала" /></p>
-<p><strong>0.1 — предварительный выпуск исходников для Linux x86-64.</strong> Начните с учебной сессии. Для собственных материалов сохраните резервную копию. Поддержка форматов сессий, внешнего оборудования и сторонних плагинов пока ограничена. Готового универсального установщика в этом выпуске нет.</p>
+<p><img src="docs/release/radour-0.1.png" alt="Radour 0.1 в Wayland. Учебная сессия Studio с видеолинейкой, репликами и цепочкой канала" /></p>
+<p><strong><a href="#release">Изменения 0.2</a> · предварительный выпуск исходников для Linux x86-64.</strong> Начните с учебной сессии. Для собственных материалов сохраните резервную копию. Поддержка форматов сессий, внешнего оборудования и сторонних плагинов пока ограничена. Готового универсального установщика в этом выпуске нет.</p>
 <h2>Что можно попробовать</h2>
 <ul>
 <li>Открыть рабочую копию совместимой сессии Ardour, подключить входы и выходы, записать дубль, править регионы, фейды, усиление и автоматизацию на волне.</li>
@@ -46,9 +46,10 @@ summary{display:flex;align-items:baseline;gap:12px;cursor:pointer;list-style:non
 <p>Код GTK входит в форк и сохраняет возможности исходного редактора. Интерфейс GPUI развивается по <a href="#progress">матрице паритета</a>. Перенос движка на Rust продолжается. Внешняя сборка Windows VST, Wine, Proton, коммерческие плагины и старые комплекты DAW Lab в исходный выпуск не входят.</p>
 <h2>Сборка и установка</h2>
 <p>На новом компьютере понадобятся Git с поддержкой SHA-256, Bash, C++17, Python 3.10+, <a href="https://rustup.rs/">rustup</a> и доступ к сети при первой сборке. Пример для Ubuntu 24.04 с Universe. Для других систем см. <a href="#linux">зависимости и назначение каталогов</a>.</p>
-<pre><code class="language-bash">git clone https://github.com/deepson/radour.git
+<pre><code class="language-bash"># В распакованном архиве откройте radour-0.2 и пропустите следующие две команды.
+# Клонирование без указания тега даёт текущую основную ветку проекта.
+git clone https://github.com/deepson/radour.git
 cd radour
-# Чтобы воспроизвести именно выпуск 0.1, выполните git switch --detach v0.1
 sudo apt-get update
 xargs -a tools/release/linux/ubuntu-24.04.txt sudo apt-get install -y --no-install-recommends
 rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
@@ -116,14 +117,27 @@ tools/release/build-linux.sh --smoke
 <p>В период 17–27 декабря 2026 года разработчики Radour изменили <a href="https://github.com/Ardour/ardour/tree/22ed8656c2533e325322ff11831448e5123e0d4b">дерево Ardour 9.8</a>. Объединённая программа распространяется по <a href="LICENSE">GNU GPL версии 3</a>, без гарантий. Самостоятельные компоненты сохраняют свои условия. См. <a href="LICENSES/README.md">разбор лицензий и обязательств</a>, <a href="COPYING">оригинальный COPYING</a> и <a href="LICENSES/cargo-linux-x86_64.tsv">список зависимостей</a>.</p>
 <p>Radour — самостоятельный проект. По вопросам этой сборки обращайтесь в <a href="https://github.com/deepson/radour/issues">трекер Radour</a>.</p>
 </template>
-<template id="p-quick"><h1>Первая сессия в Radour 0.1</h1>
+<template id="p-release"><h1>Radour 0.2</h1>
+<p>Предварительный выпуск исходников для Linux x86-64. Версия крейтов 0.2.0. Сборка включает интерфейс Rust + GPUI и отдельный хост на базе libardour 9.8.</p>
+<h2>Запись</h2>
+<ul>
+<li>Если сразу после автоматического выхода из врезки нажать Stop, перейти к следующей позиции и вновь включить запись, движок дожидается подтверждённого хвоста предыдущего дубля. Обычный Play не взводит новую запись. Оставшийся хвост проверяется по каждому каналу в режиме компенсации Existing Material. Защита рассчитана на локальную аудиоврезку вперёд без пропусков, длиной хвоста до 100 мс с округлением до блока. Она не исправляет потерянные при XRUN сэмплы.</li>
+<li>Если один из каналов не записался, соответствующий регион не попадает в плейлист. Исправные дорожки группового дубля остаются в сессии. GPUI сообщает об ошибке. Если снимок удалось сохранить, в рабочей копии остаётся файл <code>failed-take-*/capture.json</code> со списком путей относительно папки сессии. Проверяйте WAV по отдельности. Полный диск может помешать и сохранению снимка, поэтому перед новой попыткой скопируйте рабочую папку целиком.</li>
+<li>При подготовке записи и сохранении дубля GPUI движок пишет XML из текущего дерева состояния без построения второй полной копии. Обычный ручной Save, шаблоны, архивирование и механизм временного файла с переименованием сохранены.</li>
+<li>Повторяющиеся фейды и огибающие объединяются на одной странице данных редактора до преобразования в JSON. В ключ сравнения входят позиции узлов между сэмплами, значения и вид интерполяции.</li>
+</ul>
+<h2>Как проверить</h2>
+<p>Положите архив и контрольную сумму в одну папку. Выполните <code>sha256sum -c radour-0.2-source.tar.gz.sha256</code>, распакуйте <code>radour-0.2-source.tar.gz</code> и следуйте <a href="#linux">инструкции Linux</a>. Для первой пробы используйте <a href="#quick">учебную сессию</a>. Подробности и границы проверок есть в <a href="#checked">журнале</a>.</p>
+<p>Архив содержит исходники. В него не входят коммерческие плагины, Wine, сторонние бинарные комплекты и пользовательские данные. Для работы над существующим проектом сначала сделайте резервную копию. Аппаратные измерения, полный паритет с Ardour и переносимая установка остаются отдельными этапами.</p>
+</template>
+<template id="p-quick"><h1>Первая сессия в Radour 0.2</h1>
 <p><a href="#linux">Сборка</a> · <a href="doc/lab/lanes/gpui-workspaces.md">Редактор</a> · <a href="doc/lab/lanes/gpui-live.md">Восстановление записей</a></p>
 <h2>Проверка без звуковой карты</h2>
 <p>После установки выполните из корня репозитория следующие команды.</p>
 <pre><code class="language-bash">./run.sh --gpui --version
 tools/release/build-linux.sh --smoke
 </code></pre>
-<p>Ожидается <code>Radour 0.1</code> и отчёт PASS. Проверка открывает копию Base с тестовым бэкендом, проверяет шаблоны, WAV и видеопроцесс. Она не включает запись с физического микрофона.</p>
+<p>Ожидается <code>Radour 0.2</code> и отчёт PASS. Проверка открывает копию Base с тестовым бэкендом, проверяет шаблоны, WAV и видеопроцесс. Она не включает запись с физического микрофона.</p>
 <h2>Пробный дубль</h2>
 <ol>
 <li>Запустите JACK или PipeWire с поддержкой JACK на 48 кГц. Откройте <code>./run.sh --gpui --cinema</code>. Перед записью подключите наушники.</li>
@@ -172,9 +186,13 @@ tools/release/build-linux.sh --smoke
 </tbody>
 </table></div>
 <p>Для отчёта приложите версию, дистрибутив, графическую сессию, аудиобэкенд, частоту, буфер и короткий способ воспроизведения на примере Studio. Не прикладывайте частные записи, лицензии и ключи.</p>
+<h2>Если диск не принял часть дубля</h2>
+<p>После сообщения об ошибке записи проверьте свободное место и права на папку рабочей копии. Закройте сессию и сделайте копию каталога целиком, включая скрытые файлы. Успешно записанные дорожки из того же прохода могут уже находиться в плейлисте. Стереорегион с недостающим каналом в плейлист не добавляется.</p>
+<p>В папке сессии откройте <code>failed-take-*/capture.json</code>. Поле <code>paths</code> содержит пути к исходным каналам относительно сессии, в порядке входов. При групповой записи ищите <code>paths</code> в каждой строке <code>captures</code>. Проверьте длительность и содержимое каждого WAV. Поле <code>start</code> задаёт исходную позицию в сэмплах, <code>residual</code> обозначает дополнительную поправку задержки. Перед повторным импортом сравните эти данные с таймлайном. Пустой файл не содержит сигнала.</p>
+<p>Если сохранить снимок или переместить журнал не удалось, не удаляйте <code>.dawlab-recording.json</code>, <code>*.pending</code>, <code>*.reclog</code> и файлы из <code>interchange</code>. Восстановление возможно только для данных, которые уже попали на диск.</p>
 </template>
 <template id="p-legacy"><h1>Архив руководства DAW Lab</h1>
-<p>Эта редакция описывает стенд разработки, включая комплект 67 и старые команды. Для Radour 0.1 начните с <a href="#start">README</a> и <a href="#linux">инструкции сборки</a>.</p>
+<p>Эта редакция описывает стенд разработки, включая комплект 67 и старые команды. Для Radour 0.2 начните с <a href="#start">README</a> и <a href="#linux">инструкции сборки</a>.</p>
 <p>Независимая экспериментальная сборка для Linux x86-64. Спасибо участникам <a href="https://ardour.org/">Ardour</a> за открытый код. В основе этого приложения исходный редактор и звуковой движок, дополненные кодом C++ и библиотекой Rust. Нативный редактор сохраняет штатные MIDI, микшер, шины, матрицы портов и пинов, плагины, Lua и инструменты монтажа. Отдельно развивается <a href="#client">редактор на GPUI</a>.</p>
 <p><a href="#progress-log">Журнал разработки</a> · <a href="#steps">План и критерии приёмки</a> · <a href="#checked">Результаты проверок</a> · <a href="#web">Совместная работа и браузер</a> · <a href="#audit">Технический аудит</a></p>
 <h2>Запуск</h2>
@@ -331,6 +349,12 @@ tools/release/build-linux.sh --smoke
 <p>Условия исходного кода приведены в <a href="COPYING">COPYING</a>, <a href="rust-daw/COPYING">COPYING для новых модулей</a> и заголовках отдельных файлов. <a href="#heritage">Происхождение и границы использования имени</a>. Сборка предназначена для локальной разработки и тестов.</p>
 </template>
 <template id="p-checked"><h1>Проверки Radour и DAW Lab</h1>
+<h2>Кандидат 0.2 · 27 декабря 2026 года</h2>
+<ul>
+<li>Исходная точка <code>faf09b11</code>. Сценарий Dummy 48 кГц, блок 256, две стереодорожки. Быстрые Stop и переход на новой записи давали 12 263 и 12 246 сэмплов при ожидаемых 12 503. Воспроизведено ложное завершение дубля при ошибке одного канала. Строгий контроль проверяет PCM, независимую дорожку, Undo/Redo, повторное открытие и следующую запись.</li>
+<li>В предварительной сборке нативного хоста пройдены четыре сценария <code>test_live.py --commit</code> на виртуальном JACK. Отдельно проверено равенство пяти страниц данных для 10 000 регионов командой <code>test_capture_shapes.py</code>. Короткие прогоны под параллельной сборкой не считаются замером производительности.</li>
+<li>Оборудование не проверялось. В виртуальном окружении запрещён доступ к реальным аудиопортам и нет системного RTKit. Под нагрузкой зарегистрированы XRUN. Ошибки при записи моделируются на границе libsndfile. Отказ физического диска и потеря питания не моделируются.</li>
+</ul>
 <h2>Исходный выпуск 0.1 · 27 декабря 2026 года</h2>
 <ul>
 <li>Manjaro Linux x86-64, Rust 1.100.1. В отдельном клоне из GitHub собраны Waf и Cargo с локальной установкой. После исправления генератора Music повторно запущен скрипт сборки с уже собранными объектами. Дважды пройден <code>--smoke</code> с открытием рабочих копий Base и Music через Dummy. Клиент сообщает <code>Radour 0.1</code>.</li>
@@ -1418,7 +1442,7 @@ ollmcp -u http://localhost:4820/mcp
 <h2>Что означает готовность</h2>
 <p>Для изменения нужны коммит, воспроизводимый тест, конфигурация, результат до и после, проверка чтения существующей сессии и повторного открытия. Производительность измеряется без конкурирующих сборок. При отличии аудио указываются точка сравнения и причина допуска. До тега проверяются чистый клон, сценарий установки, документация, комплект лицензий и отсутствие личных данных. <a href="docs/RELEASING.md">Процедура выпуска</a>.</p>
 </template>
-<template id="p-linux"><h1>Сборка и установка Radour 0.1 на Linux</h1>
+<template id="p-linux"><h1>Сборка и установка Radour 0.2 на Linux</h1>
 <p>Цель этой инструкции — установить программу из исходников на ПК разработчика с Linux x86-64. Понадобятся Bash, стандартные утилиты GNU, Python 3.10+, C++17 и Rust с Cargo. Ключи и кэши предыдущего компьютера не нужны. Вводите команды из корня распакованного архива или клона Git. Выберите отдельный каталог с правом записи и без пробелов в пути. Встроенные оболочки CLI Ardour подставляют префикс установки напрямую.</p>
 <h2>Зависимости</h2>
 <p>На Ubuntu 24.04 с включённым Universe используйте <a href="tools/release/linux/ubuntu-24.04.txt">перечень пакетов</a>. Это отправная точка для этой версии дистрибутива. При подборе учтены <a href="https://packages.ubuntu.com/en/source/noble/amd64/sound/ardour">зависимости Ardour в Noble</a> и <a href="https://packages.ubuntu.com/en/noble/lv2-dev">заголовки LV2</a>. На другой системе сверяйте имена через pkg-config. Команда с sudo нужна только для системных пакетов.</p>
@@ -1500,7 +1524,7 @@ local/GPUI-next/start.sh --ardour &quot;$PWD/local/GPUI-next/examples/Studio/Stu
 </code></pre>
 <p>По умолчанию <code>--tree</code> ищет CLI в <code>TREE/local/Studio</code>. Для другого совместимого префикса укажите <code>--studio /путь/к/Studio</code>. Для независимых Git worktree задайте каждому отдельный <code>CARGO_TARGET_DIR</code> и дерево Waf. С полным кэшем Cargo можно установить <code>CARGO_NET_OFFLINE=true</code>. Если загрузка зависимостей при этом завершается ошибкой, сначала выполните <code>cargo fetch --manifest-path rust-daw/Cargo.toml --locked</code> с доступом к сети.</p>
 </template>
-<template id="p-credit"><h1>Авторы и заимствования Radour 0.1</h1>
+<template id="p-credit"><h1>Авторы и заимствования Radour 0.2</h1>
 <p>Radour вырос из <a href="https://github.com/Ardour/ardour/tree/22ed8656c2533e325322ff11831448e5123e0d4b">Ardour 9.8</a>. В основе проекта — работа Paul Davis, Robin Gareus и всего сообщества разработчиков, переводчиков, дизайнеров и тестировщиков Ardour. Программа сохраняет их код и использует libardour для работы с сессиями и звуком. За изменения 17–27 декабря 2026 года отвечают разработчики независимого форка Radour. В историях изменений, исходниках и путях встречается прежнее рабочее имя DAW Lab.</p>
 <p>Имена авторов и условия использования приведены в заголовках соответствующих файлов. См. также <a href="gtk2_ardour/about.cc">список участников Ardour</a>, <a href="TRANSLATORS">переводчиков</a>, <a href="libs/gtkmm2ext/AUTHORS">авторов gtkmm2ext</a>, <a href="rust-daw/upstream/ardour-source/NOTICE.md">уведомление о перенесённых материалах</a> и <a href="LICENSES/README.md">лицензионную ведомость</a>.</p>
 <h2>Что перенесено из Ardour</h2>
@@ -4157,7 +4181,7 @@ cargo build --locked --offline -p daw-collab --target wasm32-unknown-unknown
 <template id="p-client"><h1>Radour · клиент GPUI</h1>
 <p><a href="#start">Основная программа</a> · <a href="#steps">Текущий план и критерии приёмки</a></p>
 <p>Независимая свободная переработка Ardour 9.8 на Rust и GPUI. Рабочее название. Спасибо разработчикам Ardour за исходники, архитектуру и интерфейс. Эта сборка выпускается отдельно от проекта Ardour.</p>
-<p><strong>Radour 0.1.</strong> <a href="#linux">Сборка из исходников</a> и <a href="#roadmap">дорожная карта</a>. <a href="doc/lab/lanes/gpui-workspaces.md">Палитры и диалоги</a> и <a href="doc/lab/next-three.md">следующий план</a>. В установленном проекте из корня Git используйте <code>./run.sh --gpui --cinema</code>. Названия пакетов Cargo и путей к старым профилям сохранены.</p>
+<p><strong>Radour 0.2.</strong> <a href="#linux">Сборка из исходников</a> и <a href="#roadmap">дорожная карта</a>. <a href="doc/lab/lanes/gpui-workspaces.md">Палитры и диалоги</a> и <a href="doc/lab/next-three.md">следующий план</a>. В установленном проекте из корня Git используйте <code>./run.sh --gpui --cinema</code>. Названия пакетов Cargo и путей к старым профилям сохранены.</p>
 <p><strong>Описание прототипа на 18 декабря 2026 года.</strong> В папке есть работающий экспериментальный редактор для Linux x86-64, исходники Rust и код новых модулей форка Ardour 9.8. Сейчас это две раздельные сборки. В редактор уже перенесена математика фейдера. Порт карт пинов пока проверяется в ядре отдельно. Режим <a href="doc/lab/lanes/gpui-timeline.md">монтажа .ardour</a> открывает реальные аудиорегионы и сохраняет изменения в отдельный проект. Из корня форка с локальной сборкой запустите <code>./run.sh --gpui --example</code>. Доступно сухое моно. <a href="doc/lab/lanes/gpui-native.md">Отдельный клиент libardour</a> проверяет транспорт и фейдеры. Для записи с фонограммой запустите <code>./run.sh --gpui --example --overdub</code> в Linux с PipeWire. Для записи без сопровождения используйте <code>./run.sh --gpui --example --mic</code>. Включение входа требует нажатия кнопки в окне. Проверен виртуальный источник PipeWire. Физическое устройство не проверено.</p>
 <p>В <a href="doc/lab/lanes/gpui-workspaces.md#%D1%87%D1%82%D0%B5%D0%BD%D0%B8%D0%B5-%D0%B2%D0%BE%D0%BB%D0%BD%D1%8B">живом редакторе</a> появилось раздельное отображение каналов вплоть до отдельных отсчётов. Масштаб времени меняется через Ctrl + колесо, высота дорожки меняется за нижнюю кромку заголовка. В Linux для чтения PCM нужна libsndfile.</p>
 <p>В <a href="doc/lab/lanes/gpui-video.md">видеомонтаже V1</a> клиент связывает секвенцию FilmCraft с рабочей копией Ardour. Из корня форка запустите <code>./run.sh --gpui --cut</code>. Для новой секвенции в своей сессии добавьте к <code>--live --video ФАЙЛ</code> флаг <code>--montage</code>.</p>

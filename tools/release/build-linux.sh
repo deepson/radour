@@ -5,7 +5,7 @@ set -euo pipefail
 
 usage() {
     cat <<'HELP'
-Radour 0.1 · Linux x86-64
+Radour 0.2 · Linux x86-64
   tools/release/build-linux.sh [--output DIR]
   tools/release/build-linux.sh --tree DIR [--studio DIR] [--output DIR]
   tools/release/build-linux.sh --check
