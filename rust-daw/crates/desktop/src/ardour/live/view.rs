@@ -274,6 +274,7 @@ pub(super) fn run(
                         record_targets: Vec::new(),
                         stop_after_arm: None,
                         saving_take: SavingTake::Idle,
+                        play_start: PlayStart::Idle,
                         closing: false,
                         failed: false,
                         status: "Подготовка рабочей копии и графа JACK…".into(),
@@ -412,9 +413,46 @@ impl SavingTake {
     }
 }
 
+// Playback can begin before GPUI receives the seek/play result. In that gap
+// the displayed transport is stale. Retain one stop, never another play or arm.
+#[derive(Default)]
+enum PlayStart {
+    #[default]
+    Idle,
+    Waiting,
+    Stop,
+}
+impl PlayStart {
+    fn active(&self) -> bool {
+        !matches!(self, Self::Idle)
+    }
+    fn request_stop(&mut self) -> bool {
+        if !self.active() {
+            return false;
+        }
+        *self = Self::Stop;
+        true
+    }
+    fn finish(&mut self) -> bool {
+        matches!(std::mem::take(self), Self::Stop)
+    }
+}
+
 #[cfg(test)]
 mod deferred_tests {
-    use super::SavingTake;
+    use super::{PlayStart, SavingTake};
+    #[test]
+    fn stop_during_cue_start_is_consumed_once() {
+        let mut start = PlayStart::Idle;
+        assert!(!start.request_stop());
+        start = PlayStart::Waiting;
+        assert!(!start.finish());
+        start = PlayStart::Waiting;
+        assert!(start.request_stop() && start.request_stop());
+        assert!(start.finish());
+        assert!(!start.active() && !start.finish());
+    }
+
     #[test]
     fn one_cue_after_acknowledged_stop_only() {
         let mut pending = SavingTake::Idle;
@@ -458,6 +496,7 @@ struct Live {
     record_targets: Vec<String>,
     stop_after_arm: Option<Action>,
     saving_take: SavingTake,
+    play_start: PlayStart,
     closing: bool,
     failed: bool,
     status: String,
@@ -654,6 +693,10 @@ impl Live {
             self.status = "Переход отменён · сохраняю дубль".into();
             return;
         }
+        if matches!(cmd, Action::Stop | Action::Play(false)) && self.play_start.request_stop() {
+            self.status = "Остановлю воспроизведение сразу после запуска".into();
+            return;
+        }
         if self.arming && matches!(cmd, Action::Stop | Action::AbortCapture) {
             if self.stop_after_arm.is_none() {
                 self.stop_after_arm = Some(cmd);
@@ -761,7 +804,16 @@ impl Live {
         };
         let stopping =
             matches!(cmd, Action::Stop) && self.state.as_ref().is_some_and(|s| s.punch.is_some());
+        let starts = matches!(cmd, Action::Play(true))
+            || matches!(cmd, Action::Cue(_) | Action::Step(_))
+                && self
+                    .state
+                    .as_ref()
+                    .is_some_and(|s| s.snap.session.transport.auto_play);
         if self.tx.try_send(cmd).is_ok() {
+            if starts {
+                self.play_start = PlayStart::Waiting;
+            }
             if stopping {
                 self.saving_take = SavingTake::Waiting;
                 self.status = "Сохраняю дубль…".into();
@@ -1202,6 +1254,7 @@ impl Live {
                     self.offline = true;
                     self.arming = false;
                     self.stop_after_arm = None;
+                    self.play_start = PlayStart::Idle;
                     self.saving_take = SavingTake::Idle;
                     self.input = None;
                     self.status = message;
@@ -1369,6 +1422,17 @@ impl Live {
                     self.ungrouping = None;
                     self.waiting = false;
                     self.arming = false;
+                    if self.play_start.finish()
+                        && !self.closing
+                        && !self.offline
+                        && self
+                            .state
+                            .as_ref()
+                            .is_some_and(|s| s.punch.is_none() && !s.snap.session.transport.stopped)
+                    {
+                        self.send(Action::Stop);
+                        continue;
+                    }
                     if let Some(cmd) = self.stop_after_arm.take()
                         && self.state.as_ref().is_some_and(|s| s.punch.is_some())
                     {
@@ -1391,6 +1455,7 @@ impl Live {
                 }
                 Event::Failed(msg) => {
                     self.saving_take = SavingTake::Idle;
+                    self.play_start = PlayStart::Idle;
                     self.failed = true;
                     self.state = None;
                     self.status = if msg.contains("missing_vst") {
@@ -1447,7 +1512,7 @@ impl Live {
         }
     }
     fn toggle(&mut self) {
-        if self.arming {
+        if self.arming || self.play_start.active() {
             self.send(Action::Stop);
             return;
         }

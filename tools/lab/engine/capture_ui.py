@@ -309,8 +309,11 @@ def run(call, app, voice, send, close, tap):
         original = call("session.regions")["value"]
         fail = mode.startswith("fail")
         jumping = mode.endswith("jump")
+        play_jump = mode == "play-jump"
+        cancel_jump = mode == "cancel-jump"
         if jumping:
-            call("transport.auto_play", enabled=False)
+            monitor = call("session.status")["auto_input"]
+            call("transport.auto_play", enabled=play_jump)
             sheet = call("cue.list", first=0)
             assert sheet["items"][1]["locate"] == 156000, sheet
         for i in range(2):
@@ -322,14 +325,30 @@ def run(call, app, voice, send, close, tap):
                 # The navigation keystroke arrives before Stop can publish the new snapshot.
                 send(False)
                 send("next")
-                state = sync()
-                deadline = time.monotonic() + (1 if fail else 5)
-                while state["frame"] != 156000 and time.monotonic() < deadline:
-                    time.sleep(.05)
-                    state = call("session.status")
-                assert not state["recording"] and not state["playing"]
-                assert (state["frame"] == 156000) == (not fail), ("post-stop cue",mode,state["frame"])
+                if cancel_jump:
+                    send("cancel")
+                if play_jump:
+                    state = observe(False, True, 156000)
+                    assert state["selected_cue"] == 1 and state["auto_play"]
+                else:
+                    state = sync()
+                    blocked = fail or cancel_jump
+                    deadline = time.monotonic() + (1 if blocked else 5)
+                    while state["frame"] != 156000 and time.monotonic() < deadline:
+                        time.sleep(.05)
+                        state = call("session.status")
+                    assert not state["recording"] and not state["playing"]
+                    assert (state["frame"] == 156000) != blocked, ("post-stop cue", mode, state["frame"])
+                    assert (state["selected_cue"] == 1) != blocked
+                assert state["auto_input"] == monitor
                 print("PASS GPUI queued cue after Stop", mode, state["frame"], flush=True)
+                if play_jump:
+                    state = stop()
+                    # A dropped Space used to leave the app rolling to session end.
+                    assert state["stopped"] and state["frame"] < 156000 + 48000 * 2, (
+                        "missed immediate Stop", state["stopped"], state["frame"])
+                    print("PASS GPUI immediate stop after cue playback", state["frame"], flush=True)
+                    call("transport.auto_play", enabled=False)
             else:
                 state = stop()
             assert state.get("failed_takes", 0) == int(fail), state
@@ -345,7 +364,9 @@ def run(call, app, voice, send, close, tap):
                 if mode == "seekroll":
                     send(False)
                     observe(False, True)
-                    stop()
+                    replay = stop()
+                    assert replay["stopped"] and replay["frame"] < end + 48000 * 2, (
+                        "missed immediate Stop after play", replay["stopped"], replay["frame"])
                     call("transport.seek", frame=origin-4096)
                 sync()
         print("PASS GPUI", mode, "frame-accurate", [r["length"] for r in new], "XRUN", state["xruns"] - baseline, flush=True)
