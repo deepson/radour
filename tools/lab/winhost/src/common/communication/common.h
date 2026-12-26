@@ -416,9 +416,9 @@ class SocketHandler {
         return dawlab::exchange_ack(socket_.native_handle(), buffer.data(), size, pending);
     }
 
-    bool drain_ack() noexcept {
+    bool drain_ack(bool& untouched) noexcept {
         dawlab::Deadline immediate(0);
-        return dawlab::read_ack(socket_.native_handle());
+        return dawlab::read_ack(socket_.native_handle(), &untouched);
     }
 #endif
 

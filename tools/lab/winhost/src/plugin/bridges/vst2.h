@@ -136,6 +136,7 @@ class Vst2PluginBridge : PluginBridge<Vst2Sockets<std::jthread>> {
     AEffect plugin_;
     dawlab::ClientHealth health_{config_.group, info_.normalize_wine_prefix().string()};
     dawlab::Budget budget_;
+    int64_t pending_until_ = 0;
     bool pending_ack_ = false; // DSP thread only, no outstanding SHM writes allowed
     std::unique_ptr<std::atomic<float>[]> parameters_;
     int parameter_count_ = 0;
