@@ -113,6 +113,11 @@ void begin_export (Json const& a) {
         !session.config.get_external_sync () && !session.engine ().freewheeling (),"stop_first");
     require (a.is_object () && a.contains ("start") && a.contains ("end") && a["start"].is_number_unsigned () &&
         a["end"].is_number_unsigned () && a["start"]<a["end"] && a["end"]<=session.current_end_sample (),"export_range");
+    if (!a.contains ("format") || a["format"]!="midi") {
+        auto routes=session.get_routes ();
+        for (auto const& r:*routes) for (auto const& p:visible_chain (r))
+            require (!std::dynamic_pointer_cast<PortInsert> (p) || !p->enabled (),"insert_realtime");
+    }
     if (a.contains ("format") && a["format"]=="analysis") {
         return measure_output (a["start"].get<samplepos_t> (),a["end"].get<samplepos_t> ());
     }

@@ -39,6 +39,8 @@
 #include "ardour/audio_port.h"
 #include "ardour/runtime_functions.h"
 #include "ardour/port_set.h"
+#include "ardour/port_insert.h"
+#include "ardour/mtdm.h"
 #include "ardour/audiofilesource.h"
 #include "ardour/audioregion.h"
 #include "ardour/silentfilesource.h"
@@ -313,6 +315,10 @@ void inspect (XMLNode const& node, fs::path const& media, bool native, unsigned&
 		// admitted insert. Keep checking its ports recursively.
 		if (attr (node,"type")=="sidechain") {
 			require (native && in_insert,"unsupported_processor");
+		} else if (attr (node,"type")=="port") {
+			// Native PortInsert only. Its IO is inspected recursively
+			// and all ExtConnection entries are detached before use.
+			require (native && !in_insert,"unsupported_processor");
 		} else if (!builtin.count (attr (node, "type"))) {
 			auto uri = attr (node,"unique-id");
 			auto type = attr (node,"type");
@@ -1441,6 +1447,11 @@ public:
 			ops.push_back ("console.send_link");
 			ops.push_back ("console.send_external");
 			ops.push_back ("device.send_pair");
+			ops.push_back ("console.port_insert");
+			ops.push_back ("console.port_remove");
+			ops.push_back ("device.insert_pair");
+			ops.push_back ("device.insert_enable");
+			ops.push_back ("device.insert_measure");
 			ops.push_back ("console.pin_mix");
 			ops.push_back ("device.pin_patch");
 			ops.push_back ("device.bundle");

@@ -7,11 +7,12 @@ std::shared_ptr<Send> stereo_send (Proc const& p) const {
            s->output () && s->output ()->n_ports ()==ChanCount (DataType::AUDIO,2) ? s : nullptr;
 }
 
-Json send_ports (std::shared_ptr<Send> const& s) const {
+Json processor_ports (Proc const& s,std::shared_ptr<IO> const& io,bool input) const {
+    auto width=io->n_ports ().n_audio ();
     auto linked=Json::array (), saved=Json::array ();
-    for (uint32_t i=0;i<2;++i) {
+    for (uint32_t i=0;i<width;++i) {
         std::vector<std::string> connections;
-        s->output ()->audio (i)->get_connections (connections);
+        io->audio (i)->get_connections (connections);
         for (auto const& name:connections)
             if (!session.engine ().port_is_mine (name) && g_utf8_validate (name.c_str (),name.size (),nullptr))
                 linked.push_back ({i,name});
@@ -19,8 +20,10 @@ Json send_ports (std::shared_ptr<Send> const& s) const {
     if (auto hints=s->extra_xml (port_hints_node)) for (auto item:hints->children ("Hint")) {
         uint32_t i=0;
         auto name=attr (*item,"name");
-        if (item->get_property ("channel",i) && i<2 && !name.empty () && name.size ()<=1024 &&
-            saved.size ()<256 && !s->output ()->audio (i)->connected_to (name))
+        bool in=false,midi=false;
+        if (item->get_property ("input",in) && in==input && item->get_property ("midi",midi) && !midi &&
+            item->get_property ("channel",i) && i<width && !name.empty () && name.size ()<=1024 &&
+            saved.size ()<256 && !io->audio (i)->connected_to (name))
             saved.push_back ({i,name});
     }
     return {{"connected",linked},{"remembered",saved}};
@@ -28,6 +31,7 @@ Json send_ports (std::shared_ptr<Send> const& s) const {
 
 void external_history (Strip const& r,bool post,std::string id,uint64_t& revision) {
     bool adding=id.empty ();
+    if (adding) require (visible_chain (r).size ()<128,"insert_limit");
     edit ({[this,r,post,id,index=0,xml=std::shared_ptr<XMLNode> ()](double on) mutable {
         require (stopped () && graph_editable (),"stop_first");
         if (!on) {

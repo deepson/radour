@@ -550,7 +550,20 @@ pub struct MeterPort {
     pub max: f32,
 }
 #[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
+pub struct PortInsert {
+    pub width: u32,
+    pub sends: u32,
+    pub returns: u32,
+    pub measured: u32,
+    #[serde(skip_serializing)]
+    pub input: SendPorts,
+    #[serde(skip_serializing)]
+    pub output: SendPorts,
+}
+#[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
 pub struct Slot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port_insert: Option<Box<PortInsert>>,
     #[serde(default)]
     pub latency: u32,
     #[serde(default)]
@@ -1022,6 +1035,8 @@ impl Music {
                         && l.slots.len() == r.slots.len()
                         && l.slots.iter().zip(&r.slots).all(|(x, y)| {
                             x.id == y.id
+                                // Measured latency depends on the current audio block size.
+                                && x.port_insert.as_ref().map(|p|p.width)==y.port_insert.as_ref().map(|p|p.width)
                                 && AuxSend::same(x.aux.as_ref(), y.aux.as_ref())
                                 && PinLayout::same_saved(x.pins.as_deref(), y.pins.as_deref())
                                 && x.alias == y.alias
@@ -1591,6 +1606,11 @@ impl Engine {
                 | "console.send_link"
                 | "console.send_external"
                 | "device.send_pair"
+                | "console.port_insert"
+                | "console.port_remove"
+                | "device.insert_pair"
+                | "device.insert_measure"
+                | "device.insert_enable"
                 | "console.pin_mix"
                 | "device.pin_patch"
                 | "device.bundle"
@@ -2004,6 +2024,11 @@ fi
                     json!({"op":"console.send_link"}),
                     json!({"op":"console.send_external"}),
                     json!({"op":"device.send_pair"}),
+                    json!({"op":"console.port_insert"}),
+                    json!({"op":"console.port_remove"}),
+                    json!({"op":"device.insert_pair"}),
+                    json!({"op":"device.insert_measure"}),
+                    json!({"op":"device.insert_enable"}),
                     json!({"op":"console.pin_memory"}),
                     json!({"op":"device.pin_patch"}),
                     json!({"op":"device.bundle"}),

@@ -676,7 +676,9 @@ def test_window():
                         rpc("notifications/initialized",{},True)
                         wait_for(recording=False,playing=False)
                         return saved
-                    if os.getenv("EXTERNAL_SEND")=="1":
+                    if os.getenv("PORT_INSERT")=="1":
+                        run_path("/port_insert.py")["exercise"](call,invoke,key,click,wait_for,wait_view,page,shot,voice,reopen,children)
+                    elif os.getenv("EXTERNAL_SEND")=="1":
                         run_path("/external_send.py")["exercise"](call,invoke,key,click,wait_for,page,shot,voice,reopen,children)
                     else:
                         run_path("/key_ports.py")["exercise"](call,invoke,key,click,double,wait_for,page,shot,voice,effects,reopen,children,control)
@@ -17328,6 +17330,7 @@ def run():
     parser.add_argument("--music",action="store_true")
     parser.add_argument("--audio-return",action="store_true",help="External JACK audio client with real stereo capture")
     parser.add_argument("--port-groups",action="store_true",help="Named external JACK groups across two sessions")
+    parser.add_argument("--port-insert",action="store_true",help="Native PortInsert and round trip over a delayed JACK loop")
     parser.add_argument("--external-send",action="store_true",help="Native stereo JACK send and two internal Aux returns")
     parser.add_argument("--key-ports",action="store_true",help="External audio detector in a private JACK graph")
     parser.add_argument("--pin-routing", action="store_true", help="Exercise instrument pins on isolated impulses with --music --launcher --dpi 2")
@@ -17342,7 +17345,7 @@ def run():
         if not args.workspace or not args.launcher or args.dpi!=2:
             parser.error("--port-groups requires --workspace --launcher --dpi 2")
         args.parity=args.stereo_take=args.eight_inputs=True
-    if args.external_send: args.key_ports=True
+    if args.external_send or args.port_insert: args.key_ports=True
     if args.key_ports:
         if not args.workspace or not args.launcher or args.dpi!=2:
             parser.error("--key-ports requires --workspace --launcher --dpi 2")
@@ -17376,7 +17379,7 @@ def run():
         (root / "exports").mkdir()
         config = root / "home/.config/pipewire/pipewire.conf.d"
         config.mkdir(parents=True)
-        settings=two_sinks(CONFIG).replace("QUANTUM", "1024" if args.fx_waves or args.midi_return else "512")
+        settings=two_sinks(CONFIG).replace("QUANTUM", "1024" if args.fx_waves or args.midi_return or args.port_insert else "512")
         if args.stereo_take or args.group_take: settings=settings.replace("[ MONO ]","[ FL FR FC LFE RL RR SL SR ]" if args.eight_inputs or args.group_take else "[ FL FR ]")
         (config / "90-test.conf").write_text(settings)
         if args.montage:
@@ -17411,6 +17414,12 @@ def run():
         if args.port_groups:
             cmd += ["--ro-bind",Path(__file__).with_name("test_bundles.py").resolve(),"/bundles.py",
                     "--setenv","PORT_GROUPS","1"]
+        if args.port_insert:
+            sp.run(["g++","-std=c++17","-O2",Path(__file__).with_name("test_port_insert.cc"),
+                    "-ljack","-o",root/"loopback"],check=True)
+            cmd += ["--ro-bind",root/"loopback","/loopback",
+                    "--ro-bind",Path(__file__).with_name("test_port_insert.py").resolve(),"/port_insert.py",
+                    "--setenv","PORT_INSERT","1"]
         if args.external_send:
             cmd += ["--ro-bind",Path(__file__).with_name("test_external_send.py").resolve(),"/external_send.py",
                     "--setenv","EXTERNAL_SEND","1"]

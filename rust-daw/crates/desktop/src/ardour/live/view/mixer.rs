@@ -64,6 +64,14 @@ fn slot_name(s: &Slot) -> String {
         "Fader".into()
     } else if s.aux.as_ref().is_some_and(|a| a.target.starts_with("SC:")) {
         format!(">SC {}", s.name)
+    } else if let Some(pi) = &s.port_insert {
+        if pi.returns < pi.width {
+            format!("! Возврат {}/{}", pi.returns, pi.width)
+        } else if pi.sends < pi.width {
+            format!("! Посыл {}/{}", pi.sends, pi.width)
+        } else {
+            format!("JACK ↔ {} · {} сэмп.", pi.width, pi.measured)
+        }
     } else if let Some(jack) = s.aux.as_ref().and_then(|a| a.jack.as_ref()) {
         let mark = if !jack.connected.is_empty() {
             "✓"
@@ -507,7 +515,7 @@ impl Live {
                 .text_size(px(9.8))
                 .cursor_pointer()
                 .id(SharedString::from(format!("insert-{}", slot.id)))
-                .when(!r.frozen && (fx || aux || slot.kind=="meter"), |b| {
+                .when(!r.frozen && (fx || aux || slot.port_insert.is_some() || slot.kind=="meter"), |b| {
                     b.on_drag(
                         patchbay::Insert::from_slot(&r.id, slot),
                         |item, _, _, cx| cx.new(|_| item.clone()),

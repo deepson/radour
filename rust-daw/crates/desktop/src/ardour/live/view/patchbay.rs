@@ -799,7 +799,7 @@ impl Live {
                 }
             }
             Picker::Sends(_) => {
-                title("Добавить посыл на шину");
+                title("Посылы и внешние вставки");
                 let rid = id.clone();
                 tabs = tabs.child(
                     tool(
@@ -864,6 +864,16 @@ impl Live {
                             false,
                             Action::Console(
                                 json!({"op":"console.send_external","route":id,"post":post}),
+                            ),
+                        );
+                    }
+                    for post in [false, true] {
+                        let when = if post { "после" } else { "до" };
+                        add(
+                            format!("Вставка JACK  ·  {when} фейдера"),
+                            false,
+                            Action::Console(
+                                json!({"op":"console.port_insert","route":id,"post":post}),
                             ),
                         );
                     }
@@ -1266,6 +1276,100 @@ impl Live {
                         false,
                         Action::Console(json!({"op":"console.send_remove","route":id,"slot":key})),
                     );
+                }
+                if let Some(pi) = &slot.port_insert {
+                    let width = pi.width as usize;
+                    title(&format!(
+                        "{} сэмп. · ↑{}/{} ↓{}/{}",
+                        pi.measured, pi.sends, width, pi.returns, width
+                    ));
+                    tabs = tabs.child(tool(cx, "refresh-insert", "↻ JACK", false, |v, _, _| {
+                        v.send(Action::Ports)
+                    }));
+                    add(
+                        if slot.enabled {
+                            "Выключить вставку"
+                        } else {
+                            "Включить вставку"
+                        }
+                        .into(),
+                        slot.enabled,
+                        Action::Console(
+                            json!({"op":"device.insert_enable","route":id,"slot":key,"enabled":!slot.enabled}),
+                        ),
+                    );
+                    if !slot.enabled && (1..=2).contains(&width) {
+                        add(
+                            "Измерить · тестовый сигнал на выход 1".into(),
+                            false,
+                            Action::Console(
+                                json!({"op":"device.insert_measure","route":id,"slot":key}),
+                            ),
+                        );
+                        add(
+                            "Удалить выключенную вставку".into(),
+                            false,
+                            Action::Console(
+                                json!({"op":"console.port_remove","route":id,"slot":key}),
+                            ),
+                        );
+                        for (input, label, jack, apps, devices) in [
+                            (
+                                false,
+                                "Посыл",
+                                &pi.output,
+                                &s.ports.app_sinks,
+                                &s.ports.outputs,
+                            ),
+                            (
+                                true,
+                                "Возврат",
+                                &pi.input,
+                                &s.ports.app_sources,
+                                &s.ports.inputs,
+                            ),
+                        ] {
+                            let mut missing = jack
+                                .remembered
+                                .iter()
+                                .map(|(_, port)| port)
+                                .collect::<std::collections::BTreeSet<_>>();
+                            for group in [apps, devices]
+                                .into_iter()
+                                .flat_map(|ports| {
+                                    ports
+                                        .chunk_by(|a, b| a.split(':').next() == b.split(':').next())
+                                })
+                                .flat_map(|group| group.chunks_exact(width))
+                            {
+                                let on = group.iter().enumerate().all(|(i, name)| {
+                                    jack.connected
+                                        .iter()
+                                        .any(|(n, p)| *n == i as u32 && p == name)
+                                });
+                                let hint = group.iter().enumerate().any(|(i, name)| {
+                                    jack.remembered
+                                        .iter()
+                                        .any(|(n, p)| *n == i as u32 && p == name)
+                                });
+                                for port in group {
+                                    missing.remove(port);
+                                }
+                                let mark = if !on && hint { "○ " } else { "" };
+                                add(
+                                    format!("{mark}{label} · {}", group.join(" / ")),
+                                    on,
+                                    Action::Console(
+                                        json!({"op":"device.insert_pair","route":id,"slot":key,"type":"audio",
+                                        "input":input,"channel":0,"ports":group,"enabled":!on}),
+                                    ),
+                                );
+                            }
+                            if let Some(name) = missing.first() {
+                                title(&format!("Нет порта · {name}"));
+                            }
+                        }
+                    }
                 }
                 if slot.kind == "instrument" && slot.pins.is_some() && !slot.frozen && !bus {
                     let change = match slot.uri.as_str() {

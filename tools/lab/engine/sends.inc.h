@@ -40,7 +40,7 @@ Json aux_snapshot (Proc const& p) const {
     auto target=aux (p) ? aux (p)->target_route ()->id ().to_s () : (external ? "JACK:" : "SC:")+s->id ().to_s ();
     Json result={{"target",target}, {"gain",c->get_value ()},
                  {"max",c->upper ()}, {"writable",writable (c)}};
-    if (external) result["jack"]=send_ports (external);
+    if (external) result["jack"]=processor_ports (external,external->output (),false);
     if (auto pan=aux_azimuth (s)) {
         bool linked=s->panner_linked_to_route ();
         result["panning"]={{"linked",linked},{"position",pan->get_value ()},
