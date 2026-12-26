@@ -353,6 +353,7 @@ impl Live {
                     cx.stop_propagation();
                     v.choose(&id);
                     v.pick(Picker::Ports(id.clone(), Side::audio(input), 0), e.position);
+                    v.send(Action::Ports);
                     cx.notify()
                 }),
             )
@@ -1473,6 +1474,7 @@ impl Live {
                     }
                 }
                 if *ch < channels {
+                    let mut missing = Vec::new();
                     for &page in if apps { &[2][..] } else { &[1, 0][..] } {
                         for row in matrix::endpoints(s, route, side, page, *ch..*ch + 1) {
                             if let Some((on, action)) = row.cells.into_iter().next() {
@@ -1482,9 +1484,12 @@ impl Live {
                                     format!("JACK   ·   {}", row.label)
                                 };
                                 add(label, on, action);
+                            } else {
+                                missing.push(label(row.label, MUTED).h(px(25.)).truncate());
                             }
                         }
                     }
+                    entries.extend(missing);
                 }
             }
         }
@@ -1508,7 +1513,9 @@ impl Live {
         }
         if entries.is_empty() && plugin_count == 0 {
             rows = rows.child(label(
-                if matches!(picker, Picker::Curve(..)) {
+                if matches!(picker, Picker::Slot(..)) {
+                    "Входы и выходы — в «Портах»"
+                } else if matches!(picker, Picker::Curve(..)) {
                     "На полосе ещё нет точек"
                 } else if matches!(picker, Picker::KeySource(..)) {
                     "Нет свободных входов или источников"
@@ -1519,7 +1526,7 @@ impl Live {
                 } else if plugins {
                     "Эффекты не найдены"
                 } else {
-                    "Нет доступных аудиопортов"
+                    "Нет доступных портов"
                 },
                 MUTED,
             ));

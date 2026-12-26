@@ -62,21 +62,50 @@ pub(super) fn endpoints(
             }
         }
     } else if !r.master {
-        let ports = match (input, midi, page == 2) {
-            (true, true, true) => &s.ports.midi_sources,
-            (true, true, false) => &s.ports.midi_inputs,
-            (false, true, true) => &s.ports.midi_sinks,
-            (false, true, false) => &s.ports.midi_outputs,
-            (true, false, true) => &s.ports.app_sources,
-            (true, false, false) => &s.ports.inputs,
-            (false, false, true) => &s.ports.app_sinks,
-            (false, false, false) => &s.ports.outputs,
-        };
+        let ports = connections::external_ports(s, input, midi, page == 2);
         for port in ports {
+            let links: Vec<_> = cells(End::External(port));
+            let hints: Vec<_> = channels
+                .clone()
+                .zip(&links)
+                .filter_map(|(n, (on, _))| {
+                    let local = End::Strip(r, n);
+                    let remote = End::External(port);
+                    let (a, b) = if input {
+                        (remote, local)
+                    } else {
+                        (local, remote)
+                    };
+                    (!on && connections::remembered(a, b, midi)).then(|| (n + 1).to_string())
+                })
+                .collect();
+            let caption = keyboard::caption(port);
             rows.push(Row {
-                label: keyboard::caption(port),
-                cells: cells(End::External(port)),
+                label: if hints.is_empty() {
+                    caption
+                } else {
+                    format!("○ {} · {caption}", hints.join(","))
+                },
+                cells: links,
             })
+        }
+        // Missing endpoints are labels only. No action may outlive a JACK port.
+        for h in &r.port_hints {
+            if h.input == input
+                && h.midi == midi
+                && channels.contains(&h.channel)
+                && !ports.contains(&h.name)
+                && !connections::external_ports(s, input, midi, page != 2).contains(&h.name)
+            {
+                rows.push(Row {
+                    label: format!(
+                        "Нет порта {} · {}",
+                        h.channel + 1,
+                        keyboard::caption(&h.name)
+                    ),
+                    cells: Vec::new(),
+                });
+            }
         }
     }
     rows
