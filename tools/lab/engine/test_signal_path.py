@@ -72,6 +72,12 @@ def exercise(call, invoke, console, view, export):
     assert max(abs(x-y) for x,y in zip(plain,undo,strict=True)) < 1e-5
     call("edit.redo")
     assert comp()["pins"]["keys"] == links
+    for _ in range(10):
+        call("edit.undo")
+        assert comp()["pins"]==reference
+        call("edit.redo")
+        assert comp()["pins"]["keys"]==links
+    print("PASS ten consecutive key send undo/redo cycles, exact detector and send identity",flush=True)
     other = dict(**target,source=room,**{"in":0})
     rev = view()["revision"]
     assert invoke("console.pin_send", **other)["isError"]
