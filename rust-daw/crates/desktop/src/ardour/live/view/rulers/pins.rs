@@ -48,6 +48,7 @@ pub(super) struct Panel {
     chosen: Option<Pin>,
     midi: bool,
     sc: Option<usize>,
+    external: bool,
 }
 impl Panel {
     fn target<'a>(&self, s: &'a State) -> Option<(&'a Strip, &'a Slot, &'a PinLayout)> {
@@ -300,6 +301,74 @@ impl Panel {
             ),
         }
     }
+    fn jack_sources(s: &State, m: &PinLayout, i: usize, cx: &Context<Live>) -> Div {
+        let linked = m.external_sc.get(i).map_or(&[][..], Vec::as_slice);
+        let saved = m.sc_hints.get(i).map_or(&[][..], Vec::as_slice);
+        let mut list = stack().flex_none();
+        let mut offered = std::collections::BTreeSet::new();
+        for (title, names) in [
+            ("Устройства", &s.ports.inputs),
+            ("Приложения", &s.ports.app_sources),
+        ] {
+            if names.is_empty() {
+                continue;
+            }
+            list = list.child(
+                label(title, GOLD)
+                    .px_1()
+                    .h(px(19.))
+                    .text_size(px(11.))
+                    .flex_none(),
+            );
+            for name in names {
+                offered.insert(name);
+                let active = linked.contains(name);
+                let mark = if active {
+                    "✓"
+                } else if saved.contains(name) {
+                    "○"
+                } else {
+                    "   "
+                };
+                let command = json!({"op":"device.pin_patch","port":name,"in":i,"enabled":!active});
+                list = list.child(
+                    label(format!("{mark} {name}"), if active { GREEN } else { INK })
+                        .truncate()
+                        .px_1()
+                        .h(px(21.))
+                        .text_size(px(11.))
+                        .flex_none()
+                        .cursor_pointer()
+                        .hover(|el| el.bg(dialog_style::hover(0x53606b)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |v, _, _, cx| {
+                                cx.stop_propagation();
+                                v.pin_command(command.clone());
+                                cx.notify();
+                            }),
+                        ),
+                );
+            }
+        }
+        for name in saved.iter().chain(linked).filter(|n| !offered.contains(*n)) {
+            list = list.child(
+                label(format!("Недоступен · {name}"), MUTED)
+                    .truncate()
+                    .px_1()
+                    .h(px(21.))
+                    .text_size(px(11.))
+                    .flex_none(),
+            );
+        }
+        list.child(
+            label("○  Подключить вручную", MUTED)
+                .px_1()
+                .h(px(19.))
+                .text_size(px(11.))
+                .flex_none(),
+        )
+    }
     pub(super) fn render(&self, v: &Live, cx: &Context<Live>) -> Div {
         let Some(s) = v.state.as_ref() else {
             return div();
@@ -326,6 +395,8 @@ impl Panel {
         let x = frame + 173.;
         let manual = m.manual;
         let sc = m.sidechain;
+        let open = self.sc.filter(|&i| i < m.sc.len());
+        let bounds = gpui::Bounds::new(point(px(left), px(28.)), gpui::size(px(width), px(201.)));
         let mut d = div()
             .absolute()
             .left(px(left))
@@ -336,10 +407,12 @@ impl Panel {
             .when_some(dialog_style::current(), |b, _| b.rounded(px(7.)))
             .shadow_lg()
             .occlude()
-            .on_mouse_down_out(cx.listener(|v, _, _, cx| {
-                v.floating = None;
-                cx.notify();
-            }))
+            .when(open.is_none(), |el| {
+                el.on_mouse_down_out(cx.listener(|v, _, _, cx| {
+                    v.floating = None;
+                    cx.notify();
+                }))
+            })
             .child(
                 tool(
                     cx,
@@ -529,6 +602,12 @@ impl Panel {
                     sends.push((src, delivery));
                 }
             }
+            if let Some(ext) = m.external_sc.get(i) {
+                rows.extend(ext.iter().cloned());
+            }
+            if rows.is_empty() && m.sc_hints.get(i).is_some_and(|h| !h.is_empty()) {
+                rows.push(format!("Вход {} · ○ JACK", i + 1));
+            }
             let name = if rows.is_empty() {
                 format!("Вход {}   —", i + 1)
             } else {
@@ -543,6 +622,7 @@ impl Panel {
                     move |v, _, _| {
                         if let Some(p) = v.pins_mut() {
                             p.sc = (p.sc != Some(i)).then_some(i);
+                            p.external = false;
                             p.chosen = None;
                         }
                     },
@@ -580,7 +660,7 @@ impl Panel {
             );
         }
         d = d.child(ports);
-        if let Some(i) = self.sc.filter(|&i| i < m.sc.len()) {
+        if let Some(i) = open {
             let mut list = stack()
                 .absolute()
                 .top(px(54.))
@@ -591,13 +671,68 @@ impl Panel {
                 .border_color(dialog_style::edge(BLACK))
                 .when_some(dialog_style::current(), |b, _| b.rounded(px(7.)))
                 .shadow_lg()
-                .occlude();
+                .occlude()
+                // Options extend below the pin diagram. While this list is
+                // open a click is outside only when it misses both bounds.
+                .on_mouse_down_out(cx.listener(move |v, e: &MouseDownEvent, _, cx| {
+                    if !bounds.contains(&e.position) {
+                        v.floating = None;
+                        cx.notify();
+                    }
+                }));
+            let header = pack()
+                .h(px(22.))
+                .flex_none()
+                .child(tool(
+                    cx,
+                    "pins-internal",
+                    "Внутри",
+                    !self.external,
+                    |v, _, _| {
+                        if let Some(p) = v.pins_mut() {
+                            p.external = false;
+                        }
+                    },
+                ))
+                .child(tool(
+                    cx,
+                    "pins-external",
+                    "JACK",
+                    self.external,
+                    |v, _, _| {
+                        if let Some(p) = v.pins_mut() {
+                            p.external = true;
+                        }
+                        v.send(Action::Ports);
+                    },
+                ))
+                .child(tool(cx, "pins-refresh", "↻", false, |v, _, _| {
+                    v.send(Action::Ports)
+                }));
+            if m.external_sc.get(i).is_some() {
+                list = list.child(header);
+                if self.external {
+                    return d.child(
+                        list.child(
+                            stack()
+                                .id("sc-jack-list")
+                                .max_h(px(290.))
+                                .overflow_y_scroll()
+                                .child(Self::jack_sources(s, m, i, cx)),
+                        ),
+                    );
+                }
+            }
             let mut options = stack().id("sc-options").max_h(px(290.)).overflow_y_scroll();
             for send in [true, false] {
                 options = options.child(
                     label(
                         if send {
-                            "Посыл до фейдера"
+                            if m.keys[i].is_empty() {
+                                "Посыл до фейдера"
+                            } else {
+                                "Посылы · общий вход"
+                            }
                         } else {
                             "Напрямую с выхода"
                         },
@@ -620,7 +755,8 @@ impl Panel {
                         let enabled = if send { key.is_some() } else { linked };
                         if !enabled
                             && (if send {
-                                !m.sc[i].is_empty() || !m.keys[i].is_empty()
+                                !m.sc[i].is_empty()
+                                    || m.external_count.get(i).is_some_and(|n| *n > 0)
                             } else {
                                 !m.keys[i].is_empty()
                             })
@@ -632,7 +768,7 @@ impl Panel {
                         } else if let Some((route, slot)) = key {
                             json!({"op":"console.send_remove","route":route,"slot":slot})
                         } else {
-                            json!({"op":"console.pin_send","source":src.id,"in":i})
+                            json!({"op":if m.keys[i].is_empty() {"console.pin_send"}else{"console.pin_mix"},"source":src.id,"in":i})
                         };
                         let text = format!(
                             "{} {}{}",
@@ -679,6 +815,7 @@ impl Live {
                 chosen: None,
                 midi: false,
                 sc: None,
+                external: false,
             })),
             point(px(0.), px(0.)),
             String::new(),

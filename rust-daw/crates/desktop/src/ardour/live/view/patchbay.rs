@@ -245,6 +245,7 @@ impl Live {
                 && (1..=2).contains(&p.sinks.iter().filter(|(_, key)| *key).count())
                 && p.sc.iter().all(Vec::is_empty)
                 && p.keys.iter().all(Vec::is_empty)
+                && p.external_count.iter().all(|n| *n == 0)
         })
     }
     pub(super) fn apply_effect(

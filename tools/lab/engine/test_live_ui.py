@@ -671,6 +671,23 @@ def test_window():
                     assert script.wait(timeout=12)==0
                     print("PASS saved cuts and independent Lua analysis, strip and undo",flush=True)
                     return
+                if os.getenv("KEY_PORTS")=="1":
+                    from runpy import run_path
+                    def reopen():
+                        nonlocal app
+                        click(width-17,14)
+                        assert app.wait(timeout=12)==0
+                        saved,=set(Path("exports").glob("dawlab-*/Studio/Studio.ardour"))-references
+                        app=sp.Popen(launch[:3]+[str(saved.absolute()),"--live","--mcp"],stdin=sp.PIPE,stdout=sp.PIPE,text=True)
+                        children.append(app)
+                        rpc("initialize",dict(protocolVersion="2025-11-25",capabilities={},clientInfo=dict(name="live",version="1")))
+                        rpc("notifications/initialized",{},True)
+                        wait_for(recording=False,playing=False)
+                        return saved
+                    run_path("/key_ports.py")["exercise"](call,invoke,key,click,double,wait_for,page,shot,voice,effects,reopen,children)
+                    click(width-17,14)
+                    assert app.wait(timeout=12)==0
+                    return
                 if os.getenv("PINS")=="1":
                     track=voice()["id"]
                     source=next(r["id"] for r in console() if r["name"]=="Ян")
@@ -778,7 +795,7 @@ def test_window():
                     send_target=dict(**target,source=source,**{"in":0})
                     click(684,69)
                     shot("pins-sources")
-                    click(662,111)
+                    click(662,133)
                     shot("pins-patch")
                     def key_id():
                         print("KEY",pins()["keys"],flush=True)
@@ -17268,6 +17285,7 @@ def run():
     parser.add_argument("--dual", action="store_true")
     parser.add_argument("--pcm", action="store_true",help="compare workspace edit to local stock Ardour 9")
     parser.add_argument("--music",action="store_true")
+    parser.add_argument("--key-ports",action="store_true",help="External audio detector in a private JACK graph")
     parser.add_argument("--pin-routing", action="store_true", help="Exercise instrument pins on isolated impulses with --music --launcher --dpi 2")
     parser.add_argument("--report",type=Path)
     parser.add_argument("--trim", action="store_true", help="compensate one period of the test graph")
@@ -17277,13 +17295,17 @@ def run():
     parser.add_argument("--capture-csv", type=Path)
     args = parser.parse_args()
     if args.capture_run:
-        if args.midi_return or args.ace_ducking or args.pin_routing or args.stereo_take or args.group_take:
+        if args.midi_return or args.ace_ducking or args.key_ports or args.pin_routing or args.stereo_take or args.group_take:
             parser.error("--capture-run needs an independent mono project")
         if not (args.workspace and args.launcher and args.dpi == 2 and 1 <= args.capture_takes <= 250):
             parser.error("--capture-run requires --workspace --launcher --dpi 2 and 1..250 takes")
         args.parity = True
     if args.capture_csv and (args.capture_run != "series" or args.capture_csv.exists()):
         parser.error("--capture-csv requires series and a new file")
+    if args.key_ports:
+        if not args.workspace or not args.launcher or args.dpi!=2:
+            parser.error("--key-ports requires --workspace --launcher --dpi 2")
+        args.parity=True
     if args.midi_return:
         if not args.workspace or not args.launcher:
             parser.error("--midi-return requires --workspace --launcher")
@@ -17334,6 +17356,12 @@ def run():
                 cmd += ["--ro-bind", path, path]
         for name in ("Xvfb", "xvfb-run"):
             cmd += ["--ro-bind", Path(shutil.which(name)).resolve(), "/xbin/" + name]
+        if args.key_ports:
+            sp.run(["g++","-std=c++17","-O2",Path(__file__).with_name("test_key_probe.cc"),
+                    "-ljack","-o",root/"keyprobe"],check=True)
+            cmd += ["--ro-bind",root/"keyprobe","/keyprobe",
+                    "--ro-bind",Path(__file__).with_name("test_key_ports.py").resolve(),"/key_ports.py",
+                    "--setenv","KEY_PORTS","1"]
         if args.midi_return:
             sp.run(["g++","-std=c++17","-O2",Path(__file__).with_name("test_midi_return.cc"),
                     "-ljack","-o",root/"transpose"],check=True)

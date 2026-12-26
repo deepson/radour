@@ -1215,6 +1215,11 @@ impl Surface {
                     json!({"route":id,"slot":id,"source":id,"in":int(0,127)}),
                 ),
                 (
+                    "console.pin_mix",
+                    "Add an independent pre-fader send from a different source to an audio detector already fed exclusively by key sends. No other connections change. Stop first. Rejects duplicates.",
+                    json!({"route":id,"slot":id,"source":id,"in":int(0,127)}),
+                ),
+                (
                     "console.pin_patch",
                     "Connect an internal route output to a sidechain input on this effect. Source output and sidechain port are zero based.",
                     json!({"route":id,"slot":id,"source":id,"out":int(0,255),"in":int(0,127),"enabled":{"type":"boolean"}}),
@@ -2181,7 +2186,7 @@ mod live_catalog {
     #[test]
     fn no_remote_arming_and_strict_live_values() {
         let tools = Surface::Live.catalog();
-        assert_eq!(tools.len(), 364);
+        assert_eq!(tools.len(), 365);
         let bits = json!({"type":"integer","enum":[16,24,32]});
         assert!(Tool::valid_field(&bits, &json!(24)));
         for invalid in [json!(17), json!("24"), json!(24.5)] {
