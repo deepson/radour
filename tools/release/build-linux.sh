@@ -152,7 +152,7 @@ release="$CARGO_TARGET_DIR/release"
 install -m 755 "$release"/{daw-lab,daw-control,daw-video} "$release"/examples/{engine,ardour_session} "$stage/bin/"
 install -m 755 "$helpers/start.sh" "$stage/start.sh"
 install -m 644 rust-daw/examples/{Etude.wav,Studio.ass,grid.mp4,grid.srt,pattern.lua} "$stage/examples/"
-engine_options=(--tree "$tree")
+engine_options=(--tree "$tree" --installed)
 if [[ -n "$winhost" ]]; then
     # Keep object files outside the installation. Windows clients and the
     # worker are checked together before the directory is made visible.
@@ -169,6 +169,7 @@ if [[ -n "$winhost" ]]; then
         [[ -s "$stage/host/$part" ]] || fail "missing Windows host component $part"
     done
 fi
+python3 -B "$helpers/engine_runtime.py" "$tree" "$stage/host"
 python3 -B tools/lab/music/kit.py "$stage/host" "$release/libdaw_lab_octet.a"
 python3 -B tools/lab/make_demo.py --bin "$studio/bin" --workspace "$stage/examples/Studio"
 python3 -B "$helpers/fixtures.py" "$studio/bin" "$stage"

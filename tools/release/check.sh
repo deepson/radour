@@ -19,6 +19,7 @@ python3 -B rust-daw/tools/verify.py
 python3 -B tools/lab/distribution/test_audit.py
 python3 -B tools/release/linux/test_music_template.py
 python3 -B tools/release/linux/test_wine_kit.py
+python3 -B tools/release/linux/test_engine_runtime.py
 bash tools/lab/test_cuebook.sh --core
 (
     cd rust-daw

@@ -17304,7 +17304,10 @@ def run():
             original = (root / "Base/Base.ardour").read_bytes()
         cmd = ["bwrap", "--die-with-parent", "--unshare-net", "--unshare-pid", "--clearenv",
                "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/run"]
-        for path in ("/usr", "/bin", "/lib", "/lib64", "/etc", args.tree.resolve()/"build", args.tree.resolve()/"share"):
+        mounts = ["/usr", "/bin", "/lib", "/lib64", "/etc"]
+        if not (args.host.resolve().parent / "ardour/system_config").is_file():
+            mounts.extend([args.tree.resolve()/"build", args.tree.resolve()/"share"])
+        for path in mounts:
             if Path(path).exists():
                 cmd += ["--ro-bind", path, path]
         for name in ("Xvfb", "xvfb-run"):
