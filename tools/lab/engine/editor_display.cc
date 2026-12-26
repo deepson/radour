@@ -7,8 +7,9 @@
 #include <X11/extensions/XTest.h>
 #ifdef DAWLAB_XDAMAGE
 #include <X11/extensions/Xdamage.h>
-#include <chrono>
 #endif
+#include <chrono>
+#include <cerrno>
 #include <sys/prctl.h>
 #include <sys/random.h>
 #include <sys/wait.h>
@@ -29,7 +30,10 @@ static bool prepare_composite(Display*);
 struct Server {
     pid_t pid=-1;
     ~Server() {
-        if(pid>0) { kill(pid,SIGTERM); waitpid(pid,nullptr,0); }
+        if(pid>0) {
+            kill(pid,SIGTERM);
+            while(waitpid(pid,nullptr,0)<0 && errno==EINTR) {}
+        }
     }
     Display* open(const char* auth,bool inserts) {
         // FamilyWild, any display number (assigned by Xvfb -displayfd).
@@ -48,7 +52,7 @@ struct Server {
         if(pipe(fds)) return nullptr;
         auto owner=getpid();
         pid=fork();
-        if(pid<0) return nullptr;
+        if(pid<0) { close(fds[0]); close(fds[1]); return nullptr; }
         if(!pid){
             prctl(PR_SET_PDEATHSIG,SIGTERM);
             if(getppid()!=owner) _exit(1);
@@ -61,9 +65,29 @@ struct Server {
         close(fds[1]);
         pollfd fd{fds[0],POLLIN,0};
         char num[18]={};
-        auto n=poll(&fd,1,4000)>0? read(fds[0],num,17):0;
+        // Xvfb can still be loading fonts or compiling a keymap when a
+        // busy machine reaches its first scheduling deadline. Handle short
+        // writes and signals without renewing the overall startup budget.
+        using namespace std::chrono;
+        const auto until=steady_clock::now()+seconds(10);
+        size_t n=0;
+        while (n<sizeof(num)-1) {
+            auto remaining=duration_cast<milliseconds>(until-steady_clock::now()).count();
+            if (remaining<=0) break;
+            auto ready=poll(&fd,1,static_cast<int>(remaining));
+            if (ready<0 && errno==EINTR) continue;
+            if (ready<=0 || !(fd.revents&POLLIN)) break;
+            auto got=read(fds[0],num+n,sizeof(num)-1-n);
+            if (got<0 && errno==EINTR) continue;
+            if (got<=0) break;
+            n+=size_t(got);
+            if (num[n-1]=='\n') break;
+        }
         close(fds[0]);
-        if(n<2 || num[n-1]!='\n' || strspn(num,"0123456789")!=size_t(n-1)) return nullptr;
+        if(n<2 || num[n-1]!='\n' || strspn(num,"0123456789")!=n-1) {
+            fprintf(stderr,"Xvfb did not send a valid display number within 10 seconds\n");
+            return nullptr;
+        }
         num[n-1]=0;
         std::string name=std::string(":")+num;
         setenv("XAUTHORITY",auth,1);
