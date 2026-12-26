@@ -29,10 +29,14 @@ static int process (jack_nframes_t n, void*) {
     return 0;
 }
 
-static jack_port_t *ports[2];
+static jack_port_t *ports[2], *sources[2];
 static std::atomic<float> peaks[2] {};
 static int pair_process (jack_nframes_t n,void*) {
     for (size_t j=0;j<2;++j) {
+        if (sources[j]) {
+            auto out=static_cast<float*> (jack_port_get_buffer (sources[j],n));
+            for (jack_nframes_t i=0;i<n;++i) out[i]=((i&32) ? 1.f : -1.f)*(j ? .0625f : .03125f);
+        }
         auto data=static_cast<float const*> (jack_port_get_buffer (ports[j],n));
         float high=0.f;
         for (jack_nframes_t i=0;i<n;++i) high=std::max (high,std::abs (data[i]));
@@ -44,11 +48,20 @@ static int pair_process (jack_nframes_t n,void*) {
 int main (int argc,char** argv) {
     auto root=std::getenv ("XDG_RUNTIME_DIR");
     if (!root || std::strcmp (root,"/test/runtime") || !access ("/dev/snd",F_OK)) return 1;
-    if (argc==2 && !std::strcmp (argv[1],"--pair")) {
-        auto c=jack_client_open ("AuxMeter",JackNoStartServer,nullptr);
+    bool sum=argc==2 && !std::strcmp (argv[1],"--sum");
+    if (sum || (argc==2 && !std::strcmp (argv[1],"--pair"))) {
+        auto c=jack_client_open (sum ? "SumProbe" : "AuxMeter",JackNoStartServer,nullptr);
         if (!c) return 2;
-        ports[0]=jack_port_register (c,"left",JACK_DEFAULT_AUDIO_TYPE,JackPortIsInput,0);
-        ports[1]=jack_port_register (c,"right",JACK_DEFAULT_AUDIO_TYPE,JackPortIsInput,0);
+        if (sum) {
+            for (int j=0;j<2;++j) {
+                sources[j]=jack_port_register (c,j ? "capture_R" : "capture_L",JACK_DEFAULT_AUDIO_TYPE,
+                                                JackPortIsOutput|JackPortIsPhysical,0);
+                if (!sources[j]) return 2;
+            }
+        }
+        int flags=sum ? JackPortIsInput|JackPortIsPhysical : JackPortIsInput;
+        ports[0]=jack_port_register (c,"left",JACK_DEFAULT_AUDIO_TYPE,flags,0);
+        ports[1]=jack_port_register (c,"right",JACK_DEFAULT_AUDIO_TYPE,flags,0);
         if (!ports[0] || !ports[1] || jack_set_process_callback (c,pair_process,nullptr) ||
             jack_activate (c)) return 3;
         std::puts ("ready");
