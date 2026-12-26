@@ -79,6 +79,7 @@ pub(super) struct Dialog {
     targets: [String; 2],
     kind: Kind,
     master: bool,
+    octet_master: bool,
 }
 
 fn format_name(width: u8) -> &'static str {
@@ -109,17 +110,22 @@ impl Dialog {
         match menu {
             Menu::Width => self.width = n,
             Menu::Position => self.placement = n,
-            Menu::Instrument => {
-                self.instrument = n;
-                if n == 3 {
-                    self.master = false;
-                }
-            }
+            Menu::Instrument => self.instrument = n,
         }
         self.choosing = None;
     }
     fn midi(&self) -> bool {
         matches!(self.kind, Kind::Midi | Kind::MidiBus)
+    }
+    fn octet(&self) -> bool {
+        self.kind == Kind::Midi && self.instrument == 3
+    }
+    fn to_master(&self) -> bool {
+        if self.octet() {
+            self.octet_master
+        } else {
+            self.master && (!self.midi() || self.instrument != 1)
+        }
     }
     fn target(&self) -> &str {
         match self.placement {
@@ -223,7 +229,7 @@ impl Dialog {
             return json!({"kind":self.kind.key(),"channels":self.width,"name":self.name.trim(),"count":self.number(),"master":false,"at":"last","target":"","instrument":"none"});
         }
         let mut a = json!({"kind":self.kind.key(),"channels":if matches!(self.kind,Kind::Audio|Kind::Bus){self.width}else{1},
-               "name":self.name.trim(),"count":self.number(),"master":self.master && (!self.midi() || self.instrument != 1)});
+               "name":self.name.trim(),"count":self.number(),"master":self.to_master()});
         if self.kind != Kind::Vca && (self.placement != 4 || self.midi()) {
             a["at"] = json!(duplicate::POSITIONS[usize::from(self.placement - 1)].0);
             a["target"] = json!(self.target());
@@ -459,12 +465,18 @@ impl Dialog {
                         pack().child(caption("Выход")).child(
                             button(
                                 "channel-patch",
-                                if self.master {
+                                if self.to_master() {
                                     "Мастер L+R  ▾"
                                 } else {
                                     "Не подключать  ▾"
                                 },
-                                |d| d.master = !d.master,
+                                |d| {
+                                    if d.octet() {
+                                        d.octet_master = !d.octet_master
+                                    } else {
+                                        d.master = !d.master
+                                    }
+                                },
                             )
                             .w(px(140.)),
                         ),
@@ -735,6 +747,7 @@ impl Live {
             choosing: None,
             kind: Kind::Audio,
             master: true,
+            octet_master: false,
         })
     }
     fn submit_channels(&mut self, keep: bool) {
