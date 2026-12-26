@@ -45,13 +45,13 @@ def prepare(root, mode, count, size):
     sp.run(["g++", "-std=c++17", "-O2", here/"test_capture_ramp.cc", "-o", root/"ramp", "-ljack"], check=True)
     args = ["--ro-bind", here/"capture_ui.py", "/capture_ui.py",
             "--ro-bind", here.parent/"perf/record_guard.py", "/record_guard.py"]
-    if mode.startswith("fail") or mode == "gap":
+    if mode.startswith("fail") or mode in ("gap", "loop-gap"):
         so = root / "fault.so"
-        if mode == "gap":
+        if mode in ("gap", "loop-gap"):
             (root / "omit-cycle").write_bytes(b"\0")
-        source = "test_capture_cycle.cc" if mode == "gap" else "test_capture_failure.cc"
+        source = "test_capture_cycle.cc" if mode in ("gap", "loop-gap") else "test_capture_failure.cc"
         sp.run(["g++", "-shared", "-fPIC", "-std=c++17", here / source, "-o", so, "-ldl",
-                *(["-Wl,--no-as-needed", "-ljack"] if mode == "gap" else [])], check=True)
+                *(["-Wl,--no-as-needed", "-ljack"] if mode in ("gap", "loop-gap") else [])], check=True)
         wrapper = root / "recorder"
         wrapper.write_text('#!/bin/sh\nexport LD_PRELOAD=/test/fault.so\nexec /app/host/dawlab-engine "$@"\n')
         wrapper.chmod(0o700)
@@ -188,13 +188,27 @@ def run(call, app, voice, send, close, tap):
 
     print("GPUI capture", mode, "target", target, "workspaces", len(files()), flush=True)
     start_tap = read_tap()
-    if mode == "gap":
+    if mode in ("gap", "loop-gap"):
         import mmap
+        looping = mode == "loop-gap"
+        if looping:
+            call("transport.set_loop", start=origin, end=origin + 72000)
         initial = sync()
         original = call("session.regions")["value"]
         with Path("omit-cycle").open("r+b") as signal, mmap.mmap(signal.fileno(), 1) as flag:
-            arm()
-            observe(True, True, origin + 6144)
+            if looping:
+                send("loop")
+                until = time.monotonic() + 8
+                while time.monotonic() < until:
+                    now_playing = observe(True, True)
+                    if now_playing["analysis"]["pass"] == 2 and now_playing["frame"] >= origin + 12288:
+                        break
+                    time.sleep(.025)
+                else:
+                    raise TimeoutError("second pass of loop capture")
+            else:
+                arm()
+                observe(True, True, origin + 6144)
             assert flag[0] == 0
             flag[0] = 1
             time.sleep(.2)
@@ -202,10 +216,17 @@ def run(call, app, voice, send, close, tap):
         result = stop()
         rows = call("session.regions")["value"]
         new = [r for r in rows if r not in original]
-        assert len(new) == 1
-        ui_marks = call("clip.snapshot", region=new[0]["id"])["xrun_frames"]
+        new.sort(key=lambda r: r["offset"])
+        assert len(new) == 1 + looping and new[0]["offset"] == 0, new
+        ui_marks = call("clip.snapshot", region=new[-1]["id"])["xrun_frames"]
+        if looping:
+            assert new[1]["offset"] == new[0]["length"] == 72000, new
+            assert not call("clip.snapshot", region=new[0]["id"])["xrun_frames"]
+            print("GPUI second pass", new[1]["offset"], "XRUN positions", ui_marks,
+                  "take counter", result.get("last_capture_xruns"), flush=True)
         assert len(ui_marks) == 1, ui_marks
-        check_gap_edits(call, new[0], ui_marks[0])
+        if not looping:
+            check_gap_edits(call, new[0], ui_marks[0])
         print("Omitted one JACK cycle", result["block_size"], "xruns", result["xruns"],
               "take", result.get("last_capture_xruns"), flush=True)
     elif mode == "series":
@@ -295,11 +316,22 @@ def run(call, app, voice, send, close, tap):
         assert len(captured) == len(rows)
         added = [r for r in captured if r.get("id") in {row["id"] for row in new}]
         assert len(added) == len(new)
-        check_waves(saved, document, added, result["block_size"] if mode == "gap" else 0)
-        if mode == "gap":
+        if mode == "loop-gap":
+            assert len({r.get("source-0") for r in added}) == 1
+            added.sort(key=lambda r: int(r.get("start")[1:]))
+            for r, entry in zip(added, new):
+                assert int(r.get("start")[1:]) == entry["offset"] * 5880
+                assert int(r.get("length").split("@")[0][1:]) == entry["length"] * 5880
+            # Both passes are contiguous in a single WAV. Check it end-to-end.
+            whole = deepcopy(added[0])
+            whole.set("length", f"a{sum(r['length'] for r in new) * 5880}")
+            check_waves(saved, document, [whole], result["block_size"])
+        else:
+            check_waves(saved, document, added, result["block_size"] if mode == "gap" else 0)
+        if mode in ("gap", "loop-gap"):
             assert result.get("last_capture_xruns") == 1, "an omitted period must cause one warning"
             source = document.find(f"Sources/Source[@id='{added[0].get('source-0')}']")
-            assert ui_marks == [new[0]["start"] + int(source.findtext("xruns"))], ui_marks
+            assert ui_marks == [new[-1]["start"] + int(source.findtext("xruns")) - new[-1]["offset"]], ui_marks
             print("PASS GPUI XRUN position matches saved source", ui_marks, flush=True)
             assert result["capture_xruns_total"] == initial["capture_xruns_total"] + 1
             assert gaps == 0, "source itself was not continuous"
