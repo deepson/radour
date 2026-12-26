@@ -1200,6 +1200,11 @@ impl Surface {
                     json!({"route":id,"slot":id,"count":int(0,64)}),
                 ),
                 (
+                    "console.pin_ports",
+                    "Add one audio input to the sidechain, or remove the last disconnected one. Supply the resulting count, 1..64. Enable sidechain first. Stop before changing port count.",
+                    json!({"route":id,"slot":id,"count":int(1,64)}),
+                ),
+                (
                     "console.pin_sidechain",
                     "Add a native sidechain or remove an unconnected default sidechain.",
                     json!({"route":id,"slot":id,"enabled":{"type":"boolean"}}),
@@ -1223,6 +1228,11 @@ impl Surface {
                     "console.pin_patch",
                     "Connect an internal route output to a sidechain input on this effect. Source output and sidechain port are zero based.",
                     json!({"route":id,"slot":id,"source":id,"out":int(0,255),"in":int(0,127),"enabled":{"type":"boolean"}}),
+                ),
+                (
+                    "console.pin_memory",
+                    "Store, explicitly replace, recall or erase a typed wiring snapshot on this insert, bank 0..2 (A..C). Store requires an empty bank. Recall restores audio and MIDI maps, replication and manual mode if channel counts and detector topology match. Leaves actual connections and DSP controls alone. Stop first. One undo.",
+                    json!({"route":id,"slot":id,"bank":int(0,2),"mode":{"type":"string","enum":["store","replace","recall","erase"]}}),
                 ),
                 (
                     "console.pin_default",
@@ -2186,7 +2196,7 @@ mod live_catalog {
     #[test]
     fn no_remote_arming_and_strict_live_values() {
         let tools = Surface::Live.catalog();
-        assert_eq!(tools.len(), 365);
+        assert_eq!(tools.len(), 367);
         let bits = json!({"type":"integer","enum":[16,24,32]});
         assert!(Tool::valid_field(&bits, &json!(24)));
         for invalid in [json!(17), json!("24"), json!(24.5)] {
