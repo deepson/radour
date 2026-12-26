@@ -429,7 +429,28 @@ impl CueSend {
     }
 }
 #[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
+pub struct SendPan {
+    pub linked: bool,
+    pub writable: bool,
+    pub position: f64,
+}
+impl SendPan {
+    fn same(a: Option<&Self>, b: Option<&Self>) -> bool {
+        match (a, b) {
+            (Some(l), Some(r)) => {
+                l.linked == r.linked
+                    && l.writable == r.writable
+                    && (!l.writable || (l.position - r.position).abs() < 0.000001)
+            }
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
+#[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
 pub struct AuxSend {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panning: Option<SendPan>,
     pub target: String,
     pub gain: f64,
     pub max: f64,
@@ -440,6 +461,7 @@ impl AuxSend {
         match (a, b) {
             (Some(l), Some(r)) => {
                 l.target == r.target
+                    && SendPan::same(l.panning.as_ref(), r.panning.as_ref())
                     && l.writable == r.writable
                     && (!l.writable || (l.gain - r.gain).abs() < 0.000001)
             }
@@ -1559,6 +1581,7 @@ impl Engine {
                 | "console.pin_ports"
                 | "console.strict_io"
                 | "console.output_count"
+                | "console.send_link"
                 | "console.pin_mix"
                 | "device.pin_patch"
                 | "device.bundle"
@@ -1969,6 +1992,7 @@ fi
                     json!({"op":"console.pin_ports"}),
                     json!({"op":"console.strict_io"}),
                     json!({"op":"console.output_count"}),
+                    json!({"op":"console.send_link"}),
                     json!({"op":"console.pin_memory"}),
                     json!({"op":"device.pin_patch"}),
                     json!({"op":"device.bundle"}),

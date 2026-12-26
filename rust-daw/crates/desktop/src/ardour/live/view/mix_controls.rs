@@ -809,7 +809,15 @@ impl Live {
 impl Live {
     pub(super) fn aux_level(&self, cx: &Context<Self>, r: &Strip, s: &Slot) -> Div {
         let Some(a) = &s.aux else { return div() };
-        self.aux_meter(cx, r, &s.id, a, s.enabled, false)
+        let meter = self.aux_meter(cx, r, &s.id, a, s.enabled, false);
+        if let Some(pan) = a.panning.as_ref().filter(|p| p.writable) {
+            return pack()
+                .w_full()
+                .h(px(16.))
+                .child(meter.flex_1().min_w_0())
+                .child(self.send_pan_strip(cx, r, &s.id, pan.position, true));
+        }
+        meter
     }
     pub(super) fn aux_meter(
         &self,

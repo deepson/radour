@@ -110,10 +110,19 @@ impl Live {
         let Some(pan) = send.pan else {
             return if compact { div() } else { field("Посыл") };
         };
-        let (pan, motion) = self.cue_motion(r, &send.id, pan);
-        let edit = |p: f64| json!({"op":"console.send_pan","route":r.id,"slot":send.id,"value":p});
-        let reset = edit(0.5);
-        let (source, slot) = (r.id.clone(), send.id.clone());
+        self.send_pan_strip(cx, r, &send.id, pan, compact)
+    }
+    pub(super) fn send_pan_strip(
+        &self,
+        cx: &Context<Self>,
+        r: &Strip,
+        id: &str,
+        pan: f64,
+        compact: bool,
+    ) -> Div {
+        let (pan, motion) = self.cue_motion(r, id, pan);
+        let reset = json!({"op":"console.send_pan","route":r.id,"slot":id,"value":0.5});
+        let (source, slot) = (r.id.clone(), id.to_owned());
         let delta = if compact { 8. } else { 13. };
         let mut knob = div()
             .flex_none()

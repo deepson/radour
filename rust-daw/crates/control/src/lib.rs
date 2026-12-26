@@ -943,8 +943,13 @@ impl Surface {
                     json!({"route":id,"mode":{"type":"string","enum":["unity","silent","copy"]}}),
                 ),
                 (
+                    "console.send_link",
+                    "While stopped, link stereo send pan to the source strip or disengage the link. Use a send with aux.panning. Leaves gain and main strip pan untouched.",
+                    json!({"route":id,"slot":id,"enabled":{"type":"boolean"}}),
+                ),
+                (
                     "console.send_pan",
-                    "Set independent pan of one unlinked foldback send. Route is the source. Slot is cue_sends[].id. Center is 0.5.",
+                    "Set pan of an independent stereo aux or foldback send. Route is the source. Use slot.id with aux.panning.writable or cue_sends[].id with a pan. Center is 0.5.",
                     json!({"route":id,"slot":id,"value":{"type":"number","minimum":0,"maximum":1}}),
                 ),
                 (
@@ -2206,7 +2211,7 @@ mod live_catalog {
     #[test]
     fn no_remote_arming_and_strict_live_values() {
         let tools = Surface::Live.catalog();
-        assert_eq!(tools.len(), 369);
+        assert_eq!(tools.len(), 370);
         let bits = json!({"type":"integer","enum":[16,24,32]});
         assert!(Tool::valid_field(&bits, &json!(24)));
         for invalid in [json!(17), json!("24"), json!(24.5)] {
