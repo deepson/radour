@@ -53,7 +53,9 @@ for path in libs.rglob("lib*.so"):
     elif not link.samefile(path):
         parser.error(f"{link} belongs to another build, use a fresh directory")
 
-cmd = cache["CXX"] + cache["CXXFLAGS"] + ["-O0", "-fno-fast-math", "-Wno-deprecated-declarations", "-pthread"]
+# The owner also pages region shapes and automation to the desktop.
+# Unoptimized JSON templates dominate Stop on large sessions.
+cmd = cache["CXX"] + cache["CXXFLAGS"] + ["-O1", "-fno-fast-math", "-Wno-deprecated-declarations", "-pthread"]
 cmd += ["-D" + d for d in cache["DEFINES"]] + ["-I" + str(p) for p in dict.fromkeys(includes)]
 cmd += ["-DLAB_TREE=" + json.dumps(str(root), ensure_ascii=False), HERE / "engine.cc"]
 if any(d.startswith("LXVST_SUPPORT") for d in cache["DEFINES"]):

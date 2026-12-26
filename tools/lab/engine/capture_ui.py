@@ -1,0 +1,176 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Synthetic GPUI recording driver for test_live_ui.py --capture-run.
+
+Use the actual local keyboard for Stop and record. MCP is an observer here,
+except for choosing the target, setting a punch and moving to the next start.
+"""
+import csv
+from copy import deepcopy
+import json
+import math
+import os
+from pathlib import Path
+import subprocess as sp
+import time
+import xml.etree.ElementTree as ET
+
+
+def prepare(root, mode, count, size):
+    path = root / "Studio/Studio.ardour"
+    xml = ET.parse(path)
+    xml.find("Config/Option[@name='default-time-domain']").set("value", "AudioTime")
+    # Keep the original material in the visible 16 seconds. Extend the backing
+    # track with short regions from a single existing synthetic source.
+    audio = xml.findall("Playlists/Playlist/Region[@type='audio']")
+    if mode == "series":
+        playlist = xml.find("Playlists/Playlist[@name='Этюд.1']")
+        source = playlist.find("Region")
+        n = int(xml.getroot().get("id-counter"))
+        assert len(audio) <= size <= 15000
+        start = 48000 * 60
+        for i in range(size - len(audio)):
+            extra = deepcopy(source)
+            n += 1
+            extra.attrib.update({"id": str(n), "name": f"Archive.{i}",
+                                 "length": f"a{4800 * 5880}@a{start * 5880}"})
+            playlist.append(extra)
+            start += 4800
+        xml.getroot().set("id-counter", str(n + 1))
+        xml.find("Locations/Location[@flags='IsSessionRange']").set("end", f"a{start * 5880}")
+    xml.write(path, encoding="utf-8", xml_declaration=True)
+    (root / "capture.json").write_text(json.dumps([mode, count, size]))
+    args = ["--ro-bind", Path(__file__).resolve(), "/capture_ui.py"]
+    if mode.startswith("fail"):
+        so = root / "fault.so"
+        sp.run(["g++", "-shared", "-fPIC", "-std=c++17", Path(__file__).with_name("test_capture_failure.cc"),
+                "-o", so, "-ldl"], check=True)
+        wrapper = root / "recorder"
+        wrapper.write_text('#!/bin/sh\nexport LD_PRELOAD=/test/fault.so\nexec /app/host/dawlab-engine "$@"\n')
+        wrapper.chmod(0o700)
+        args += ["--ro-bind", wrapper, "/workspace/local/GPUI/host/dawlab-engine"]
+    return args
+
+
+def run(call, app, voice, send, close):
+    assert Path.cwd() == Path("/test") and not Path("/dev/snd").exists()
+    assert os.environ["XDG_RUNTIME_DIR"] == "/test/runtime"
+    mode, count, size = json.loads(Path("capture.json").read_text())
+    target = voice()["id"]
+    call("workspace.select", route=target)
+    call("workspace.record_target", route=target)
+    origin = 120000
+    call("transport.seek", frame=origin)
+    now = time.monotonic_ns
+    snapshots = []
+    seen = set()
+
+    def observe(recording, playing, minimum=0):
+        deadline = time.monotonic() + 30
+        while True:
+            state = call("session.status")
+            if state["recording"] == recording and state["playing"] == playing and state["frame"] >= minimum:
+                return state
+            if time.monotonic() > deadline:
+                raise TimeoutError((mode, recording, playing, state))
+            time.sleep(.025)
+
+    def sync():
+        state = observe(False, False)
+        deadline = time.monotonic() + 15
+        while True:
+            ui = call("workspace.status")
+            if ui["revision"] == state["revision"] and not ui["export_busy"]:
+                return state
+            if time.monotonic() > deadline:
+                raise TimeoutError((ui["revision"], state["revision"]))
+            time.sleep(.025)
+
+    def arm():
+        send(True)
+        return observe(True, True)
+
+    def stop():
+        send(False)
+        return sync()
+
+    def files():
+        return list(Path("exports").glob("dawlab-*/Studio/Studio.ardour"))
+
+    print("GPUI capture", mode, "target", target, "workspaces", len(files()), flush=True)
+    if mode == "series":
+        initial = sync()
+        baseline = initial["xruns"]
+        time.sleep(.15)
+        arm()
+        for i in range(count):
+            time.sleep(.16)
+            pressed = now()
+            snap = stop()
+            answer = now()
+            assert snap["revision"] not in seen and not snap.get("failed_takes", 0), snap
+            seen.add(snap["revision"])
+            # Same-position overdub. No seek/jump or wait inserted between
+            # the editor acknowledgement and the next keyboard request.
+            next_take = arm()
+            ready = now()
+            snapshots.append((i + 1, (answer - pressed) // 1000, (ready - pressed) // 1000,
+                              next_take["xruns"] - baseline, snap["revision"]))
+            if i % 10 == 0:
+                print("GUI_TAKE", *snapshots[-1], flush=True)
+        time.sleep(.16)
+        stop()  # keep the extra readiness take and verify it, too
+        with Path("timings.csv").open("x") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(("take", "editor_us", "next_us", "xruns", "revision"))
+            writer.writerows(snapshots)
+        for col in (1, 2):
+            values = sorted(r[col] for r in snapshots)
+            print("GPUI", col, "p50/p95/p99/max ms", *[values[math.ceil(q*count)-1]/1000 for q in (.5,.95,.99,1)])
+        print("GPUI XRUN", snapshots[-1][3], "editor >1s", sum(r[1] > 1000000 for r in snapshots), flush=True)
+    else:
+        first = 125013
+        end = first + 12503
+        call("transport.set_punch", start=first, end=end)
+        call("transport.punch", in_enabled=True, out_enabled=True)
+        sync()
+        original = call("session.regions")["value"]
+        fail = mode.startswith("fail")
+        for i in range(2):
+            arm()
+            observe(True, True, end)
+            if mode == "fail-only" and i == 0:
+                time.sleep(.15)
+            state = stop()
+            assert state.get("failed_takes", 0) == int(fail), state
+            rows = call("session.regions")["value"]
+            new = [r for r in rows if r not in original]
+            assert len(new) == i + 1 - int(fail) and len(rows) == len(original) + len(new), new
+            assert all((r["start"], r["length"], r["track"]) == (first, 12503, target) for r in new), new
+            if not i:
+                if fail:
+                    journal, = Path("exports").glob("dawlab-*/Studio/failed-take-*/capture.json")
+                    assert (journal.parents[1] / json.loads(journal.read_text())["path"]).is_file()
+                call("transport.seek", frame=origin-4096)
+                if mode == "seekroll":
+                    send(False)
+                    observe(False, True)
+                    stop()
+                    call("transport.seek", frame=origin-4096)
+                sync()
+        print("PASS GPUI", mode, "frame-accurate", [r["length"] for r in new], flush=True)
+    close()
+    assert app.wait(timeout=45) == 0
+    saved, = files()
+    assert not (saved.parent / ".dawlab-recording.json").exists()
+    document = ET.parse(saved)
+    captured = document.findall("Playlists/Playlist/Region[@type='audio']")
+    if mode == "series":
+        assert len(captured) == size + count + 1, len(captured)
+        takes = document.findall("Playlists/Playlist[@name='Ника.1']/Region")
+        assert len(takes) == 5 + count + 1 and len({r.get("id") for r in takes}) == len(takes)
+        added = [r for r in takes if r.get("length", "").endswith(f"@a{origin * 5880}")]
+        assert len(added) == count + 1, len(added)
+        assert all(int(r.get("length").split("@")[0][1:]) >= 4096 * 5880 for r in added)
+    else:
+        assert len(captured) == len(rows)
+    print("PASS GPUI saved copy", len(captured), flush=True)

@@ -189,7 +189,7 @@ def test_window():
             assert not Path("home/.config/daw-lab/live-v1.json").exists()
             print("PASS GPUI --edits lesson and clean verification",flush=True)
             return
-        if parity:
+        if parity and not Path("capture.json").is_file():
             script=sp.Popen(launch[:2]+["--reference"],stdout=sp.PIPE,text=True)
             children.append(script)
             assert float(script.stdout.readline())==120000
@@ -264,6 +264,18 @@ def test_window():
                 return next(r for r in console() if r["name"]=="Ника")
             def effects():
                 return [p for p in voice()["slots"] if p["kind"]=="fx"]
+            if Path("capture.json").is_file():
+                import runpy
+                def send_record(shift):
+                    # No fixed sleeps on the measured path. Local shortcuts only.
+                    keys = ([b"Shift_L"] if shift else []) + [b"space"]
+                    for down in (1, 0):
+                        for name in keys if down else reversed(keys):
+                            code = x.XKeysymToKeycode(display, x.XStringToKeysym(name))
+                            xt.XTestFakeKeyEvent(display, code, down, 0)
+                    x.XFlush(display)
+                runpy.run_path("/capture_ui.py")["run"](call, app, voice, send_record, lambda: click(width-17,14))
+                return
             if os.getenv("FILMSTRIP")=="1":
                 # Studio.mkv has saturated bars across the ruler. Check its
                 # actual pixels, including intermediate frames of a moving pan.
@@ -17175,7 +17187,17 @@ def run():
     parser.add_argument("--music",action="store_true")
     parser.add_argument("--report",type=Path)
     parser.add_argument("--trim", action="store_true", help="compensate one period of the test graph")
+    parser.add_argument("--capture-run", choices=("rearm", "seekroll", "fail", "fail-only", "series"))
+    parser.add_argument("--capture-takes", type=int, default=100)
+    parser.add_argument("--capture-regions", type=int, default=10000)
+    parser.add_argument("--capture-csv", type=Path)
     args = parser.parse_args()
+    if args.capture_run:
+        if not (args.workspace and args.launcher and args.dpi == 2 and 1 <= args.capture_takes <= 250):
+            parser.error("--capture-run requires --workspace --launcher --dpi 2 and 1..250 takes")
+        args.parity = True
+    if args.capture_csv and (args.capture_run != "series" or args.capture_csv.exists()):
+        parser.error("--capture-csv requires series and a new file")
     if args.record_formats: args.stereo_take=True
     if args.dense:args.motion=True
     if args.repeat or args.silence or args.pins or args.follows or args.strokes or args.splice or args.waves or args.timefx or args.switches or args.monitoring or args.exports or args.browser or args.bounce or args.cycle or args.punch or args.laps or args.trace or args.onsets or args.nudge or args.properties or args.menus or args.linked or args.cliplevel or args.crop or args.motion or args.grips or args.matrix or args.preferences or args.native_ui or args.command_menu or args.navigate or args.versions or args.import_audio or args.startup or args.analyzers or args.shuttle or args.fader_pass or args.midi_grid or args.bindings or args.cue_range or args.roles or args.sections or args.arrange or args.ducking or args.midi_export or args.overview or args.editor_views or args.region_fx or args.region_line or args.fx_slices or args.vcas or args.loudness or args.meter_scales or args.meterbridge or args.rta or args.meter_setup or args.fft or args.measurements or args.editors or args.panel_stack or args.inline_controls or args.desks or args.locations or args.plugin_load or args.virtual_keys or args.midi_take or args.midi_laps or args.midi_regions or args.fx_waves or args.fx_stereo or args.stereo_take or args.recorder or args.group_take or args.duplicate_tracks or args.remove_tracks or args.midi_bus or args.foldback or args.control_room or args.session_options or args.session_key or args.note_edit or args.piano_tools or args.response or args.response_bank or args.insert_pass or args.native_pass or args.insert_bank or args.knob_lanes or args.gain_strip or args.strip_pass or args.import_midi or args.live_graphs or args.plugin_manager or args.insert_chain or args.vst_bank or args.track_freeze or args.lsp_vst or args.record_lead or args.edges or args.groups or args.order or args.mixes or args.levels or args.ripple or args.playlists or args.strip_lanes or args.sends or args.strip or args.channels or args.takes or args.selections or args.objects or args.layers or args.tools or args.plugins: args.parity=True
@@ -17273,6 +17295,9 @@ def run():
             for name in ("A.mp4", "B.mp4"):
                 cmd += ["--ro-bind",root/name,root/name]
             cmd += ["--setenv","MEDIA",root]
+        if args.capture_run:
+            import capture_ui
+            cmd += capture_ui.prepare(root, args.capture_run, args.capture_takes, args.capture_regions)
         if args.lavapipe:
             cmd += ["--ro-bind", args.lavapipe.resolve(), "/mesa", "--setenv", "LD_LIBRARY_PATH", "/mesa/usr/lib",
                     "--setenv", "VK_DRIVER_FILES", "/mesa/usr/share/vulkan/icd.d/lvp_icd.json"]
@@ -17418,6 +17443,8 @@ def run():
                 "dbus-run-session", "--", "python3", "-IB", "/check.py", "--private"]
         try:
             timeout=330 if args.lsp_vst or args.native_ui or args.response_bank else 210 if args.parity or args.plugins else (150 if args.workspace else 75)
+            if args.capture_run == "series":
+                timeout += 30 * args.capture_takes
             if args.midi_export or args.ducking:
                 proc=sp.run(cmd,stderr=sp.STDOUT,stdout=sp.PIPE,timeout=timeout)
                 sys.stdout.buffer.write(proc.stdout)
@@ -17426,6 +17453,9 @@ def run():
                 assert b"DummyMidiBuffer: it's too late" not in proc.stdout,"out-of-order MIDI events during offline export"
             else:
                 sp.run(cmd, check=True, timeout=timeout)
+            if args.capture_csv:
+                with args.capture_csv.open("xb") as dest:
+                    dest.write((root/"timings.csv").read_bytes())
             if args.montage:
                 from video_test import verify
                 verify(args.tree.resolve(), args.fixture.resolve().parent/"bin/daw-video", root)

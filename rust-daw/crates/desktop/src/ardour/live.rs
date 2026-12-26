@@ -264,13 +264,58 @@ fn readback(
 ) -> DawResult<(Arc<Session>, Arc<[AudioRegion]>)> {
     let s = Session::read_session(file, true)?;
     let rows = engine.regions(&snap.version)?;
-    take::check(&s, &rows)?;
+    validate_readback(&s, &rows, snap)?;
+    Ok((Arc::new(s), rows.into()))
+}
+
+fn validate_readback(s: &Session, rows: &[AudioRegion], snap: &Snapshot) -> DawResult<()> {
+    take::check(s, rows)?;
     if s.recovery || s.rate != snap.session.rate || snap.session.transport.record_enabled {
         return Err(
             "Не подтверждены частота, остановка записи или очистка данных восстановления".into(),
         );
     }
-    Ok((Arc::new(s), rows.into()))
+    Ok(())
+}
+
+struct SavedView {
+    model: Arc<Session>,
+    regions: Arc<[AudioRegion]>,
+    shapes: Arc<clips::Map>,
+}
+
+/// Only a closed, committed snapshot is eligible. XML and media validation
+/// are independent of paging native region metadata. Never move the engine
+/// off its owner thread, or publish a partial view when either read fails.
+fn saved_view(file: &Path, engine: &mut Engine, snap: &Snapshot) -> DawResult<SavedView> {
+    if file.metadata()?.len() >= 8 * 1024 * 1024 {
+        let result = std::thread::scope(|scope| -> DawResult<Option<SavedView>> {
+            let Ok(reader) = std::thread::Builder::new()
+                .name("radour-session-reader".into())
+                .spawn_scoped(scope, || Session::read_session(file, true))
+            else {
+                return Ok(None);
+            };
+            let rows = engine.regions(&snap.version)?;
+            let shapes = clips::load(engine, &snap.version)?;
+            let model = reader.join().map_err(|_| "Ошибка чтения снимка сессии")??;
+            validate_readback(&model, &rows, snap)?;
+            Ok(Some(SavedView {
+                model: Arc::new(model),
+                regions: rows.into(),
+                shapes,
+            }))
+        })?;
+        if let Some(view) = result {
+            return Ok(view);
+        }
+    }
+    let (model, regions) = readback(file, engine, snap)?;
+    Ok(SavedView {
+        model,
+        regions,
+        shapes: clips::load(engine, &snap.version)?,
+    })
 }
 
 struct Desk {
@@ -287,6 +332,7 @@ struct Desk {
     lead_capture: Option<i64>,
     changed: bool,
     xruns: u32,
+    failed_takes: u64,
 }
 fn capture_write_failed(error: &engine::Error) -> bool {
     matches!(error, engine::Error::Rejected { code, .. } if code == "capture_write_failed")
@@ -328,8 +374,11 @@ impl Desk {
         let snap = engine.snapshot()?;
         let music = Arc::new(engine.music(&snap.version)?);
         let inline = previews(&mut engine, &snap)?;
-        let (model, regions) = readback(file, &mut engine, &snap)?;
-        let shapes = clips::load(&mut engine, &snap.version)?;
+        let SavedView {
+            model,
+            regions,
+            shapes,
+        } = saved_view(file, &mut engine, &snap)?;
         if residual > snap.session.rate / 2 {
             return Err("Поправка задержки больше половины секунды".into());
         }
@@ -363,6 +412,7 @@ impl Desk {
             lead_capture: None,
             changed: false,
             xruns: 0,
+            failed_takes: 0,
         })
     }
     fn publish(&mut self, tx: &SyncSender<Event>) -> DawResult<()> {
@@ -392,10 +442,10 @@ impl Desk {
     }
     fn update_disk(&mut self) -> DawResult<()> {
         let state = &mut self.state;
-        let (model, regions) = readback(&state.model.file, &mut self.engine, &state.snap)?;
-        state.model = model;
-        state.shapes = clips::load(&mut self.engine, &state.snap.version)?;
-        state.regions = regions;
+        let view = saved_view(&state.model.file, &mut self.engine, &state.snap)?;
+        state.model = view.model;
+        state.shapes = view.shapes;
+        state.regions = view.regions;
         self.changed = false;
         Ok(())
     }
@@ -422,6 +472,7 @@ impl Desk {
             Err(e @ engine::Error::Rejected { .. }) if capture_write_failed(&e) => {
                 // A failed lane and its intact partners share one revision. Resync
                 // before accepting another command, even when the stop was automatic.
+                self.failed_takes = self.failed_takes.saturating_add(1);
                 self.state.snap = self.engine.snapshot()?;
                 self.state.punch = None;
                 self.lead_capture = None;
@@ -1478,7 +1529,7 @@ impl Desk {
         let s = &self.state.snap.session;
         Ok(
             json!({"revision":self.state.snap.version.revision,"name":s.name,"snapshot":self.state.active_version(),"rate":s.rate,"frame":s.transport.sample,"end":s.end,"tick":s.transport.tick,"analysis":s.transport.analysis,"export":s.transport.export(),"playing":s.transport.rolling,"stopped":s.transport.stopped,"speed":s.transport.analysis.as_ref().map(|a|a.speed),
-            "pending_fader":self.state.pending_fader,"follow_regions":s.follow_regions,"adjusting":s.transport.adjusting,"auto_play":s.transport.auto_play,"auto_input":self.state.music.auto_input,"session_monitor":self.state.music.session_monitor,"selected_cue":self.state.cues.as_ref().and_then(|sheet|sheet.selected),"recording":self.state.punch.is_some(),"capturing":s.transport.recording && !s.transport.analysis.as_ref().is_some_and(|a|a.count_in_remaining>0),"xruns":self.xruns,"backend":"JACK","block_size":s.block_size,"plugins":self.state.ports.plugins,
+            "pending_fader":self.state.pending_fader,"follow_regions":s.follow_regions,"adjusting":s.transport.adjusting,"auto_play":s.transport.auto_play,"auto_input":self.state.music.auto_input,"session_monitor":self.state.music.session_monitor,"selected_cue":self.state.cues.as_ref().and_then(|sheet|sheet.selected),"recording":self.state.punch.is_some(),"capturing":s.transport.recording && !s.transport.analysis.as_ref().is_some_and(|a|a.count_in_remaining>0),"xruns":self.xruns,"failed_takes":self.failed_takes,"backend":"JACK","block_size":s.block_size,"plugins":self.state.ports.plugins,
             "tracks":s.tracks.iter().map(|t|json!({"name":t.name,"id":t.id,"gain":t.gain,"max_gain":t.max_gain,"writable":t.writable,"muted":t.muted,"mute_writable":t.mute_writable})).collect::<Vec<_>>()}),
         )
     }
