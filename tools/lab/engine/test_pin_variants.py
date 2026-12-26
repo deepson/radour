@@ -117,7 +117,9 @@ def exercise(call,invoke,console,view,key,wait_for,page,click,double,shot,contro
     call("console.pin_default",**target)
     assert shape(name)==initial
     print("PASS 1/2/8/16/32/64 replicas, 65 rejected, rolling edits blocked with Redo intact",flush=True)
-    # Three independent processors with different thresholds and envelopes.
+    # Keep the threshold manual. Drawing a curve puts that control into
+    # Play, so its live value may change between snapshots independently
+    # of a reorder. Verify the whole ratio envelope on a different port.
     for _ in range(2):insert(route)
     ids=[p["id"] for p in effects(name)]
     assert len(set(ids))==3
@@ -125,27 +127,34 @@ def exercise(call,invoke,console,view,key,wait_for,page,click,double,shot,contro
         target=dict(route=route,slot=slot)
         call("console.alias",**target,name=f"ACE {i+1}")
         call("console.value",**target,index=4,value=-12.-i*4.)
-        call("console.curve_draw",**target,index=4,times=[120000,144000,168000],
+        call("console.curve_draw",**target,index=3,times=[120000,144000,168000],
              values=[.11+i*.1,.32+i*.1,.53+i*.1])
 
     def state():
         def stamp(p):
             t=next(c for c in p["controls"] if c["index"]==4)
-            return p["id"],p["alias"],t["value"],t["automation"]["points"]
+            ratio=next(c for c in p["controls"] if c["index"]==3)
+            assert ratio["automation"]["play"] and not t["automation"]["play"],(ratio,t)
+            return p["id"],p["alias"],t["value"],ratio["automation"]["points"]
         return list(map(stamp,effects(name)))
 
+    def check(*expected):
+        actual=state()
+        assert actual==list(expected),(actual,expected)
+
     a,b,c=state()
+    assert [a[2],b[2],c[2]]==[-12.,-16.,-20.],(a,b,c)
     assert a[3] and a[3]!=b[3] and b[3]!=c[3]
     call("console.place",route=route,slot=c[0],target=b[0])
-    assert state()==[a,c,b]
+    check(a,c,b)
     call("edit.undo")
-    assert state()==[a,b,c]
+    check(a,b,c)
     call("edit.redo")
-    assert state()==[a,c,b]
+    check(a,c,b)
     call("console.remove",route=route,slot=c[0])
-    assert state()==[a,b]
+    check(a,b)
     call("edit.undo")
-    assert state()==[a,c,b]
+    check(a,c,b)
     print("PASS independent IDs, aliases, values and automation after reorder, removal and undo",flush=True)
     key("F4")
     page("mixer")
@@ -230,6 +239,7 @@ def reopen(launch,saved,ids,children,click,width):
     Path("variants.lua").write_text("""
         local ids={"%s","%s","%s"}
         local aliases={"ACE 1","ACE 3","ACE 2"}
+        local thresholds={-12,-20,-16}
         local n,k=0,0
         for _,r in ipairs(daw.console.snapshot({}).strips) do
             if r.name=="One" or r.name=="Two" then
@@ -250,11 +260,12 @@ def reopen(launch,saved,ids,children,click,width):
                     if p.uri=="urn:ardour:a-comp" then
                         k=k+1
                         assert(p.id==ids[k] and p.alias==aliases[k])
-                        local found=false
+                        local found,manual=false,false
                         for _,c in ipairs(p.controls) do
-                            if c.index==4 then found=#c.automation.points>=3 end
+                            if c.index==3 then found=c.automation.play and #c.automation.points>=3 end
+                            if c.index==4 then manual=not c.automation.play and c.value==thresholds[k] end
                         end
-                        assert(found)
+                        assert(found and manual)
                     end
                 end
             end
