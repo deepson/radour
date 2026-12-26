@@ -452,7 +452,14 @@ impl SendPan {
     }
 }
 #[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
+pub struct SendPorts {
+    pub connected: Vec<(u32, String)>,
+    pub remembered: Vec<(u32, String)>,
+}
+#[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
 pub struct AuxSend {
+    #[serde(default, skip_serializing)]
+    pub jack: Option<SendPorts>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub panning: Option<SendPan>,
     pub target: String,
@@ -1586,6 +1593,8 @@ impl Engine {
                 | "console.strict_io"
                 | "console.output_count"
                 | "console.send_link"
+                | "console.send_external"
+                | "device.send_pair"
                 | "console.pin_mix"
                 | "device.pin_patch"
                 | "device.bundle"
@@ -1997,6 +2006,8 @@ fi
                     json!({"op":"console.strict_io"}),
                     json!({"op":"console.output_count"}),
                     json!({"op":"console.send_link"}),
+                    json!({"op":"console.send_external"}),
+                    json!({"op":"device.send_pair"}),
                     json!({"op":"console.pin_memory"}),
                     json!({"op":"device.pin_patch"}),
                     json!({"op":"device.bundle"}),

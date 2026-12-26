@@ -14,6 +14,14 @@ void device_bundle (Strip const& r, Json const& a, uint64_t& revision) {
     DataType type=a["type"]=="audio" ? DataType::AUDIO : DataType::MIDI;
     auto io=input ? r->input () : r->output ();
     auto first=a["channel"].get<uint32_t> ();
+    std::shared_ptr<Send> send;
+    if (a["op"]=="device.send_pair") {
+        require (!input && type==DataType::AUDIO && !first && a["ports"].size ()==2 &&
+                 a.contains ("slot") && a["slot"].is_string (),"invalid_port");
+        send=stereo_send (find_aux (r,a["slot"].get<std::string> ()));
+        require (bool (send),"unknown_send");
+        io=send->output ();
+    } else require (!a.contains ("slot"),"invalid_port");
     require (first+a["ports"].size ()<=io->n_ports ().get (type),"bank_width");
     auto offered=physical (input,type);
     auto extra=app_ports (input,offered,type);
@@ -62,7 +70,7 @@ void device_bundle (Strip const& r, Json const& a, uint64_t& revision) {
         require (restored,"bundle_changed");
         throw Rejected {"patch_failed"};
     }
-    auto hints=r->extra_xml (port_hints_node,true);
+    auto hints=send ? send->extra_xml (port_hints_node,true) : r->extra_xml (port_hints_node,true);
     for (auto const& entry:changes)
         port_hint (*hints,input,type==DataType::MIDI,entry.first,entry.second,enable);
     session.set_dirty ();

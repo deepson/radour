@@ -846,6 +846,28 @@ impl Live {
                         );
                     }
                 }
+                if !route.master
+                    && !route.foldback
+                    && route.midi_inputs == 0
+                    && (1..=2).contains(&route.inputs)
+                {
+                    for post in [true, false] {
+                        add(
+                            format!(
+                                "Внешний JACK  ·  {}",
+                                if post {
+                                    "после фейдера"
+                                } else {
+                                    "до фейдера"
+                                }
+                            ),
+                            false,
+                            Action::Console(
+                                json!({"op":"console.send_external","route":id,"post":post}),
+                            ),
+                        );
+                    }
+                }
             }
             Picker::Plugins(_, post) => {
                 title(if query.is_empty() {
@@ -1194,6 +1216,49 @@ impl Live {
                                     ),
                                 );
                             }
+                        }
+                    }
+                    if let Some(jack) = slot.aux.as_ref().and_then(|a| a.jack.as_ref()) {
+                        tabs = tabs.child(tool(cx, "refresh-send", "↻", false, |v, _, _| {
+                            v.send(Action::Ports)
+                        }));
+                        let apps = s
+                            .ports
+                            .app_sinks
+                            .chunk_by(|a, b| a.split(':').next() == b.split(':').next())
+                            .flat_map(|group| group.as_chunks::<2>().0)
+                            .map(|pair| pair.as_slice());
+                        let mut seen = std::collections::BTreeSet::new();
+                        for pair in apps.chain(s.ports.pairs.iter().map(|p| p.as_slice())) {
+                            seen.extend(pair.iter());
+                            let on = pair.iter().enumerate().all(|(i, name)| {
+                                jack.connected
+                                    .iter()
+                                    .any(|(n, p)| *n == i as u32 && p == name)
+                            });
+                            let hint = pair.iter().enumerate().any(|(i, name)| {
+                                jack.remembered
+                                    .iter()
+                                    .any(|(n, p)| *n == i as u32 && p == name)
+                            });
+                            let mark = if !on && hint { "○ " } else { "" };
+                            add(
+                                format!(
+                                    "{mark}JACK  ·  {} / {}",
+                                    pair[0],
+                                    pair[1].split_once(':').map_or(&pair[1][..], |x| x.1)
+                                ),
+                                on,
+                                Action::Console(
+                                    json!({"op":"device.send_pair","route":id,"slot":key,
+                                "type":"audio","input":false,"channel":0,"ports":pair,"enabled":!on}),
+                                ),
+                            );
+                        }
+                        if let Some((_, missing)) =
+                            jack.remembered.iter().find(|(_, p)| !seen.contains(p))
+                        {
+                            title(&format!("Нет пары · {missing}"));
                         }
                     }
                     add(

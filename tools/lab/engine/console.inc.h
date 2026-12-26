@@ -1139,7 +1139,7 @@ void console_edit (Json const& a, uint64_t& revision) {
         ++revision;
     } else if (a["op"]=="device.forget") {
         forget_device (a,r,revision);
-    } else if (a["op"]=="device.bundle") {
+    } else if (a["op"]=="device.bundle" || a["op"]=="device.send_pair") {
         device_bundle (r,a,revision);
     } else if (a["op"]=="console.patch_bank") {
         patch_bank (r,a,revision);
