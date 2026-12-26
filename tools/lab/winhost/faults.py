@@ -79,7 +79,9 @@ def fixture():
 def targets(grouped):
     # Only the two generated modules in our PID namespace. Never signal a
     # caller-selected PID, another prefix or any processes by name alone.
-    assert Path("/proc/1/root/test/dry-input").samefile("/test/dry-input")
+    assert Path(__file__) == Path("/winhost/faults.py") and Path.cwd() == Path("/test")
+    assert os.environ["HOME"] == "/test/home" and not Path("/dev/snd").exists()
+    assert Path("/proc/1/root/test/v2/ClickProbe.dll").samefile("/test/v2/ClickProbe.dll")
     result = {}
     for maps in Path("/proc").glob("[0-9]*/maps"):
         try:
