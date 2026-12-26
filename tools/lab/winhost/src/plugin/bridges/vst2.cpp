@@ -619,9 +619,25 @@ intptr_t Vst2PluginBridge::dispatch(AEffect* /*plugin*/,
     // and loading plugin state it's much better to have bitsery or our
     // receiving function temporarily allocate a large enough buffer rather than
     // to have a bunch of allocated memory sitting around doing nothing.
-    return sockets_.host_plugin_dispatch_.send_event(
+    const auto result = sockets_.host_plugin_dispatch_.send_event(
         converter, std::pair<Vst2Logger&, bool>(logger_, true), opcode, index,
         value, data, option);
+    if ((opcode == effGetChunk || opcode == effSetChunk) && data && (index == 0 || index == 1)) {
+        const auto n = opcode == effGetChunk ? result : value;
+        if (n > 0) {
+            // A plugin can return no chunk, or an erroneous length.
+            // Never trust a returned size beyond the received payload.
+            auto& saved = saved_chunks_[index];
+            if (opcode == effGetChunk) {
+                if (static_cast<size_t>(n) == chunk_data_.size())
+                    saved = chunk_data_;
+            } else {
+                const auto* bytes = static_cast<uint8_t*>(data);
+                saved.assign(bytes, bytes + n);
+            }
+        }
+    }
+    return result;
 }
 
 template <typename T, bool replacing>
@@ -844,12 +860,6 @@ intptr_t dispatch_proxy(AEffect* plugin,
             if (opcode == effClose) return result; // dispatch deleted the bridge
             if (opcode == effGetProgram) bridge.program_ = result;
             if (opcode == effSetProgram) bridge.program_ = value;
-            if ((opcode == effGetChunk || opcode == effSetChunk) && data && (index == 0 || index == 1)) {
-                const auto n = opcode == effGetChunk ? result : value;
-                const auto* bytes = opcode == effGetChunk ? *static_cast<uint8_t**>(data)
-                                                         : static_cast<uint8_t*>(data);
-                if (bytes && n > 0) bridge.saved_chunks_[index].assign(bytes, bytes + n);
-            }
             return result;
         } catch (const std::exception&) {
             bridge.health_.fail();
