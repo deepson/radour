@@ -97,6 +97,7 @@ mod vertical_summary;
 mod waves;
 mod windows_vst;
 mod workspace;
+mod xrun_review;
 use daw_control::engine::{Slot, Strip};
 use serde_json::{Value, json};
 use std::time::Instant;

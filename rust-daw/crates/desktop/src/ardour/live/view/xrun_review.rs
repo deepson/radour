@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Consult source marks; an engine counter also includes non-recording events.
+use super::*;
+
+fn nearest(
+    candidates: impl Iterator<Item = (i64, usize)>,
+    here: i64,
+    forward: bool,
+) -> Option<(i64, Vec<usize>)> {
+    let mut best = None;
+    let mut rows = Vec::new();
+    for (frame, row) in candidates {
+        let rank = if forward {
+            (frame <= here, frame)
+        } else {
+            (frame >= here, !frame)
+        };
+        if best.is_none_or(|(previous, _)| rank < previous) {
+            best = Some((rank, frame));
+            rows.clear();
+        }
+        if best.is_some_and(|(_, nearest)| nearest == frame) {
+            rows.push(row);
+        }
+    }
+    best.map(|(_, frame)| (frame, rows))
+}
+
+impl Live {
+    pub(super) fn select_xrun(&mut self, forward: bool) -> Result<i64, String> {
+        let s = self.state.as_ref().ok_or("Нет сессии")?;
+        if self.arming || s.punch.is_some() || self.fader_pass().is_some() {
+            return Err("Сначала завершите запись".into());
+        }
+        let visible: HashSet<_> = self.audio_ids().into_iter().collect();
+        let here = s.snap.session.transport.sample;
+        let points = s.region_index.marked().iter().filter_map(|&(track, i)| {
+            if !visible.contains(&s.model.tracks[track].id) {
+                return None;
+            }
+            let r = &s.model.regions[i];
+            let h = s.shapes.get(&r.id)?;
+            let marks = s.model.capture_marks(&h.sources);
+            let frame = marks.jump(
+                r.offset as i64,
+                r.frames as i64,
+                s.model.start(r) as i64,
+                here,
+                forward,
+            )?;
+            Some((frame, i))
+        });
+        let (frame, rows) = nearest(points, here, forward)
+            .ok_or("На видимых аудиодорожках нет сохранённых отметок XRUN")?;
+        if rows.len() > 256 {
+            return Err("В этом месте больше 256 регионов с XRUN. Скройте часть дорожек".into());
+        }
+        let ids = rows
+            .iter()
+            .map(|&i| s.model.regions[i].id.clone())
+            .collect();
+        self.select_objects(ids)?;
+        if !matches!(self.views.current.page, Page::Editor | Page::Split) {
+            self.show(Page::Editor);
+        }
+        self.reveal_lane.set(Some(self.selected.clone()));
+        if let Some(scale) = self.last_timeline
+            && !(scale.start..scale.start.saturating_add(scale.span)).contains(&frame)
+        {
+            self.camera.scroll((frame - scale.span / 8).max(0));
+        }
+        self.status = format!(
+            "XRUN  ·  отсчёт {frame}  ·  затронуто регионов {}",
+            rows.len()
+        );
+        Ok(frame)
+    }
+
+    pub(super) fn xrun_readout(
+        &self,
+        cx: &Context<Self>,
+        s: &State,
+        compact: bool,
+    ) -> Stateful<Div> {
+        let count = s.region_index.marked().len();
+        let c = self.colors();
+        let text = if compact {
+            format!("XRUN  {}", self.xruns)
+        } else {
+            format!("XRUN  {}    Запись  {}   ", self.xruns, self.recorded)
+        };
+        let ink = match (compact, self.recorded > 0 || count > 0, self.xruns > 0) {
+            (true, false, false) => c.sub,
+            (true, ..) => c.alert(),
+            (false, true, _) => RED,
+            (false, false, true) => GOLD,
+            _ => INK,
+        };
+        let hint: SharedString = format!(
+            "XRUN движка {}  ·  при записи {}  ·  с отметками в проекте {}\nЩелчок — следующий пропуск на видимых дорожках. Shift — предыдущий.",
+            self.xruns,self.recorded,count
+        ).into();
+        label(text, ink)
+            .id(if compact { "xrun-bottom" } else { "xrun-top" })
+            .tooltip(move |_, app| app.new(|_| icons::Hint(hint.clone())).into())
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|v, e: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if v.waiting || v.closing || v.failed || v.offline {
+                        return;
+                    }
+                    match v.select_xrun(!e.modifiers.shift) {
+                        Ok(frame) => v.send(Action::Seek(frame)),
+                        Err(reason) => v.status = reason,
+                    }
+                    cx.notify();
+                }),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::nearest;
+    #[test]
+    fn walks_the_project_in_both_directions_and_keeps_simultaneous_lanes() {
+        let hits = [(30, 2), (60, 3), (10, 4), (30, 5)];
+        let find = |here, forward| nearest(hits.into_iter(), here, forward).unwrap();
+        assert_eq!(find(29, true), (30, vec![2, 5]));
+        assert_eq!(find(31, false), (30, vec![2, 5]));
+        assert_eq!(find(30, true), (60, vec![3]));
+        assert_eq!(find(30, false), (10, vec![4]));
+        assert_eq!(find(60, true), (10, vec![4]));
+        assert_eq!(find(10, false), (60, vec![3]));
+        assert_eq!(nearest([(0, 3)].into_iter(), 0, false), Some((0, vec![3])));
+        assert!(nearest([].into_iter(), 0, true).is_none());
+    }
+}

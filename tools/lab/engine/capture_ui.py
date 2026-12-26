@@ -75,6 +75,7 @@ def check_gap_edits(call, region, event):
     call("edit.undo")
     call("clip.trim", region=rid, start=event + 1, end=start + length)
     assert marks() == []
+    assert call("workspace.status")["xrun_regions"] == 0
     call("edit.undo")
     assert marks() == [event]
 
@@ -225,6 +226,14 @@ def run(call, app, voice, send, close, tap):
             print("GPUI second pass", new[1]["offset"], "XRUN positions", ui_marks,
                   "take counter", result.get("last_capture_xruns"), flush=True)
         assert len(ui_marks) == 1, ui_marks
+        for direction in (True, False):
+            review = call("workspace.select_xrun", forward=direction)
+            assert review["frame"] == ui_marks[0] and review["regions"] == [new[-1]["id"]], review
+            status = call("workspace.status")
+            assert status["selection"]["regions"] == review["regions"]
+            assert status["xrun_regions"] == 1
+            assert call("session.status")["frame"] == result["frame"]
+        print("PASS next/previous capture mark selects the right lap without starting transport", flush=True)
         if not looping:
             check_gap_edits(call, new[0], ui_marks[0])
         print("Omitted one JACK cycle", result["block_size"], "xruns", result["xruns"],

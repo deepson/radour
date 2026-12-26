@@ -11,6 +11,8 @@ pub(super) struct Index {
     shapes: Weak<clips::Map>,
     lanes: HashMap<String, Lane>,
     by_id: HashMap<String, usize>,
+    // Store only references, not all events in every repeated clip.
+    marked: Vec<(usize, usize)>,
 }
 
 struct Span {
@@ -85,18 +87,29 @@ impl Index {
             shapes: curves,
             lanes: HashMap::with_capacity(model.tracks.len()),
             by_id: HashMap::with_capacity(model.regions.len()),
+            marked: Vec::new(),
         };
-        for track in &model.tracks {
+        for (t, track) in model.tracks.iter().enumerate() {
             let lane = Lane::build(track.regions.clone().map(|row| {
                 let r = &model.regions[row];
                 next.by_id.insert(r.id.clone(), row);
                 let a = model.start(r) as i64;
-                let layer = shapes.get(&r.id).map_or(0, |h| h.layer);
+                let layer = shapes.get(&r.id).map_or(0, |h| {
+                    let marks = model.capture_marks(&h.sources);
+                    if !marks.visible(r.offset as i64, r.frames as i64).is_empty() {
+                        next.marked.push((t, row));
+                    }
+                    h.layer
+                });
                 (row, a, a.saturating_add(r.frames as i64), layer)
             }));
             next.lanes.insert(track.id.clone(), lane);
         }
         *this = Arc::new(next);
+    }
+
+    pub(super) fn marked(&self) -> &[(usize, usize)] {
+        &self.marked
     }
 
     pub(super) fn row(&self, id: &str) -> Option<usize> {

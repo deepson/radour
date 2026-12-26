@@ -1804,6 +1804,11 @@ impl Surface {
                     json!({"mode":{"type":"string","enum":["object","smart","range","draw","cut","stretch"]}}),
                 ),
                 (
+                    "workspace.select_xrun",
+                    "Select visible regions at the next or previous saved capture discontinuity, wrapping at session ends. Returns frame and regions. Does not move the playhead.",
+                    json!({"forward":{"type":"boolean"}}),
+                ),
+                (
                     "workspace.select_objects",
                     "Select explicit visible audio regions in object mode. The last ID receives focus.",
                     json!({"regions":lanes}),
@@ -2206,7 +2211,7 @@ mod live_catalog {
     #[test]
     fn no_remote_arming_and_strict_live_values() {
         let tools = Surface::Live.catalog();
-        assert_eq!(tools.len(), 369);
+        assert_eq!(tools.len(), 370);
         let bits = json!({"type":"integer","enum":[16,24,32]});
         assert!(Tool::valid_field(&bits, &json!(24)));
         for invalid in [json!(17), json!("24"), json!(24.5)] {
@@ -2216,6 +2221,14 @@ mod live_catalog {
         assert!(tools.iter().all(|t| !t.name.starts_with("take.")));
         let get = |name: &str| tools.iter().find(|t| t.name == name).unwrap();
         let packet = json!({"track":"213","slot":"418","indices":[8,12,24],"values":[0.33,0.5,1.],"held":true});
+        let review = get("workspace.select_xrun");
+        assert!(review.validate(&json!({"forward":true})).is_ok());
+        assert!(review.validate(&json!({"forward":1})).is_err());
+        assert!(
+            review
+                .validate(&json!({"forward":true,"play":true}))
+                .is_err()
+        );
         let keys = get("workspace.plugin_keyboard");
         assert!(
             keys.validate(&json!({"route":"213","slot":"418","enabled":true}))

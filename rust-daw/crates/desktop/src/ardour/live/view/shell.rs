@@ -342,16 +342,7 @@ impl Live {
                     ),
                     INK,
                 ))
-                .child(label(
-                    format!("XRUN  {}    Запись  {}   ", self.xruns, self.recorded),
-                    if self.recorded > 0 {
-                        RED
-                    } else if self.xruns > 0 {
-                        GOLD
-                    } else {
-                        INK
-                    },
-                ))
+                .child(self.xrun_readout(cx, s, false))
             });
         frame.child(menu.when_some(compact_controls, |m, b| m.child(b)))
     }
@@ -2286,12 +2277,7 @@ impl Render for Live {
                                 c.mint()
                             })))
                             .child(label(if self.offline { "Нет JACK" } else { "JACK" }, c.sub))
-                            .when(width >= 1090., |b| {
-                                b.child(label(
-                                    format!("XRUN  {}", self.xruns),
-                                    if self.xruns > 0 { c.alert() } else { c.sub },
-                                ))
-                            })
+                            .when(width >= 1090., |b| b.child(self.xrun_readout(cx, s, true)))
                             .when(self.recorded > 0, |b| {
                                 b.child(label(format!("REC  {}", self.recorded), c.alert()))
                             })
