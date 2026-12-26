@@ -59,6 +59,38 @@ def prepare(root, mode, count, size):
     return args
 
 
+def check_gap_edits(call, region, event):
+    """An XRUN belongs to the source even when the playlist is edited."""
+    rid, start, length = region["id"], region["start"], region["length"]
+    assert start < event < start + length - 1
+    def marks(i=rid):
+        return call("clip.snapshot", region=i)["xrun_frames"]
+
+    call("clip.move", region=rid, at=start + 24000)
+    assert marks() == [event + 24000]
+    call("edit.undo")
+    assert marks() == [event]
+    call("edit.redo")
+    assert marks() == [event + 24000]
+    call("edit.undo")
+    call("clip.trim", region=rid, start=event + 1, end=start + length)
+    assert marks() == []
+    call("edit.undo")
+    assert marks() == [event]
+
+    # At a cut exactly on the marker it should occur on the right only.
+    old = {r["id"] for r in call("session.regions")["value"] if r["id"] != rid}
+    call("clip.split", region=rid, at=event)
+    left, right = sorted((r for r in call("session.regions")["value"] if r["id"] not in old),
+                         key=lambda r: r["start"])
+    assert right["start"] == event and left["start"] + left["length"] == event
+    assert marks(left["id"]) == [] and marks(right["id"]) == [event]
+    call("edit.undo")
+    assert marks() == [event]
+    call("session.save")
+    print("PASS GPUI XRUN move, trim, exact cut and undo/redo", event, flush=True)
+
+
 def check_waves(saved, document, regions, omit=0):
     wave_data = runpy.run_path("/record_guard.py")["wave_data"]
     paths = set()
@@ -173,6 +205,7 @@ def run(call, app, voice, send, close, tap):
         assert len(new) == 1
         ui_marks = call("clip.snapshot", region=new[0]["id"])["xrun_frames"]
         assert len(ui_marks) == 1, ui_marks
+        check_gap_edits(call, new[0], ui_marks[0])
         print("Omitted one JACK cycle", result["block_size"], "xruns", result["xruns"],
               "take", result.get("last_capture_xruns"), flush=True)
     elif mode == "series":

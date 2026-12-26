@@ -29,6 +29,16 @@ static int process (jack_nframes_t n, void* opaque)
 struct Tap {
 	jack_port_t* port;
 	float expected = 0;
+	// Publish only complete, immutable records. A bad block must not stall
+	// the tap or overwrite the first evidence while the reader is busy.
+	struct Miss {
+		unsigned block;
+		jack_nframes_t index;
+		float expected;
+		float actual;
+	};
+	static constexpr unsigned capacity = 64;
+	Miss misses[capacity] {};
 	std::atomic<unsigned> blocks {0}, gaps {0}, xruns {0};
 };
 static_assert (std::atomic<unsigned>::is_always_lock_free);
@@ -40,7 +50,11 @@ static int observe (jack_nframes_t n, void* opaque)
 	for (jack_nframes_t i = 0; i < n; ++i) {
 		const float sample = in[i] * 262144.f;
 		if (tap.expected && tap.expected != sample) {
-			tap.gaps.fetch_add (1, std::memory_order_relaxed);
+			const auto gap = tap.gaps.load (std::memory_order_relaxed);
+			if (gap < Tap::capacity) {
+				tap.misses[gap] = {tap.blocks.load (std::memory_order_relaxed), i, tap.expected, sample};
+			}
+			tap.gaps.store (gap + 1, std::memory_order_release);
 		}
 		tap.expected = sample == 0 ? 0 : (sample == 65521 ? 1 : sample + 1);
 	}
@@ -63,8 +77,15 @@ static int monitor ()
 	    || jack_set_xrun_callback (client, xrun, &tap) || jack_activate (client)) return 3;
 	puts (jack_port_name (tap.port));
 	fflush (stdout);
+	unsigned reported = 0;
 	while (getchar () != EOF) {
-		printf ("%u %u %u\n", tap.blocks.load (), tap.gaps.load (), tap.xruns.load ());
+		const auto gaps = tap.gaps.load (std::memory_order_acquire);
+		while (reported < gaps && reported < Tap::capacity) {
+			auto const& miss = tap.misses[reported++];
+			fprintf (stderr, "JACK input gap block %u index %u expected %.9g actual %.9g\n",
+			         miss.block, miss.index, miss.expected, miss.actual);
+		}
+		printf ("%u %u %u\n", tap.blocks.load (), gaps, tap.xruns.load ());
 		fflush (stdout);
 	}
 	jack_client_close (client);
