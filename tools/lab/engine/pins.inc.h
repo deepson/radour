@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // PIN-01/02/04/05/06/07/09. Use the same PluginInsert maps as
-// gtk2_ardour/plugin_pin_dialog.cc. Audio pins only. Preserve MIDI maps
-// when replacing the audio wiring. Channel and instance indices start at 0.
+// gtk2_ardour/plugin_pin_dialog.cc. Keep each data type independent. Channel and instance indices start at 0.
 using Insert = std::shared_ptr<PluginInsert>;
 struct PinState {
     bool manual, sc;
@@ -21,35 +20,49 @@ struct PinState {
     }
 };
 static bool pin_capable (Insert const& fx) {
-    return fx && fx->plugin () && !fx->is_instrument () && fx->get_count ()>0 &&
-           fx->get_count ()<=64 && fx->internal_streams ().n_audio ()<=128 &&
-           fx->output_streams ().n_audio ()<=128 &&
-           (uint64_t (fx->natural_input_streams ().n_audio ())+fx->natural_output_streams ().n_audio ())*fx->get_count ()<=512;
+    return fx && fx->plugin () && fx->get_count ()>0 && fx->get_count ()<=64 &&
+           fx->internal_streams ().n_audio ()<=128 && fx->internal_streams ().n_midi ()<=128 &&
+           fx->output_streams ().n_audio ()<=128 && fx->output_streams ().n_midi ()<=128 &&
+           (uint64_t (fx->natural_input_streams ().n_total ())+fx->natural_output_streams ().n_total ())*fx->get_count ()<=512;
 }
-static Json pin_vector (ChanMapping const& map, uint32_t count) {
+Insert pin_target (Strip const& r, std::string const& id) const {
+    for (auto const& p : visible_chain (r)) {
+        if (p->id ().to_s ()!=id) continue;
+        auto fx=std::dynamic_pointer_cast<PluginInsert> (p);
+        require (pin_capable (fx),"incompatible_pins");
+        return fx;
+    }
+    throw Rejected {"unknown_effect"};
+}
+static Json pin_vector (ChanMapping const& map, DataType type, uint32_t count) {
     Json values=Json::array ();
     for (uint32_t i=0;i<count;++i) {
         bool valid=false;
-        auto ch=map.get (DataType::AUDIO,i,&valid);
+        auto ch=map.get (type,i,&valid);
         values.push_back (valid ? Json (ch) : Json (nullptr));
     }
     return values;
 }
-Json pin_snapshot (Insert const& fx) const {
-    if (!pin_capable (fx)) return nullptr;
-    auto ni=fx->natural_input_streams ().n_audio ();
-    auto no=fx->natural_output_streams ().n_audio ();
-    Json in=Json::array (),out=Json::array (), sinks=Json::array (), sources=Json::array (), sc=Json::array ();
+static Json pin_plane (Insert const& fx, DataType type) {
+    auto ni=fx->natural_input_streams ().get (type);
+    auto no=fx->natural_output_streams ().get (type);
+    Json in=Json::array (), out=Json::array (), sinks=Json::array (), sources=Json::array ();
     for (uint32_t i=0;i<ni;++i) {
-        auto pin=fx->plugin ()->describe_io_port (DataType::AUDIO,true,i);
+        auto pin=fx->plugin ()->describe_io_port (type,true,i);
         sinks.push_back ({pin.name,pin.is_sidechain});
     }
     for (uint32_t i=0;i<no;++i)
-        sources.push_back (fx->plugin ()->describe_io_port (DataType::AUDIO,false,i).name);
+        sources.push_back (fx->plugin ()->describe_io_port (type,false,i).name);
     for (uint32_t n=0;n<fx->get_count ();++n) {
-        in.push_back (pin_vector (fx->input_map (n),ni));
-        out.push_back (pin_vector (fx->output_map (n),no));
+        in.push_back (pin_vector (fx->input_map (n),type,ni));
+        out.push_back (pin_vector (fx->output_map (n),type,no));
     }
+    return {{"type",type==DataType::MIDI ? "midi" : "audio"},{"sinks",sinks},{"sources",sources},
+            {"incoming",in},{"outgoing",out},{"thru",pin_vector (fx->thru_map (),type,fx->output_streams ().get (type))}};
+}
+Json pin_snapshot (Insert const& fx) const {
+    if (!pin_capable (fx)) return nullptr;
+    Json sc=Json::array ();
     Json keys=Json::array ();
     if (auto io=fx->sidechain_input ()) {
         auto routes=session.get_routes ();
@@ -71,9 +84,13 @@ Json pin_snapshot (Insert const& fx) const {
             sc.push_back (links);
         }
     }
-    return {{"manual",fx->custom_cfg ()},{"strict",fx->strict_io ()},{"sidechain",fx->has_sidechain ()},
-        {"sc",sc},{"keys",keys},{"sinks",sinks},{"sources",sources},{"incoming",in},{"outgoing",out},
-        {"thru",pin_vector (fx->thru_map (),fx->output_streams ().n_audio ())}};
+    auto result=pin_plane (fx,DataType::AUDIO);
+    auto midi=pin_plane (fx,DataType::MIDI);
+    midi["bypass"]=fx->has_midi_bypass ();
+    midi["sidechains"]=fx->sidechain_input_ports ().n_midi ();
+    result.update (Json {{"manual",fx->custom_cfg ()},{"strict",fx->strict_io ()},{"sidechain",fx->has_sidechain ()},
+                         {"sc",sc},{"keys",keys},{"midi",midi}});
+    return result;
 }
 
 void set_sc (Strip const& r, Insert const& fx, bool enabled) {
@@ -93,14 +110,10 @@ void set_pin_config (Strip const& r, Insert const& fx, uint32_t count, ChanCount
 void install_wires (Insert const& fx, PinState const& state) {
     require (fx->get_count ()==state.in.size () && fx->output_streams ()==state.outputs &&
         fx->natural_input_streams ()==state.sinks,"incompatible_pins");
-    // Displace all old audio output owners first. sanitize_maps() rejects
+    // Displace all old output owners first. sanitize_maps() rejects
     // double occupancy and would otherwise drop one side of a swap.
     PBD::Mutex::Lock lock (session.engine ().process_lock ());
-    for (uint32_t n=0;n<fx->get_count ();++n) {
-        auto out=fx->output_map (n);
-        for (uint32_t j=0;j<fx->natural_output_streams ().n_audio ();++j) out.unset (DataType::AUDIO,j);
-        fx->set_output_map (n,out);
-    }
+    for (uint32_t n=0;n<fx->get_count ();++n) fx->set_output_map (n,ChanMapping ());
     for (uint32_t n=0;n<fx->get_count ();++n) {
         fx->set_input_map (n,state.in[n]);
         fx->set_output_map (n,state.out[n]);
@@ -130,7 +143,7 @@ void patch_sc (Json const& a, Strip const& r, Insert const& fx, uint64_t& revisi
     bool old=src->output ()->audio (o)->connected_to (fx->sidechain_input ()->audio (i).get ());
     edit ({[this,src,r,id=fx->id ().to_s (),i,o](double on) {
         require (stopped () && !capture,"stop_first");
-        auto target=find_effect (r,id);
+        auto target=pin_target (r,id);
         require (target->has_sidechain () && i<target->sidechain_input_ports ().n_audio () &&
                  o<src->n_outputs ().n_audio (),"invalid_port");
         auto io=src->output ();
@@ -143,6 +156,38 @@ void patch_sc (Json const& a, Strip const& r, Insert const& fx, uint64_t& revisi
         await_graph ();
         session.set_dirty ();
     },double (old),double (a["enabled"].get<bool> ())},revision);
+}
+
+// Replace one data type as a single transaction. Validate the entire request
+// against the current insert before writing a single live ChanMapping.
+static void replace_pin_plane (Json const& a, Insert const& fx, PinState& next, DataType type) {
+    auto count=fx->get_count ();
+    auto ni=fx->natural_input_streams ().get (type), no=fx->natural_output_streams ().get (type);
+    auto inputs=fx->internal_streams ().get (type), outputs=fx->output_streams ().get (type);
+    require (a.contains ("instances") && a["instances"].is_number_unsigned () && a["instances"]==count,"incompatible_pins");
+    auto field=[&](char const* key, size_t width) -> Json const& {
+        require (a.contains (key) && a[key].is_array () && a[key].size ()==width,"incompatible_pins");
+        return a[key];
+    };
+    auto const& in=field ("incoming",count*ni);
+    auto const& out=field ("outgoing",count*no);
+    auto const& thru=field ("thru",outputs);
+    std::set<uint32_t> owned;
+    if (type==DataType::MIDI && fx->has_midi_bypass ()) owned.insert (0);
+    auto assign=[&](ChanMapping& map, uint32_t pin, Json const& value, bool output, bool direct=false) {
+        require (value.is_number_integer (),"invalid_port");
+        map.unset (type,pin);
+        if (value==-1) return;
+        require (value.is_number_unsigned () && value<(output ? outputs : inputs),"invalid_port");
+        auto channel=value.get<uint32_t> ();
+        if (output || direct) require (owned.insert (output ? channel : pin).second,"pin_conflict");
+        map.set (type,pin,channel);
+    };
+    for (uint32_t pc=0;pc<count;++pc) {
+        for (uint32_t i=0;i<ni;++i) assign (next.in[pc],i,in[pc*ni+i],false);
+        for (uint32_t i=0;i<no;++i) assign (next.out[pc],i,out[pc*no+i],true);
+    }
+    for (uint32_t i=0;i<outputs;++i) assign (next.thru,i,thru[i],false,true);
 }
 
 void pin_edit (Json const& a, Strip const& r, Insert const& fx, uint64_t& revision) {
@@ -167,44 +212,57 @@ void pin_edit (Json const& a, Strip const& r, Insert const& fx, uint64_t& revisi
     }
     if (a["op"]=="console.pin_patch") return patch_sc (a,r,fx,revision);
     PinState previous (fx),next (fx);
-    bool wire=a["op"]=="console.pin";
+    bool wire=a["op"]=="console.pin" || a["op"]=="console.pin_wire";
+    bool replace=a["op"]=="console.pin_map";
+    DataType kind=DataType::AUDIO;
+    if (replace || a["op"]=="console.pin_wire") {
+        require (a.contains ("type") && (a["type"]=="audio" || a["type"]=="midi"),"invalid_port");
+        if (a["type"]=="midi") kind=DataType::MIDI;
+    } else if (wire) {
+        require (!a.contains ("type"),"invalid_port");
+    }
     uint32_t count=0;
     bool sc=previous.sc;
-    if (wire) {
+    if (replace) {
+        replace_pin_plane (a,fx,next,kind);
+        if (next.same_wiring (previous)) return;
+    } else if (wire) {
         auto bounded=[&](char const* field, size_t limit) {
             require (a.contains (field) && a[field].is_number_unsigned () && a[field]<limit,"invalid_port");
             return a[field].get<uint32_t> ();
         };
+        require (a.contains ("path") && a["path"].is_string (),"invalid_port");
         auto type=a.value ("path","");
         bool input=type=="in", output=type=="out";
         require (input || output || type=="thru","invalid_port");
         auto pc=bounded ("instance",input || output ? fx->get_count () : 1);
-        auto pin=bounded ("pin",input ? fx->natural_input_streams ().n_audio () :
-            output ? fx->natural_output_streams ().n_audio () : fx->output_streams ().n_audio ());
+        auto pin=bounded ("pin",input ? fx->natural_input_streams ().get (kind) :
+            output ? fx->natural_output_streams ().get (kind) : fx->output_streams ().get (kind));
         bool on=a.contains ("enabled") && a["enabled"]==true;
         require (a.contains ("enabled") && a["enabled"].is_boolean (),"invalid_port");
-        auto ch=bounded ("channel",output ? fx->output_streams ().n_audio () : fx->internal_streams ().n_audio ());
+        auto ch=bounded ("channel",output ? fx->output_streams ().get (kind) : fx->internal_streams ().get (kind));
         auto& m=input ? next.in[pc] : output ? next.out[pc] : next.thru;
         bool valid=false;
-        auto old=m.get (DataType::AUDIO,pin,&valid);
+        auto old=m.get (kind,pin,&valid);
         if (!on && (!valid || old!=ch)) return;
         if (on && !input) {
             auto dst=output ? ch : pin;
+            require (kind!=DataType::MIDI || dst!=0 || !fx->has_midi_bypass (),"pin_conflict");
             for (auto& mapping : next.out) {
                 bool mapped=false;
-                auto idx=mapping.get_src (DataType::AUDIO,dst,&mapped);
-                if (mapped) mapping.unset (DataType::AUDIO,idx);
+                auto idx=mapping.get_src (kind,dst,&mapped);
+                if (mapped) mapping.unset (kind,idx);
             }
-            next.thru.unset (DataType::AUDIO,dst);
+            next.thru.unset (kind,dst);
         }
-        m.unset (DataType::AUDIO,pin);
-        if (on) m.set (DataType::AUDIO,pin,ch);
+        m.unset (kind,pin);
+        if (on) m.set (kind,pin,ch);
         if (next.same_wiring (previous)) return;
     } else if (a["op"]=="console.pin_count") {
         require (a.contains ("count") && a["count"].is_number_unsigned () && a["count"]<=64,"incompatible_pins");
         count=a["count"].get<uint32_t> ();
         if ((!count && !previous.manual) || (count==fx->get_count () && previous.manual)) return;
-        require (!count || (uint64_t (fx->natural_input_streams ().n_audio ())+fx->natural_output_streams ().n_audio ())*count<=512,"incompatible_pins");
+        require (!count || (uint64_t (fx->natural_input_streams ().n_total ())+fx->natural_output_streams ().n_total ())*count<=512,"incompatible_pins");
     } else if (a["op"]=="console.pin_sidechain") {
         require (a.contains ("enabled") && a["enabled"].is_boolean (),"invalid_port");
         sc=a["enabled"].get<bool> ();
@@ -214,13 +272,14 @@ void pin_edit (Json const& a, Strip const& r, Insert const& fx, uint64_t& revisi
     edit ({[this,r,id=fx->id ().to_s (),previous,next,mode,count,sc,
             saved=std::shared_ptr<PinState> ()](double forward) mutable {
         require (!capture && stopped (),"stop_first");
-        auto target=find_effect (r,id);
+        auto target=pin_target (r,id);
+        bool clean=!session.dirty ();
         auto original=PinState (target);
         try {
             if (!forward || saved) {
                 restore_pins (r,target,forward ? *saved : previous);
             } else {
-                if (mode=="console.pin") {
+                if (mode=="console.pin" || mode=="console.pin_wire" || mode=="console.pin_map") {
                     install_wires (target,next);
                     require (next.same_wiring (PinState (target)),"incompatible_pins");
                 } else if (mode=="console.pin_count") {
@@ -236,6 +295,7 @@ void pin_edit (Json const& a, Strip const& r, Insert const& fx, uint64_t& revisi
             }
         } catch (...) {
             restore_pins (r,target,original);
+            if (clean) session.set_clean ();
             throw;
         }
         if (mode=="console.pin_count" || mode=="console.pin_sidechain") await_graph ();

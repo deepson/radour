@@ -64,6 +64,35 @@ impl End<'_> {
     }
 }
 
+pub(super) fn external_ports(s: &State, source: bool, midi: bool, apps: bool) -> &[String] {
+    match (midi, source, apps) {
+        (true, true, false) => &s.ports.midi_inputs,
+        (true, false, false) => &s.ports.midi_outputs,
+        (true, true, true) => &s.ports.midi_sources,
+        (true, false, true) => &s.ports.midi_sinks,
+        (false, true, false) => &s.ports.inputs,
+        (false, false, false) => &s.ports.outputs,
+        (false, true, true) => &s.ports.app_sources,
+        (false, false, true) => &s.ports.app_sinks,
+    }
+}
+
+pub(super) fn remembered(a: End, b: End, midi: bool) -> bool {
+    match (a, b) {
+        (End::Strip(r, n), End::External(p)) | (End::External(p), End::Strip(r, n))
+            if !r.master =>
+        {
+            r.port_hints.iter().any(|h| {
+                h.input == matches!(a, End::External(_))
+                    && h.midi == midi
+                    && h.channel == n
+                    && h.name == p
+            })
+        }
+        _ => false,
+    }
+}
+
 fn endpoints(s: &State, bank: Bank, source: bool, midi: bool) -> Vec<End<'_>> {
     if bank.internal() {
         s.music
@@ -81,16 +110,7 @@ fn endpoints(s: &State, bank: Bank, source: bool, midi: bool) -> Vec<End<'_>> {
             })
             .collect()
     } else {
-        let ports = match (midi, source, bank == Apps) {
-            (true, true, false) => &s.ports.midi_inputs,
-            (true, false, false) => &s.ports.midi_outputs,
-            (true, true, true) => &s.ports.midi_sources,
-            (true, false, true) => &s.ports.midi_sinks,
-            (false, true, false) => &s.ports.inputs,
-            (false, false, false) => &s.ports.outputs,
-            (false, true, true) => &s.ports.app_sources,
-            (false, false, true) => &s.ports.app_sinks,
-        };
+        let ports = external_ports(s, source, midi, bank == Apps);
         ports.iter().map(|p| End::External(p)).collect()
     }
 }
@@ -166,6 +186,12 @@ impl Grid {
         info["targets_list"] = json!(cols.iter().map(|e| e.caption()).collect::<Vec<_>>());
         if let (Some(a), Some(b)) = (rows.get(self.row), cols.get(self.column)) {
             info["connected"] = json!(connection(*a, *b, self.midi).map(|p| p.0));
+            info["remembered"] = json!(remembered(*a, *b, self.midi));
+            for (key, end) in [("source", a), ("target", b)] {
+                if let End::Strip(r, ch) = end {
+                    info[key] = json!({"route":r.id,"channel":ch});
+                }
+            }
         }
         info
     }
@@ -424,6 +450,7 @@ impl Grid {
                 let pair = connection(item, cols[j], self.midi);
                 let allowed = pair.is_some();
                 let on = pair.as_ref().is_some_and(|p| p.0);
+                let hint = !on && remembered(item, cols[j], self.midi);
                 let mut next = self;
                 next.row = i;
                 next.column = j;
@@ -457,13 +484,24 @@ impl Grid {
                                 .hover(|d| d.bg(dialog_style::hover(0x4d6374)))
                         })
                         .when(allowed, |d| {
-                            d.child(div().size(px(if on { 13. } else { 6. })).rounded_full().bg(
-                                if on {
-                                    dialog_style::mint(0x91dbad)
-                                } else {
-                                    dialog_style::quiet(0x686b70)
-                                },
-                            ))
+                            d.child(
+                                div()
+                                    .size(px(if on {
+                                        13.
+                                    } else if hint {
+                                        10.
+                                    } else {
+                                        6.
+                                    }))
+                                    .rounded_full()
+                                    .bg(if on {
+                                        dialog_style::mint(0x91dbad)
+                                    } else if hint {
+                                        rgb(0xe4b061)
+                                    } else {
+                                        dialog_style::quiet(0x686b70)
+                                    }),
+                            )
                         })
                         .on_mouse_down(
                             MouseButton::Left,
@@ -485,7 +523,14 @@ impl Grid {
             body = body.child(row)
         }
         let title = if let (Some(a), Some(b)) = (rows.get(self.row), cols.get(self.column)) {
-            format!("{}     →     {}", a.caption(), b.caption())
+            let suffix = if remembered(*a, *b, self.midi)
+                && matches!(connection(*a, *b, self.midi), Some((false, _)))
+            {
+                "   ·   Сохранено, подключить вручную"
+            } else {
+                ""
+            };
+            format!("{}     →     {}{suffix}", a.caption(), b.caption())
         } else {
             "В выбранных группах нет доступных портов".into()
         };

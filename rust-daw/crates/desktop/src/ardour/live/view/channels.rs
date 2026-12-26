@@ -46,6 +46,7 @@ impl Menu {
             Self::Width if kind == Kind::Foldback => 2,
             Self::Width => 8,
             Self::Position => 4,
+            Self::Instrument if kind == Kind::Midi => 3,
             Self::Instrument => 2,
         }
     }
@@ -54,7 +55,9 @@ impl Menu {
             Self::Width => format_name(n),
             Self::Position => duplicate::POSITIONS[usize::from(n - 1)].1,
             Self::Instrument => {
-                if n == 2 {
+                if n == 3 {
+                    "Octet · 8 пар"
+                } else if n == 2 {
                     "ACE Reasonable Synth"
                 } else {
                     "– нет –"
@@ -72,10 +75,11 @@ pub(super) struct Dialog {
     width: u8,
     choosing: Option<(Menu, u8)>,
     placement: u8,
-    instrument: bool,
+    instrument: u8,
     targets: [String; 2],
     kind: Kind,
     master: bool,
+    octet_master: bool,
 }
 
 fn format_name(width: u8) -> &'static str {
@@ -96,7 +100,7 @@ impl Dialog {
         match menu {
             Menu::Width => self.width,
             Menu::Position => self.placement,
-            Menu::Instrument => 1 + u8::from(self.instrument),
+            Menu::Instrument => self.instrument,
         }
     }
     fn open(&mut self, menu: Menu) {
@@ -106,12 +110,22 @@ impl Dialog {
         match menu {
             Menu::Width => self.width = n,
             Menu::Position => self.placement = n,
-            Menu::Instrument => self.instrument = n == 2,
+            Menu::Instrument => self.instrument = n,
         }
         self.choosing = None;
     }
     fn midi(&self) -> bool {
         matches!(self.kind, Kind::Midi | Kind::MidiBus)
+    }
+    fn octet(&self) -> bool {
+        self.kind == Kind::Midi && self.instrument == 3
+    }
+    fn to_master(&self) -> bool {
+        if self.octet() {
+            self.octet_master
+        } else {
+            self.master && (!self.midi() || self.instrument != 1)
+        }
     }
     fn target(&self) -> &str {
         match self.placement {
@@ -146,6 +160,9 @@ impl Dialog {
         }
         if kind == Kind::Foldback && self.kind != kind {
             self.width = 2;
+        }
+        if kind == Kind::MidiBus && self.instrument == 3 {
+            self.instrument = 2;
         }
         self.kind = kind;
     }
@@ -212,11 +229,13 @@ impl Dialog {
             return json!({"kind":self.kind.key(),"channels":self.width,"name":self.name.trim(),"count":self.number(),"master":false,"at":"last","target":"","instrument":"none"});
         }
         let mut a = json!({"kind":self.kind.key(),"channels":if matches!(self.kind,Kind::Audio|Kind::Bus){self.width}else{1},
-               "name":self.name.trim(),"count":self.number(),"master":self.master && (!self.midi() || self.instrument)});
+               "name":self.name.trim(),"count":self.number(),"master":self.to_master()});
         if self.kind != Kind::Vca && (self.placement != 4 || self.midi()) {
             a["at"] = json!(duplicate::POSITIONS[usize::from(self.placement - 1)].0);
             a["target"] = json!(self.target());
-            a["instrument"] = json!(if self.midi() && self.instrument {
+            a["instrument"] = json!(if self.midi() && self.instrument == 3 {
+                "octet"
+            } else if self.midi() && self.instrument == 2 {
                 "reasonable"
             } else {
                 "none"
@@ -362,6 +381,8 @@ impl Dialog {
                             "Назначайте каналы в микшере под фейдером."
                         } else if self.kind == Kind::Foldback {
                             "В микшере выберите посылы и выход монитора."
+                        } else if self.midi() && self.instrument == 3 {
+                            "Восемь стереопар. Выход на мастер суммирует все пары."
                         } else if self.midi() {
                             "Без инструмента выход передаёт MIDI в шину или приложение."
                         } else {
@@ -428,7 +449,7 @@ impl Dialog {
                         },
                     ),
             )
-            .when(self.midi() && !self.instrument, |p| {
+            .when(self.midi() && self.instrument == 1, |p| {
                 p.child(
                     pack()
                         .h(px(21.))
@@ -438,18 +459,24 @@ impl Dialog {
             })
             .when(
                 !matches!(self.kind, Kind::Vca | Kind::Foldback)
-                    && (!self.midi() || self.instrument),
+                    && (!self.midi() || self.instrument != 1),
                 |p| {
                     p.child(
                         pack().child(caption("Выход")).child(
                             button(
                                 "channel-patch",
-                                if self.master {
+                                if self.to_master() {
                                     "Мастер L+R  ▾"
                                 } else {
                                     "Не подключать  ▾"
                                 },
-                                |d| d.master = !d.master,
+                                |d| {
+                                    if d.octet() {
+                                        d.octet_master = !d.octet_master
+                                    } else {
+                                        d.master = !d.master
+                                    }
+                                },
                             )
                             .w(px(140.)),
                         ),
@@ -710,7 +737,7 @@ impl Live {
         self.channels = Some(Dialog {
             targets,
             placement: 4,
-            instrument: true,
+            instrument: 2,
             at,
             name: "Аудио".into(),
             count: "1".into(),
@@ -720,6 +747,7 @@ impl Live {
             choosing: None,
             kind: Kind::Audio,
             master: true,
+            octet_master: false,
         })
     }
     fn submit_channels(&mut self, keep: bool) {

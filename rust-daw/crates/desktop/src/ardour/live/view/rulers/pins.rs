@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Audio pin wiring. The drawn wires and hit targets use one layout.
+//! Audio and MIDI pin wiring. The drawn wires and hit targets use one layout.
 //! The graph owner publishes the actual maps after every native edit.
 use super::*;
-use daw_control::engine::PinLayout;
+use daw_control::engine::{PinLayout, PinPlane};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Pin {
     Input(usize),
@@ -22,7 +22,7 @@ impl Wire {
             _ => return None,
         })
     }
-    fn active(self, m: &PinLayout) -> bool {
+    fn active(self, m: &PinPlane) -> bool {
         let Self(mode, n, j, i) = self;
         let existing = match mode {
             "in" => m.incoming.get(n).and_then(|row| row.get(j)),
@@ -31,9 +31,14 @@ impl Wire {
         };
         existing == Some(&Some(i as u32))
     }
-    fn command(self, m: &PinLayout) -> Value {
+    fn command(self, m: &PinPlane, midi: bool) -> Value {
         let Self(path, n, j, i) = self;
-        json!({"op":"console.pin","path":path,"instance":n,"pin":j,"channel":i,"enabled":!self.active(m)})
+        let mut edit = json!({"op":"console.pin","path":path,"instance":n,"pin":j,"channel":i,"enabled":!self.active(m)});
+        if midi || m.kind.is_some() {
+            edit["op"] = json!("console.pin_wire");
+            edit["type"] = json!(if midi { "midi" } else { "audio" });
+        }
+        edit
     }
 }
 #[derive(Clone)]
@@ -41,6 +46,7 @@ pub(super) struct Panel {
     route: String,
     slot: String,
     chosen: Option<Pin>,
+    midi: bool,
     sc: Option<usize>,
 }
 impl Panel {
@@ -49,13 +55,22 @@ impl Panel {
         let slot = r.slots.iter().find(|p| p.id == self.slot)?;
         Some((r, slot, slot.pins.as_deref()?))
     }
-    fn node(pin: Pin, pos: (f32, f32), side: bool, chosen: Option<Pin>, cx: &Context<Live>) -> Div {
+    fn plane<'a>(&self, layout: &'a PinLayout) -> Option<&'a PinPlane> {
+        if self.midi {
+            layout.midi.as_ref()
+        } else {
+            Some(&layout.audio)
+        }
+    }
+    fn node(&self, pin: Pin, pos: (f32, f32), side: bool, cx: &Context<Live>) -> Div {
         let (x, y) = pos;
         let square = matches!(pin, Pin::Input(_) | Pin::Output(_));
-        let color = if chosen == Some(pin) {
+        let color = if self.chosen == Some(pin) {
             GOLD
         } else if side {
             0x357899
+        } else if self.midi {
+            0xd86155
         } else {
             0x598916
         };
@@ -99,7 +114,7 @@ impl Panel {
                 MouseButton::Left,
                 cx.listener(move |v, e: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    v.pin_click(pin, false);
+                    v.pin_click(pin, false, e.modifiers.shift);
                     if e.click_count == 1 {
                         cx.notify();
                     }
@@ -107,20 +122,33 @@ impl Panel {
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(move |v, _, _, cx| {
-                    v.pin_click(pin, true);
+                cx.listener(move |v, e: &MouseUpEvent, _, cx| {
+                    v.pin_click(pin, true, e.modifiers.shift);
                     cx.stop_propagation();
                     cx.notify();
                 }),
             )
     }
-    fn graph(&self, slot: &Slot, m: &PinLayout, frame: f32, cx: &Context<Live>) -> Div {
+    fn graph(&self, slot: &Slot, layout: &PinLayout, frame: f32, cx: &Context<Live>) -> Div {
         use Pin::*;
+        let Some(m) = self.plane(layout) else {
+            return div();
+        };
+        let (inputs, outputs, sidechains) = if self.midi {
+            (
+                slot.midi_in,
+                slot.midi_out,
+                m.sidechains.unwrap_or(0) as usize,
+            )
+        } else {
+            (slot.inputs, slot.outputs, layout.sc.len())
+        };
+        let wire_color = if self.midi { 0xd86155 } else { 0x629d16 };
         let n = m.incoming.len();
         let stride = ((m.sinks.len().max(m.sources.len()) + 1) as f32 * 17.).max(59.);
         let width = (n as f32 * stride + 32.)
             .max(frame)
-            .max(slot.inputs.max(slot.outputs) as f32 * 17. + 32.);
+            .max(inputs.max(outputs) as f32 * 17. + 32.);
         let bed = width - 32.;
         let step = bed / n.max(1) as f32;
         let mut nodes = vec![];
@@ -136,30 +164,25 @@ impl Panel {
                 .bg(dialog_style::button(0x4c4c4e)),
         );
         let input = |i: usize| {
-            if i >= slot.inputs as usize {
-                (width - 10., 51. + (i - slot.inputs as usize) as f32 * 15.)
+            if i >= inputs as usize {
+                (width - 10., 51. + (i - inputs as usize) as f32 * 15.)
             } else {
-                (
-                    16. + (i as f32 + 0.5) * bed / slot.inputs.max(1) as f32,
-                    37.,
-                )
+                (16. + (i as f32 + 0.5) * bed / inputs.max(1) as f32, 37.)
             }
         };
-        let output = |i: usize| {
-            (
-                16. + (i as f32 + 0.5) * bed / slot.outputs.max(1) as f32,
-                163.,
-            )
-        };
-        for i in 0..slot.inputs as usize + m.sc.len() {
-            let sc = i >= slot.inputs as usize;
+        let output = |i: usize| (16. + (i as f32 + 0.5) * bed / outputs.max(1) as f32, 163.);
+        for i in 0..inputs as usize + sidechains {
+            let sc = i >= inputs as usize;
             nodes.push((Input(i), input(i), sc));
         }
-        for i in 0..slot.outputs as usize {
+        for i in 0..outputs as usize {
             nodes.push((Output(i), output(i), false));
             if let Some(Some(s)) = m.thru.get(i) {
                 wires.push((input(*s as usize), output(i), true));
             }
+        }
+        if m.bypass == Some(true) && inputs > 0 && outputs > 0 {
+            wires.push((input(0), output(0), true));
         }
         for k in 0..n {
             let origin = 16. + step * k as f32;
@@ -227,7 +250,7 @@ impl Panel {
                                 }
                             }
                             if let Ok(path) = p.build() {
-                                w.paint_path(path, rgb(0x629d16));
+                                w.paint_path(path, rgb(wire_color));
                             }
                         }
                     },
@@ -246,7 +269,7 @@ impl Panel {
                     .truncate(),
             );
         for (node, p, side) in nodes {
-            graph = graph.child(Self::node(node, p, side, self.chosen, cx));
+            graph = graph.child(self.node(node, p, side, cx));
         }
         div()
             .absolute()
@@ -262,10 +285,10 @@ impl Panel {
                     .child(graph),
             )
     }
-    fn title(pin: Pin, m: &PinLayout, slot: &Slot) -> String {
+    fn title(pin: Pin, m: &PinPlane, inputs: u32) -> String {
         match pin {
-            Pin::Input(i) if i >= slot.inputs as usize => {
-                format!("Боковой вход {}", 1 + i - slot.inputs as usize)
+            Pin::Input(i) if i >= inputs as usize => {
+                format!("Боковой вход {}", 1 + i - inputs as usize)
             }
             Pin::Input(i) => format!("Вход {}", i + 1),
             Pin::Output(i) => format!("Выход {}", i + 1),
@@ -285,7 +308,17 @@ impl Panel {
             return div();
         };
         let count = m.incoming.len();
-        let frame = (count as f32 * 59. + 32.)
+        let Some(plane) = self.plane(m) else {
+            return div();
+        };
+        let (inputs, outputs, kind) = if self.midi {
+            (slot.midi_in, slot.midi_out, "MIDI")
+        } else {
+            (slot.inputs, slot.outputs, "Аудио")
+        };
+        let stride = ((plane.sinks.len().max(plane.sources.len()) + 1) as f32 * 17.).max(59.);
+        let frame = (count as f32 * stride + 32.)
+            .max(inputs.max(outputs) as f32 * 17. + 32.)
             .max(151.)
             .min((v.dimensions.0 - 350.).clamp(151., 550.));
         let width = frame + 343.;
@@ -332,20 +365,22 @@ impl Panel {
                     .text_size(px(11.)),
             )
             .child(
-                label(format!("Аудиовходы    {}", slot.inputs), INK)
+                label(format!("{kind}  ·  входы {inputs}"), INK)
                     .absolute()
                     .top(px(74.))
                     .left(px(9.)),
             )
             .child(
-                label(format!("Аудиовыходы   {}", slot.outputs), INK)
+                label(format!("{kind}  ·  выходы {outputs}"), INK)
                     .absolute()
                     .top(px(94.))
                     .left(px(9.)),
             )
             .child(
                 label(
-                    if m.strict {
+                    if plane.bypass == Some(true) {
+                        "MIDI 1 → 1 сквозной"
+                    } else if m.strict {
                         "Строгий ввод/вывод"
                     } else {
                         "Гибкий ввод/вывод"
@@ -353,7 +388,7 @@ impl Panel {
                     MUTED,
                 )
                 .absolute()
-                .top(px(115.))
+                .top(px(114.))
                 .left(px(9.))
                 .text_size(px(11.)),
             )
@@ -367,7 +402,7 @@ impl Panel {
                 )
                 .absolute()
                 .left(px(6.))
-                .top(px(147.))
+                .top(px(158.))
                 .w(px(137.)),
             )
             .child(self.graph(slot, m, frame, cx))
@@ -420,11 +455,46 @@ impl Panel {
                 .when(!enabled, |el| el.opacity(0.35)),
             );
         }
+        if m.midi.as_ref().is_some_and(|p| {
+            slot.midi_in + slot.midi_out > 0 || !p.sinks.is_empty() || !p.sources.is_empty()
+        }) {
+            for (i, label) in ["Аудио", "MIDI"].into_iter().enumerate() {
+                let midi = i == 1;
+                d = d.child(
+                    tool(
+                        cx,
+                        ("pin-kind", i),
+                        label,
+                        self.midi == midi,
+                        move |v, _, _| {
+                            if let Some(p) = v.pins_mut() {
+                                p.midi = midi;
+                                p.chosen = None;
+                                p.sc = None;
+                            }
+                        },
+                    )
+                    .absolute()
+                    .top(px(133.))
+                    .left(px(6. + i as f32 * 70.))
+                    .w(px(67.)),
+                );
+            }
+        }
         let hint = self
             .chosen
-            .map(|pin| format!("{}   →   выберите второй порт", Self::title(pin, m, slot)))
+            .map(|pin| {
+                format!(
+                    "{}   →   выберите второй порт",
+                    Self::title(pin, plane, inputs)
+                )
+            })
             .unwrap_or_else(|| {
-                "Соедините два порта щелчками или перетащите. Повторный выбор снимает связь.".into()
+                if outputs >= 2 && plane.kind.is_some() {
+                    "Щелчок или перетаскивание · Shift + два выхода меняет их местами".into()
+                } else {
+                    "Соедините два порта. Повторный выбор снимает связь.".into()
+                }
             });
         d = d.child(
             label(hint, MUTED)
@@ -607,6 +677,7 @@ impl Live {
                 route: route.into(),
                 slot: slot.into(),
                 chosen: None,
+                midi: false,
                 sc: None,
             })),
             point(px(0.), px(0.)),
@@ -630,26 +701,62 @@ impl Live {
         }
         self.send(Action::Console(a));
     }
-    fn pin_click(&mut self, pin: Pin, up: bool) {
+    fn pin_click(&mut self, pin: Pin, up: bool, shift: bool) {
         let Some(p) = self.pins_mut() else { return };
         let prev = p.chosen;
         if up && (prev.is_none() || prev == Some(pin)) {
             return;
         }
         p.sc = None;
-        let Some(wire) = prev.and_then(|a| Wire::between(a, pin)) else {
+        let swap = match (prev, pin) {
+            (Some(Pin::Output(a)), Pin::Output(b)) if shift && a != b => Some((a, b)),
+            _ => None,
+        };
+        let wire = prev.and_then(|a| Wire::between(a, pin));
+        if wire.is_none() && swap.is_none() {
             if !up {
                 p.chosen = (prev != Some(pin)).then_some(pin);
             }
             return;
-        };
+        }
         let Some(Popup::Pins(p)) = self.floating.as_ref().map(|f| &f.menu) else {
             return;
         };
-        let Some((_, _, m)) = self.state.as_ref().and_then(|s| p.target(s)) else {
+        let Some(plane) = self
+            .state
+            .as_ref()
+            .and_then(|s| p.target(s))
+            .and_then(|(_, _, m)| p.plane(m))
+        else {
             return;
         };
-        self.pin_command(wire.command(m));
+        if let Some((a, b)) = swap {
+            let mut outgoing = plane.outgoing.clone();
+            let mut thru = plane.thru.clone();
+            if daw_lab_core::pins::swap_outputs(
+                &mut outgoing,
+                &mut thru,
+                a,
+                b,
+                plane.bypass == Some(true),
+            )
+            .is_err()
+            {
+                self.status = "Нельзя поменять эти выходы. Проверьте сквозные каналы и пины".into();
+                return;
+            }
+            let flatten = |rows: &[Vec<Option<u32>>]| {
+                rows.iter()
+                    .flatten()
+                    .map(|v| v.map_or(-1, i64::from))
+                    .collect::<Vec<_>>()
+            };
+            self.pin_command(json!({"op":"console.pin_map","type":if p.midi {"midi"} else {"audio"},
+                "instances":outgoing.len(),"incoming":flatten(&plane.incoming),"outgoing":flatten(&outgoing),
+                "thru":flatten(&[thru])}));
+        } else if let Some(wire) = wire {
+            self.pin_command(wire.command(plane, p.midi));
+        }
     }
 }
 #[cfg(test)]

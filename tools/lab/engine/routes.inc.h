@@ -73,11 +73,13 @@ Change plan_channels (Json const& a, std::shared_ptr<RouteList> rows, bool audio
     bool const bus=foldback || a["kind"]=="bus" || a["kind"]=="midi_bus";
     bool const midi=a["kind"]=="midi" || a["kind"]=="midi_bus";
     bool const positioned=a.contains ("op") && a["op"]=="console.create_at";
-    bool const synth=positioned ? a.contains ("instrument") && a["instrument"]=="reasonable" : midi;
+    bool const octet=positioned && a.contains ("instrument") && a["instrument"]=="octet";
+    require (!octet || a["kind"]=="midi","invalid_midi_port");
+    bool const synth=positioned ? a.contains ("instrument") && (a["instrument"]=="reasonable" || octet) : midi;
     bool const bare=midi && !synth;
     require (!midi || channels==1,"invalid_midi_port");
     require (!bare || !a["master"].get<bool> (),"invalid_port");
-    uint32_t const outputs=bare ? 0u : foldback ? channels : std::max (channels,2);
+    uint32_t const outputs=bare ? 0u : octet ? 16u : foldback ? channels : std::max (channels,2);
     auto order=PresentationInfo::max_order;
     std::vector<std::pair<Strip,PresentationInfo::order_t>> old;
     if (positioned) {
@@ -104,8 +106,9 @@ Change plan_channels (Json const& a, std::shared_ptr<RouteList> rows, bool audio
     auto positions=std::make_shared<decltype (old)> ();
     PluginInfoPtr instrument;
     if (synth) {
+        std::string uri=octet ? "urn:dawlab:octet" : "https://community.ardour.org/node/7596";
         for (auto const& info : PluginManager::instance ().lv2_plugin_info ())
-            if (info->unique_id == "https://community.ardour.org/node/7596") instrument = info;
+            if (info->unique_id == uri) instrument = info;
         require (bool (instrument), "missing_plugin");
     }
     bool connect = a["master"];
@@ -164,9 +167,12 @@ Change plan_channels (Json const& a, std::shared_ptr<RouteList> rows, bool audio
                     *rows=session.new_midi_route (nullptr,count,name,bare,instrument,nullptr,PresentationInfo::MidiBus,order);
                 } else if (midi) {
                     auto created = session.new_midi_track (ChanCount (DataType::MIDI, 1),
-                        bare ? ChanCount (DataType::MIDI,1) : ChanCount (DataType::AUDIO,2),
+                        bare ? ChanCount (DataType::MIDI,1) : ChanCount (DataType::AUDIO,outputs),
                         bare, instrument, nullptr, nullptr, count, name, order, Normal, false);
                     rows->assign (created.begin (), created.end ());
+                    // Preserve the eight discrete pairs, even when the caller
+                    // explicitly folds them down onto a stereo master.
+                    if (octet) for (auto const& r:*rows) r->panner_shell ()->set_bypassed (true);
                 } else if (bus) {
                     *rows = session.new_audio_route (channels, outputs, nullptr, count, name, foldback ? PresentationInfo::FoldbackBus : PresentationInfo::AudioBus, order);
                 } else {

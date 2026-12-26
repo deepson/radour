@@ -206,6 +206,7 @@ pub enum InputRole {
 pub enum LayoutError {
     Overflow,
     PinOutsideInstance,
+    OutputConflict,
 }
 
 /// Non-Split input branch of PluginInsert::reset_map. Replaces only the
@@ -294,11 +295,75 @@ pub fn combine_instances(
     Ok(combined)
 }
 
+/// Swap the drivers of two strip outputs in a single data type. The plugin
+/// map is indexed by pin, while thru is indexed by destination buffer.
+/// Nothing is changed on an invalid layout or an implicit MIDI bypass.
+pub fn swap_outputs(
+    outgoing: &mut [Vec<Option<u32>>],
+    thru: &mut [Option<u32>],
+    first: usize,
+    second: usize,
+    midi_bypass: bool,
+) -> Result<(), LayoutError> {
+    if first >= thru.len() || second >= thru.len() {
+        return Err(LayoutError::PinOutsideInstance);
+    }
+    let mut occupied: Vec<_> = thru.iter().map(Option::is_some).collect();
+    if midi_bypass {
+        if first == 0 || second == 0 || occupied[0] {
+            return Err(LayoutError::OutputConflict);
+        }
+        occupied[0] = true;
+    }
+    for &dest in outgoing.iter().flatten().flatten() {
+        let used = occupied
+            .get_mut(dest as usize)
+            .ok_or(LayoutError::PinOutsideInstance)?;
+        if *used {
+            return Err(LayoutError::OutputConflict);
+        }
+        *used = true;
+    }
+    let a = u32::try_from(first).map_err(|_| LayoutError::Overflow)?;
+    let b = u32::try_from(second).map_err(|_| LayoutError::Overflow)?;
+    for dest in outgoing.iter_mut().flatten().flatten() {
+        if *dest == a {
+            *dest = b;
+        } else if *dest == b {
+            *dest = a;
+        }
+    }
+    thru.swap(first, second);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use DataType::{Audio, Midi};
     use InputRole::{Main, Sidechain};
+
+    #[test]
+    fn swap_instances_thru_and_sparse_outputs_atomically() {
+        let mut out = vec![vec![Some(0), None], vec![Some(1), None]];
+        let mut thru = vec![None, None, Some(0), None];
+        swap_outputs(&mut out, &mut thru, 0, 1, false).unwrap();
+        swap_outputs(&mut out, &mut thru, 1, 2, false).unwrap();
+        assert_eq!(out, [vec![Some(2), None], vec![Some(0), None]]);
+        assert_eq!(thru, [None, Some(0), None, None]);
+        let before = out.clone();
+        assert_eq!(
+            swap_outputs(&mut out, &mut thru, 0, 1, true),
+            Err(LayoutError::OutputConflict)
+        );
+        thru[2] = Some(2);
+        assert_eq!(
+            swap_outputs(&mut out, &mut thru, 0, 3, false),
+            Err(LayoutError::OutputConflict)
+        );
+        assert_eq!(out, before);
+        assert_eq!(thru, [None, Some(0), Some(2), None]);
+    }
 
     #[test]
     fn first_insert_wins_and_types_are_independent() {
