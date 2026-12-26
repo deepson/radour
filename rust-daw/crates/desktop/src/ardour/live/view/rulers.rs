@@ -1270,6 +1270,24 @@ impl Live {
             self.floating = Some(f);
             return true;
         }
+        if let Popup::Pins(ref mut panel) = f.menu {
+            let action = match key {
+                "z" | "я" if ctrl => Some(if k.modifiers.shift {
+                    Action::Redo
+                } else {
+                    Action::Undo
+                }),
+                "f5" => Some(Action::Ports),
+                _ if !ctrl && !k.modifiers.alt && panel.navigate(key) => None,
+                _ => return true,
+            };
+            self.floating = Some(f);
+            if let Some(action) = action {
+                self.send(action);
+            }
+            cx.notify();
+            return true;
+        }
         if let Popup::Bundles(ref mut panel) = f.menu {
             if key != "f5" {
                 panel.key(k, cx);

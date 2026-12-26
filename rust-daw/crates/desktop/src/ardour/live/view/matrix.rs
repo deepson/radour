@@ -157,6 +157,39 @@ impl Live {
                 },
             ));
         }
+        if !ports.input
+            && !ports.midi
+            && !r.master
+            && !r.foldback
+            && r.midi_inputs == 0
+            && r.midi_outputs == 0
+            && (1..=32).contains(&n)
+        {
+            tabs = tabs
+                .child(div().flex_1())
+                .child(label(format!("Вых. {n}"), MUTED).text_size(px(11.)).px_1());
+            for (cap, count) in [("−", n - 1), ("+", n + 1)] {
+                let rid = r.id.clone();
+                let enabled = (1..=32).contains(&count);
+                tabs = tabs.child(
+                    tool(
+                        cx,
+                        ("port-count", count as usize),
+                        cap,
+                        false,
+                        move |v, _, _| {
+                            if enabled && !v.waiting {
+                                v.send(Action::Console(
+                                    json!({"op":"console.output_count","route":rid,"count":count}),
+                                ));
+                            }
+                        },
+                    )
+                    .w(px(25.))
+                    .when(!enabled, |el| el.opacity(0.5)),
+                );
+            }
+        }
         let route = r.id.clone();
         let other_id = r.id.clone();
         let side = if input { "Входы" } else { "Выходы" };

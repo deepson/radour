@@ -1195,6 +1195,16 @@ impl Surface {
                         "thru":{"type":"array","maxItems":128,"items":int(-1,127)}}),
                 ),
                 (
+                    "console.output_count",
+                    "Add one disconnected audio output or remove the last unused one. Supply the resulting count, 1..32. Ordinary audio routes in flexible mode while stopped. Preserves existing assignments. Fails if a port is needed by a processor or has a saved connection.",
+                    json!({"route":id,"count":int(1,32)}),
+                ),
+                (
+                    "console.strict_io",
+                    "Switch native strict audio I/O on the entire route while stopped. Requires mono/stereo automatic effects, stereo outputs and a stereo master. Rejects manual wiring, instruments and sidechains.",
+                    json!({"route":id,"enabled":{"type":"boolean"}}),
+                ),
+                (
                     "console.pin_count",
                     "Set manual replication count for this insert, or 0 for automatic configuration.",
                     json!({"route":id,"slot":id,"count":int(0,64)}),
@@ -2196,7 +2206,7 @@ mod live_catalog {
     #[test]
     fn no_remote_arming_and_strict_live_values() {
         let tools = Surface::Live.catalog();
-        assert_eq!(tools.len(), 367);
+        assert_eq!(tools.len(), 369);
         let bits = json!({"type":"integer","enum":[16,24,32]});
         assert!(Tool::valid_field(&bits, &json!(24)));
         for invalid in [json!(17), json!("24"), json!(24.5)] {

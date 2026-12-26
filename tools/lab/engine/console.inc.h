@@ -32,6 +32,8 @@ bool effect (Proc const& p) const {
 
 #include "fx_automation.inc.h"
 #include "pins.inc.h"
+#include "strict_io.inc.h"
+#include "output_count.inc.h"
 
 using PortSettings = std::map<uint32_t,double>;
 std::shared_ptr<PortSettings> gesture_ports;
@@ -1064,6 +1066,8 @@ void console_edit (Json const& a, uint64_t& revision) {
             require (allowed.count (op),"frozen_track");
         }
     }
+    if (a["op"]=="console.output_count") return output_count (a,r,revision);
+    if (a["op"]=="console.strict_io") return strict_audio (r,flag ()!=0.,revision);
     if (a["op"]=="console.foldback") return assign_foldback (r,a,revision);
     if (a["op"]=="console.foldback_mix") return set_cue_mix (r,a,revision);
     if (a["op"]=="console.active") {
