@@ -32,11 +32,16 @@ def run_fixture():
     parser.add_argument("--discover-only", action="store_true", help="stop before activation or running plugins")
     parser.add_argument("--embedded", action="store_true", help="Drive the real editors through the channel surface")
     parser.add_argument("--external", action="store_true", help="Switch from a populated catalog to an existing Wine prefix")
+    parser.add_argument("--journey", action="store_true", help="cue, take, room, key send, VST failure and recovery in one project")
     parser.add_argument("--ui-fault", action="store_true", help="check GPUI warning and save after losing VST2")
     parser.add_argument("--faults", choices=["dry", "all", "v2-crash", "v2-hang", "v3-crash",
                                               "v3-hang", "group-crash", "group-hang"],
                         help="exercise capture and export directly in libardour")
     opt = parser.parse_args()
+    if opt.journey:
+        if opt.external:
+            parser.error("--journey uses the prepared private Wine profile")
+        opt.ui_fault = True
     if opt.ui_fault and (not opt.embedded or opt.discover_only):
         parser.error("--ui-fault requires --embedded")
     if opt.faults and (opt.embedded or opt.external or opt.discover_only):
@@ -50,7 +55,7 @@ def run_fixture():
             if version == 3:
                 build /= "vst3"
             sp.run([sys.executable, "-B", build/"build.py", "--out", folder/f"v{version}"], check=True)
-        if opt.faults:
+        if opt.faults or opt.journey:
             sp.run(["gcc", "-O2", "-Wall", "-Wextra", "-Werror", HERE.parent/"winhost/dry_input.c",
                     "-ljack", "-o", folder/"dry-input"], check=True)
         # Only the two generated modules enter the disposable prefixes.
@@ -75,7 +80,10 @@ def run_fixture():
         (config/"test.conf").write_text(CONFIG.replace("QUANTUM", "512"))
         cmd = ["bwrap", "--die-with-parent", "--unshare-net", "--unshare-pid", "--clearenv",
                "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/run"]
-        for path in ["/usr", "/etc", "/bin", "/lib", "/lib64", root/"build", root/"share"]:
+        mounts = ["/usr", "/etc", "/bin", "/lib", "/lib64"]
+        if not (host / "ardour/system_config").is_file():
+            mounts.extend([root/"build", root/"share"])
+        for path in mounts:
             cmd.extend(["--ro-bind", path, path])
         for path, target in [(HERE, "/engine"), (wine.resolve(), "/kit/"+KIT+"/runtime/wine"),
                              ((scanners/"lib/ardour9").resolve(), "/kit/"+KIT+"/lib/ardour9"),
@@ -86,6 +94,8 @@ def run_fixture():
             cmd.extend(["--ro-bind", HERE.parent/"winhost", "/winhost"])
         if opt.faults:
             cmd.extend(["--setenv", "TEST_FAULTS", opt.faults])
+        if opt.journey:
+            cmd.extend(["--setenv", "TEST_JOURNEY", "1"])
         if opt.ui_fault:
             cmd.extend(["--setenv", "TEST_UI_FAULT", "1"])
         # Exercise the entire path with the old bridge inaccessible.
@@ -108,7 +118,7 @@ def run_fixture():
                     "pipewire >pw.log 2>&1 & sleep .5; wireplumber >>pw.log 2>&1 & sleep .7; "
                     "exec python3 -Bu /engine/test_windows_gpui.py --private"])
         try:
-            sp.run(cmd, check=True, timeout=900 if opt.faults == "all" else 300)
+            sp.run(cmd, check=True, timeout=900 if opt.faults == "all" or opt.journey else 300)
         finally:
             if opt.screens:
                 opt.screens.mkdir(parents=True, exist_ok=True)
@@ -116,7 +126,7 @@ def run_fixture():
                     shutil.copyfile(image, opt.screens/image.name)
 
 
-def verify_render(source, wet, prefix):
+def verify_render(source, wet, prefix, *, preserve_graph=False):
     from test_live import Peer
     target = Path(tempfile.mkdtemp())/"Studio"
     shutil.copytree(source.parent, target)
@@ -126,7 +136,13 @@ def verify_render(source, wet, prefix):
         master = xml.find('Routes/Route[@name="Master"]')
         for child in list(master):
             if child.tag == "Processor" and child.get("type") in ("lxvst", "vst3"):
-                master.remove(child)
+                if preserve_graph:
+                    # Removing both Windows processors also changes the cold
+                    # export's settling period. ACE Reverb is stateful, so
+                    # compare its first sample with an identical graph.
+                    child.set("active", "0")
+                else:
+                    master.remove(child)
         xml.write(f, encoding="utf-8")
     p = Peer.__new__(Peer)
     p.p = sp.Popen(["/kit/GPUI/host/dawlab-engine", f, "--verify"], stdin=sp.PIPE, stdout=sp.PIPE,
@@ -137,7 +153,9 @@ def verify_render(source, wet, prefix):
     p.call("hello")
     p.call("session.open_render_copy")
     fx = [s for r in p.call("music.snapshot")["console"] for s in r["slots"] if s["windows"]]
-    assert [s["controls"][0]["value"] for s in fx] == ([.25, .5] if wet else [])
+    assert [s["controls"][0]["value"] for s in fx] == ([.25, .5] if wet or preserve_graph else [])
+    if preserve_graph and not wet:
+        assert all(not slot["enabled"] for slot in fx), fx
     job = p.call("export.start", dict(start=0, end=768000, format="wav", bits=32, normalize=False,
                                       dither=False, peak=-1., label="Bridge", routes=[]))
     while job["state"] == "running":
@@ -282,9 +300,10 @@ def private():
         assert not (prefix/".dawlab-wine.json").exists()
     out = Path("/test/exports")
     out.mkdir()
-    def start(session):
+    def start(session, subtitles=False):
+        extra = ["--subs", "/examples/Studio.ass"] if subtitles else []
         return sp.Popen(["/kit/GPUI/bin/daw-lab", "--samples", "/examples", "--out", out,
-                         "--ardour", session, "--live", "--mcp"],
+                         "--ardour", session, "--live", "--mcp", *extra],
                         env=dict(os.environ, DAWLAB_HOST_SCREEN="private" if inline else "desktop"),
                         stdin=sp.PIPE, stdout=sp.PIPE, text=True)
 
@@ -642,7 +661,8 @@ def private():
     input_at(1664, 20)
     assert app.wait(timeout=45) == 0
     session, = out.glob("*/Studio/Studio.ardour")
-    app = start(session)
+    journey = bool(os.environ.get("TEST_JOURNEY"))
+    app = start(session, subtitles=journey)
     connect()
     assert [s["controls"][0]["value"] for s in windows()] == [.25, .5]
     assert curve() == points
@@ -666,6 +686,13 @@ def private():
         import signal
         sys.path.insert(0, "/winhost")
         import faults
+        if journey:
+            import test_session_pass
+            session, xruns = test_session_pass.record(call, channel, key, wait, out, faults)
+            test_session_pass.route(call, channel)
+            shot("recorded-and-routed")
+            reference = Path(tempfile.mkdtemp()) / "Studio"
+            shutil.copytree(session.parent, reference)
         pid = faults.targets(False)[faults.MODULES[0]]
         faults.inject(pid, signal.SIGKILL)
         wait(lambda: "Сбой Windows VST" in call("workspace.status")["notice"])
@@ -677,9 +704,24 @@ def private():
         call("session.save")
     input_at(1664, 20)
     assert app.wait(timeout=45) == 0
-    wet, dry = (verify_render(session, flag, prefix) for flag in [True, False])
+    wet, dry = (verify_render(session, flag, prefix, preserve_graph=journey) for flag in [True, False])
     assert len(wet) == len(dry) == 1536000 and max(dry) > .001
+    if journey:
+        before = verify_render(reference / session.name, True, prefix)
+        repeat = verify_render(session, True, prefix)
+        for label, other, factor in [("before", before, 1.), ("repeat", repeat, 1.), ("dry", dry, .125)]:
+            indexes = [i for i, (x, y) in enumerate(zip(wet, other)) if x != y * factor]
+            if indexes:
+                first = indexes[0]
+                print("PCM comparison", label, len(indexes), "from", first, "to", indexes[-1],
+                      wet[first], other[first]*factor,
+                      "peak", max(abs(wet[i]-other[i]*factor) for i in indexes), flush=True)
+            else:
+                print("PCM exact", label, len(wet), flush=True)
+        assert before == wet == repeat
     assert all(x == y*.125 for x, y in zip(wet, dry))
+    if journey:
+        assert not xruns, f"{xruns} XRUN(s) during the take"
     mode = "embedded editors, filters, selection" if inline else "moved and resized windows"
     print("PASS", prefix, "GPUI, step, VST2 + VST3,", mode, "save, reopen, exact PCM", len(wet))
 
