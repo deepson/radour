@@ -17290,10 +17290,13 @@ def run():
     parser.add_argument("--report",type=Path)
     parser.add_argument("--trim", action="store_true", help="compensate one period of the test graph")
     parser.add_argument("--capture-run", choices=("rearm", "seekroll", "fail", "fail-only", "series", "gap"))
+    parser.add_argument("--mesa-threads", type=int, help="limit Mesa software rendering in the private fixture")
     parser.add_argument("--capture-takes", type=int, default=100)
     parser.add_argument("--capture-regions", type=int, default=10000)
     parser.add_argument("--capture-csv", type=Path)
     args = parser.parse_args()
+    if args.mesa_threads is not None and not 1 <= args.mesa_threads <= 64:
+        parser.error("--mesa-threads must be between 1 and 64")
     if args.capture_run:
         if args.midi_return or args.ace_ducking or args.key_ports or args.pin_routing or args.stereo_take or args.group_take:
             parser.error("--capture-run needs an independent mono project")
@@ -17439,6 +17442,8 @@ def run():
         if args.capture_run:
             import capture_ui
             cmd += capture_ui.prepare(root, args.capture_run, args.capture_takes, args.capture_regions)
+        if args.mesa_threads:
+            cmd += ["--setenv", "LP_NUM_THREADS", str(args.mesa_threads)]
         if args.lavapipe:
             cmd += ["--ro-bind", args.lavapipe.resolve(), "/mesa", "--setenv", "LD_LIBRARY_PATH", "/mesa/usr/lib",
                     "--setenv", "VK_DRIVER_FILES", "/mesa/usr/share/vulkan/icd.d/lvp_icd.json"]

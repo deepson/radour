@@ -1,6 +1,6 @@
 # Первая сессия в Radour 0.2
 
-[Сборка](../doc/lab/build-linux.md) · [Редактор](../doc/lab/lanes/gpui-workspaces.md) · [Восстановление записей](../doc/lab/lanes/gpui-live.md)
+[Сборка](../doc/lab/build-linux.md) · [Редактор](../doc/lab/lanes/gpui-workspaces.md) · [Восстановление записей](../doc/lab/lanes/gpui-live.md) · [Сигнал, посылы и детекторы](ROUTING.md)
 
 ## Проверка без звуковой карты
 

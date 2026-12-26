@@ -2,7 +2,7 @@
 
 Свободная цифровая звуковая рабочая станция для Linux. Независимый форк [Ardour 9.8](https://ardour.org/) с интерфейсом **Rust + GPUI**, движком **libardour** и инструментами для озвучки, музыкального производства и работы с видео.
 
-[Выпуски](https://github.com/deepson/radour/releases) · [Первая сессия](docs/START.md) · [Сборка Linux](doc/lab/build-linux.md) · [Дорожная карта](ROADMAP.md) · [Разработка](AGENTS.md) · [Авторы](CREDITS.md)
+[Выпуски](https://github.com/deepson/radour/releases) · [Первая сессия](docs/START.md) · [Сборка Linux](doc/lab/build-linux.md) · [Коммутация](docs/ROUTING.md) · [Дорожная карта](ROADMAP.md) · [Разработка](AGENTS.md) · [Авторы](CREDITS.md)
 
 ![Radour 0.1 в Wayland. Учебная сессия Studio с видеолинейкой, репликами и цепочкой канала](docs/release/radour-0.1.png)
 
