@@ -191,6 +191,8 @@ Vst2PluginBridge::Vst2PluginBridge(const ghc::filesystem::path& plugin_path,
     sockets_.host_plugin_control_.send(config_);
 
     update_aeffect(plugin_, initialized_plugin);
+    parameter_count_ = std::clamp(plugin_.numParams, 0, 1 << 20);
+    parameters_ = std::make_unique<std::atomic<float>[]>(parameter_count_);
 }
 
 Vst2PluginBridge::~Vst2PluginBridge() noexcept {
@@ -625,6 +627,19 @@ intptr_t Vst2PluginBridge::dispatch(AEffect* /*plugin*/,
 template <typename T, bool replacing>
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 void Vst2PluginBridge::do_process(T** inputs, T** outputs, int sample_frames) {
+    // A dead child must never block the next cycle, overwrite the dry input,
+    // or get its previous output mistaken for a newly processed block.
+    auto bypass = [&] {
+        if constexpr (replacing) {
+            for (int ch = 0; ch < plugin_.numOutputs; ++ch) {
+                if (ch >= plugin_.numInputs)
+                    std::fill_n(outputs[ch], sample_frames, T{});
+                else if (inputs[ch] != outputs[ch])
+                    std::copy_n(inputs[ch], sample_frames, outputs[ch]);
+            }
+        }
+    };
+    if (health_.failed) return bypass();
     // During audio processing we'll write the inputs to shared memory buffers,
     // and we'll then send this request alongside it with additional information
     // needed to process audio
@@ -692,12 +707,14 @@ void Vst2PluginBridge::do_process(T** inputs, T** outputs, int sample_frames) {
     // After writing audio to the shared memory buffers, we'll send the
     // processing request parameters to the Wine plugin host so it can start
     // processing audio. This is why we don't need any explicit synchronisation.
-    sockets_.host_plugin_process_replacing_.send(request);
-
-    // From the Wine side we'll send a zero byte struct back as an
-    // acknowledgement that audio processing has finished. At this point the
-    // audio will have been written to our buffers.
-    sockets_.host_plugin_process_replacing_.receive_single<Ack>();
+    {
+        dawlab::Deadline timeout(health_.audio_ns);
+        if (!sockets_.host_plugin_process_replacing_.exchange_ack(request)) {
+            health_.fail();
+            return bypass();
+        }
+    }
+    copies_.fetch_add(plugin_.numInputs + plugin_.numOutputs, std::memory_order_relaxed);
 
     for (int channel = 0; channel < plugin_.numOutputs; channel++) {
         const T* output_channel =
@@ -819,8 +836,37 @@ intptr_t dispatch_proxy(AEffect* plugin,
                         intptr_t value,
                         void* data,
                         float option) {
-    return get_bridge_instance(*plugin).dispatch(plugin, opcode, index, value,
-                                                 data, option);
+    auto& bridge = get_bridge_instance(*plugin);
+    if (!bridge.health_.failed) {
+        try {
+            dawlab::Deadline timeout(opcode == effProcessEvents ? bridge.health_.audio_ns : 5000000000);
+            const auto result = bridge.dispatch(plugin, opcode, index, value, data, option);
+            if (opcode == effClose) return result; // dispatch deleted the bridge
+            if (opcode == effGetProgram) bridge.program_ = result;
+            if (opcode == effSetProgram) bridge.program_ = value;
+            if ((opcode == effGetChunk || opcode == effSetChunk) && data && (index == 0 || index == 1)) {
+                const auto n = opcode == effGetChunk ? result : value;
+                const auto* bytes = opcode == effGetChunk ? *static_cast<uint8_t**>(data)
+                                                         : static_cast<uint8_t*>(data);
+                if (bytes && n > 0) bridge.saved_chunks_[index].assign(bytes, bytes + n);
+            }
+            return result;
+        } catch (const std::exception&) {
+            bridge.health_.fail();
+        }
+    }
+    return bridge.disconnected(opcode, index, data);
+}
+
+intptr_t Vst2PluginBridge::disconnected(int opcode, int index, void* data) noexcept {
+    if (opcode == effGetChunk && data && (index == 0 || index == 1)) {
+        auto& bytes = saved_chunks_[index];
+        *static_cast<uint8_t**>(data) = bytes.data();
+        return bytes.size();
+    }
+    if (opcode == effGetProgram) return program_.load();
+    if (opcode == effClose) delete this;
+    return 0;
 }
 
 void process_proxy(AEffect* plugin,
@@ -848,9 +894,29 @@ void process_double_replacing_proxy(AEffect* plugin,
 }
 
 void set_parameter_proxy(AEffect* plugin, int index, float value) {
-    return get_bridge_instance(*plugin).set_parameter(plugin, index, value);
+    auto& bridge = get_bridge_instance(*plugin);
+    if (bridge.health_.failed) return;
+    try {
+        dawlab::Deadline timeout(bridge.health_.audio_ns);
+        bridge.set_parameter(plugin, index, value);
+        if (index >= 0 && index < bridge.parameter_count_) bridge.parameters_[index] = value;
+    } catch (const std::exception&) {
+        bridge.health_.fail();
+    }
 }
 
 float get_parameter_proxy(AEffect* plugin, int index) {
-    return get_bridge_instance(*plugin).get_parameter(plugin, index);
+    auto& bridge = get_bridge_instance(*plugin);
+    const bool cached = index >= 0 && index < bridge.parameter_count_;
+    if (!bridge.health_.failed) {
+        try {
+            dawlab::Deadline timeout(bridge.health_.audio_ns);
+            float value = bridge.get_parameter(plugin, index);
+            if (cached) bridge.parameters_[index] = value;
+            return value;
+        } catch (const std::exception&) {
+            bridge.health_.fail();
+        }
+    }
+    return cached ? bridge.parameters_[index].load() : 0.f;
 }

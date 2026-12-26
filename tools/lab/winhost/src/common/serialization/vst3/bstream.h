@@ -67,6 +67,7 @@ class YaBStream : public Steinberg::IBStream,
      * Return the buffer's, used in the logging messages.
      */
     size_t size() const noexcept;
+    const std::vector<uint8_t>& bytes() const noexcept { return buffer_; }
 
     // From `IBstream`
     tresult PLUGIN_API read(void* buffer,

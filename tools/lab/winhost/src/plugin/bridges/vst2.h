@@ -133,6 +133,13 @@ class Vst2PluginBridge : PluginBridge<Vst2Sockets<std::jthread>> {
      * native VST host from the Linux VST plugin's entry point.
      */
     AEffect plugin_;
+    dawlab::Health health_;
+    std::unique_ptr<std::atomic<float>[]> parameters_;
+    int parameter_count_ = 0;
+    std::array<std::vector<uint8_t>, 2> saved_chunks_;
+    std::atomic<intptr_t> program_{0};
+    std::atomic<uint64_t> copies_{0};
+    intptr_t disconnected(int opcode, int index, void* data) noexcept;
 
    private:
     /**

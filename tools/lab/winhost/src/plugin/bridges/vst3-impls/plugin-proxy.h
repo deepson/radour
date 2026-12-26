@@ -423,6 +423,8 @@ class Vst3PluginProxyImpl : public Vst3PluginProxy {
     void clear_bus_cache() noexcept;
 
     Vst3PluginBridge& bridge_;
+    // Last complete host checkpoint, separate for controller and component.
+    std::optional<std::vector<uint8_t>> saved_state_;
 
     /**
      * An host context if we get passed one through `IPluginBase::initialize()`.

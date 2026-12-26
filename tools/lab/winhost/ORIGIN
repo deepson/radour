@@ -5,3 +5,10 @@ Copyright (C) 2020-2026 Robbert van der Helm, GPL-3.0-or-later.
 See COPYING and individual files, including LLVM code in src/include.
 The initial import excludes unrelated formats, chainloaders and build tools.
 Local changes are tracked in Git relative to the HOST-15 import commit.
+
+Radour changes for HOST-05/12/15/16, December 2026, relative to v0.1:
+bounded Linux RPCs on the existing wire format, failure quarantine and
+state checkpoints in VST2 and VST3 clients, SHM copy telemetry, bounded
+individual worker shutdown and opt-in groups. See README.md and test_frame.cc.
+The paired fixture reuses the repository's GPL ClickProbe, gui_group.h
+and native Gain. No third-party SDK archive or Wine binary is included.
