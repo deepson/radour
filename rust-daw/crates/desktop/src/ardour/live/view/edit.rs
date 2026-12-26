@@ -42,6 +42,11 @@ pub(super) struct Editor {
     ramp: usize,
 }
 impl Editor {
+    pub(super) fn selected_ids(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.id.as_str())
+            .chain(self.others.iter().map(String::as_str))
+            .filter(|id| !self.track && !id.is_empty())
+    }
     pub fn selected(&self, id: &str) -> bool {
         !self.track && (self.id == id || self.others.iter().any(|k| k == id))
     }
@@ -1279,7 +1284,7 @@ impl Target {
             visible.retain(|(_, idx)| s.model.regions[*idx].id != self.id);
         }
         if self.track == track
-            && let Some(i) = s.model.regions.iter().position(|r| r.id == self.id)
+            && let Some(i) = s.region_index.row(&self.id)
         {
             visible.push((u32::MAX, i))
         }

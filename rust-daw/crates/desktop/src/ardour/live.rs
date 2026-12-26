@@ -24,6 +24,7 @@ mod export;
 mod import_audio;
 mod presets;
 mod recovery;
+mod region_index;
 mod startup;
 pub(crate) use startup::{Source, valid_name};
 mod versions;
@@ -239,6 +240,7 @@ impl PreparedFader {
     }
 }
 struct State {
+    region_index: Arc<region_index::Index>,
     pending_fader: Option<PreparedFader>,
     presets: Arc<presets::Bank>,
     versions: Arc<[String]>,
@@ -393,6 +395,7 @@ impl Desk {
             cue_versions: Default::default(),
             engine,
             state: State {
+                region_index: Arc::default(),
                 pending_fader: None,
                 versions: versions::scan(file)?,
                 presets: Arc::new(presets::Bank::load()),
@@ -424,7 +427,13 @@ impl Desk {
         if let Some(a) = snap.session.transport.analysis.as_mut() {
             a.export = self.report.clone();
         }
+        region_index::Index::refresh(
+            &mut self.state.region_index,
+            &self.state.model,
+            &self.state.shapes,
+        );
         tx.send(Event::State(Box::new(State {
+            region_index: self.state.region_index.clone(),
             pending_fader: self.state.pending_fader.clone(),
             versions: self.state.versions.clone(),
             presets: self.state.presets.clone(),
