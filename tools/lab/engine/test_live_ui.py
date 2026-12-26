@@ -160,15 +160,32 @@ def test_window():
         return wiring[wiring.index("DAW Lab:Master/audio_out 1")+1].strip()
 
     children = []
+    tap = None
 
     def serve():
+        nonlocal tap
         server = []
         for program in ("pipewire", "wireplumber"):
             child = sp.Popen([program])
             children.append(child)
             server.append(child)
             time.sleep(.7)
-        if os.getenv("STEREO_TAKE")=="1" or os.getenv("GROUP_TAKE")=="1":
+        if Path("capture.json").is_file():
+            probe = sp.Popen(["/test/ramp"], stdout=sp.PIPE, text=True)
+            children.append(probe)
+            server.append(probe)
+            port = probe.stdout.readline().strip()
+            assert port == "RadourRamp:ramp", port
+            sp.run(["pw-link", port, "synthetic-input:input_MONO"], check=True, timeout=5)
+            tap = sp.Popen(["/test/ramp", "tap"], stdin=sp.PIPE, stdout=sp.PIPE, text=True)
+            children.append(tap)
+            server.append(tap)
+            assert tap.stdout.readline().strip() == "RadourTap:tap"
+            ports = sp.check_output(["pw-link", "-o"], text=True, timeout=5).splitlines()
+            microphone, = [name for name in ports if name.startswith("synthetic-input:")]
+            sp.run(["pw-link", microphone, "RadourTap:tap"], check=True, timeout=5)
+            time.sleep(.15)
+        elif os.getenv("STEREO_TAKE")=="1" or os.getenv("GROUP_TAKE")=="1":
             layout="FL FR FC LFE RL RR SL SR".split() if os.getenv("EIGHT_INPUTS")=="1" else ["FL","FR"]
             for i,ch in enumerate(layout):
                 sp.run(["pw-link","null-output:monitor_"+("FL" if i%2==0 else "FR"),"synthetic-input:input_"+ch],check=True,timeout=5)
@@ -274,7 +291,7 @@ def test_window():
                             code = x.XKeysymToKeycode(display, x.XStringToKeysym(name))
                             xt.XTestFakeKeyEvent(display, code, down, 0)
                     x.XFlush(display)
-                runpy.run_path("/capture_ui.py")["run"](call, app, voice, send_record, lambda: click(width-17,14))
+                runpy.run_path("/capture_ui.py")["run"](call, app, voice, send_record, lambda: click(width-17,14), tap)
                 return
             if os.getenv("FILMSTRIP")=="1":
                 # Studio.mkv has saturated bars across the ruler. Check its
@@ -17209,7 +17226,7 @@ def run():
         (root / "exports").mkdir()
         config = root / "home/.config/pipewire/pipewire.conf.d"
         config.mkdir(parents=True)
-        settings=two_sinks(CONFIG).replace("QUANTUM", "1024" if args.fx_waves else "512")
+        settings=two_sinks(CONFIG).replace("QUANTUM", "1024" if args.fx_waves or args.capture_run else "512")
         if args.stereo_take or args.group_take: settings=settings.replace("[ MONO ]","[ FL FR FC LFE RL RR SL SR ]" if args.eight_inputs or args.group_take else "[ FL FR ]")
         (config / "90-test.conf").write_text(settings)
         if args.montage:

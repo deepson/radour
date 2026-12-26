@@ -9,6 +9,8 @@ from copy import deepcopy
 import json
 import math
 import os
+import runpy
+import struct
 from pathlib import Path
 import subprocess as sp
 import time
@@ -39,7 +41,10 @@ def prepare(root, mode, count, size):
         xml.find("Locations/Location[@flags='IsSessionRange']").set("end", f"a{start * 5880}")
     xml.write(path, encoding="utf-8", xml_declaration=True)
     (root / "capture.json").write_text(json.dumps([mode, count, size]))
-    args = ["--ro-bind", Path(__file__).resolve(), "/capture_ui.py"]
+    here = Path(__file__).resolve().parent
+    sp.run(["g++", "-std=c++17", "-O2", here/"test_capture_ramp.cc", "-o", root/"ramp", "-ljack"], check=True)
+    args = ["--ro-bind", here/"capture_ui.py", "/capture_ui.py",
+            "--ro-bind", here.parent/"perf/record_guard.py", "/record_guard.py"]
     if mode.startswith("fail"):
         so = root / "fault.so"
         sp.run(["g++", "-shared", "-fPIC", "-std=c++17", Path(__file__).with_name("test_capture_failure.cc"),
@@ -51,10 +56,38 @@ def prepare(root, mode, count, size):
     return args
 
 
-def run(call, app, voice, send, close):
+def check_waves(saved, document, regions):
+    wave_data = runpy.run_path("/record_guard.py")["wave_data"]
+    paths = set()
+    for r in regions:
+        assert r.get("channels") == "1" and r.get("start") == "a0"
+        frames, remainder = divmod(int(r.get("length").split("@")[0][1:]), 5880)
+        assert not remainder and frames >= 4096
+        source = document.find(f"Sources/Source[@id='{r.get('source-0')}']")
+        segment, = source.findall("SegmentDescriptors/SegmentDescriptor")
+        assert int(segment.get("duration")) == frames and segment.get("position") == "0"
+        path = saved.parent / "interchange/Studio/audiofiles" / source.get("name")
+        assert path not in paths
+        paths.add(path)
+        data = wave_data(path.read_bytes(), frames)
+        first = struct.unpack_from("<f", data)[0] * 262144
+        assert first.is_integer() and 1 <= first <= 65521, (path.name, first)
+        for i, (v,) in enumerate(struct.iter_unpack("<f", data)):
+            assert v * 262144 == (int(first) - 1 + i) % 65521 + 1, (path.name, i, frames, first, v * 262144)
+    print("PASS complete JACK ramp in", len(paths), "unique WAVs", flush=True)
+
+
+def run(call, app, voice, send, close, tap):
     assert Path.cwd() == Path("/test") and not Path("/dev/snd").exists()
     assert os.environ["XDG_RUNTIME_DIR"] == "/test/runtime"
     mode, count, size = json.loads(Path("capture.json").read_text())
+    def read_tap():
+        tap.stdin.write("\n")
+        tap.stdin.flush()
+        counters = list(map(int, tap.stdout.readline().split()))
+        assert len(counters) == 3 and counters[0] > 0, counters
+        return counters
+
     target = voice()["id"]
     call("workspace.select", route=target)
     call("workspace.record_target", route=target)
@@ -97,6 +130,7 @@ def run(call, app, voice, send, close):
         return list(Path("exports").glob("dawlab-*/Studio/Studio.ardour"))
 
     print("GPUI capture", mode, "target", target, "workspaces", len(files()), flush=True)
+    start_tap = read_tap()
     if mode == "series":
         initial = sync()
         baseline = initial["xruns"]
@@ -133,6 +167,7 @@ def run(call, app, voice, send, close):
         call("transport.set_punch", start=first, end=end)
         call("transport.punch", in_enabled=True, out_enabled=True)
         sync()
+        baseline = call("session.status")["xruns"]
         original = call("session.regions")["value"]
         fail = mode.startswith("fail")
         for i in range(2):
@@ -157,7 +192,10 @@ def run(call, app, voice, send, close):
                     stop()
                     call("transport.seek", frame=origin-4096)
                 sync()
-        print("PASS GPUI", mode, "frame-accurate", [r["length"] for r in new], flush=True)
+        print("PASS GPUI", mode, "frame-accurate", [r["length"] for r in new], "XRUN", state["xruns"] - baseline, flush=True)
+    blocks, gaps, overruns = [b-a for a,b in zip(start_tap, read_tap())]
+    print("JACK input monitor blocks", blocks, "gaps", gaps, "XRUN", overruns, flush=True)
+    assert blocks > 0
     close()
     assert app.wait(timeout=45) == 0
     saved, = files()
@@ -170,7 +208,10 @@ def run(call, app, voice, send, close):
         assert len(takes) == 5 + count + 1 and len({r.get("id") for r in takes}) == len(takes)
         added = [r for r in takes if r.get("length", "").endswith(f"@a{origin * 5880}")]
         assert len(added) == count + 1, len(added)
-        assert all(int(r.get("length").split("@")[0][1:]) >= 4096 * 5880 for r in added)
+        check_waves(saved, document, added)
     else:
         assert len(captured) == len(rows)
+        added = [r for r in captured if r.get("id") in {row["id"] for row in new}]
+        assert len(added) == len(new)
+        check_waves(saved, document, added)
     print("PASS GPUI saved copy", len(captured), flush=True)
