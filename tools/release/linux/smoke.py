@@ -15,9 +15,11 @@ def check(kit):
     names = {route.get("name") for route in studio.findall("Routes/Route")}
     if not {"Ника", "Ян", "Этюд", "Keys", "Комната", "Акценты"} <= names:
         raise SystemExit("Missing Studio tracks")
-    song = ET.parse(examples / "Music/Music.ardour")
-    if song.find('Routes/Route[@name="Octet"]') is None:
-        raise SystemExit("Missing Octet")
+    music = examples / "Music/Music.ardour"
+    song = ET.parse(music)
+    outputs = song.findall('Routes/Route[@name="Octet"]/IO/Port[@direction="Output"][@type="audio"]/Connection')
+    if len(outputs) != 16 or len(song.findall('Sources/Source[@type="midi"]')) != 6:
+        raise SystemExit("Missing Octet outputs or MIDI clips")
     with tempfile.TemporaryDirectory() as temp:
         dest = Path(temp)
         env = dict(PATH="/usr/bin:/bin", HOME=temp, LC_ALL="C.UTF-8", XDG_RUNTIME_DIR=temp)
@@ -33,6 +35,10 @@ def check(kit):
         run("engine", kit / "host/dawlab-engine", base, dest)
         if base.read_bytes() != source or len(list(dest.glob("*/Base/Base.ardour"))) != 1:
             raise SystemExit("The copy was not created or the source changed")
+        snapshot = run("engine", kit / "host/dawlab-engine", music, dest, "--verify")
+        expected = {b"Strip " + r.attrib["name"].encode() for r in song.findall("Routes/Route")}
+        if not expected.issubset(snapshot.splitlines()):
+            raise SystemExit("Music did not load in libardour")
         run("daw-lab", "--backend", "silent", "--wav", examples / "Etude.wav",
             "--render", dest / "test.wav")
         probe = subprocess.check_output(
