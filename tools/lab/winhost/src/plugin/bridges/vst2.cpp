@@ -658,6 +658,16 @@ void Vst2PluginBridge::do_process(T** inputs, T** outputs, int sample_frames) {
         }
     };
     if (health_.failed) return bypass();
+    if (pending_ack_) {
+        // The previous live cycle bypassed on a scheduling overrun. Accept
+        // only a complete old ACK already queued now. Discard its audio
+        // before writing the new inputs. Never wait twice for a hung worker.
+        pending_ack_ = false;
+        if (!sockets_.host_plugin_process_replacing_.drain_ack()) {
+            health_.fail();
+            return bypass();
+        }
+    }
     // During audio processing we'll write the inputs to shared memory buffers,
     // and we'll then send this request alongside it with additional information
     // needed to process audio
@@ -727,8 +737,10 @@ void Vst2PluginBridge::do_process(T** inputs, T** outputs, int sample_frames) {
     // processing audio. This is why we don't need any explicit synchronisation.
     {
         dawlab::Deadline timeout(budget_.audio_ns(request.current_process_level == 4));
-        if (!sockets_.host_plugin_process_replacing_.exchange_ack(request)) {
-            health_.fail();
+        const bool live = budget_.live && request.current_process_level != 4;
+        if (!sockets_.host_plugin_process_replacing_.exchange_ack(
+                request, live ? &pending_ack_ : nullptr)) {
+            if (!pending_ack_) health_.fail();
             return bypass();
         }
     }
