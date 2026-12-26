@@ -133,6 +133,7 @@
 #include "ardour/selection.h"
 #include "ardour/session.h"
 #include "session_key_state.h"
+#include "session_pending.h"
 #include "ardour/session_directory.h"
 #include "ardour/session_metadata.h"
 #include "ardour/session_playlists.h"
@@ -790,6 +791,18 @@ Session::remove_state (string snapshot_name)
 int
 Session::save_state (string snapshot_name, bool pending, bool switch_to_snapshot, bool template_only, bool for_archive, bool only_used_assets)
 {
+	return save_state_internal (snapshot_name, pending, switch_to_snapshot, template_only, for_archive, only_used_assets, false);
+}
+
+int
+Session::save_capture_state ()
+{
+	return save_state_internal ("", false, false, false, false, false, true);
+}
+
+int
+Session::save_state_internal (string snapshot_name, bool pending, bool switch_to_snapshot, bool template_only, bool for_archive, bool only_used_assets, bool capture)
+{
 	DEBUG_TRACE (DEBUG::Locale, string_compose ("Session::save_state locale '%1'\n", setlocale (LC_NUMERIC, NULL)));
 
 	/* only_used_assets is only possible when archiving */
@@ -913,7 +926,12 @@ Session::save_state (string snapshot_name, bool pending, bool switch_to_snapshot
 
 	DEBUG_TRACE (DEBUG::SaveState, string_compose ("writing state to '%1'\n", tmp_path));
 
-	if (!tree.write (tmp_path)) {
+	/* Capture checkpoints can contain millions of nodes. Stream their
+	 * existing PBD tree into the regular temporary file without building
+	 * a second DOM. Keep explicit saves, templates and archives unchanged.
+	 * Never retry a failed write through a second serializer. */
+	const bool stream = (pending || capture) && !tree.compression ();
+	if (!(stream ? PendingXML::write_pending (tree, tmp_path) : tree.write (tmp_path))) {
 		error << string_compose (_("state could not be saved to %1"), tmp_path) << endmsg;
 		if (g_remove (tmp_path.c_str()) != 0) {
 			error << string_compose(_("Could not remove temporary session file at path \"%1\" (%2)"),

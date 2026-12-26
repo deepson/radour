@@ -35,7 +35,8 @@ def isolated_source():
     text = (REPO / "libs/ardour/session_state.cc").read_text()
     preamble = text[:text.index("\nvoid\nSession::pre_engine_init")]
     function = text[text.index("\nint\nSession::save_state ("):text.index("\nint\nSession::recover_recordings (")]
-    function = replace_once(function, "if (!tree.write (tmp_path)) {", """
+    function = replace_once(function, "if (!(stream ? PendingXML::write_pending (tree, tmp_path) : tree.write (tmp_path))) {", """
+    (void)stream;
     const gint64 before_write = g_get_monotonic_time ();
     const bool success = pending && stream_pending ? PendingXML::write_pending (tree, tmp_path) : tree.write (tmp_path);
     serialization_us = g_get_monotonic_time () - before_write;

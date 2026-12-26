@@ -562,7 +562,7 @@ public:
 
 	void save (Session& session, bool capture = false) {
 		auto expected = validate (session, capture);
-		require (session.save_state ("") == 0 && !session.dirty (), "save_failed");
+		require ((capture ? session.save_capture_state () : session.save_state ("")) == 0 && !session.dirty (), "save_failed");
 		original = stamp ();
 		saved_uuid.clear ();
 		if (expected) {

@@ -627,6 +627,9 @@ public:
 	                bool for_archive = false,
 	                bool only_used_assets = false);
 
+	/** Save the current snapshot including history after a live recording. */
+	int save_capture_state ();
+
 	enum ArchiveEncode {
 		NO_ENCODE,
 		FLAC_16BIT,
@@ -1506,6 +1509,8 @@ private:
 	bool                    _silent;
 	friend class DiskWriter;
 	void report_capture_write_error ();
+	int save_state_internal (std::string snapshot_name, bool pending, bool switch_to_snapshot,
+	                         bool template_only, bool for_archive, bool only_used_assets, bool capture);
 	samplecnt_t punch_tail_frames () const;
 	void finish_punch_stop (bool complete);
 	samplecnt_t             _remaining_latency_preroll;
