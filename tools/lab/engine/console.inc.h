@@ -451,6 +451,7 @@ Json console () const {
             {"implicit_solo",solo && (solo->soloed_by_others () || solo->soloed_by_masters ())},
             {"mute", mute && mute->muted_by_self ()}, {"solo", solo && solo->self_soloed ()},
             {"trim", trim ? Json (trim->get_value ()) : Json (nullptr)}, {"trim_writable",!frozen_track (r) && writable (trim)},
+            {"pan_bypass",r->panner_shell () && r->panner_shell ()->bypassed ()},
             {"stereo_mode",stereo_mode (r)}, {"pan_writable",writable (pan)}, {"width",width ? Json (width->get_value ()) : Json (nullptr)},
             {"width_writable",writable (width)}, {"meter_point",meter_tag (r->meter_point ())},
             {"meter_type",meter_name (r->meter_type ())},
@@ -1085,6 +1086,22 @@ void console_edit (Json const& a, uint64_t& revision) {
         } else {
             require (allowed.count (op),"frozen_track");
         }
+    }
+    if (a["op"]=="console.pan_bypass") {
+        // The default multichannel panner places signals on a speaker
+        // circle even at unity gain. Bypass only a one-to-one delivery.
+        auto shell=r->panner_shell ();
+        require (shell && !r->is_singleton () && !r->is_foldbackbus (),"incompatible_pins");
+        edit ({[this,r](double v) {
+            require (stopped () && graph_editable (),"stop_first");
+            auto width=r->n_outputs ().n_audio ();
+            auto shell=r->panner_shell ();
+            require (shell && width>2 && width<=32 && r->main_outs () &&
+                     r->main_outs ()->input_streams ().n_audio ()==width,"incompatible_pins");
+            shell->set_bypassed (v!=0.);
+            session.set_dirty ();
+        },double (shell->bypassed ()),flag ()},revision);
+        return;
     }
     if (a["op"]=="console.output_count") return output_count (a,r,revision);
     if (a["op"]=="console.strict_io") return strict_audio (r,flag ()!=0.,revision);

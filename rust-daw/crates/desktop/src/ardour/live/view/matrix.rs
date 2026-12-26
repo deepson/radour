@@ -157,6 +157,17 @@ impl Live {
                 },
             ));
         }
+        if !ports.input && !ports.midi && !r.master && !r.foldback && (3..=32).contains(&n) {
+            let route = r.id.clone();
+            let direct = r.pan_bypass;
+            tabs = tabs.child(tool(cx, "matrix-direct", "1:1", direct, move |v, _, _| {
+                if !v.waiting {
+                    v.send(Action::Console(
+                        json!({"op":"console.pan_bypass","route":route,"enabled":!direct}),
+                    ));
+                }
+            }));
+        }
         if !ports.input
             && !ports.midi
             && !r.master

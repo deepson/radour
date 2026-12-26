@@ -1215,6 +1215,11 @@ impl Surface {
                         "thru":{"type":"array","maxItems":128,"items":int(-1,127)}}),
                 ),
                 (
+                    "console.pan_bypass",
+                    "While stopped, pass channels directly past the strip panner on a 3-32 channel delivery with matching width. Set enabled=false to restore panning.",
+                    json!({"route":id,"enabled":{"type":"boolean"}}),
+                ),
+                (
                     "console.output_count",
                     "Add one disconnected audio output or remove the last unused one. Supply the resulting count, 1..32. Ordinary audio routes in flexible mode while stopped. Preserves existing assignments. Fails if a port is needed by a processor or has a saved connection.",
                     json!({"route":id,"count":int(1,32)}),
@@ -2226,7 +2231,7 @@ mod live_catalog {
     #[test]
     fn no_remote_arming_and_strict_live_values() {
         let tools = Surface::Live.catalog();
-        assert_eq!(tools.len(), 373);
+        assert_eq!(tools.len(), 374);
         let bits = json!({"type":"integer","enum":[16,24,32]});
         assert!(Tool::valid_field(&bits, &json!(24)));
         for invalid in [json!(17), json!("24"), json!(24.5)] {
