@@ -72,5 +72,25 @@ def exercise(call, invoke, console, view, export):
     assert max(abs(x-y) for x,y in zip(plain,undo,strict=True)) < 1e-5
     call("edit.redo")
     assert comp()["pins"]["keys"] == links
+    other = dict(**target,source=room,**{"in":0})
+    rev = view()["revision"]
+    assert invoke("console.pin_send", **other)["isError"]
+    assert invoke("console.pin_mix", **dict(other,source=dry))["isError"]
+    assert view()["revision"]==rev and comp()["pins"]["keys"]==links
+    call("console.pin_mix", **other)
+    mixed = comp()["pins"]["keys"]
+    assert sorted(p[0] for p in mixed[0])==sorted([dry,room])
+    assert links[0][0] in mixed[0]
+    call("edit.undo")
+    assert comp()["pins"]["keys"]==links
+    call("edit.redo")
+    assert comp()["pins"]["keys"]==mixed
+    call("console.send_remove", route=dry,slot=links[0][0][1])
+    assert [p[0] for p in comp()["pins"]["keys"][0]]==[room]
+    call("edit.undo")
+    assert comp()["pins"]["keys"]==mixed
+    call("edit.undo")
+    assert comp()["pins"]["keys"]==links
+    print("PASS independent Voice and Room key sends, duplicate rejection and preserved send IDs",flush=True)
     call("session.save")
     print("PASS Voice bus → ACE Reverb and independent ACE detector, feedback rejection, PCM, Undo/Redo", flush=True)
