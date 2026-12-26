@@ -129,6 +129,9 @@
 
 #include "pbd/error.h"
 #include "pbd/stl_delete.h"
+#ifdef __linux__
+#include "lab_plugin_policy.h"
+#endif
 
 #include "pbd/i18n.h"
 
@@ -181,6 +184,60 @@ PluginManager::instance()
 	return *_instance;
 }
 
+#ifdef __linux__
+// Cold discovery has no trustworthy plugin ID yet. A module may even
+// contain several plugins, so a per-ID Bridge rule needs the external
+// scanner for this format too. Never blacklist a missing scanner as a
+// failed plugin: the next scan can recover once it has been restored.
+static bool
+can_scan_in_process (char const* format)
+{
+	using Policy = DAWLab::PluginPolicy;
+	Policy policy;
+	if (policy.load () != Policy::Result::Ok || policy.defaults ().host == Policy::Host::Bridge) {
+		return false;
+	}
+	for (auto const& entry : policy.overrides ()) {
+		if (entry.first.first == format && entry.second.host == Policy::Host::Bridge) {
+			return false;
+		}
+	}
+	return true;
+}
+#endif
+
+// launch_windows prepends the active revision for conventional VST hosts.
+// Strip just that prefix before seeding persistent Ardour preferences.
+// Add the revision at discovery time even with previously saved paths.
+static char const*
+profile_vst_path (char const* key)
+{
+#ifdef __linux__
+	char const* path = getenv (key);
+	if (path && *path == '/' && std::string (path).find (':') == std::string::npos) {
+		return path;
+	}
+#endif
+	return nullptr;
+}
+
+static char const*
+vst_default_path (char const* key, char const* overlay)
+{
+	char const* path = getenv (key);
+	char const* extra = profile_vst_path (overlay);
+	if (path && extra) {
+		std::string const first (extra);
+		if (first == path) {
+			return nullptr;
+		}
+		if (std::string (path).compare (0, first.size () + 1, first + ":") == 0) {
+			return path + first.size () + 1;
+		}
+	}
+	return path;
+}
+
 PluginManager::PluginManager ()
 	: _windows_vst_plugin_info(0)
 	, _lxvst_plugin_info(0)
@@ -196,7 +253,7 @@ PluginManager::PluginManager ()
 	, _cancel_scan_timeout_all (false)
 	, _enable_scan_timeout (false)
 {
-	char* s;
+	char const* s;
 
 #if defined WINDOWS_VST_SUPPORT || defined LXVST_SUPPORT || defined MACVST_SUPPORT || defined VST3_SUPPORT
 	// source-tree (ardev, etc)
@@ -298,7 +355,7 @@ PluginManager::PluginManager ()
 		windows_vst_path = vst_search_path ();
 	}
 
-	if ((s = getenv ("LXVST_PATH"))) {
+	if ((s = vst_default_path ("LXVST_PATH", "DAWLAB_WINDOWS_VST2"))) {
 		lxvst_path = s;
 	} else if ((s = getenv ("LXVST_PLUGINS"))) {
 		lxvst_path = s;
@@ -319,7 +376,7 @@ PluginManager::PluginManager ()
 	}
 	if (Config->get_plugin_path_vst3() == X_("@default@")) {
 		/* This path is currently only added to the existing path */
-		if ((s = getenv ("VST3_PATH"))) {
+		if ((s = vst_default_path ("VST3_PATH", "DAWLAB_WINDOWS_VST3"))) {
 			Config->set_plugin_path_vst3 (s);
 		} else {
 			Config->set_plugin_path_vst3 ("");
@@ -455,6 +512,67 @@ PluginManager::conceal_duplicates (ARDOUR::PluginInfoList* old, ARDOUR::PluginIn
 			}
 		}
 	}
+}
+
+// The studio worker controls LV2_PATH and starts with an empty private
+// cache. Full refresh(cache_only) also opens every system LADSPA module.
+// Keep the full refresh path unchanged for the regular Ardour UI.
+bool
+PluginManager::load_studio_catalog (std::vector<std::string> const& vst3_bundles)
+{
+	PBD::Mutex::Lock lm (_lock);
+	if (_ladspa_plugin_info || _lv2_plugin_info || _vst3_plugin_info || _lua_plugin_info) {
+		return false; // only valid before discovery in a new worker
+	}
+	_ladspa_plugin_info = new ARDOUR::PluginInfoList ();
+	_lua_plugin_info = new ARDOUR::PluginInfoList ();
+	reset_scan_cancel_state ();
+	lv2_refresh ();
+#ifdef VST3_SUPPORT
+	_vst3_plugin_info = new ARDOUR::PluginInfoList ();
+	for (auto const& path : vst3_bundles) {
+		vst3_discover (path, true);
+	}
+#endif
+	return true;
+}
+
+// A GPUI worker may switch its catalogue only before the first Windows
+// instance is created. Keep the system modules and their ordering intact.
+void
+PluginManager::forget_studio_wrappers (std::set<std::string> const& modules)
+{
+	PBD::Mutex::Lock lm (_lock);
+	for (auto list : {_lxvst_plugin_info, _vst3_plugin_info}) {
+		if (list) {
+			list->erase (std::remove_if (list->begin (), list->end (), [&modules] (PluginInfoPtr const& p) {
+				return modules.count (p->path) != 0;
+			}), list->end ());
+		}
+	}
+}
+
+bool
+PluginManager::add_studio_wrapper (std::string const& path, bool vst3)
+{
+	PBD::Mutex::Lock lm (_lock);
+	if (!_lv2_plugin_info || !_vst3_plugin_info || path.empty ()) {
+		return false;
+	}
+#ifdef VST3_SUPPORT
+	if (vst3) {
+		return vst3_discover (path, true) >= 0;
+	}
+#endif
+#ifdef LXVST_SUPPORT
+	if (!vst3) {
+		if (!_lxvst_plugin_info) {
+			_lxvst_plugin_info = new ARDOUR::PluginInfoList ();
+		}
+		return vst2_discover (path, LXVST, true) >= 0;
+	}
+#endif
+	return false;
 }
 
 void
@@ -1638,6 +1756,13 @@ PluginManager::vst2_discover (string path, ARDOUR::PluginType type, bool cache_o
 	string cache_file = vst2_valid_cache_file (path, false, &is_new);
 
 	if (!cache_only && vst2_scanner_bin_path.empty () && cache_file.empty ()) {
+#ifdef __linux__
+		if (!can_scan_in_process ("LXVST")) {
+			psle->reset ();
+			psle->msg (PluginScanLogEntry::Error, "DAW Lab: требуется внешний сканер VST2. Проверьте установку.");
+			return -1;
+		}
+#endif
 		/* scan in host context */
 		psle->reset ();
 		vst2_blacklist (path);
@@ -1925,13 +2050,21 @@ PluginManager::lxvst_discover_from_path (string path, bool cache_only)
 		return -1;
 	}
 
-#ifndef NDEBUG
-	(void) path;
+	Searchpath paths (path);
+	if (auto extra = profile_vst_path ("DAWLAB_WINDOWS_VST2")) {
+		paths.add_directory (extra);
+#ifdef __linux__
+		// In paired mode yabridge infers the Wine prefix from each DLL.
+		// Never persist the secondary scan path in ordinary preferences.
+		if (!getenv ("WINEPREFIX")) {
+			if (auto second = profile_vst_path ("DAWLAB_WINDOWS_VST2_SECOND")) {
+				paths.add_directory (second);
+			}
+		}
 #endif
-
-	DEBUG_TRACE (DEBUG::PluginManager, string_compose ("Discovering linuxVST plugins along %1\n", path));
-
-	find_files_matching_filter (plugin_objects, Config->get_plugin_path_lxvst(), lxvst_filter, 0, false, true, true);
+	}
+	DEBUG_TRACE (DEBUG::PluginManager, string_compose ("Discovering linuxVST plugins along %1\n", paths.to_string ()));
+	find_files_matching_filter (plugin_objects, paths, lxvst_filter, 0, false, true, true);
 
 	sort (plugin_objects.begin (), plugin_objects.end ());
 	plugin_objects.erase (unique (plugin_objects.begin (), plugin_objects.end ()), plugin_objects.end ());
@@ -2080,6 +2213,10 @@ PluginManager::vst3_discover_from_path (string const& path, bool cache_only)
 		paths += custom;
 	}
 
+	if (auto extra = profile_vst_path ("DAWLAB_WINDOWS_VST3")) {
+		paths.add_directory (extra);
+	}
+
 	DEBUG_TRACE (DEBUG::PluginManager, string_compose ("VST3: search along: [%1]\n", paths.to_string ()));
 
 	vector<string> plugin_objects;
@@ -2170,6 +2307,13 @@ PluginManager::vst3_discover (string const& path, bool cache_only)
 	string cache_file = vst3_valid_cache_file (module_path, false, &is_new);
 
 	if (!cache_only && vst3_scanner_bin_path.empty () && cache_file.empty ()) {
+#ifdef __linux__
+		if (!can_scan_in_process ("VST3")) {
+			psle->reset ();
+			psle->msg (PluginScanLogEntry::Error, "DAW Lab: требуется внешний сканер VST3. Проверьте установку.");
+			return -1;
+		}
+#endif
 		/* scan in host context */
 		psle->reset ();
 		vst3_blacklist (module_path);

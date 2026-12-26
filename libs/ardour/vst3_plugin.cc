@@ -21,6 +21,7 @@
 #endif
 
 #include <regex>
+#include "vst3_automation.h"
 
 #include "pbd/gstdio_compat.h"
 #include <glibmm.h>
@@ -50,6 +51,9 @@
 #include "ardour/utils.h"
 #include "ardour/vst3_module.h"
 #include "ardour/vst3_plugin.h"
+#ifdef __linux__
+#include "lab_plugin_guard.h"
+#endif
 
 #include "pbd/i18n.h"
 
@@ -172,12 +176,65 @@ VST3Plugin::default_value (uint32_t port)
 	return _plug->default_value (port);
 }
 
+static thread_local VST3AutomationBlock::Instances const* vst3_block_instances = nullptr;
+
+VST3AutomationBlock::VST3AutomationBlock (Instances const* instances)
+	: _instances (instances)
+	, _previous (nullptr)
+{
+	if (!_instances) {
+		return;
+	}
+	_previous = vst3_block_instances;
+	vst3_block_instances = instances;
+
+	/* GUI changes at offset zero must precede Play automation. Defer
+	 * changes arriving during this block until the following block. */
+	for (auto const& instance : *instances) {
+		if (auto* vst = dynamic_cast<VST3Plugin*> (instance.get ())) {
+			vst->drain_parameter_queue ();
+		}
+	}
+}
+
+VST3AutomationBlock::~VST3AutomationBlock ()
+{
+	if (_instances) {
+		vst3_block_instances = _previous;
+	}
+}
+
+bool
+VST3AutomationBlock::owns (Plugin const* plugin)
+{
+	if (vst3_block_instances) {
+		for (auto const& instance : *vst3_block_instances) {
+			if (instance.get () == plugin) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+void
+VST3Plugin::drain_parameter_queue ()
+{
+	PV pv;
+	while (_parameter_queue.read (&pv, 1)) {
+		_plug->set_parameter (pv.port, pv.val, 0, true, true);
+	}
+}
+
 void
 VST3Plugin::set_parameter (uint32_t port, float val, sampleoffset_t when)
 {
-	if (!_plug->active () || _plug->is_loading_state () || AudioEngine::instance ()->in_process_thread ()) {
-		/* directly use VST3PI::_input_param_changes */
-		_plug->set_parameter (port, val, when, true);
+	const bool automation = VST3AutomationBlock::owns (this);
+	if (automation || !_plug->active () || _plug->is_loading_state () || AudioEngine::instance ()->in_process_thread ()) {
+		/* A VST3 ramp with no point at zero starts at offset -1. Keep the
+		 * first point even if the previous block ended at the same value.
+		 * Leave duplicate suppression intact for other control changes. */
+		_plug->set_parameter (port, val, when, true, automation && when == 0);
 	} else {
 		assert (when == 0);
 		_plug->set_parameter (port, val, when, false);
@@ -816,10 +873,9 @@ VST3Plugin::connect_and_run (BufferSet&  bufs,
 		_connected_outputs[i] = valid;
 	}
 
-	/* apply parameter changes */
-	PV pv;
-	while (_parameter_queue.read (&pv, 1)) {
-		_plug->set_parameter (pv.port, pv.val, 0, true, true);
+	/* Other callers, e.g. region effects, have no automation scope. */
+	if (!VST3AutomationBlock::owns (this)) {
+		drain_parameter_queue ();
 	}
 
 	in_index = 0;
@@ -1068,6 +1124,11 @@ VST3PluginInfo::VST3PluginInfo ()
 PluginPtr
 VST3PluginInfo::load (Session& session)
 {
+#ifdef __linux__
+	if (!DAWLab::PluginGuard::allow (*this)) {
+		return PluginPtr ();
+	}
+#endif
 	try {
 		if (!m) {
 			DEBUG_TRACE (DEBUG::VST3Config, string_compose ("VST3 Loading: %1\n", path));

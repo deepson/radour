@@ -342,10 +342,15 @@ int main (int argc, char* argv[])
 		settings._samplerate = s->nominal_sample_rate ();
 	}
 
-	export_session (s, outfile, settings);
+	int result = EXIT_FAILURE;
+	if (!s->wait_for_auto_connect ()) {
+		std::cerr << _("Export Util: Automatic port connections are not ready") << std::endl;
+	} else if (export_session (s, outfile, settings) == 0) {
+		result = EXIT_SUCCESS;
+	}
 
 	SessionUtils::unload_session(s);
 	SessionUtils::cleanup();
 
-	return 0;
+	return result;
 }

@@ -14,6 +14,7 @@ def build(bld):
             mcp_http.cc
             mcp_http_gui.cc
             mcp_http_server.cc
+            mcp_cues.cc
     '''
     obj.defines      = [ 'PACKAGE="ardour_mcp_http"' ]
     obj.defines     += [ 'ARDOURSURFACE_DLL_EXPORTS' ]
@@ -21,5 +22,8 @@ def build(bld):
     obj.name         = 'libardour_mcp_http'
     obj.target       = 'ardour_mcp_http'
     obj.uselib       = 'OSX GLIBMM GIOMM PANGOMM XML WEBSOCKETS OPENSSL'
-    obj.use          = 'libardour libardour_cp libgtkmm2ext libpbd libytkmm'
+    # Share the Rust parser archive registered by gtk2_ardour/wscript.
+    obj.use          = 'libardour libardour_cp libgtkmm2ext libpbd libytkmm daw_cues'
+    if bld.env['DEST_OS'] == 'linux':
+        obj.lib = ['util', 'rt', 'pthread', 'm', 'dl']
     obj.install_path = os.path.join(bld.env['LIBDIR'], 'surfaces')

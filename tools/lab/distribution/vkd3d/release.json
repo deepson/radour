@@ -1,0 +1,84 @@
+{
+  "release": {
+    "tag_name": "v3.2",
+    "id": 469321576,
+    "html_url": "https://github.com/HansKristian-Work/vkd3d-proton/releases/tag/v3.2",
+    "published_at": "2026-12-04T15:07:28Z"
+  },
+  "asset": {
+    "id": 832664876,
+    "name": "vkd3d-proton-3.2.tar.zst",
+    "size": 5739576,
+    "browser_download_url": "https://github.com/HansKristian-Work/vkd3d-proton/releases/download/v3.2/vkd3d-proton-3.2.tar.zst",
+    "digest": "sha256:48c7bec7ce0846d045d97998a66a9d1a34bc7643ef6dae75a3cb81e810d08d9b"
+  },
+  "sources": {
+    "16ff748bd71a8662ac993fdf66f79370357608c4": {
+      "repo": "HansKristian-Work/vkd3d-proton",
+      "archive": "vkd3d-proton.src.tar.gz",
+      "sha256": "14daab9ce224b1b613e03413d2a4da6ba05fa3f564f3af2adb3d51523f31d033",
+      "path": "",
+      "tree": "1329bdd8100c8d8e4fb518303937c3c7a56b8ddf"
+    },
+    "f88a2d766840fc825af1fc065977953ba1fa4a91": {
+      "repo": "KhronosGroup/SPIRV-Headers",
+      "archive": "SPIRV-Headers.src.tar.gz",
+      "sha256": "028424e4934f2ed8567319939e79d0a87e529ac7c504501b8b406f98598bdadd",
+      "path": "khronos/SPIRV-Headers",
+      "tree": "db3cf20482b049b88446c69e1f553568b6188f83"
+    },
+    "ee2ec5fd83dafce291024683b50dc89219333076": {
+      "repo": "KhronosGroup/Vulkan-Headers",
+      "archive": "Vulkan-Headers.src.tar.gz",
+      "sha256": "df7a152381a7fdaf98e36de7716b8d6d6ead776764bc76d1a1aef9049d1bca89",
+      "path": "khronos/Vulkan-Headers",
+      "tree": "086b8a8db05a51b9424e4d80d480787461351c71"
+    },
+    "7ce4a2d2aae92fd4a078c10a59178bafa0668af0": {
+      "repo": "HansKristian-Work/dxil-spirv",
+      "archive": "dxil-spirv.src.tar.gz",
+      "sha256": "94886d30708cfcd1dfd3704543a5364712d44e28d7dffccf0eaa9c1b7727a10f",
+      "path": "subprojects/dxil-spirv",
+      "tree": "325576e5f44615a9c618762528766d11f7437671"
+    },
+    "ffb2ce3d07acbeebcc0599a6de97c6972a5cea4e": {
+      "repo": "doitsujin/dxbc-spirv",
+      "archive": "dxbc-spirv.src.tar.gz",
+      "sha256": "e18c95c4784b32e447dccc3d61d731c26103ceb8850ba5911eb8f5b1b56178a4",
+      "path": "subprojects/dxil-spirv/subprojects/dxbc-spirv",
+      "tree": "124f279c9670f9a70e59762be9a79afc5a5b0f28"
+    },
+    "c8ad050fcb29e42a2f57d9f59e97488f465c436d": {
+      "repo": "KhronosGroup/SPIRV-Headers",
+      "archive": "dxbc-SPIRV-Headers.src.tar.gz",
+      "sha256": "5b6f38b430f1c68c7395c570053403da14eb4cecc7fcb4040e7a5248c2f63874",
+      "path": "subprojects/dxil-spirv/subprojects/dxbc-spirv/submodules/spirv_headers",
+      "tree": "7577966d18e3d5203339a5daa9146f10fe46e785"
+    },
+    "c8eacd0f807daa80d7c80762eda6343b03f50c9b": {
+      "repo": "KhronosGroup/SPIRV-Cross",
+      "archive": "SPIRV-Cross.src.tar.gz",
+      "sha256": "8ed29a210cad8c66df5dc214b18d891c6802313b2f435c3c8d51505fdab7586f",
+      "path": "subprojects/dxil-spirv/third_party/SPIRV-Cross",
+      "tree": "3b7c28b40dbae4f977cd8a4ddfc039958abb9c4b"
+    },
+    "ce1291d6b94ff29a7421c8bb9a67c3c2bc224f79": {
+      "repo": "KhronosGroup/SPIRV-Tools",
+      "archive": "SPIRV-Tools.src.tar.gz",
+      "sha256": "b49076b592b3a866490a37cd78ffc916d88dbc2ed032ddb3b2b5043f0b7b9b63",
+      "path": "subprojects/dxil-spirv/third_party/SPIRV-Tools",
+      "tree": "34edb4e55410b3cecaf9ad4d2fb1ac56138167b7"
+    },
+    "f6f78c717057ac7f5f3ea021f3f962aaf9d4da7e": {
+      "repo": "KhronosGroup/SPIRV-Headers",
+      "archive": "dxil-SPIRV-Headers.src.tar.gz",
+      "sha256": "310e2629c52ec63e37dcb01588283a685b639d4c01522bc91b282fd3b737c581",
+      "path": "subprojects/dxil-spirv/third_party/spirv-headers",
+      "tree": "e5a635638350b3a330f93f6849f2ab46ca44f959"
+    }
+  },
+  "x64": {
+    "d3d12.dll": "c53ef84c0948df474b71c50c70dfd3e885101af3a5582c276a48e181e760c90b",
+    "d3d12core.dll": "9718e470804f3f1bd78fa2cb6af8dbecbb1b2184d2becab35b513723be8a5340"
+  }
+}

@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! VIDEO-05. Plain dialogue log for external subtitles. All times are in
+//! milliseconds relative to the movie. Run outside the audio callback.
+
+mod ass;
+mod ffi;
+mod markup;
+mod srt;
+
+use regex::RegexBuilder;
+use std::borrow::Cow;
+
+pub const MAX_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_CUES: usize = 100_000;
+pub const MAX_PATTERN: usize = 4096;
+const MAX_ACTOR: usize = 4096;
+const MAX_TEXT: usize = 256 * 1024;
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Cue {
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub actor: String,
+    pub text: String,
+}
+
+#[derive(Default, Debug)]
+pub struct Report {
+    pub cues: Vec<Cue>,
+    pub skipped: usize,
+    /// One-based line number in the decoded source.
+    pub first_bad_line: Option<usize>,
+}
+
+impl Report {
+    fn push(&mut self, line: usize, cue: Option<Cue>) -> Result<(), String> {
+        if let Some(cue) = cue
+            .filter(|c| c.start_ms < c.end_ms && !c.text.is_empty() && c.actor.len() <= MAX_ACTOR)
+        {
+            if self.cues.len() >= MAX_CUES {
+                return Err(format!("В файле больше {MAX_CUES} реплик"));
+            }
+            self.cues.push(cue);
+        } else {
+            self.first_bad_line.get_or_insert(line);
+            self.skipped += 1;
+        }
+        Ok(())
+    }
+
+    pub fn warning(&self) -> String {
+        match self.first_bad_line {
+            Some(line) => format!(
+                "Пропущено реплик — {}. Первая ошибка в строке {line}.",
+                self.skipped
+            ),
+            None => String::new(),
+        }
+    }
+}
+
+fn decode(data: &[u8]) -> Result<Cow<'_, str>, String> {
+    if data.len() > MAX_BYTES {
+        return Err("Размер файла субтитров превышает 32 МиБ".into());
+    }
+    let text = if data.starts_with(&[0xff, 0xfe]) || data.starts_with(&[0xfe, 0xff]) {
+        let (bytes, remainder) = data[2..].as_chunks::<2>();
+        if !remainder.is_empty() {
+            return Err("Обрыв файла UTF-16".into());
+        }
+        let read = if data[0] == 0xff {
+            u16::from_le_bytes
+        } else {
+            u16::from_be_bytes
+        };
+        let units = bytes.iter().copied().map(read);
+        Cow::Owned(
+            char::decode_utf16(units)
+                .collect::<Result<String, _>>()
+                .map_err(|_| "Ошибка кодировки UTF-16")?,
+        )
+    } else {
+        Cow::Borrowed(
+            std::str::from_utf8(data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data))
+                .map_err(|_| "Сохраните файл в UTF-8 или UTF-16 с BOM")?,
+        )
+    };
+    if text.contains('\0') {
+        return Err("Нулевой символ в тексте субтитров".into());
+    }
+    Ok(if text.contains('\r') {
+        Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        text
+    })
+}
+
+// Integer arithmetic preserves millisecond and centisecond precision.
+fn timestamp(value: &str) -> Option<i64> {
+    fn number(part: &str, width: std::ops::RangeInclusive<usize>) -> Option<i64> {
+        (width.contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| part.parse().ok())?
+    }
+    let (h, rest) = value.trim().split_once(':')?;
+    let (m, rest) = rest.split_once(':')?;
+    let (s, fraction) = rest.split_once([',', '.'])?;
+    let h = number(h, 1..=4)?;
+    let m = number(m, 2..=2)?;
+    let s = number(s, 2..=2)?;
+    let ms = number(fraction, 1..=3)? * 10_i64.pow(3 - fraction.len() as u32);
+    (m < 60 && s < 60).then_some(((h * 60 + m) * 60 + s) * 1000 + ms)
+}
+
+/// Retain overlaps, including exact duplicates. Ties are in file order.
+pub fn parse(data: &[u8]) -> Result<Report, String> {
+    let source = decode(data)?;
+    let mut report = Report::default();
+    let is_ass = source
+        .lines()
+        .map(str::trim)
+        .find_map(|line| {
+            if line.eq_ignore_ascii_case("[Events]") || line.eq_ignore_ascii_case("[Script Info]") {
+                Some(true)
+            } else if srt::timing(line).is_some() {
+                Some(false)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(false);
+    if is_ass {
+        ass::parse(&source, &mut report)?;
+    } else {
+        srt::parse(&source, &mut report)?;
+    }
+    if report.cues.is_empty() {
+        return Err(
+            format!("Не найдено реплик SRT, ASS или SSA. {}", report.warning())
+                .trim_end()
+                .into(),
+        );
+    }
+    report.cues.sort_by_key(|cue| cue.start_ms);
+    Ok(report)
+}
+
+/// Anchor a literal actor selected from the role list, including regex punctuation.
+pub fn actor_pattern(actor: &str) -> String {
+    format!("^{}$", regex::escape(actor))
+}
+
+/// Unicode regex against the actor field only. One is_match per actor, never
+/// find_iter. For a fixed pattern the total search time is linear in input.
+pub fn filter(pattern: &str, actors: &[&str]) -> Result<Vec<usize>, String> {
+    if pattern.len() > MAX_PATTERN {
+        return Err(format!(
+            "Размер регулярного выражения превышает {MAX_PATTERN} байт"
+        ));
+    }
+    if actors.len() > MAX_CUES {
+        return Err(format!("В списке больше {MAX_CUES} реплик"));
+    }
+    if pattern.is_empty() {
+        return Ok((0..actors.len()).collect());
+    }
+    let regex = RegexBuilder::new(pattern)
+        .size_limit(2 * 1024 * 1024)
+        .dfa_size_limit(1024 * 1024)
+        .build()
+        .map_err(|e| {
+            // Report the reason without echoing a long user pattern into a GTK label.
+            let message = e.to_string();
+            let reason = message.lines().last().unwrap_or_default();
+            format!(
+                "Ошибка регулярного выражения. {}",
+                reason.trim_start_matches("error: ")
+            )
+        })?;
+    let mut matches = Vec::new();
+    for (i, actor) in actors.iter().enumerate() {
+        if actor.len() > MAX_ACTOR {
+            return Err("Слишком длинное имя".into());
+        }
+        if regex.is_match(actor) {
+            matches.push(i);
+        }
+    }
+    Ok(matches)
+}

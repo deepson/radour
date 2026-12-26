@@ -795,6 +795,7 @@ Editor::Editor ()
 
 Editor::~Editor()
 {
+	dub_reset ();
 	delete own_bindings;
 	delete tempo_marker_menu;
 	delete meter_marker_menu;
@@ -1112,7 +1113,7 @@ Editor::control_scroll (float fraction)
 bool
 Editor::deferred_control_scroll (samplepos_t /*target*/)
 {
-	_session->request_locate (*_control_scroll_target);
+	PublicEditor::request_manual_locate (_session, *_control_scroll_target);
 	/* reset for next stream */
 	_control_scroll_target = std::nullopt;
 	_dragging_playhead = false;
@@ -1419,6 +1420,7 @@ Editor::set_session (Session *t)
 	_session->register_with_memento_command_factory(_selection_memento->id(), _selection_memento);
 
 	LuaInstance::instance()->set_session(_session);
+	dub_load ();
 
 	start_updating_meters ();
 }
@@ -1563,7 +1565,7 @@ Editor::add_section_context_items (Gtk::Menu_Helpers::MenuList& items)
 		LocationMarkers* lm = find_location_markers (l);
 		assert (lm && lm->start);
 		items.push_back (SeparatorElem());
-		items.push_back (MenuElem (_("Move Playhead to Marker"), sigc::bind (sigc::mem_fun(*_session, &Session::request_locate), start.samples (), false, MustStop, TRS_UI)));
+		items.push_back (MenuElem (_("Move Playhead to Marker"), [this, start] { PublicEditor::request_manual_locate (_session, start.samples (), false, MustStop); }));
 		items.push_back (MenuElem (_("Edit..."), sigc::bind (sigc::mem_fun(*this, &Editor::edit_marker), lm->start, true)));
 	}
 
@@ -2320,6 +2322,11 @@ Editor::set_state (const XMLNode& node, int version)
 	node.get_property ("stationary-playhead", yn);
 	set_stationary_playhead (yn);
 
+	yn = false;
+	node.get_property ("lab-smooth-follow", yn);
+	smooth_follow_action->set_active (yn);
+	cancel_smooth_follow ();
+
 	yn = true;
 	node.get_property ("show-editor-mixer", yn);
 	/* force a change to sync action state and actual attachment visibility.
@@ -2429,6 +2436,7 @@ Editor::get_state () const
 	node->set_property ("maximised", _maximised);
 	node->set_property ("follow-playhead", follow_playhead());
 	node->set_property ("stationary-playhead", stationary_playhead());
+	node->set_property ("lab-smooth-follow", smooth_follow_action && smooth_follow_action->get_active ());
 	node->set_property ("mouse-mode", current_mouse_mode());
 	node->set_property ("join-object-range", smart_mode_action->get_active ());
 
@@ -3986,9 +3994,15 @@ Editor::visual_changer (const VisualChange& vc)
 		set_samples_per_pixel (vc.samples_per_pixel);
 	}
 
-	if (vc.pending & VisualChange::TimeOrigin) {
-		double new_time_origin = sample_to_pixel_unrounded (vc.time_origin);
-		set_horizontal_position (new_time_origin);
+	// A user scroll or zoom may have joined an already queued animation
+	// frame. Give the user the entire frame, including their zoom focus.
+	bool const manual = vc.pending & (VisualChange::TimeOrigin | VisualChange::ZoomLevel);
+	if (manual) {
+		interrupt_smooth_follow ();
+	}
+	if ((vc.pending & VisualChange::TimeOrigin) ||
+	    (!manual && (vc.pending & VisualChange::FollowOrigin) && smooth_follow_enabled ())) {
+		set_horizontal_position (sample_to_pixel_unrounded (vc.time_origin));
 	}
 
 	if (vc.pending & VisualChange::YOrigin) {
@@ -4593,7 +4607,11 @@ Editor::located ()
 	if (_session) {
 		_playhead_cursor->set_position (_session->audible_sample ());
 		if (follow_playhead() && !_pending_initial_locate) {
-			reset_x_origin_to_follow_playhead ();
+			if (smooth_follow_enabled ()) {
+				center_screen (_playhead_cursor->current_sample ());
+			} else {
+				reset_x_origin_to_follow_playhead ();
+			}
 		}
 		update_section_box ();
 	}
@@ -4833,6 +4851,7 @@ Editor::add_stripables (StripableList& sl)
 	}
 
 	if (changed) {
+		dub_tracks_changed ();
 		queue_redisplay_track_views ();
 	}
 
@@ -4930,6 +4949,9 @@ Editor::timeaxisview_deleted (TimeAxisView *tv)
 
 	if ((i = find (track_views.begin(), track_views.end(), tv)) != track_views.end()) {
 		i = track_views.erase (i);
+		if (_session && !_session->deletion_in_progress ()) {
+			dub_tracks_changed ();
+		}
 	}
 
 	/* Update the route that is shown in the editor-mixer. */
@@ -5316,9 +5338,72 @@ Editor::scroll_release (GdkEventButton* ev)
 }
 
 void
+Editor::smooth_follow_chosen ()
+{
+	cancel_smooth_follow ();
+	instant_save ();
+}
+
+void
+Editor::cancel_smooth_follow ()
+{
+	_smooth_follow.cancel ();
+	pending_visual_change.remove (VisualChange::FollowOrigin);
+}
+
+void
+Editor::interrupt_smooth_follow ()
+{
+	cancel_smooth_follow ();
+	if (smooth_follow_enabled ()) {
+		_smooth_follow.interrupt (g_get_monotonic_time ());
+	}
+}
+
+bool
+Editor::smooth_follow_enabled () const
+{
+	return _session && _have_idled && !_pending_initial_locate && smooth_follow_action->get_active () &&
+	       follow_playhead () && !stationary_playhead () && !_dragging_playhead && !track_dragging () &&
+	       !UIConfiguration::instance ().get_no_strobe () && !_session->exporting () && !_session->is_auditioning ();
+}
+
+void
+Editor::center_screen (samplepos_t dest)
+{
+	if (!smooth_follow_enabled ()) {
+		cancel_smooth_follow ();
+		EditingContext::center_screen (dest);
+		return;
+	}
+
+	// Start at the displayed origin, never an old frame waiting for GTK.
+	pending_visual_change.remove (VisualChange::FollowOrigin);
+	_smooth_follow.seek (_leftmost_sample, current_page_samples (), dest, g_get_monotonic_time ());
+}
+
+void
+Editor::update_smooth_follow (int64_t now)
+{
+	if (pending_visual_change.being_handled ||
+	    (pending_visual_change.pending & (VisualChange::TimeOrigin | VisualChange::ZoomLevel | VisualChange::FollowOrigin))) {
+		return;
+	}
+	int const sign = !_session->transport_rolling () ? 0 : (_session->transport_speed () < 0 ? -1 : 1);
+	auto const origin = _smooth_follow.origin (_leftmost_sample, current_page_samples (), _playhead_cursor->current_sample (),
+	                                           sign, now, _session->current_end_sample ());
+	if (origin != _leftmost_sample) {
+		pending_visual_change.add (VisualChange::FollowOrigin);
+		pending_visual_change.time_origin = origin;
+		ensure_visual_change_idle_handler ();
+	}
+}
+
+void
 Editor::super_rapid_screen_update ()
 {
 	if (!_session || !_session->engine().running()) {
+		cancel_smooth_follow ();
 		return;
 	}
 
@@ -5421,20 +5506,22 @@ Editor::super_rapid_screen_update ()
 	 *     when the editor requests a locate there is a chance that this method
 	 *     will move the playhead before the locate request is processed, causing
 	 *     a visual glitch.
-	 * 2.  if we're not rolling, there's nothing to do here (locates are handled elsewhere).
-	 * 3.  if we're still at the same frame that we were last time, there's nothing to do.
+	 * 2.  dragging owns the cursor and the viewport.
+	 * 3.  a stopped cursor can still have a viewport transition in progress.
 	 */
-	if (_pending_locate_request) {
-		_last_update_time = 0;
-		return;
+	bool const smooth = smooth_follow_enabled ();
+	if (!smooth || _pending_locate_request) {
+		cancel_smooth_follow ();
 	}
-
-	if (_dragging_playhead) {
+	if (_pending_locate_request || _dragging_playhead) {
 		_last_update_time = 0;
 		return;
 	}
 
 	if (_playhead_cursor->current_sample () == sample) {
+		if (_smooth_follow.seeking () && !_session->locate_initiated ()) {
+			update_smooth_follow (now);
+		}
 		return;
 	}
 
@@ -5449,7 +5536,7 @@ Editor::super_rapid_screen_update ()
 		return;
 	}
 
-	if (!follow_playhead() || pending_visual_change.being_handled) {
+	if (!follow_playhead() || pending_visual_change.being_handled || (track_dragging () && smooth_follow_action->get_active ())) {
 		/* We only do this if we aren't already
 		 * handling a visual change (ie if
 		 * pending_visual_change.being_handled is
@@ -5460,6 +5547,14 @@ Editor::super_rapid_screen_update ()
 		return;
 	}
 
+	if (smooth) {
+		if (!_session->locate_initiated ()) {
+			update_smooth_follow (now);
+		}
+		return;
+	}
+
+	cancel_smooth_follow ();
 	if (!stationary_playhead()) {
 		reset_x_origin_to_follow_playhead ();
 	} else {
@@ -5481,6 +5576,8 @@ Editor::super_rapid_screen_update ()
 void
 Editor::session_going_away ()
 {
+	cancel_smooth_follow ();
+	dub_reset ();
 	_have_idled = false;
 
 	_session_connections.drop_connections ();
@@ -5741,6 +5838,7 @@ Editor::start_track_drag (TimeAxisView& tav, int y, Gtk::Widget& w, bool can_cha
 		return;
 	}
 
+	cancel_smooth_follow ();
 	track_drag = new TrackDrag (rtav, *_session);
 	DEBUG_TRACE (DEBUG::TrackDrag, string_compose ("start track drag with %1\n", track_drag));
 

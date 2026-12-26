@@ -1,0 +1,54 @@
+{
+  "cases": {
+    "dependency": {
+      "editor": "generic",
+      "generic_controls": 54,
+      "measured_db": [
+        -6.00004,
+        2.99994
+      ],
+      "reason": "load"
+    },
+    "drop": {
+      "editor": "generic",
+      "fft_bins": 2049,
+      "generic_controls": 54,
+      "measured_db": [
+        -6.00004,
+        2.99994
+      ],
+      "peak_hz": 750,
+      "rate": 48000,
+      "reason": "exit",
+      "retained_db": -6
+    },
+    "missing": {
+      "editor": "generic",
+      "generic_controls": 54,
+      "measured_db": [
+        -6.00004,
+        2.99994
+      ],
+      "reason": "load"
+    },
+    "native": {
+      "editor": "native",
+      "fft_bins": 2049,
+      "measured_db": [
+        -6.00004,
+        2.99994
+      ],
+      "peak_hz": 750,
+      "rate": 48000,
+      "reason": "none"
+    }
+  },
+  "dsp": "0b95e4b93cd6d00ade3de926cfc1b4c6a5fb865976385e4382610b3f33c6e8b5",
+  "gtkmm": {
+    "libgdkmm-2.4.so.1": "bce3611e80e4a6242b5e4a8ca5832b0bcbb63b7afdc993a2e903342e02f5f5d8",
+    "libgtkmm-2.4.so.1": "6c69d68111ecfa42493d3f466e13c3b82b67409a8bfe4c94a32d42741105a240"
+  },
+  "schema": 1,
+  "source": "828a347c56edb72bb6cc9234785f4a41b3e644ebf86baa0fc85c94462d365e7c",
+  "ui": "51a24f0868b83f096a11c527f0b0044f86340658bc1eb7dce5978ac21dbd73f8"
+}

@@ -52,6 +52,7 @@
 #include "ardour/mac_vst_support.h"
 #include "ardour/vst_types.h"
 #include "ardour/vst2_scan.h"
+#include "lab_vst_cache.h"
 
 #ifdef WINDOWS_VST_SUPPORT
 #include <fst.h>
@@ -603,8 +604,15 @@ ARDOUR::vst2_valid_cache_file (std::string const& path, bool verbose, bool* is_n
 	GStatBuf sb_v2i;
 
 	if (g_stat (path.c_str(), &sb_vst) == 0 && g_stat (cache_file.c_str (), &sb_v2i) == 0) {
-		if (sb_vst.st_mtime < sb_v2i.st_mtime) {
-			/* plugin is older than cache file */
+#ifdef __linux__
+		XMLTree tree;
+		bool const valid_time = sb_vst.st_mtime <= sb_v2i.st_mtime &&
+		                        tree.read (cache_file) && tree.root () &&
+		                        DAWLab::valid_vst_stamp (sb_vst, sb_v2i, *tree.root (), path);
+#else
+		bool const valid_time = sb_vst.st_mtime < sb_v2i.st_mtime;
+#endif
+		if (valid_time) {
 			if (verbose) {
 				PBD::info << "Cache file is up-to-date." << endmsg;
 			}
@@ -668,6 +676,9 @@ bool
 ARDOUR::vst2_scan_and_cache (std::string const& path, ARDOUR::PluginType type, std::function<void (std::string const&, PluginType, VST2Info const&)> cb, bool verbose)
 {
 	XMLNode* root = new XMLNode ("VST2Cache");
+#ifdef __linux__
+	DAWLab::stamp_vst (*root, path);
+#endif
 	root->set_property ("version", 1);
 	root->set_property ("binary", path);
 	root->set_property ("arch", vst2_arch ());

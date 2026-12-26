@@ -1,0 +1,4 @@
+# A unified diff prefixes context (including blank and tab-indented lines)
+# with a space. core_probe.py checks the applied code with --whitespace=error-all.
+fail-closed.patch whitespace=-blank-at-eol,-space-before-tab
+fail-closed-batch.patch whitespace=-blank-at-eol,-space-before-tab

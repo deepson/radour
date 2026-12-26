@@ -1,0 +1,11 @@
+@prefix lv2: <http://lv2plug.in/ns/lv2core#> .
+@prefix ui: <http://lv2plug.in/ns/extensions/ui#> .
+@prefix urid: <http://lv2plug.in/ns/ext/urid#> .
+@prefix kx: <http://kxstudio.sf.net/ns/lv2ext/external-ui#> .
+
+<http://eq10q.sourceforge.net/eq/eq10qs> ui:ui <urn:dawlab:eq10qs:external-v1> .
+<urn:dawlab:eq10qs:external-v1>
+    a kx:Widget ;
+    lv2:binary <eq10q-external.so> ;
+    lv2:requiredFeature urid:map ;
+    lv2:extensionData ui:idleInterface .

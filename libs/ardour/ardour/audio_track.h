@@ -40,6 +40,10 @@ class LIBARDOUR_API AudioTrack : public Track
 	MonitorState get_input_monitoring_state (bool recording, bool talkback) const;
 
 	void freeze_me (InterThreadInfo&);
+	/** Reuse the same render when redoing a freeze on this track. */
+	bool apply_freeze (std::shared_ptr<Playlist> const& rendered);
+	/** Test the stored prefix, including after reloading a session. */
+	bool freeze_includes (PBD::ID const& processor) const;
 	void unfreeze ();
 
 	bool bounceable (std::shared_ptr<Processor>, bool include_endpoint) const;

@@ -17,6 +17,9 @@
  */
 
 #include "ardour/plug_insert_base.h"
+#ifdef __linux__
+#include "lab_plugin_guard.h"
+#endif
 #include "ardour/ardour.h"
 #include "ardour/automation_control.h"
 #include "ardour/ladspa_plugin.h"
@@ -109,8 +112,15 @@ PlugInsertBase::parse_plugin_type (XMLNode const& node, PluginType& type, std::s
 std::shared_ptr<Plugin>
 PlugInsertBase::find_and_load_plugin (Session& s, XMLNode const& node, PluginType& type, std::string const& unique_id, bool& any_vst)
 {
+	/* A deliberate refusal must not trigger the legacy VST substitution. */
+#ifdef __linux__
+	DAWLab::PluginGuard::Lookup lookup;
+#endif
 	/* Find and load plugin module */
 	std::shared_ptr<Plugin> plugin = find_plugin (s, unique_id, type);
+#ifdef __linux__
+	if (lookup.denied ()) return std::shared_ptr<Plugin> ();
+#endif
 
 	/* treat VST plugins equivalent if they have the same uniqueID
 	 * allow to move sessions windows <> linux */
@@ -118,6 +128,9 @@ PlugInsertBase::find_and_load_plugin (Session& s, XMLNode const& node, PluginTyp
 	if (plugin == 0 && (type == ARDOUR::Windows_VST || type == ARDOUR::MacVST)) {
 		type = ARDOUR::LXVST;
 		plugin = find_plugin (s, unique_id, type);
+#ifdef __linux__
+		if (lookup.denied ()) return std::shared_ptr<Plugin> ();
+#endif
 		if (plugin) {
 			any_vst = true;
 		}
@@ -128,6 +141,9 @@ PlugInsertBase::find_and_load_plugin (Session& s, XMLNode const& node, PluginTyp
 	if (plugin == 0 && (type == ARDOUR::LXVST || type == ARDOUR::MacVST)) {
 		type = ARDOUR::Windows_VST;
 		plugin = find_plugin (s, unique_id, type);
+#ifdef __linux__
+		if (lookup.denied ()) return std::shared_ptr<Plugin> ();
+#endif
 		if (plugin) { any_vst = true; }
 	}
 #endif
@@ -136,6 +152,9 @@ PlugInsertBase::find_and_load_plugin (Session& s, XMLNode const& node, PluginTyp
 	if (plugin == 0 && (type == ARDOUR::Windows_VST || type == ARDOUR::LXVST)) {
 		type = ARDOUR::MacVST;
 		plugin = find_plugin (s, unique_id, type);
+#ifdef __linux__
+		if (lookup.denied ()) return std::shared_ptr<Plugin> ();
+#endif
 		if (plugin) { any_vst = true; }
 	}
 #endif

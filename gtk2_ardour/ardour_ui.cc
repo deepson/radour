@@ -1653,7 +1653,7 @@ void
 ARDOUR_UI::transport_goto_start ()
 {
 	if (_session) {
-		_session->goto_start ();
+		PublicEditor::request_manual_locate (_session, _session->current_start_sample ());
 
 		/* force displayed area in editor to start no matter
 		   what "follow playhead" setting is.
@@ -1669,7 +1669,7 @@ void
 ARDOUR_UI::transport_goto_zero ()
 {
 	if (_session) {
-		_session->request_locate (0);
+		PublicEditor::request_manual_locate (_session, 0);
 
 		/* force displayed area in editor to start no matter
 		   what "follow playhead" setting is.
@@ -1704,7 +1704,7 @@ ARDOUR_UI::transport_goto_wallclock ()
 		samples += tmnow.tm_min * (60 * sample_rate);
 		samples += tmnow.tm_sec * sample_rate;
 
-		_session->request_locate (samples);
+		PublicEditor::request_manual_locate (_session, samples);
 
 		/* force displayed area in editor to start no matter
 		   what "follow playhead" setting is.
@@ -1721,7 +1721,7 @@ ARDOUR_UI::transport_goto_end ()
 {
 	if (_session) {
 		samplepos_t const sample = _session->current_end_sample();
-		_session->request_locate (sample);
+		PublicEditor::request_manual_locate (_session, sample);
 
 		/* force displayed area in editor to start no matter
 		   what "follow playhead" setting is.

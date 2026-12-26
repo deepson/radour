@@ -377,6 +377,7 @@ public:
 
 private:
 	std::string _title;
+	PBD::ScopedConnectionList _title_connections;
 	PlugUIBase* _pluginui;
 	PBD::ScopedConnection death_connection;
 	Gtk::Window* parent;

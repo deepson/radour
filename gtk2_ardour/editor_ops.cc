@@ -587,7 +587,7 @@ Editor::nudge_forward (bool next, bool force_playhead)
 			_session->add_command (new MementoCommand<AutomationList> (new SimpleMementoCommandBinder<AutomationList> (*alist.get()), 0, &alist->get_state()));
 
 			if (selection->points.size()==1) {
-				_session->request_locate (timepos_t (p + distance).samples());
+				PublicEditor::request_manual_locate (_session, timepos_t (p + distance).samples());
 			}
 		}
 		if (in_command) {
@@ -595,7 +595,7 @@ Editor::nudge_forward (bool next, bool force_playhead)
 		}
 	} else {
 		distance = get_nudge_distance (timepos_t (playhead_cursor()->current_sample ()), next_distance);
-		_session->request_locate ((timepos_t (playhead_cursor()->current_sample ()) + distance).samples());
+		PublicEditor::request_manual_locate (_session, (timepos_t (playhead_cursor()->current_sample ()) + distance).samples());
 	}
 }
 
@@ -717,7 +717,7 @@ Editor::nudge_backward (bool next, bool force_playhead)
 			_session->add_command (new MementoCommand<AutomationList> (new SimpleMementoCommandBinder<AutomationList> (*alist.get()), 0, &alist->get_state()));
 
 			if (selection->points.size()==1) {
-				_session->request_locate (timepos_t (p.earlier (distance)).samples());
+				PublicEditor::request_manual_locate (_session, timepos_t (p.earlier (distance)).samples());
 			}
 		}
 		if (in_command) {
@@ -726,7 +726,7 @@ Editor::nudge_backward (bool next, bool force_playhead)
 	} else {
 		distance = get_nudge_distance (timepos_t (playhead_cursor()->current_sample ()), next_distance);
 		if (_playhead_cursor->current_sample () > distance.samples()) {
-			_session->request_locate ((timepos_t (_playhead_cursor->current_sample ()).earlier (distance)).samples());
+			PublicEditor::request_manual_locate (_session, (timepos_t (_playhead_cursor->current_sample ()).earlier (distance)).samples());
 		} else {
 			_session->goto_start();
 		}
@@ -853,14 +853,14 @@ Editor::sequence_regions ()
 void
 Editor::move_to_start ()
 {
-	_session->goto_start ();
+	PublicEditor::request_manual_locate (_session, _session->current_start_sample ());
 }
 
 void
 Editor::move_to_end ()
 {
 
-	_session->request_locate (_session->current_end_sample());
+	PublicEditor::request_manual_locate (_session, _session->current_end_sample());
 }
 
 void
@@ -1106,7 +1106,7 @@ Editor::cursor_to_region_boundary (bool with_selection, int32_t dir)
 		return;
 	}
 
-	_session->request_locate (target.samples());
+	PublicEditor::request_manual_locate (_session, target.samples());
 }
 
 void
@@ -1179,7 +1179,7 @@ Editor::cursor_to_region_point (EditorCursor* cursor, RegionPoint point, int32_t
 	}
 
 	if (cursor == _playhead_cursor) {
-		_session->request_locate (pos.samples());
+		PublicEditor::request_manual_locate (_session, pos.samples());
 	} else {
 		cursor->set_position (pos.samples());
 	}
@@ -1220,7 +1220,7 @@ Editor::cursor_to_selection_start (EditorCursor *cursor)
 	}
 
 	if (cursor == _playhead_cursor) {
-		_session->request_locate (pos.samples());
+		PublicEditor::request_manual_locate (_session, pos.samples());
 	} else {
 		cursor->set_position (pos.samples());
 	}
@@ -1249,7 +1249,7 @@ Editor::cursor_to_selection_end (EditorCursor *cursor)
 	}
 
 	if (cursor == _playhead_cursor) {
-		_session->request_locate (pos.samples());
+		PublicEditor::request_manual_locate (_session, pos.samples());
 	} else {
 		cursor->set_position (pos.samples());
 	}
@@ -1486,7 +1486,7 @@ Editor::scroll_playhead (bool forward)
 		}
 	}
 
-	_session->request_locate (pos);
+	PublicEditor::request_manual_locate (_session, pos);
 }
 
 void
@@ -1502,7 +1502,7 @@ Editor::cursor_align (bool playhead_to_edit)
 			return;
 		}
 
-		_session->request_locate (selection->markers.front()->position().samples());
+		PublicEditor::request_manual_locate (_session, selection->markers.front()->position().samples());
 
 	} else {
 		/* move selected markers to playhead */
@@ -2221,7 +2221,7 @@ Editor::jump_forward_to_mark_flagged (Location::Flags whitelist, Location::Flags
 		return;
 	}
 
-	_session->request_locate (pos.samples());
+	PublicEditor::request_manual_locate (_session, pos.samples());
 }
 
 void
@@ -2245,7 +2245,7 @@ Editor::jump_backward_to_mark_flagged (Location::Flags whitelist, Location::Flag
 		return;
 	}
 
-	_session->request_locate (pos.samples());
+	PublicEditor::request_manual_locate (_session, pos.samples());
 }
 
 void
@@ -2550,13 +2550,13 @@ Editor::transition_to_rolling (bool fwd)
 void
 Editor::play_from_start ()
 {
-	_session->request_locate (_session->current_start_sample(), false, MustRoll);
+	PublicEditor::request_manual_locate (_session, _session->current_start_sample(), false, MustRoll);
 }
 
 void
 Editor::play_from_edit_point ()
 {
-	_session->request_locate (get_preferred_edit_position().samples(), false, MustRoll);
+	PublicEditor::request_manual_locate (_session, get_preferred_edit_position().samples(), false, MustRoll);
 }
 
 void
@@ -2568,7 +2568,7 @@ Editor::play_from_edit_point_and_return ()
 	start_sample = get_preferred_edit_position (EDIT_IGNORE_PHEAD).samples();
 
 	if (_session->transport_rolling()) {
-		_session->request_locate (start_sample, false, MustStop);
+		PublicEditor::request_manual_locate (_session, start_sample, false, MustStop);
 		return;
 	}
 
@@ -2616,7 +2616,7 @@ Editor::maybe_locate_with_edit_preroll (samplepos_t location)
 		if (location < _leftmost_sample)
 			location = _leftmost_sample;
 
-	_session->request_locate (location);
+	PublicEditor::request_manual_locate (_session, location);
 }
 
 void
@@ -2654,7 +2654,7 @@ Editor::play_with_preroll ()
 		} else {
 			start = 0;
 		}
-		_session->request_locate (start, false, MustRoll);
+		PublicEditor::request_manual_locate (_session, start, false, MustRoll);
 		_session->set_requested_return_sample (ph);  //force auto-return to return to playhead location, without the preroll
 	}
 }
@@ -2696,7 +2696,7 @@ Editor::loop_location (Location& location)
 		tll->set (location.start(), location.end());
 
 		// enable looping, reposition and start rolling
-		_session->request_locate (tll->start().samples(), false, MustRoll);
+		PublicEditor::request_manual_locate (_session, tll->start().samples(), false, MustRoll);
 		_session->request_play_loop (true);
 	}
 }
@@ -6821,7 +6821,7 @@ void
 Editor::set_playhead_cursor ()
 {
 	if (entered_marker) {
-		_session->request_locate (entered_marker->position().samples());
+		PublicEditor::request_manual_locate (_session, entered_marker->position().samples());
 	} else {
 		samplepos_t sample;
 		bool ignored;
@@ -6835,7 +6835,7 @@ Editor::set_playhead_cursor ()
 		snap_to (where);
 
 		if (_session) {
-			_session->request_locate (where.samples());
+			PublicEditor::request_manual_locate (_session, where.samples());
 		}
 	}
 
@@ -7751,7 +7751,7 @@ Editor::tab_to_transient (bool forward)
 		}
 
 		if (x != positions.end ()) {
-			_session->request_locate (*x);
+			PublicEditor::request_manual_locate (_session, *x);
 		}
 
 	} else {
@@ -7764,7 +7764,7 @@ Editor::tab_to_transient (bool forward)
 		}
 
 		if (x != positions.rend ()) {
-			_session->request_locate (*x);
+			PublicEditor::request_manual_locate (_session, *x);
 		}
 	}
 }
@@ -7782,13 +7782,13 @@ Editor::playhead_forward_to_grid ()
 		timepos_t const decipage (samplepos_t(floor (current_page_samples() * 0.1)));
 		if (pos < timepos_t::max (pos.time_domain()).earlier (decipage)) {
 			pos += timepos_t (decipage);
-			_session->request_locate (pos.samples());
+			PublicEditor::request_manual_locate (_session, pos.samples());
 		} else {
-			_session->request_locate (0);
+			PublicEditor::request_manual_locate (_session, 0);
 		}
 	} else {
 		pos = snap_to_grid (pos, Temporal::RoundUpAlways, SnapToGrid_Scaled);
-		_session->request_locate (pos.samples());
+		PublicEditor::request_manual_locate (_session, pos.samples());
 	}
 
 	/* keep PH visible in window */
@@ -7811,9 +7811,9 @@ Editor::playhead_backward_to_grid ()
 		samplepos_t const decipage (floor (current_page_samples() * 0.1));
 		if (pos.samples() > decipage) {
 			pos.shift_earlier (timepos_t (decipage));
-			_session->request_locate (pos.samples());
+			PublicEditor::request_manual_locate (_session, pos.samples());
 		} else {
-			_session->request_locate (0);
+			PublicEditor::request_manual_locate (_session, 0);
 		}
 	} else {
 		if (pos.samples() == 0) {
@@ -7831,7 +7831,7 @@ Editor::playhead_backward_to_grid ()
 			}
 		}
 
-		_session->request_locate (pos.samples());
+		PublicEditor::request_manual_locate (_session, pos.samples());
 	}
 
 	/* keep PH visible in window */

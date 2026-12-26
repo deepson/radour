@@ -84,7 +84,7 @@ void
 MainClock::clock_value_changed ()
 {
 	if (_session) {
-		_session->request_locate (last_when ().samples());
+		PublicEditor::request_manual_locate (_session, last_when ().samples());
 	}
 }
 

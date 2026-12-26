@@ -177,6 +177,21 @@ Editor::register_actions ()
 	ActionManager::register_action (editor_menu_actions, X_("LuaScripts"), _("Lua Scripts"));
 	ActionManager::register_action (editor_menu_actions, X_("GlobalQuantize"), _("Global Quantization"));
 
+	ActionManager::register_action (editor_menu_actions, X_("DubMenu"), _("Реплики"));
+	reg_sens (editor_actions, "dub-gain", _("Громкость выделения…"), sigc::bind (sigc::mem_fun (*this, &Editor::dub_adjust_gain), 0));
+	reg_sens (editor_actions, "dub-gain-up", _("Усилить выделение на 1 дБ"), sigc::bind (sigc::mem_fun (*this, &Editor::dub_adjust_gain), 1));
+	reg_sens (editor_actions, "dub-gain-down", _("Ослабить выделение на 1 дБ"), sigc::bind (sigc::mem_fun (*this, &Editor::dub_adjust_gain), -1));
+	reg_sens (editor_actions, "dub-monitor", _("Видеомонитор с субтитрами…"), sigc::mem_fun (*this, &Editor::dub_monitor));
+	reg_sens (editor_actions, "dub-show", _("Реплики…"), sigc::mem_fun (*this, &Editor::dub_show));
+	reg_sens (editor_actions, "dub-prev", _("Предыдущая реплика на дорожке"), sigc::bind (sigc::mem_fun (*this, &Editor::dub_step), -1, false));
+	reg_sens (editor_actions, "dub-next", _("Следующая реплика на дорожке"), sigc::bind (sigc::mem_fun (*this, &Editor::dub_step), 1, false));
+	reg_sens (editor_actions, "dub-repeat", _("Вернуться к выбранной реплике на дорожке"), sigc::bind (sigc::mem_fun (*this, &Editor::dub_step), 3, false));
+	reg_sens (editor_actions, "dub-range", _("Выделить интервал реплики на дорожке"), sigc::bind (sigc::mem_fun (*this, &Editor::dub_step), 2, false));
+	reg_sens (editor_actions, "dub-prev-project", _("Предыдущая реплика во всём проекте"), sigc::bind (sigc::mem_fun (*this, &Editor::dub_step), -1, true));
+	reg_sens (editor_actions, "dub-next-project", _("Следующая реплика во всём проекте"), sigc::bind (sigc::mem_fun (*this, &Editor::dub_step), 1, true));
+	reg_sens (editor_actions, "dub-repeat-project", _("Вернуться к выбранной реплике во всём проекте"), sigc::bind (sigc::mem_fun (*this, &Editor::dub_step), 3, true));
+	reg_sens (editor_actions, "dub-range-project", _("Выделить интервал реплики во всём проекте"), sigc::bind (sigc::mem_fun (*this, &Editor::dub_step), 2, true));
+
 	register_region_actions ();
 
 	/* add named actions for the editor */
@@ -351,6 +366,9 @@ Editor::register_actions ()
 	reg_sens (editor_actions, "playhead-to-edit", _("Playhead to Active Mark"), sigc::bind (sigc::mem_fun(*this, &Editor::cursor_align), true));
 	reg_sens (editor_actions, "edit-to-playhead", _("Active Mark to Playhead"), sigc::bind (sigc::mem_fun(*this, &Editor::cursor_align), false));
 
+	smooth_follow_action = toggle_reg_sens (editor_actions, "toggle-smooth-follow", _("Плавное слежение и переходы по таймлайну"), sigc::mem_fun (*this, &Editor::smooth_follow_chosen));
+	follow_playhead_action->signal_toggled ().connect (sigc::mem_fun (*this, &Editor::cancel_smooth_follow));
+	stationary_playhead_action->signal_toggled ().connect (sigc::mem_fun (*this, &Editor::cancel_smooth_follow));
 	toggle_reg_sens (editor_actions, "toggle-skip-playback", _("Use Skip Ranges"), sigc::mem_fun(*this, &Editor::toggle_skip_playback));
 
 	reg_sens (editor_actions, "set-loop-from-edit-range", _("Set Loop from Selection"), sigc::bind (sigc::mem_fun(*this, &Editor::set_loop_from_selection), false));

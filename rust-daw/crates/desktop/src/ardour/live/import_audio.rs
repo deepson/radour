@@ -1,0 +1,375 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! MEDIA-01/02/03. Import from file picks or from the session's Import
+//! directory. Control clients never supply arbitrary local paths.
+use super::*;
+use std::fs;
+const LIMIT: u64 = 2 * 1024 * 1024 * 1024;
+#[derive(Clone)]
+pub(super) struct Batch {
+    pub files: Vec<PathBuf>,
+    pub track: String,
+    pub at: i64,
+    pub midi: Option<MidiOptions>,
+}
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct MidiOptions {
+    pub split: bool,
+    pub bare: bool,
+}
+
+pub(super) fn midi_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("mid") || s.eq_ignore_ascii_case("midi"))
+}
+pub(super) fn midi_info(path: &Path) -> DawResult<daw_lab_core::midi::SmfInfo> {
+    use std::io::Read;
+    let metadata = path.symlink_metadata()?;
+    if !metadata.is_file() || metadata.len() > 64 * 1024 * 1024 {
+        return Err("Нужен обычный файл MIDI до 64 МиБ".into());
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(metadata.len() + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != metadata.len() {
+        return Err("Размер файла MIDI изменился".into());
+    }
+    let info = daw_lab_core::midi::inspect_smf(&bytes)
+        .map_err(|_| "Нужен исправный MIDI-файл типа 0 или 1 с метрическим временем")?;
+    if info.tracks > 64
+        || info.ticks > u64::from(info.ppqn) * 100_000
+        || info.ticks > i32::MAX as u64
+    {
+        return Err("Слишком длинный MIDI-файл или больше 64 дорожек".into());
+    }
+    if info.parts == 0 {
+        return Err("В файле нет канальных событий MIDI".into());
+    }
+    Ok(info)
+}
+
+fn allowed(name: &str) -> bool {
+    name.len() <= 128
+        && !name.starts_with('.')
+        && !name.chars().any(|c| c.is_control() || "/\\:".contains(c))
+        && Path::new(name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| {
+                matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "wav"
+                        | "bwf"
+                        | "wave"
+                        | "aif"
+                        | "aiff"
+                        | "aifc"
+                        | "caf"
+                        | "flac"
+                        | "ogg"
+                        | "oga"
+                        | "mp3"
+                        | "m4a"
+                        | "aac"
+                        | "opus"
+                        | "webm"
+                        | "mka"
+                        | "w64"
+                        | "rf64"
+                        | "mid"
+                        | "midi"
+                )
+            })
+}
+
+pub(super) fn inbox(file: &Path) -> DawResult<Vec<PathBuf>> {
+    inbox_matching(file, allowed)
+}
+pub(super) fn inbox_matching(file: &Path, allowed: fn(&str) -> bool) -> DawResult<Vec<PathBuf>> {
+    let dir = file.with_file_name("Import");
+    match dir.symlink_metadata() {
+        Ok(meta) if meta.is_dir() => (),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        _ => return Err("Папка Import недоступна".into()),
+    }
+    let mut list = Vec::new();
+    for child in fs::read_dir(dir)? {
+        let child = child?;
+        if child.file_type()?.is_file() && child.file_name().to_str().is_some_and(allowed) {
+            list.push(child.path());
+            if list.len() > 4096 {
+                return Err("Более 4096 файлов в папке Import".into());
+            }
+        }
+    }
+    list.sort();
+    Ok(list)
+}
+
+impl Desk {
+    pub(super) fn imports(&self) -> DawResult<Value> {
+        let list = inbox(&self.state.model.file)?;
+        Ok(json!({"files":list.iter().filter_map(|p|p.file_name()?.to_str()).collect::<Vec<_>>()}))
+    }
+    pub(super) fn incoming(&self, a: &Value, midi: bool) -> DawResult<Batch> {
+        let list = inbox(&self.state.model.file)?;
+        let mut files = Vec::new();
+        for entry in a["files"].as_array().ok_or("files")? {
+            let item = entry.as_str().ok_or("file")?;
+            files.push(
+                list.iter()
+                    .find(|p| p.file_name().and_then(|s| s.to_str()) == Some(item))
+                    .ok_or("Файл отсутствует в Import")?
+                    .clone(),
+            );
+        }
+        Ok(Batch {
+            midi: midi.then(|| MidiOptions {
+                bare: a["instrument"] == "none",
+                split: a["split"] == true,
+            }),
+            files,
+            track: a["track"].as_str().ok_or("track")?.into(),
+            at: a["at"].as_i64().ok_or("at")?,
+        })
+    }
+    pub(super) fn import_audio(&mut self, batch: Batch) -> DawResult<String> {
+        let n = batch.files.len();
+        if !(1..=16).contains(&n) {
+            return Err("Выберите от 1 до 16 файлов".into());
+        }
+        let session = &self.state.snap.session;
+        if !(session.transport.stopped || session.transport.rolling)
+            || session.transport.adjusting
+            || session.transport.exporting()
+            || session.transport.record_enabled
+        {
+            return Err("Завершите запись, экспорт или правку перед импортом".into());
+        }
+        if session.transport.rolling && batch.files.iter().any(|path| midi_path(path)) {
+            return Err("Для импорта MIDI остановите транспорт".into());
+        }
+        let root = self.state.model.file.parent().ok_or("Нет папки сессии")?;
+        let tmp = tempfile::Builder::new()
+            .prefix(".dawlab-import-0")
+            .rand_bytes(6)
+            .tempdir_in(root)?;
+        let files = stage(tmp.path(), &batch.files)?;
+        let midi = files.iter().any(|name| midi_path(Path::new(name)));
+        let options = batch.midi.unwrap_or_default();
+        if (midi || batch.midi.is_some()) && !files.iter().all(|name| midi_path(Path::new(name))) {
+            return Err("Выберите отдельно MIDI или аудио".into());
+        }
+        if midi {
+            let mut parts = 0;
+            let mut events = 0;
+            let mut sources = 0;
+            for name in &files {
+                let info = midi_info(&tmp.path().join(name))?;
+                parts += if options.split {
+                    info.split_parts
+                } else {
+                    info.parts
+                };
+                events += info.events;
+                sources += info.tracks * if options.split { 16 } else { 1 };
+            }
+            if parts > 32 || events >= 50000 || sources > 512 {
+                return Err("Импорт MIDI · до 32 партий и менее 50 000 канальных событий".into());
+            }
+        }
+        self.execute(Action::Clip(json!({"op":"clip.import_batch","directory":tmp.path().file_name().and_then(|f|f.to_str()),"files":files,"track":batch.track,"at":batch.at,"midi":midi,"synth":!options.bare,"split":options.split})))?;
+        Ok(format!(
+            "Импортировано файлов · {n}   ·   Ctrl+Z отменяет всю вставку"
+        ))
+    }
+}
+fn demuxer(name: &str) -> Option<&'static str> {
+    match Path::new(name)
+        .extension()?
+        .to_str()?
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "m4a" => Some("mov"),
+        "opus" => Some("ogg"),
+        "aac" => Some("aac"),
+        "mka" | "webm" => Some("matroska"),
+        _ => None,
+    }
+}
+fn stage(dir: &Path, files: &[PathBuf]) -> DawResult<Vec<String>> {
+    use std::io::{self, Read};
+    let mut total = 0u64;
+    let mut names = vec![];
+    for path in files {
+        let name = path
+            .file_name()
+            .and_then(|p| p.to_str())
+            .filter(|s| allowed(s))
+            .ok_or("Выберите аудио или MIDI с коротким именем без разделителей пути")?;
+        let meta = path.symlink_metadata()?;
+        if !meta.is_file() || meta.len() == 0 || meta.len() > LIMIT - total {
+            return Err("Нужны обычные файлы суммарно до 2 ГиБ".into());
+        }
+        let mut leaf = name.to_owned();
+        if names.contains(&leaf) {
+            leaf = format!("{}-{name}", names.len() + 1);
+        }
+        if !allowed(&leaf) {
+            return Err("Слишком длинное имя".into());
+        }
+        let mut input = fs::File::open(path)?;
+        if !input.metadata()?.is_file() {
+            return Err("Источник недоступен".into());
+        }
+        let mut output = fs::File::create_new(dir.join(&leaf))?;
+        let count = io::copy(&mut input.by_ref().take(meta.len() + 1), &mut output)?;
+        if count != meta.len() || input.metadata()?.modified()? != meta.modified()? {
+            return Err("Файл изменился во время копирования".into());
+        }
+        total += count;
+        drop(output);
+        // Keep lossless originals on libardour's native path. Only decode
+        // unsupported containers in the private import directory. libardour
+        // owns SRC, channel mapping and the final session copy.
+        if let Some(format) = demuxer(&leaf) {
+            let wave = format!(
+                "{}-{}.wav",
+                names.len() + 1,
+                Path::new(&leaf)
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+            );
+            if !allowed(&wave) || dir.join(&wave).exists() {
+                return Err("Переименуйте файл для преобразования в WAV".into());
+            }
+            let remaining = LIMIT - total;
+            if remaining < 4096 {
+                return Err("Нет места для преобразования в пределах 2 ГиБ".into());
+            }
+            let status = std::process::Command::new("ffmpeg")
+                .args([
+                    "-nostdin",
+                    "-loglevel",
+                    "error",
+                    "-n",
+                    "-protocol_whitelist",
+                    "file",
+                    "-format_whitelist",
+                    format,
+                    "-f",
+                    format,
+                    "-i",
+                ])
+                .arg(dir.join(&leaf))
+                .args([
+                    "-map",
+                    "0:a:0",
+                    "-vn",
+                    "-sn",
+                    "-dn",
+                    "-map_metadata",
+                    "-1",
+                    "-c:a",
+                    "pcm_f32le",
+                    "-fs",
+                ])
+                .arg(remaining.to_string())
+                .arg(dir.join(&wave))
+                .status()
+                .map_err(|_| "Для декодирования этого формата нужен FFmpeg")?;
+            if !status.success() {
+                return Err("FFmpeg не смог прочитать аудиодорожку".into());
+            }
+            let n = fs::metadata(dir.join(&wave))?.len();
+            if n == 0 || n >= remaining {
+                return Err("Неполное преобразование или превышен лимит 2 ГиБ".into());
+            }
+            total += n;
+            leaf = wave;
+        }
+        names.push(leaf);
+    }
+    Ok(names)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn explicit_decoder_for_compressed_audio() {
+        assert_eq!(demuxer("Песня.M4A"), Some("mov"));
+        assert_eq!(demuxer("a.wav"), None);
+        assert!(!allowed("a.m3u8"));
+        if std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("Голос с пробелами.m4a");
+        assert!(
+            std::process::Command::new("ffmpeg")
+                .args([
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=340:duration=0.25",
+                    "-c:a",
+                    "aac"
+                ])
+                .arg(&file)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let target = tempfile::tempdir().unwrap();
+        let names = stage(target.path(), &[file]).unwrap();
+        assert_eq!(names.len(), 1);
+        let wav = fs::read(target.path().join(&names[0])).unwrap();
+        assert_eq!(&wav[..4], b"RIFF");
+        assert!(wav.len() > 40000);
+    }
+    #[test]
+    fn only_regular_media_from_the_dedicated_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Mix.ardour");
+        let folder = file.with_file_name("Import");
+        assert!(inbox(&file).unwrap().is_empty());
+        fs::create_dir(&folder).unwrap();
+        for name in [
+            "vox.wav",
+            "ROOM.FLAC",
+            "private.txt",
+            ".hidden.wav",
+            "midi.mid",
+        ] {
+            fs::write(folder.join(name), name).unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(folder.join("vox.wav"), folder.join("link.wav")).unwrap();
+        let list = inbox(&file).unwrap();
+        assert_eq!(
+            list,
+            vec![
+                folder.join("ROOM.FLAC"),
+                folder.join("midi.mid"),
+                folder.join("vox.wav")
+            ]
+        );
+        assert!(midi_info(&list[1]).is_err());
+        assert!(!allowed("../audio.wav"));
+        let target = tempfile::tempdir().unwrap();
+        assert_eq!(
+            stage(target.path(), &list).unwrap(),
+            ["ROOM.FLAC", "midi.mid", "vox.wav"]
+        );
+        assert!(stage(target.path(), &list).is_err());
+    }
+}

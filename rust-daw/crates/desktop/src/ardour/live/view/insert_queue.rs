@@ -1,0 +1,898 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! HOST-02. Queue the user's choices before asking libardour to add them.
+//! A browser draft never creates processors or changes the session.
+use super::*;
+use daw_control::engine::Effect;
+
+#[derive(Default)]
+pub(super) struct Queue {
+    route: String,
+    post: bool,
+    query: String,
+    replace: bool,
+    filter: usize,
+    index: usize,
+    list: UniformListScrollHandle,
+    tags: HashMap<u16, plugin_tags::Tags>,
+    positions: HashMap<u16, usize>,
+    options: [Vec<String>; 3],
+    filters: [String; 3],
+    menu: Option<usize>,
+    picks: Vec<String>,
+    selected: usize,
+    scroll: ScrollHandle,
+    pending: Option<Vec<String>>,
+    notice: String,
+}
+const MAX: usize = 16;
+const FILTERS: [&str; 5] = [
+    "Все эффекты",
+    "Только избранные",
+    "С боковой цепью",
+    "Только моно",
+    "Только стерео",
+];
+
+impl Queue {
+    fn rows<'a>(&self, s: &'a State, p: &Layout) -> Vec<&'a Effect> {
+        let text = self.query.to_lowercase();
+        let words = text.split_whitespace().collect::<Vec<_>>();
+        s.music
+            .effects
+            .iter()
+            .filter(|e| {
+                !p.hidden(e.key)
+                    && self.tags.get(&e.key).is_some_and(|tags| {
+                        self.filters
+                            .iter()
+                            .zip(&tags.facets)
+                            .all(|(f, t)| f.is_empty() || f == t)
+                            && words.iter().all(|w| tags.search.contains(w))
+                    })
+                    && match self.filter {
+                        1 => p.favorite(e.key),
+                        2 => patchbay::sidechain(e),
+                        3 => e.outputs == 1,
+                        4 => e.outputs == 2,
+                        _ => true,
+                    }
+            })
+            .collect()
+    }
+    pub(super) fn selected_uri<'a>(&self, s: &'a State, p: &Layout) -> Option<&'a str> {
+        let rows = self.rows(s, p);
+        rows.get(self.index.min(rows.len().saturating_sub(1)))
+            .map(|fx| fx.uri.as_str())
+    }
+    fn focus(&mut self, n: usize) {
+        self.index = n;
+        self.list.scroll_to_item(n, ScrollStrategy::Nearest);
+    }
+    fn reset_filter(&mut self, n: usize) {
+        self.filter = n;
+        self.focus(0);
+    }
+    fn select(&mut self, n: usize) {
+        self.selected = n.min(self.picks.len().saturating_sub(1));
+        self.scroll.scroll_to_item(self.selected);
+    }
+    fn add(&mut self, uri: String) {
+        if self.picks.len() >= MAX {
+            self.notice = "В очереди уже 16 вставок".into();
+            return;
+        }
+        self.picks.push(uri);
+        self.select(self.picks.len() - 1);
+        self.notice.clear();
+    }
+    fn edit(&mut self, step: isize) {
+        let n = self.selected;
+        if n >= self.picks.len() {
+            return;
+        }
+        if step == 0 {
+            self.picks.remove(n);
+            self.select(n);
+        } else {
+            let t = n.saturating_add_signed(step).min(self.picks.len() - 1);
+            self.picks.swap(n, t);
+            self.select(t);
+        }
+        self.notice.clear();
+    }
+    pub(super) fn status(&self, s: &State, p: &Layout) -> Value {
+        let rows = self.rows(s, p);
+        let index = self.index.min(rows.len().saturating_sub(1));
+        json!({"query":self.query,"index":index,"count":rows.len(),"uri":rows.get(index).map(|fx|&fx.uri),
+           "route":self.route,"post":self.post,"filter":self.filter,"category":self.filters[0],"maker":self.filters[1],"format":self.filters[2],"uris":self.picks,"selected":self.selected,
+           "pending":self.pending.is_some(),"notice":self.notice})
+    }
+}
+impl Live {
+    pub(super) fn choose_chain(&mut self, route: String, post: bool, query: String) {
+        self.floating = None;
+        self.reset_modal();
+        self.dismiss_menu();
+        if let Some(s) = &self.state {
+            self.host.read_pictures(&s.music.effects);
+        }
+        let tags: HashMap<_, _> = self
+            .state
+            .iter()
+            .flat_map(|s| &s.music.effects)
+            .filter(|e| !self.views.current.hidden(e.key))
+            .map(|e| (e.key, plugin_tags::Tags::from(e)))
+            .collect();
+        let options = std::array::from_fn(|i| {
+            tags.values()
+                .map(|t| t.facets[i].clone())
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect()
+        });
+        let positions = self
+            .state
+            .iter()
+            .flat_map(|s| &s.music.effects)
+            .enumerate()
+            .map(|(i, e)| (e.key, i))
+            .collect();
+        self.chain_queue = Some(Queue {
+            tags,
+            positions,
+            options,
+            route,
+            post,
+            query,
+            ..Default::default()
+        });
+    }
+    pub(super) fn finish_queue(&mut self, msg: &str) {
+        let Some(q) = &mut self.chain_queue else {
+            return;
+        };
+        let Some(old) = q.pending.take() else {
+            return;
+        };
+        let r = self
+            .state
+            .as_ref()
+            .and_then(|s| s.music.console.iter().find(|r| r.id == q.route));
+        if r.is_some_and(|r| {
+            r.slots
+                .iter()
+                .filter(|p| !old.contains(&p.id))
+                .map(|p| &p.uri)
+                .eq(q.picks.iter())
+        }) {
+            self.chain_queue = None;
+        } else {
+            q.notice = if msg.is_empty() {
+                "Канал изменился. Проверьте очередь".into()
+            } else {
+                msg.to_owned()
+            };
+        }
+    }
+    fn add_choice(&mut self) {
+        if let (Some(q), Some(s)) = (&mut self.chain_queue, &self.state) {
+            let rows = q.rows(s, &self.views.current);
+            if let Some(e) = rows.get(q.index.min(rows.len().saturating_sub(1))) {
+                q.add(e.uri.clone());
+            }
+        }
+    }
+    fn commit_queue(&mut self) {
+        let writing = self.fader_pass().is_some();
+        let Some(q) = &mut self.chain_queue else {
+            return;
+        };
+        if q.pending.is_some() || self.waiting {
+            return;
+        }
+        let Some(s) = self.state.as_ref() else {
+            return;
+        };
+        let Some(strip) = s.music.console.iter().find(|r| r.id == q.route) else {
+            q.notice = "Канал уже удалён".into();
+            return;
+        };
+        if s.snap.session.transport.record_enabled
+            || s.snap.session.transport.exporting()
+            || s.punch.is_some()
+            || writing
+        {
+            if let Some(q) = &mut self.chain_queue {
+                q.notice = "Завершите запись или экспорт".into();
+            }
+            return;
+        }
+        let Some(target) = (if q.post {
+            Some("end")
+        } else {
+            strip
+                .slots
+                .iter()
+                .find(|p| p.kind == "fader")
+                .map(|p| p.id.as_str())
+        }) else {
+            q.notice = "На этом канале нет фейдера".into();
+            return;
+        };
+        if q.picks.is_empty() {
+            q.notice = "Добавьте эффект двойным щелчком".into();
+            return;
+        }
+        if strip.slots.len() + q.picks.len() > 128 {
+            q.notice = "Слишком много вставок на одном канале".into();
+            return;
+        }
+        let cmd =
+            json!({"op":"console.insert_chain","route":q.route,"target":target,"uris":q.picks});
+        let old = strip.slots.iter().map(|p| p.id.clone()).collect();
+        self.send(Action::Console(cmd));
+        if let Some(q) = &mut self.chain_queue {
+            if self.waiting {
+                q.pending = Some(old);
+            } else {
+                q.notice = "Вставка сейчас недоступна".into();
+            }
+        }
+    }
+    pub(super) fn queue_key(&mut self, k: &Keystroke) -> bool {
+        let Some(q) = &mut self.chain_queue else {
+            return false;
+        };
+        if q.pending.is_some() {
+            return true;
+        }
+        if q.menu.is_some() {
+            q.menu = None;
+            if k.key == "escape" {
+                return true;
+            }
+        }
+        let key = k.key.as_str();
+        let ctrl = k.modifiers.control || k.modifiers.platform;
+        let Some(s) = &self.state else {
+            self.chain_queue = None;
+            return true;
+        };
+        let rows = q.rows(s, &self.views.current);
+        let last = rows.len().saturating_sub(1);
+        let i = q.index.min(last);
+        match key {
+            "escape" => self.chain_queue = None,
+            "up" if ctrl => q.edit(-1),
+            "down" if ctrl => q.edit(1),
+            "up" => q.focus(i.saturating_sub(1)),
+            "down" => q.focus((i + 1).min(last)),
+            "home" => q.focus(0),
+            "end" => q.focus(last),
+            "pageup" => q.focus(i.saturating_sub(10)),
+            "pagedown" => q.focus((i + 10).min(last)),
+            "tab" => q.reset_filter(
+                (q.filter
+                    + if k.modifiers.shift {
+                        FILTERS.len() - 1
+                    } else {
+                        1
+                    })
+                    % FILTERS.len(),
+            ),
+            "delete" => q.edit(0),
+            "insert" => self.add_choice(),
+            "enter" | "return" if k.modifiers.shift => self.add_choice(),
+            "enter" | "return" => {
+                if q.picks.is_empty() {
+                    self.add_choice();
+                }
+                self.commit_queue();
+            }
+            "a" | "ф" | "f" | "а" if ctrl => q.replace = true,
+            "backspace" => {
+                if q.replace || ctrl {
+                    q.query.clear();
+                } else {
+                    q.query.pop();
+                }
+                q.replace = false;
+                q.focus(0);
+            }
+            _ if !ctrl && !k.modifiers.alt => {
+                let c = if key == "space" {
+                    " "
+                } else {
+                    k.key_char.as_deref().unwrap_or(key)
+                };
+                if c.chars().count() == 1 && !c.chars().any(char::is_control) {
+                    if q.replace {
+                        q.query.clear();
+                        q.replace = false;
+                    }
+                    if q.query.chars().count() < 96 {
+                        q.query.push_str(c);
+                        q.focus(0);
+                    }
+                }
+            }
+            _ => (),
+        }
+        true
+    }
+}
+impl Queue {
+    fn button(
+        &self,
+        cx: &Context<Live>,
+        id: &'static str,
+        t: &'static str,
+        f: impl Fn(&mut Self) + 'static,
+    ) -> Stateful<Div> {
+        tool(cx, id, t, false, move |v, _, _| {
+            if let Some(q) = &mut v.chain_queue
+                && q.pending.is_none()
+            {
+                f(q);
+            }
+        })
+    }
+    fn results(&self, rows: &[&Effect], cx: &Context<Live>, w: f32) -> Div {
+        let index = self.index.min(rows.len().saturating_sub(1));
+        let header =
+            |t: &'static str, w: f32| label(t, MUTED).w(px(w)).flex_none().text_size(px(11.));
+        let line = pack()
+            .h(px(23.))
+            .flex_none()
+            .child(header("Избр.", 37.))
+            .child(label("Имя", MUTED).text_size(px(11.)).flex_1())
+            .when(w >= 690., |b| b.child(header("Назначение", 165.)))
+            .when(w >= 840., |b| b.child(header("Создатель", 148.)))
+            .child(header("Формат", 55.))
+            .child(header("Аудио I/O", 76.))
+            .when(w >= 760., |b| b.child(header("Редактор", 90.)));
+        let col = |s: String, w: f32, color| {
+            label(s, color)
+                .text_size(px(12.))
+                .truncate()
+                .w(px(w))
+                .flex_none()
+        };
+        let mut body = stack()
+            .flex_1()
+            .bg(dialog_style::entry(BLACK))
+            .overflow_hidden()
+            .child(line);
+        if rows.is_empty() {
+            return body.child(label(
+                "   Нет совпадений. Сбросьте фильтры или измените поиск",
+                MUTED,
+            ));
+        }
+        let positions = rows.iter().map(|e| e.key).collect::<Vec<_>>();
+        let count = positions.len();
+        let list = uniform_list(
+            "chain-results",
+            count,
+            cx.processor(move |v, range: std::ops::Range<usize>, _, cx| {
+                let p = &v.views.current;
+                range
+                    .filter_map(|i| {
+                        let q = v.chain_queue.as_ref()?;
+                        let key = positions.get(i)?;
+                        let effects = &v.state.as_ref()?.music.effects;
+                        let e = effects
+                            .get(*q.positions.get(key)?)
+                            .filter(|e| e.key == *key)
+                            .or_else(|| effects.iter().find(|e| e.key == *key))?;
+                        let k = e.key;
+                        let category = q.tags.get(&k)?.facets[0].clone();
+                        let uri = e.uri.clone();
+                        let star = p.favorite(k);
+                        Some(
+                            pack()
+                                .w(px(w - 18.))
+                                .h(px(22.))
+                                .flex_none()
+                                .cursor_pointer()
+                                .child(
+                                    tool(
+                                        cx,
+                                        ("q-star", k as usize),
+                                        if star { "★" } else { "☆" },
+                                        false,
+                                        move |v, _, _| {
+                                            v.change(|layout| {
+                                                layout.set_plugin_flag(k, false, !star)
+                                            });
+                                        },
+                                    )
+                                    .w(px(37.))
+                                    .h(px(20.))
+                                    .bg(dialog_style::entry(BLACK))
+                                    .border_0()
+                                    .text_color(if star {
+                                        dialog_style::accent(GOLD)
+                                    } else {
+                                        rgb(surface(MUTED))
+                                    }),
+                                )
+                                .child(
+                                    pack()
+                                        .id(("q-entry", k as usize))
+                                        .h(px(22.))
+                                        .flex_1()
+                                        .min_w_0()
+                                        .when(index == i, |b| {
+                                            b.bg(dialog_style::selected(0x285473))
+                                        })
+                                        .when(index != i, |b| {
+                                            b.hover(|b| b.bg(dialog_style::hover(0x34455a)))
+                                        })
+                                        .child(
+                                            label(e.name.clone(), INK)
+                                                .text_size(px(12.))
+                                                .truncate()
+                                                .flex_1()
+                                                .min_w_0(),
+                                        )
+                                        .when(w >= 690., |b| b.child(col(category, 165., INK)))
+                                        .when(w >= 840., |b| {
+                                            b.child(col(plugin_tags::maker(e).into(), 148., INK))
+                                        })
+                                        .child(col(e.format.replace("Windows ", "W·"), 55., MUTED))
+                                        .child(col(
+                                            format!("{} / {}", e.inputs, e.outputs),
+                                            76.,
+                                            INK,
+                                        ))
+                                        .when(w >= 760., |b| {
+                                            b.child(
+                                                if native_ui::available()
+                                                    && (e.format.starts_with("Windows ")
+                                                        || native_ui::has_module(&e.uri))
+                                                {
+                                                    col(
+                                                        format!(
+                                                            "Окно {}",
+                                                            e.format.replace("Windows ", "W·")
+                                                        ),
+                                                        90.,
+                                                        GREEN,
+                                                    )
+                                                } else {
+                                                    col("Регуляторы".into(), 90., MUTED)
+                                                },
+                                            )
+                                        })
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |v, e: &MouseDownEvent, _, cx| {
+                                                if let Some(q) = &mut v.chain_queue
+                                                    && q.pending.is_none()
+                                                {
+                                                    q.menu = None;
+                                                    q.index = i;
+                                                    if e.click_count == 2 {
+                                                        q.add(uri.clone());
+                                                    }
+                                                    cx.notify();
+                                                }
+                                            }),
+                                        ),
+                                ),
+                        )
+                    })
+                    .collect::<Vec<Div>>()
+            }),
+        )
+        .track_scroll(&self.list)
+        .size_full()
+        .min_h_0()
+        .flex_1();
+        body = body.child(list);
+        body
+    }
+    fn facets(&self, cx: &Context<Live>, w: f32) -> Div {
+        let i = self.menu.unwrap();
+        let left = (w - 516. + i as f32 * 105.).clamp(0., w - 248.);
+        let mut menu = stack()
+            .absolute()
+            .left(px(left))
+            .top(px(34.))
+            .w(px(235.))
+            .bg(dialog_style::entry(0x202327))
+            .border_1()
+            .border_color(dialog_style::edge(0x6a7074))
+            .when_some(dialog_style::current(), |b, _| b.rounded(px(7.)))
+            .shadow_lg()
+            .occlude()
+            .p_1();
+        let mut items = stack()
+            .id(("facet-list", i))
+            .overflow_y_scroll()
+            .max_h(px(240.));
+        for (n, item) in std::iter::once(String::new())
+            .chain(self.options[i].iter().cloned())
+            .enumerate()
+        {
+            let name = if n == 0 {
+                "Все".to_string()
+            } else {
+                item.clone()
+            };
+            items = items.child(
+                tool(
+                    cx,
+                    ("facet-option", n),
+                    name,
+                    item == self.filters[i],
+                    move |v, _, cx| {
+                        if let Some(q) = v.chain_queue.as_mut() {
+                            q.filters[i] = item.clone();
+                            q.menu = None;
+                            q.focus(0);
+                            cx.notify()
+                        }
+                    },
+                )
+                .flex_none()
+                .h(px(23.))
+                .justify_start()
+                .overflow_hidden(),
+            );
+        }
+        menu = menu.child(items);
+        menu
+    }
+    fn chosen(&self, s: &State, cx: &Context<Live>, w: f32) -> Div {
+        let mut list = stack()
+            .flex_1()
+            .id("q-picked")
+            .track_scroll(&self.scroll)
+            .overflow_y_scroll()
+            .bg(dialog_style::entry(BLACK));
+        for (i, uri) in self.picks.iter().enumerate() {
+            let name = s
+                .music
+                .effects
+                .iter()
+                .find(|e| &e.uri == uri)
+                .map_or(uri, |e| &e.name);
+            list = list.child(
+                label(format!(" {}   {name}", i + 1), INK)
+                    .truncate()
+                    .text_size(px(12.))
+                    .h(px(21.))
+                    .pt(px(2.))
+                    .flex_none()
+                    .cursor_pointer()
+                    .when(i == self.selected, |b| {
+                        b.bg(dialog_style::selected(0x285473))
+                    })
+                    .hover(|b| b.bg(dialog_style::hover(0x35485a)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |v, _, _, cx| {
+                            if let Some(q) = &mut v.chain_queue {
+                                q.selected = i;
+                            }
+                            cx.notify();
+                        }),
+                    ),
+            );
+        }
+        stack()
+            .w(px((w * 0.32).clamp(222., 344.)))
+            .flex_none()
+            .gap(px(2.))
+            .child(
+                label(
+                    format!("Подключаемые плагины   ·   {} / {MAX}", self.picks.len()),
+                    INK,
+                )
+                .text_size(px(12.))
+                .flex_none(),
+            )
+            .child(list)
+            .child(
+                pack()
+                    .flex_none()
+                    .child(
+                        tool(cx, "q-add", "Добавить", false, |v, _, _| {
+                            v.add_choice()
+                        })
+                        .flex_1(),
+                    )
+                    .child(
+                        self.button(cx, "q-remove", "Удалить", |q| q.edit(0))
+                            .flex_1(),
+                    )
+                    .child(self.button(cx, "q-up", "↑", |q| q.edit(-1)).w(px(35.)))
+                    .child(self.button(cx, "q-down", "↓", |q| q.edit(1)).w(px(25.))),
+            )
+    }
+    pub(super) fn draw(&self, v: &Live, s: &State, cx: &Context<Live>) -> Div {
+        let w = (v.dimensions.0 - 40.).clamp(400., 968.);
+        let h = (v.dimensions.1 - 40.).clamp(325., 656.);
+        let route = s
+            .music
+            .console
+            .iter()
+            .find(|r| r.id == self.route)
+            .map_or("Канал удалён", |r| r.name.as_str());
+        let search = pack()
+            .flex_none()
+            .child(
+                label(
+                    if self.query.is_empty() {
+                        "Введите название, метку или автора".into()
+                    } else {
+                        self.query.clone()
+                    },
+                    if self.query.is_empty() { MUTED } else { INK },
+                )
+                .bg(if self.replace {
+                    dialog_style::selected(0x3e6287)
+                } else {
+                    dialog_style::entry(0x111111)
+                })
+                .h(px(23.))
+                .pt(px(3.))
+                .px_1()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .cursor_text()
+                .text_size(px(12.))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|v, _, _, cx| {
+                        if let Some(q) = &mut v.chain_queue {
+                            q.replace = true;
+                        }
+                        cx.notify();
+                    }),
+                ),
+            )
+            .child(self.button(cx, "q-clear", "Очистить", |q| {
+                q.query.clear();
+                q.replace = false;
+                q.focus(0);
+            }));
+        let mut filters = stack()
+            .w(px(156.))
+            .flex_none()
+            .gap(px(3.))
+            .child(label("Фильтр", INK).text_size(px(12.)).flex_none());
+        for (i, t) in FILTERS.iter().enumerate() {
+            filters = filters.child(
+                tool(cx, ("q-filter", i), *t, self.filter == i, move |v, _, _| {
+                    if let Some(q) = &mut v.chain_queue {
+                        q.reset_filter(i)
+                    }
+                })
+                .justify_start(),
+            );
+        }
+        let mut terms = stack()
+            .flex_1()
+            .gap(px(3.))
+            .overflow_hidden()
+            .child(label("Искать", INK).text_size(px(12.)).flex_none())
+            .child(search);
+        let matches = self.rows(s, &v.views.current);
+        let selected = matches.get(self.index.min(matches.len().saturating_sub(1)));
+        if let Some(e) = selected {
+            let picture = v
+                .host
+                .thumbnails
+                .get(&e.uri)
+                .filter(|_| v.host.settings.thumbnails);
+            let mut details = stack()
+                .flex_1()
+                .gap(px(2.))
+                .child(label(e.name.clone(), INK).text_size(px(12.)).truncate())
+                .child(
+                    label(format!("{} · {}", plugin_tags::maker(e), e.format), MUTED)
+                        .text_size(px(11.))
+                        .truncate(),
+                );
+            if e.format.starts_with("Windows ") {
+                let uri = e.uri.clone();
+                let mode = v.host.settings.exceptions.get(&uri).copied();
+                let name = match mode {
+                    Some(0) => "Отдельно",
+                    Some(1) => "По автору",
+                    Some(2) => "Общая группа",
+                    _ => "По умолчанию",
+                };
+                details = details.child(
+                    tool(
+                        cx,
+                        "q-isolation",
+                        format!("Процесс · {name} ↻"),
+                        mode.is_some(),
+                        move |v, _, cx| {
+                            v.set_host(|p| match mode {
+                                Some(2) => {
+                                    p.exceptions.remove(&uri);
+                                }
+                                _ => {
+                                    p.exceptions.insert(uri.clone(), mode.map_or(0, |n| n + 1));
+                                }
+                            });
+                            if let Some(q) = &mut v.chain_queue {
+                                q.notice = v.host.message.clone();
+                            }
+                            cx.notify()
+                        },
+                    )
+                    .text_size(px(11.)),
+                );
+            }
+            details = details
+                .child(
+                    label("Двойной щелчок · в очередь", MUTED)
+                        .text_size(px(11.))
+                        .truncate(),
+                )
+                .child(
+                    label("Enter · вставить", MUTED)
+                        .text_size(px(11.))
+                        .truncate(),
+                );
+            terms = terms.child(
+                pack()
+                    .flex_1()
+                    .min_h_0()
+                    .when_some(picture, |b, pic| {
+                        b.child(
+                            div()
+                                .bg(dialog_style::entry(BLACK))
+                                .w(px(150.))
+                                .h_full()
+                                .child(img(pic.clone()).size_full().object_fit(ObjectFit::Contain)),
+                        )
+                    })
+                    .child(details),
+            );
+        }
+        let lower = div()
+            .flex()
+            .gap_2()
+            .h(px(if h < 420. { 122. } else { 158. }))
+            .flex_none()
+            .child(terms)
+            .when(w >= 685., |b| b.child(filters))
+            .child(self.chosen(s, cx, w));
+        let controls = pack()
+            .h(px(26.))
+            .flex_none()
+            .child(
+                label(self.notice.clone(), GOLD)
+                    .text_size(px(12.))
+                    .truncate()
+                    .flex_1()
+                    .min_w_0(),
+            )
+            .child(tool(cx, "q-cancel", "Закрыть", false, |v, _, _| {
+                v.chain_queue = None
+            }))
+            .child(tool(
+                cx,
+                "q-commit",
+                "Вставить плагины",
+                !self.picks.is_empty(),
+                |v, _, _| v.commit_queue(),
+            ));
+        let mut title = pack()
+            .h(px(26.))
+            .flex_none()
+            .child(v.dialog_caption(cx, format!("{}   ·   {route}", matches.len())));
+        for (i, name) in ["Назначение", "Автор", "Формат"].iter().enumerate() {
+            let f = &self.filters[i];
+            let title_text = if f.is_empty() {
+                name.to_string()
+            } else {
+                f.chars().take(17).collect()
+            };
+            title = title.child(
+                tool(
+                    cx,
+                    ("facet", i),
+                    format!("{title_text} ▾"),
+                    !f.is_empty() || self.menu == Some(i),
+                    move |v, _, cx| {
+                        if let Some(q) = v.chain_queue.as_mut() {
+                            q.menu = (q.menu != Some(i)).then_some(i);
+                            cx.notify()
+                        }
+                    },
+                )
+                .max_w(px(155.))
+                .overflow_hidden(),
+            );
+        }
+        title = title.child(self.button(cx, "reset-facets", "Сброс", |q| {
+            q.menu = None;
+            q.filters = Default::default();
+            q.query.clear();
+            q.reset_filter(0);
+        }));
+        for (i, t) in ["До фейдера", "После фейдера"].into_iter().enumerate() {
+            title = title.child(tool(
+                cx,
+                ("q-place", i),
+                t,
+                self.post == (i == 1),
+                move |v, _, _| {
+                    if let Some(q) = &mut v.chain_queue {
+                        q.post = i == 1;
+                    }
+                },
+            ));
+        }
+        let offset = v.dialog_offset(w, h, false);
+        let body = stack()
+            .left(offset.x)
+            .top(offset.y)
+            .w(px(w))
+            .h(px(h))
+            .p_2()
+            .gap_1()
+            .border_1()
+            .border_color(dialog_style::edge(BLACK))
+            .bg(dialog_style::raised(0x383839))
+            .when_some(dialog_style::current(), |b, _| b.rounded(px(7.)))
+            .shadow_lg()
+            .overflow_hidden()
+            .relative()
+            .child(title)
+            .child(self.results(&matches, cx, w))
+            .child(lower)
+            .child(controls)
+            .when(self.menu.is_some(), |b| {
+                b.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .top(px(34.))
+                        .occlude()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|v, _, _, cx| {
+                                if let Some(q) = v.chain_queue.as_mut() {
+                                    q.menu = None;
+                                }
+                                cx.stop_propagation();
+                                cx.notify()
+                            }),
+                        ),
+                )
+                .child(self.facets(cx, w))
+            })
+            .when(self.pending.is_some(), |b| {
+                b.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .bg(rgba(0x15151599))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(label("Подключаю плагины…", INK)),
+                )
+            });
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(dialog_style::scrim(0x00000040))
+            .child(body)
+    }
+}

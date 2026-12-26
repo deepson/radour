@@ -1,0 +1,75 @@
+{
+  "candidate": "2f427deeb979aa70825e0ae75693eb444d41a6fff7862433fa157389aed6bec3",
+  "descriptors": 52,
+  "instantiated": 52,
+  "legacy_session": {
+    "dbfs": {
+      "create": [
+        -14.63646697998,
+        -14.63646697998
+      ],
+      "moved": [
+        -14.63646697998,
+        -14.63646697998
+      ],
+      "reopen": [
+        -14.63646697998,
+        -14.63646697998
+      ]
+    },
+    "soundfont": "/package/lib/ardour9/LV2/calf.lv2/resources/sf2/Hum.sf2"
+  },
+  "new_session": {
+    "dbfs": {
+      "create": [
+        -14.63646697998,
+        -14.63646697998
+      ],
+      "moved": [
+        -14.63646697998,
+        -14.63646697998
+      ],
+      "reopen": [
+        -14.63646697998,
+        -14.63646697998
+      ]
+    },
+    "soundfont": "urn:dawlab:calf-sf2:Hum.sf2"
+  },
+  "original": "af3eb26e3f4eb4d9f99136d7116ace4df3174a76ced3f2e269568f09965539d7",
+  "pcm_sha256": {
+    "Crackle": "ac60ff45839610d7ec905ea6ee5e9c76d81e6da52870ffbf7e00ba73e961a122",
+    "Crinkle": "f83889ceec7e7f78331d1970ce4dc86882e514b0142310ae3fa73c0d8188b406",
+    "Hum": "c453dc5bb7f4f3894688d66a2d1af84d636f07cd11a80f726100ae92f76e774d",
+    "Motor": "0eae25a7bca471ec6e8970e3f884133e12b2b162dbfee1ead145920adf72325d",
+    "Noise": "0a23025395186e1fb4fcf59fe416ff1c8c605740da29e7ec02f7ab201735a0ad",
+    "Rumble": "31ef60d9dabb1ab2f7f81d726ad3520c4cc4f3d555575aec3e4f15bfa3c1f26d",
+    "Static": "5f4a687cc176af6d40c7f5fd99be9bcf0274f2a78af29595ddea46f1edb449df"
+  },
+  "resources": [
+    "presets.xml",
+    "gui/fluidsynth.xml",
+    "gui/vinyl.xml"
+  ],
+  "schema": 1,
+  "vinyl": {
+    "candidate": {
+      "Crackle": 0.172444149852,
+      "Crinkle": 0.0781882852316,
+      "Hum": 0.186310201883,
+      "Motor": 0.130949541926,
+      "Noise": 0.125357165933,
+      "Rumble": 0.139977216721,
+      "Static": 0.145150572062
+    },
+    "stock": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ]
+  }
+}

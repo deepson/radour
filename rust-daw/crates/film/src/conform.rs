@@ -1,0 +1,387 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! VIDEO-04. One master sequence in FilmCraft ticks. A montage is a permutation
+//! of half-open spans. Picture, linked sound and every caption use the same map.
+use super::*;
+use filmcraft_project::{Caption, CaptionTrack, ClipId, Project, Sequence, TrackId};
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
+
+const HISTORY: usize = 64;
+#[derive(Default, Clone)]
+pub(super) struct Cuts {
+    past: VecDeque<Arc<Project>>,
+    future: Vec<Arc<Project>>,
+}
+fn sequence(s: &Session) -> Result<&Sequence> {
+    s.active_sequence().ok_or_else(|| "Нет секвенции".into())
+}
+fn check(q: &Sequence) -> Result<Tick> {
+    q.check()?;
+    let mut end = Tick::ZERO;
+    for t in q.video_tracks.iter().chain(&q.audio_tracks) {
+        if t.locked
+            || !t.transitions.is_empty()
+            || t.items
+                .iter()
+                .any(|i| i.reverse || i.speed != 1. || i.frame_hold.is_some())
+        {
+            return Err(
+                "Для связанного монтажа нужны обычные клипы без переходов и блокировок".into(),
+            );
+        }
+    }
+    if q.caption_tracks.iter().any(|t| t.locked)
+        || q.video_tracks.iter().skip(1).any(|t| !t.items.is_empty())
+    {
+        return Err("Нужна одна видеодорожка и доступные субтитры".into());
+    }
+    for c in &q.video_tracks.first().ok_or("Нет видео")?.items {
+        if c.start != end {
+            return Err("Промежуток на видеодорожке".into());
+        }
+        end = c.end();
+    }
+    if end.0 <= 0 || q.audio_tracks.iter().any(|t| t.end() > end) {
+        return Err("Проверьте границы звука и видео".into());
+    }
+    Ok(end)
+}
+fn sample(t: Tick, rate: u64) -> i64 {
+    let n = i128::from(TICKS_PER_SECOND);
+    ((i128::from(t.0) * i128::from(rate) + n / 2) / n) as i64
+}
+/// Recover a frame edge represented by its nearest audio sample (e.g. 29.97 fps).
+/// The preceding sample must still resolve to the previous picture.
+pub(super) fn clock(q: &Sequence, p: &Value) -> Result<Tick> {
+    let t = ticks(p)?;
+    if t > Tick::MAX {
+        return Err("Позиция вне диапазона".into());
+    }
+    let nearest = q.settings.frame_rate.snap_nearest(t);
+    let rate = p["rate"].as_u64().ok_or("rate")?;
+    if rate <= 768000 && Some(sample(nearest, rate)) == p["frame"].as_i64() {
+        Ok(nearest)
+    } else {
+        Ok(t)
+    }
+}
+fn summary(q: &Sequence, rate: u64) -> Result<Value> {
+    let end = check(q)?;
+    let records = |tracks: &[filmcraft_project::Track]| {
+        tracks.iter().enumerate().flat_map(|(lane,t)|t.items.iter().map(move |c|
+        json!({"lane":lane,"id":c.id.0,"source":c.item.0,"name":c.name,"start":sample(c.start,rate),"end":sample(c.end(),rate),
+               "offset":sample(c.source_in,rate),"ticks":c.start.0,"duration_ticks":c.duration.0,"in_ticks":c.source_in.0}))).collect::<Vec<_>>()
+    };
+    let mut captions: Vec<_> = q.caption_tracks.iter().flat_map(|t| &t.captions).collect();
+    captions.sort_by_key(|c| c.start);
+    if captions.len() > daw_cues::MAX_CUES {
+        return Err("Слишком много реплик".into());
+    }
+    let rows: Vec<_>=captions.iter().map(|c|json!({"start_ms":sample(c.start,1000),"end_ms":sample(c.end(),1000),"actor":c.speaker.as_deref().unwrap_or_default(),"text":c.text})).collect();
+    Ok(
+        json!({"rate":rate,"fps":q.settings.frame_rate.as_f64(),"end":sample(end,rate),"ticks_per_second":TICKS_PER_SECOND,"frame_ticks":q.settings.frame_rate.frame_duration().0,
+              "video":records(&q.video_tracks),"audio":records(&q.audio_tracks),"captions":rows}),
+    )
+}
+type Span = (Tick, Tick);
+fn spans(q: &Sequence, p: &Value) -> Result<Vec<Span>> {
+    let end = check(q)?;
+    let t = clock(q, p)?;
+    if t < Tick::ZERO || t >= end {
+        return Err("Указатель за пределами видео".into());
+    }
+    let mut parts: Vec<_> = q.video_tracks[0]
+        .items
+        .iter()
+        .map(|c| (c.start, c.end()))
+        .collect();
+    let i = parts
+        .iter()
+        .position(|&(a, b)| a <= t && t < b)
+        .ok_or("Нет клипа")?;
+    let (a, b) = parts[i];
+    match p["edit"].as_str().ok_or("edit")? {
+        "split" | "in" | "out" => {
+            let at = q.settings.frame_rate.snap_nearest(t);
+            if !(a < at && at < b) {
+                return Err("Поставьте курсор внутри клипа, хотя бы в кадре от края".into());
+            }
+            if p["edit"] == "in" {
+                parts[i].0 = at
+            } else {
+                parts[i].1 = at;
+                if p["edit"] == "split" {
+                    parts.insert(i + 1, (at, b))
+                }
+            }
+        }
+        "left" if i > 0 => parts.swap(i - 1, i),
+        "right" if i + 1 < parts.len() => parts.swap(i, i + 1),
+        "remove" if parts.len() > 1 => {
+            parts.remove(i);
+        }
+        _ => return Err("Нет соседнего клипа или это последний фрагмент".into()),
+    }
+    if parts.len() > 4096 {
+        return Err("Предел в 4096 фрагментов".into());
+    }
+    Ok(parts)
+}
+fn conform(s: &mut Session, p: &Value) -> Result<()> {
+    let parts = spans(sequence(s)?, p)?;
+    let id = s.state.active_sequence.ok_or("Нет секвенции")?;
+    let project = Arc::make_mut(&mut s.project);
+    let mut q = project.sequence(id).ok_or("Нет секвенции")?.clone();
+    let mut links = BTreeMap::new();
+    for tr in q.video_tracks.iter_mut().chain(&mut q.audio_tracks) {
+        let old = std::mem::take(&mut tr.items);
+        let mut dest = Tick::ZERO;
+        for &(a, b) in &parts {
+            let from = old.partition_point(|c| c.end() <= a);
+            for c in old[from..].iter().take_while(|c| c.start < b) {
+                let lo = c.start.max(a);
+                let mut piece = c.clone();
+                piece.start = dest + (lo - a);
+                piece.source_in = c.source_in + (lo - c.start);
+                piece.duration = c.end().min(b) - lo;
+                if lo != c.start {
+                    piece.id = ClipId(project.alloc_id());
+                    piece.link = c
+                        .link
+                        .map(|k| *links.entry((k, a)).or_insert_with(|| project.alloc_id()));
+                }
+                tr.items.push(piece);
+            }
+            dest += b - a;
+        }
+    }
+    for tr in &mut q.caption_tracks {
+        let old = std::mem::take(&mut tr.captions);
+        let mut dest = Tick::ZERO;
+        for &(a, b) in &parts {
+            let from = old.partition_point(|c| c.end() <= a);
+            for c in old[from..].iter().take_while(|c| c.start < b) {
+                let lo = c.start.max(a);
+                let mut piece = c.clone();
+                piece.start = dest + (lo - a);
+                piece.duration = c.end().min(b) - lo;
+                if lo != c.start {
+                    piece.id = ClipId(project.alloc_id())
+                }
+                tr.captions.push(piece);
+            }
+            dest += b - a;
+        }
+    }
+    check(&q)?;
+    *project.sequence_mut(id).unwrap() = q;
+    Ok(())
+}
+fn captions(s: &mut Session, rows: &Value, start: Tick) -> Result<()> {
+    if rows.is_null() {
+        return Ok(());
+    }
+    let end = check(sequence(s)?)?;
+    let id = s.state.active_sequence.ok_or("Нет секвенции")?;
+    let project = Arc::make_mut(&mut s.project);
+    let mut tracks = std::mem::take(&mut project.sequence_mut(id).unwrap().caption_tracks);
+    let ms = |v: &Value| {
+        v.as_i64()
+            .filter(|n| *n >= 0)
+            .and_then(|n| n.checked_mul(TICKS_PER_SECOND / 1000))
+            .and_then(|v| v.checked_add(start.0))
+            .map(Tick)
+            .ok_or("Граница субтитров")
+    };
+    for r in rows.as_array().ok_or("captions")? {
+        let a = ms(&r["start_ms"])?;
+        let b = ms(&r["end_ms"])?.min(end);
+        if a >= b {
+            continue;
+        }
+        let lane = tracks
+            .iter()
+            .position(|t| t.captions.last().is_none_or(|c| c.end() <= a))
+            .unwrap_or(tracks.len());
+        if lane == tracks.len() {
+            if lane >= 64 {
+                return Err("Слишком много одновременных реплик".into());
+            }
+            let mut tr = CaptionTrack::new(
+                TrackId(project.alloc_id()),
+                format!("DAW Lab {}", lane + 1),
+                Default::default(),
+            );
+            tr.enabled = false; // the DAW overlays dialogue; do not burn into exports
+            tr.language.clear();
+            tracks.push(tr);
+        }
+        tracks[lane].captions.push(Caption {
+            id: ClipId(project.alloc_id()),
+            start: a,
+            duration: b - a,
+            text: r["text"].as_str().ok_or("text")?.into(),
+            speaker: r["actor"]
+                .as_str()
+                .filter(|x| !x.is_empty())
+                .map(String::from),
+            cue_id: None,
+            settings: String::new(),
+        });
+    }
+    project.sequence_mut(id).unwrap().caption_tracks = tracks;
+    Ok(())
+}
+fn init(s: &mut Session, p: &Value) -> Result<()> {
+    captions(s, &p["captions"], Tick::ZERO)?;
+    if let Some(paths) = p["append"].as_array() {
+        for file in paths {
+            let at = check(sequence(s)?)?;
+            let path = std::fs::canonicalize(file["path"].as_str().ok_or("path")?)
+                .map_err(|e| e.to_string())?;
+            let r = exec(s, "file.import", json!({"paths":[path]}))?;
+            let item = r["items"][0]
+                .as_u64()
+                .ok_or_else(|| format!("Импорт: {r}"))?;
+            exec(
+                s,
+                "timeline.place",
+                json!({"item":item,"time":at.0,"audio":true,"video":true,"insert":false}),
+            )?;
+            if check(sequence(s)?)? <= at {
+                return Err("Нет нового видеоклипа".into());
+            }
+            captions(s, &file["captions"], at)?;
+        }
+    }
+    Ok(())
+}
+impl Cuts {
+    pub fn edit(&mut self, src: &mut Session, p: &Value) -> Result<Value> {
+        let edit = p["edit"].as_str().ok_or("edit")?;
+        let rate = p["rate"]
+            .as_u64()
+            .filter(|n| (1..=768000).contains(n))
+            .ok_or("rate")?;
+        let mut s = Session::new(src.services.clone());
+        s.state.active_sequence = src.state.active_sequence;
+        s.project = match edit {
+            "undo" => self.past.back().ok_or("Нет видеоправок для отмены")?,
+            "redo" => self.future.last().ok_or("Нет видеоправок для повтора")?,
+            _ => &src.project,
+        }
+        .clone();
+        s.media.add_stored(&s.project, src.path.as_deref());
+        match edit {
+            "init" => init(&mut s, p)?,
+            "undo" | "redo" | "status" => (),
+            _ => conform(&mut s, p)?,
+        }
+        let mut result = summary(sequence(&s)?, rate)?;
+        if edit != "status" {
+            if p.get("path").is_some() {
+                let path = destination(p)?;
+                exec(&mut s, "file.saveCopy", json!({"path":path}))?;
+                let read = open(path)?;
+                if summary(sequence(&read)?, rate)? != result {
+                    return Err("Не совпали данные после открытия монтажа".into());
+                }
+            }
+            match edit {
+                "init" => {
+                    self.past.clear();
+                    self.future.clear();
+                }
+                "undo" => {
+                    self.past.pop_back();
+                    self.future.push(src.project.clone());
+                }
+                _ => {
+                    if edit == "redo" {
+                        self.future.pop();
+                    } else {
+                        self.future.clear();
+                    }
+                    if self.past.len() == HISTORY {
+                        self.past.pop_front();
+                    }
+                    self.past.push_back(src.project.clone());
+                }
+            }
+            *src = s;
+        }
+        result["undo"] = json!(self.past.len());
+        result["redo"] = json!(self.future.len());
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn example() -> Session {
+        open(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/grid.mp4"
+        ))
+        .unwrap()
+    }
+    #[test]
+    fn exact_audio_edge_under_fractional_frame_rate() {
+        // 44100 / (24000/1001) has a fractional number of samples per frame.
+        let s = example();
+        let q = sequence(&s).unwrap();
+        for i in 1..96 {
+            let target = q.settings.frame_rate.tick_of(i);
+            let audio = sample(target, 44100);
+            let tick = |n| clock(q, &json!({"rate":44100,"frame":n})).unwrap();
+            assert_eq!(tick(audio), target);
+            assert!(tick(audio - 1) < target);
+            assert!(tick(audio + 1) > target);
+        }
+    }
+    #[test]
+    fn two_overlap_lanes_follow_the_same_spans_and_survive_reopen() {
+        let mut s = example();
+        let mut cuts = Cuts::default();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("joined.fcproj");
+        let mut send = |edit: &str, frame: u64, extra: Value| {
+            let mut p = json!({"edit":edit,"frame":frame,"rate":48000});
+            p.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            cuts.edit(&mut s, &p)
+        };
+        let original = send(
+            "init",
+            0,
+            json!({"captions":[
+                {"actor":"А","text":"А1","start_ms":0,"end_ms":2000},
+                {"actor":"Б","text":"Б1","start_ms":900,"end_ms":1400}
+            ]}),
+        )
+        .unwrap();
+        let split = send("split", 48048, json!({})).unwrap();
+        assert_eq!(split["captions"].as_array().unwrap().len(), 4);
+        assert!(send("split", 48048, json!({})).is_err());
+        let moved = send("left", 48048, json!({"path":path})).unwrap();
+        assert_eq!(moved["video"][0]["offset"], 48048);
+        assert_eq!(moved["audio"][0]["offset"], 48048);
+        assert_eq!(moved["captions"][1]["actor"], "Б");
+        assert_eq!(moved["captions"][1]["end_ms"], 399);
+        assert_eq!(moved["captions"][3]["end_ms"], 4004);
+        assert!(send("in", 24000, json!({"path":path})).is_err());
+        assert_eq!(send("undo", 0, json!({})).unwrap()["video"], split["video"]);
+        assert_eq!(
+            send("undo", 0, json!({})).unwrap()["captions"],
+            original["captions"]
+        );
+        assert_eq!(send("redo", 0, json!({})).unwrap()["audio"], split["audio"]);
+        let saved = open(path.to_str().unwrap()).unwrap();
+        let read = summary(sequence(&saved).unwrap(), 48000).unwrap();
+        assert_eq!(read["captions"], moved["captions"]);
+        assert_eq!(read["audio"], moved["audio"]);
+        assert_eq!(read["video"], moved["video"]);
+    }
+}

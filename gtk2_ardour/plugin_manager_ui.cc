@@ -41,12 +41,64 @@
 #include "plugin_utils.h"
 #include "rc_option_editor.h"
 
+#if defined(__linux__)
+#include <algorithm>
+#include <ytkmm/cellrendererpixbuf.h>
+#include <ytkmm/cellrenderertext.h>
+#include "lab_plugin_dialog.h"
+#include "lab_plugin_policy.h"
+#endif
+
 #include "pbd/i18n.h"
 
 using namespace ARDOUR;
 using namespace Gtk;
 using namespace ArdourWidgets;
 using namespace ARDOUR_PLUGIN_UTILS;
+
+#if defined(__linux__)
+namespace {
+
+struct HostTarget {
+	DAWLab::PluginPolicy::Key key;
+	std::string               label;
+	std::string               hint;
+
+	bool available () const { return !key.first.empty () && !key.second.empty (); }
+};
+
+HostTarget
+host_target (std::shared_ptr<PluginScanLogEntry> const& scan, PluginInfoPtr const& info)
+{
+	if (!scan) {
+		return { {}, {}, _("Выберите плагин в списке") };
+	}
+	if (!scan->recent ()) {
+		return { {}, {}, _("Запись устарела. Обновите список плагинов.") };
+	}
+	if (scan->result () & PluginScanLogEntry::Blacklisted) {
+		return { {}, {}, _("Плагин в списке игнорируемых. Проверьте результат сканирования.") };
+	}
+	if (scan->result () != PluginScanLogEntry::OK || !info) {
+		return { {}, {}, _("Нет данных плагина. Проверьте результат сканирования.") };
+	}
+
+	// The display column groups multiple VST2 formats. Policy keys do not.
+	DAWLab::PluginPolicy::Key key { enum_2_string (info->type), info->unique_id };
+	if (DAWLab::PluginPolicy::validate (key) != DAWLab::PluginPolicy::Result::Ok) {
+		return { {}, {}, _("Недопустимый формат или идентификатор плагина") };
+	}
+	return { key, info->name, key.first + "  /  " + key.second };
+}
+
+bool
+same_plugin (PluginInfoPtr const& a, PluginInfoPtr const& b)
+{
+	return (!a && !b) || (a && b && a->type == b->type && a->unique_id == b->unique_id);
+}
+
+} // namespace
+#endif
 
 PluginManagerUI::PluginManagerUI ()
 	: ArdourWindow (_("Plugin Manager"))
@@ -93,6 +145,14 @@ PluginManagerUI::PluginManagerUI ()
 	column_hidden->add_attribute (cell_hidden->property_activatable (), plugin_columns.can_fav_hide);
 
 	plugin_display.append_column ("", plugin_columns.status);
+#if defined(__linux__)
+	auto* warning = manage (new CellRendererPixbuf ());
+	warning->property_stock_id () = StockID (Stock::DIALOG_WARNING).get_string ();
+	warning->property_stock_size () = ICON_SIZE_MENU;
+	auto* status = plugin_display.get_column (0);
+	status->pack_end (*warning, false);
+	status->add_attribute (warning->property_visible (), plugin_columns.host_unavailable);
+#endif
 	plugin_display.append_column (*column_blacklist);
 	plugin_display.append_column (*column_fav);
 	plugin_display.append_column (*column_hidden);
@@ -136,7 +196,21 @@ PluginManagerUI::PluginManagerUI ()
 		ArdourWidgets::set_tooltip (*l, ci[i].tooltip);
 	}
 
-	plugin_display.set_tooltip_column (5); // plugin_columns.tip
+#if defined(__linux__)
+	// Sort IDs and selection still refer to the unmodified model. Put the
+	// human-readable name before long paths even on the smallest displays.
+	auto* path_column = plugin_display.get_column (5);
+	auto* name_column = plugin_display.get_column (6);
+	plugin_display.move_column_after (*name_column, *plugin_display.get_column (4));
+	for (auto* col : { name_column, path_column }) {
+		col->set_sizing (Gtk::TREE_VIEW_COLUMN_FIXED);
+		col->set_fixed_width (col == name_column ? 245 : 210);
+		if (auto* cell = dynamic_cast<Gtk::CellRendererText*> (col->get_first_cell ())) {
+			cell->property_ellipsize () = col == name_column ? Pango::ELLIPSIZE_END : Pango::ELLIPSIZE_MIDDLE;
+		}
+	}
+#endif
+	plugin_display.set_tooltip_column (plugin_columns.path.index ());
 
 	plugin_display.set_model (plugin_model);
 	plugin_display.set_headers_visible (true);
@@ -150,7 +224,7 @@ PluginManagerUI::PluginManagerUI ()
 	plugin_model->set_sort_func (plugin_columns.name.index (), sigc::mem_fun(*this, &PluginManagerUI::name_sorter));
 
 	plugin_display.get_selection ()->set_mode (SELECTION_SINGLE);
-	plugin_display.get_selection ()->signal_changed ().connect (sigc::mem_fun (*this, &PluginManagerUI::selection_changed));
+	_selection_connection = plugin_display.get_selection ()->signal_changed ().connect (sigc::mem_fun (*this, &PluginManagerUI::selection_changed));
 	plugin_display.signal_row_activated ().connect_notify (sigc::mem_fun (*this, &PluginManagerUI::row_activated));
 
 	_scroller.add (plugin_display);
@@ -282,7 +356,24 @@ PluginManagerUI::PluginManagerUI ()
 	_top.attach (*f_info,    0, 1, 2, 3, FILL | SHRINK, SHRINK, 4, 4);
 	_top.attach (*f_actions, 0, 1, 3, 4, FILL | SHRINK, SHRINK, 4, 4);
 	_top.attach (*f_paths,   0, 1, 4, 5, FILL | SHRINK, SHRINK, 4, 4);
+#if defined(__linux__)
+	auto* right = manage (new VBox (false, 4));
+	auto* bar = manage (new HBox (false, 8));
+	_btn_host.set_label (_("Настройки _запуска…"));
+	_btn_host.set_use_underline (true);
+	_btn_host.set_sensitive (false);
+	_btn_host.set_tooltip_text (_("Настроить хост выбранного плагина до вставки. Значок предупреждения отмечает недоступные строки."));
+	_host_hint.set_alignment (0, 0.5);
+	_host_hint.set_ellipsize (Pango::ELLIPSIZE_MIDDLE);
+	bar->pack_start (_btn_host, PACK_SHRINK);
+	bar->pack_start (_host_hint);
+	right->pack_start (*bar, PACK_SHRINK);
+	right->pack_start (_pane);
+	_top.attach (*right,     1, 2, 0, 5, EXPAND | FILL, EXPAND | FILL, 4, 0);
+	_btn_host.signal_clicked ().connect (sigc::bind (sigc::mem_fun (*this, &PluginManagerUI::host_action), true));
+#else
 	_top.attach (_pane,      1, 2, 0, 5, EXPAND | FILL, EXPAND | FILL, 4, 0);
+#endif
 	/* clang-format on */
 
 	add (_top);
@@ -290,6 +381,9 @@ PluginManagerUI::PluginManagerUI ()
 
 	_log.set_size_request (400, -1);
 	set_size_request (-1, 600);
+#if defined(__linux__)
+	set_default_size (std::min (1040, std::max (640, gdk_screen_width () - 48)), 640);
+#endif
 
 	/* connect to signals */
 
@@ -324,6 +418,8 @@ PluginManagerUI::PluginManagerUI ()
 
 PluginManagerUI::~PluginManagerUI ()
 {
+	// TreeView detaches its model during teardown, after the controls are gone.
+	_selection_connection.disconnect ();
 }
 
 void
@@ -479,8 +575,14 @@ PluginManagerUI::refill ()
 	/* save selection and sort-column, clear model to speed-up refill */
 	TreeIter                              iter = plugin_display.get_selection ()->get_selected ();
 	std::shared_ptr<PluginScanLogEntry> sel;
+#if defined(__linux__)
+	PluginInfoPtr selected_plugin;
+#endif
 	if (iter) {
 		sel = (*iter)[plugin_columns.psle];
+#if defined(__linux__)
+		selected_plugin = (*iter)[plugin_columns.plugin];
+#endif
 	}
 
 	plugin_display.set_model (Glib::RefPtr<TreeStore> (0));
@@ -537,6 +639,9 @@ PluginManagerUI::refill ()
 			newrow[plugin_columns.hidden]        = false;
 			newrow[plugin_columns.can_blacklist] = can_blacklist (**i);
 			newrow[plugin_columns.can_fav_hide]  = false;
+#if defined(__linux__)
+			newrow[plugin_columns.host_unavailable] = true;
+#endif
 		} else {
 			for (PluginInfoList::const_iterator j = plugs.begin (); j != plugs.end (); ++j) {
 				plugin_count[(*i)->type ()].set (**i);
@@ -567,6 +672,9 @@ PluginManagerUI::refill ()
 				newrow[plugin_columns.plugin]        = *j;
 				newrow[plugin_columns.can_blacklist] = can_blacklist (**i);
 				newrow[plugin_columns.can_fav_hide]  = status != PluginManager::Concealed;
+#if defined(__linux__)
+				newrow[plugin_columns.host_unavailable] = !host_target (*i, *j).available ();
+#endif
 			}
 		}
 	}
@@ -581,6 +689,12 @@ PluginManagerUI::refill ()
 		for (TreeModel::Children::iterator i = rows.begin (); i != rows.end (); ++i) {
 			std::shared_ptr<PluginScanLogEntry> const& srow ((*i)[plugin_columns.psle]);
 			if (*sel == *srow) {
+#if defined(__linux__)
+				// One scan entry can contain several plugin IDs. Never switch siblings.
+				if (!same_plugin (selected_plugin, (*i)[plugin_columns.plugin])) {
+					continue;
+				}
+#endif
 				plugin_display.get_selection ()->select (*i);
 				TreeIter iter = plugin_display.get_selection ()->get_selected ();
 				assert (iter);
@@ -651,9 +765,33 @@ PluginManagerUI::refill ()
 	_btn_rescan_err.set_sensitive (rescan_err);
 }
 
+#if defined(__linux__)
+void
+PluginManagerUI::host_action (bool open)
+{
+	HostTarget target = host_target ({}, {});
+	if (plugin_display.get_model () && plugin_display.get_selection ()->count_selected_rows () == 1) {
+		auto iter = plugin_display.get_selection ()->get_selected ();
+		if (iter) {
+			target = host_target ((*iter)[plugin_columns.psle], (*iter)[plugin_columns.plugin]);
+		}
+	}
+	_btn_host.set_sensitive (target.available ());
+	_host_hint.set_text (target.hint);
+	_host_hint.set_tooltip_text (target.hint);
+	if (open && target.available ()) {
+		// The modal loop may refill the list. Only pass owned strings across it.
+		DAWLab::show_plugin_dialog (*this, target.key.first, target.key.second, target.label);
+	}
+}
+#endif
+
 void
 PluginManagerUI::selection_changed ()
 {
+#if defined(__linux__)
+	host_action (false);
+#endif
 	if (plugin_display.get_selection ()->count_selected_rows () != 1) {
 		_log.get_buffer ()->set_text ("");
 		_btn_rescan_sel.set_sensitive (false);

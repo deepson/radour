@@ -64,7 +64,9 @@
 
 #include "canvas/debug.h"
 
+#include "gtkmm2ext/actions.h"
 #include "gtkmm2ext/gtk_ui.h"
+#include "gtkmm2ext/menu_elems.h"
 #include "gtkmm2ext/utils.h"
 
 #include "widgets/ardour_button.h"
@@ -72,6 +74,7 @@
 #include "widgets/tooltips.h"
 
 #include "ardour_ui.h"
+#include "insert_labels.h"
 #include "audio_streamview.h"
 #include "debug.h"
 #include "enums_convert.h"
@@ -124,6 +127,7 @@ RouteTimeAxisView::RouteTimeAxisView (PublicEditor& ed, Session* sess, ArdourCan
 	, pan_automation_item(NULL)
 {
 	subplugin_menu.set_name ("ArdourContextMenu");
+	Inserts::changed.connect (sigc::mem_fun (*this, &RouteTimeAxisView::update_insert_name));
 	number_label.set_name("tracknumber label");
 	number_label.set_elements((ArdourButton::Element)(ArdourButton::Edge|ArdourButton::Body|ArdourButton::Text|ArdourButton::Inactive));
 	number_label.set_alignment(.5, .5);
@@ -378,7 +382,11 @@ RouteTimeAxisView::setup_processor_menu_and_curves ()
 	_subplugin_menu_map.clear ();
 	subplugin_menu.items().clear ();
 	ctrl_item_map.clear ();
-	_route->foreach_processor (sigc::mem_fun (*this, &RouteTimeAxisView::add_processor_to_subplugin_menu));
+	unsigned number = 0;
+	_route->foreach_processor ([&] (std::weak_ptr<Processor> p) {
+		auto pi = std::dynamic_pointer_cast<PluginInsert> (p.lock ());
+		add_processor_to_subplugin_menu (p, pi && pi->display_to_user () ? ++number : 0);
+	});
 	_route->foreach_processor (sigc::mem_fun (*this, &RouteTimeAxisView::add_existing_processor_automation_curves));
 
 	/* update controllable LUT */
@@ -388,7 +396,9 @@ RouteTimeAxisView::setup_processor_menu_and_curves ()
 		}
 		for (vector<ProcessorAutomationNode*>::iterator ii = (*i)->lines.begin(); ii != (*i)->lines.end(); ++ii) {
 			std::shared_ptr<PBD::Controllable> c = std::dynamic_pointer_cast <PBD::Controllable>((*i)->processor->control((*ii)->what));
-			ctrl_item_map[c] = (*ii)->menu_item;
+			if (c) {
+				ctrl_item_map[c] = {(*ii)->menu_item, *i};
+			}
 		}
 	}
 }
@@ -565,6 +575,14 @@ RouteTimeAxisView::build_automation_action_menu (bool for_selection)
 
 	items.push_back (MenuElem (_("Hide All Automation"),
 	                           sigc::bind (sigc::mem_fun (*this, &RouteTimeAxisView::hide_all_automation), for_selection)));
+
+	items.push_back (SeparatorElem ());
+	/* Share the editor's existing toggle and its saved state. */
+	auto touch = ActionManager::get_toggle_action ("Editor", "show-touched-automation", false);
+	if (touch) {
+		items.push_back (*manage (touch->create_menu_item ()));
+	}
+	append_last_automation_items (items);
 
 	/* Attach the plugin submenu. It may have previously been used elsewhere,
 	   so it was detached above
@@ -1721,10 +1739,248 @@ RouteTimeAxisView::show_existing_automation (bool apply_to_selection)
 	}
 }
 
+static std::string
+parameter_label (Processor& processor, Evoral::Parameter const& what, bool compact = false)
+{
+	auto name = processor.describe_parameter (what);
+	if (compact) {
+		name = Inserts::short_text (name, 30);
+	}
+	if (what.type () == PluginAutomation) {
+		name += " [" + std::to_string (what.id ()) + "]";
+	}
+	return name;
+}
+
+static bool
+can_automate (std::shared_ptr<AutomationControl> const& ac)
+{
+	return ac && ac->alist () && !(ac->flags () & (Controllable::NotAutomatable | Controllable::HiddenControl));
+}
+
+bool
+RouteTimeAxisView::can_pin_automation (const std::shared_ptr<AutomationControl>& ac)
+{
+	if (!_session || _session->deletion_in_progress () || !_route || !marked_for_display () ||
+	    !can_automate (ac) || &ac->session () != _session) {
+		return false;
+	}
+	auto i = ctrl_item_map.find (ac);
+	if (i == ctrl_item_map.end ()) {
+		return find_atav_by_ctrl (ac) && _session->route_by_id (_route->id ()) == _route;
+	}
+	/* A queued processors_changed can lag behind a deletion or swap. */
+	auto const& processor = i->second.owner->processor;
+	return _session->route_by_id (_route->id ()) == _route && Inserts::owns_control (*_route, *processor, ac);
+}
+
 void
-RouteTimeAxisView::maybe_hide_automation (bool hide, WeakAutomationControlList wctrls)
+RouteTimeAxisView::append_last_automation_items (Gtk::Menu_Helpers::MenuList& items)
+{
+	using namespace Menu_Helpers;
+	if (!append_pin_automation_item (items, _last_touched_control.lock ())) {
+		items.push_back (MenuElem (marked_for_display () ? _("Сначала коснитесь регулятора этой дорожки") : _("Сначала покажите дорожку в редакторе")));
+		items.back ().set_sensitive (false);
+	}
+}
+
+bool
+RouteTimeAxisView::append_pin_automation_item (Gtk::Menu_Helpers::MenuList& items, const std::shared_ptr<AutomationControl>& ac)
+{
+	if (!can_pin_automation (ac)) {
+		return false;
+	}
+	auto const lane = find_atav_by_ctrl (ac, false);
+	auto const i = ctrl_item_map.find (ac);
+	std::string label;
+	std::string full;
+	if (i != ctrl_item_map.end ()) {
+		auto* owner = i->second.owner;
+		auto pi = std::dynamic_pointer_cast<PluginInsert> (owner->processor);
+		auto const parameter = parameter_label (*owner->processor, ac->parameter ());
+		auto const name = pi ? Inserts::title (*pi, owner->number, true) : owner->processor->name ();
+		label = name + " / " + parameter_label (*owner->processor, ac->parameter (), true);
+		full = (pi ? Inserts::title (*pi, owner->number) : name) + " / " + parameter;
+	} else {
+		label = lane && !lane->name ().empty () ? lane->name () : (ac->desc ().label.empty () ? ac->name () : ac->desc ().label);
+	}
+	bool const visible = lane && lane->marked_for_display ();
+	bool const temporary = std::any_of (_auto_shown_controls.begin (), _auto_shown_controls.end (),
+	                                   [&ac] (std::weak_ptr<AutomationControl> const& c) { return c.lock () == ac; });
+	auto const action = visible && !temporary ? _("Перейти к автоматизации «%1»") : _("Открыть и закрепить автоматизацию «%1»");
+	std::weak_ptr<AutomationControl> weak (ac);
+	items.push_back (MenuElemNoMnemonic (string_compose (action, label), sigc::bind (sigc::mem_fun (*this, &RouteTimeAxisView::pin_automation), weak)));
+	if (!full.empty ()) {
+		items.back ().set_tooltip_text (full);
+	}
+	if (visible) {
+		items.push_back (MenuElemNoMnemonic (string_compose (_("Скрыть полосу «%1»"), label), sigc::bind (sigc::mem_fun (*this, &RouteTimeAxisView::hide_automation_lane), weak)));
+	}
+	return true;
+}
+
+Gtk::Menu*
+RouteTimeAxisView::build_insert_automation_menu (std::shared_ptr<PluginInsert> const& pi)
+{
+	using namespace Menu_Helpers;
+	auto it = std::find_if (processor_automation.begin (), processor_automation.end (),
+	                        [&pi] (ProcessorAutomationInfo* info) { return info->valid && info->processor == pi; });
+	if (it == processor_automation.end ()) {
+		return nullptr;
+	}
+	auto* info = *it;
+	auto* menu = new Gtk::Menu;
+	menu->set_name ("ArdourContextMenu");
+	auto& items = menu->items ();
+	if (!marked_for_display ()) {
+		items.push_back (MenuElem (_("Сначала покажите дорожку в редакторе")));
+		items.back ().set_sensitive (false);
+		return menu;
+	}
+	if (append_pin_automation_item (items, info->touched.lock ())) {
+		items.push_back (SeparatorElem ());
+	}
+	items.push_back (MenuElemNoMnemonic (string_compose (_("Открыть и закрепить · %1"), Inserts::title (*pi, info->number, true)), sigc::slot<void> ()));
+	items.back ().set_tooltip_text (Inserts::title (*pi, info->number));
+	items.back ().set_sensitive (false);
+
+	/* Don't reparent the editor's live check items. Re-resolve by control
+	 * on activation even if the editor menu has since been rebuilt. */
+	WeakAutomationControlList controls;
+	for (auto* line : info->lines) {
+		auto ac = pi->automation_control (line->what, false);
+		if (can_automate (ac)) {
+			controls.push_back (ac);
+		}
+	}
+	if (controls.empty ()) {
+		delete menu;
+		return nullptr;
+	}
+	if (controls.size () <= 32) {
+		append_parameters (menu, pi, controls);
+		return menu;
+	}
+
+	/* A large instrument can expose thousands of controls. Only construct
+	 * the actual Gtk items for a group when the user opens it. */
+	size_t first = 1;
+	while (!controls.empty ()) {
+		auto* group = manage (new Gtk::Menu);
+		group->set_name ("ArdourContextMenu");
+		WeakAutomationControlList page;
+		while (!controls.empty () && page.size () < 32) {
+			page.splice (page.end (), controls, controls.begin ());
+		}
+		group->signal_show ().connect (sigc::bind (sigc::mem_fun (*this, &RouteTimeAxisView::append_parameters),
+		                                           group, std::weak_ptr<PluginInsert> (pi), page));
+		items.push_back (MenuElem (string_compose (_("Parameters %1 - %2"), first, first + page.size () - 1), *group));
+		first += page.size ();
+	}
+	return menu;
+}
+
+void
+RouteTimeAxisView::append_parameters (Gtk::Menu* menu, std::weak_ptr<PluginInsert> target, WeakAutomationControlList const& controls)
+{
+	auto pi = target.lock ();
+	if (menu->get_data ("insert-parameters-added") || !pi || !_route || _route->processor_by_id (pi->id ()) != pi) {
+		return;
+	}
+	for (auto const& weak : controls) {
+		auto ac = weak.lock ();
+		if (ac) {
+			auto const name = parameter_label (*pi, ac->parameter ());
+			menu->items ().push_back (MenuElemNoMnemonic (name, sigc::bind (sigc::mem_fun (*this, &RouteTimeAxisView::pin_automation), weak)));
+		}
+	}
+	menu->set_data ("insert-parameters-added", menu);
+}
+
+bool
+RouteTimeAxisView::forget_auto_shown (std::shared_ptr<AutomationControl> const& ac)
+{
+	bool const temporary = Inserts::forget_temporary (_auto_shown_controls, ac);
+	if (_auto_shown_controls.empty ()) {
+		ctrl_autohide_connection.disconnect ();
+	}
+	return temporary;
+}
+
+void
+RouteTimeAxisView::hide_automation_lane (std::weak_ptr<AutomationControl> weak)
+{
+	auto ac = weak.lock ();
+	if (!can_pin_automation (ac)) {
+		return;
+	}
+	auto lane = find_atav_by_ctrl (ac, false);
+	if (!lane || !lane->marked_for_display ()) {
+		return;
+	}
+	if (auto* item = find_menu_item_by_ctrl (ac)) {
+		item->set_active (false);
+	}
+	forget_auto_shown (ac);
+	if (lane->set_marked_for_display (false)) {
+		request_redraw ();
+	}
+	if (_session->writable ()) {
+		_session->set_dirty ();
+	}
+}
+
+void
+RouteTimeAxisView::pin_automation (std::weak_ptr<AutomationControl> weak)
+{
+	/* A menu can outlive a processor or a route change. Never keep a menu
+	 * item pointer from popup time or look up a parameter by number alone. */
+	auto ac = weak.lock ();
+	if (!can_pin_automation (ac)) {
+		return;
+	}
+	auto lane = find_atav_by_ctrl (ac, false);
+	bool const visible = lane && lane->marked_for_display ();
+	if (auto* item = find_menu_item_by_ctrl (ac)) {
+		item->set_active (true); // creates a processor lane on demand
+		if (!lane) {
+			lane = find_atav_by_ctrl (ac, false);
+		}
+	}
+	if (!lane) {
+		return;
+	}
+	if (lane->set_marked_for_display (true)) {
+		request_redraw ();
+	}
+	bool const temporary = forget_auto_shown (ac);
+	if (_session->writable () && (!visible || temporary)) {
+		_session->set_dirty ();
+	}
+
+	_editor.make_visible ();
+	/* Redisplay runs at HIGH_IDLE + 10. Until then a new axis is hidden. */
+	Glib::signal_idle ().connect_once (sigc::bind (sigc::mem_fun (*this, &RouteTimeAxisView::scroll_to_pinned_automation), weak));
+}
+
+void
+RouteTimeAxisView::scroll_to_pinned_automation (std::weak_ptr<AutomationControl> weak)
+{
+	auto ac = weak.lock ();
+	if (can_pin_automation (ac)) {
+		auto lane = find_atav_by_ctrl (ac, false);
+		if (lane && lane->marked_for_display ()) {
+			_editor.ensure_time_axis_view_is_visible (*lane, false);
+		}
+	}
+}
+
+void
+RouteTimeAxisView::maybe_hide_automation (bool hide)
 {
 	ctrl_autohide_connection.disconnect ();
+	WeakAutomationControlList wctrls;
+	wctrls.swap (_auto_shown_controls);
 	if (!hide) {
 		/* disconnect only, leave lane visible */
 		return;
@@ -1758,6 +2014,17 @@ RouteTimeAxisView::show_touched_automation (std::weak_ptr<PBD::Controllable> wct
 		return;
 	}
 
+	/* This handler already runs in the GUI context. Remember only controls
+	 * belonging to this route, even when automatic display is switched off. */
+	Gtk::CheckMenuItem* cmi = find_menu_item_by_ctrl (ac);
+	auto atav = cmi ? nullptr : find_atav_by_ctrl (ac);
+	if ((cmi || atav) && can_automate (ac)) {
+		_last_touched_control = ac;
+		if (cmi) {
+			ctrl_item_map.at (ac).owner->touched = ac;
+		}
+	}
+
 	if (!_editor.show_touched_automation ()) {
 		if (ctrl_autohide_connection.connected ()) {
 			signal_ctrl_touched (true); /* EMIT SIGNAL */
@@ -1765,13 +2032,8 @@ RouteTimeAxisView::show_touched_automation (std::weak_ptr<PBD::Controllable> wct
 		return;
 	}
 
-	std::shared_ptr<AutomationTimeAxisView> atav;
-	Gtk::CheckMenuItem* cmi = find_menu_item_by_ctrl (ac);
-	if (!cmi) {
-		atav = find_atav_by_ctrl (ac);
-		if (!atav) {
-			return;
-		}
+	if (!cmi && !atav) {
+		return;
 	}
 
 	/* hide any lanes */
@@ -1810,7 +2072,8 @@ RouteTimeAxisView::show_touched_automation (std::weak_ptr<PBD::Controllable> wct
 	}
 
 	if (!wctrls.empty ()) {
-		ctrl_autohide_connection = signal_ctrl_touched.connect (sigc::bind (sigc::mem_fun (*this, &RouteTimeAxisView::maybe_hide_automation), wctrls));
+		_auto_shown_controls.swap (wctrls);
+		ctrl_autohide_connection = signal_ctrl_touched.connect (sigc::mem_fun (*this, &RouteTimeAxisView::maybe_hide_automation));
 	}
 
 	if (atav) {
@@ -1894,10 +2157,9 @@ RouteTimeAxisView::find_processor_automation_node (std::shared_ptr<Processor> pr
 Gtk::CheckMenuItem*
 RouteTimeAxisView::find_menu_item_by_ctrl (std::shared_ptr<AutomationControl> ac)
 {
-	std::map<std::shared_ptr<PBD::Controllable>, Gtk::CheckMenuItem*>::const_iterator i;
-	i = ctrl_item_map.find (ac);
+	auto i = ctrl_item_map.find (ac);
 	if (i != ctrl_item_map.end ()) {
-		return i->second;
+		return i->second.item;
 	}
 	return 0;
 }
@@ -1961,14 +2223,28 @@ RouteTimeAxisView::add_processor_automation_curve (std::shared_ptr<Processor> pr
 	std::shared_ptr<AutomationControl> control
 		= std::dynamic_pointer_cast<AutomationControl>(processor->control(what, true));
 
+	auto pi = std::dynamic_pointer_cast<PluginInsert> (processor);
+	if (pi) {
+		for (auto* info : processor_automation) {
+			if (info->processor == processor) {
+				name = Inserts::title (*pi, info->number);
+				break;
+			}
+		}
+	}
 	pan->view = std::shared_ptr<AutomationTimeAxisView>(
 		new AutomationTimeAxisView (_session, _route, processor, control, control->parameter (),
 					    _editor, *this, false, parent_canvas,
-					    processor->describe_parameter (what), processor->name()));
+					    parameter_label (*processor, what), pi ? name : processor->name()));
 
 	pan->view->Hiding.connect (sigc::bind (sigc::mem_fun(*this, &RouteTimeAxisView::processor_automation_track_hidden), pan, processor));
 
 	add_automation_child (control->parameter(), pan->view, pan->view->marked_for_display ());
+	/* A restored lane may have been created outside the menu toggle.
+	 * Don't let the next touch treat a saved visible lane as temporary. */
+	if (pan->view->marked_for_display () && !pan->menu_item->get_active ()) {
+		pan->menu_item->set_active (true);
+	}
 
 	if (_view) {
 		_view->foreach_regionview (sigc::mem_fun(*pan->view.get(), &TimeAxisView::add_ghost));
@@ -2037,7 +2313,7 @@ RouteTimeAxisView::add_existing_processor_automation_curves (std::weak_ptr<Proce
 }
 
 void
-RouteTimeAxisView::add_processor_to_subplugin_menu (std::weak_ptr<Processor> p)
+RouteTimeAxisView::add_processor_to_subplugin_menu (std::weak_ptr<Processor> p, unsigned number)
 {
 	std::shared_ptr<Processor> processor (p.lock ());
 
@@ -2084,6 +2360,7 @@ RouteTimeAxisView::add_processor_to_subplugin_menu (std::weak_ptr<Processor> p)
 	   when we cleared the subplugin menu.
 	*/
 
+	rai->number = number;
 	rai->menu = manage (new Menu);
 	MenuList& items = rai->menu->items();
 	rai->menu->set_name ("ArdourContextMenu");
@@ -2139,7 +2416,7 @@ RouteTimeAxisView::add_processor_to_subplugin_menu (std::weak_ptr<Processor> p)
 		}
 
 		MenuList& mitems = menu->items();
-		mitems.push_back (CheckMenuElem (name));
+		mitems.push_back (CheckMenuElemNoMnemonic (parameter_label (*processor, *i)));
 		mitem = dynamic_cast<Gtk::CheckMenuItem*> (&mitems.back());
 
 		_subplugin_menu_map[*i] = mitem;
@@ -2179,8 +2456,37 @@ RouteTimeAxisView::add_processor_to_subplugin_menu (std::weak_ptr<Processor> p)
 	   GTK+.
 	*/
 
-	subplugin_menu.items().push_back (MenuElem (processor->name(), *rai->menu));
+	subplugin_menu.items().push_back (MenuElem ("", *rai->menu));
+	auto& item = subplugin_menu.items ().back ();
+	item.set_use_underline (false);
 	rai->valid = true;
+	if (auto pi = std::dynamic_pointer_cast<PluginInsert> (processor)) {
+		update_insert_name (pi.get ());
+	} else {
+		item.set_label (processor->name ());
+	}
+}
+
+void
+RouteTimeAxisView::update_insert_name (PluginInsert const* changed)
+{
+	for (auto* info : processor_automation) {
+		if (!info->valid || info->processor.get () != changed) {
+			continue;
+		}
+		auto pi = std::static_pointer_cast<PluginInsert> (info->processor);
+		auto const title = Inserts::title (*pi, info->number);
+		if (auto* item = dynamic_cast<Gtk::MenuItem*> (info->menu->get_attach_widget ())) {
+			item->set_label (Inserts::title (*pi, info->number, true));
+			item->set_tooltip_text (title);
+		}
+		for (auto* line : info->lines) {
+			if (line->view) {
+				line->view->update_processor_name (title, parameter_label (*pi, line->what));
+			}
+		}
+		return;
+	}
 }
 
 void
@@ -2651,7 +2957,7 @@ RouteTimeAxisView::automation_child(Evoral::Parameter param, PBD::ID ctrl_id)
 	for (list<ProcessorAutomationInfo*>::iterator i = processor_automation.begin(); i != processor_automation.end(); ++i) {
 		for (vector<ProcessorAutomationNode*>::iterator ii = (*i)->lines.begin(); ii != (*i)->lines.end(); ++ii) {
 			std::shared_ptr<AutomationTimeAxisView> atv ((*ii)->view);
-			if (atv->control()->id() == ctrl_id) {
+			if (atv && atv->control()->id() == ctrl_id) {
 				return atv;
 			}
 		}

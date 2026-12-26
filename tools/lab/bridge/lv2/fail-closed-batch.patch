@@ -1,0 +1,187 @@
+diff --git a/libs/ardour/ardour/export_graph_builder.h b/libs/ardour/ardour/export_graph_builder.h
+--- a/libs/ardour/ardour/export_graph_builder.h
++++ b/libs/ardour/ardour/export_graph_builder.h
+@@ -60,6 +60,7 @@
+ 
+ class LIBARDOUR_API ExportGraphBuilder
+ {
++	friend class ExportHandler; // transfer staged WAVs only after the final range
+   private:
+ 	typedef ExportHandler::FileSpec FileSpec;
+ 
+diff --git a/libs/ardour/ardour/export_handler.h b/libs/ardour/ardour/export_handler.h
+--- a/libs/ardour/ardour/export_handler.h
++++ b/libs/ardour/ardour/export_handler.h
+@@ -49,6 +49,7 @@
+ class ExportFormatSpecification;
+ class ExportFilename;
+ class ExportGraphBuilder;
++class WavBatch;
+ class Location;
+ 
+ class LIBARDOUR_API ExportElementFactory
+@@ -110,6 +111,8 @@
+ 	                        ExportFormatSpecPtr format, ExportFilenamePtr filename,
+ 	                        BroadcastInfoPtr broadcast_info);
+ 	int do_export ();
++	/* Explicit Linux pilot. Only offline, native-rate float WAV, no side effects. */
++	int do_wav_batch ();
+ 
+ 	std::string get_cd_marker_filename(std::string filename, CDMarkerFormat format);
+ 
+@@ -232,6 +235,7 @@
+ 
+ 	int cue_tracknum;
+ 	int cue_indexnum;
++	std::unique_ptr<WavBatch> wav_batch;
+ };
+ 
+ } // namespace ARDOUR
+diff --git a/libs/ardour/export_handler.cc b/libs/ardour/export_handler.cc
+--- a/libs/ardour/export_handler.cc
++++ b/libs/ardour/export_handler.cc
+@@ -36,6 +36,7 @@
+ #include "ardour/disk_reader.h"
+ #include "ardour/export_graph_builder.h"
+ #include "ardour/export_handler.h"
++#include "tools/lab/bridge/lv2/wav_batch.h"
+ #include "ardour/export_timespan.h"
+ #include "ardour/export_channel_configuration.h"
+ #include "ardour/export_status.h"
+@@ -205,6 +206,62 @@
+ }
+ 
+ int
++ExportHandler::do_wav_batch ()
++{
++	if (wav_batch || export_status->running () || config_map.empty () || !graph_builder->_pending.empty ()) {
++		return -1;
++	}
++	wav_batch.reset (new WavBatch);
++	try {
++		/* Resolve every name before rendering. Clones keep the caller's
++		 * template independent of other spans and of our format suffixes. */
++		bool const many = config_map.begin ()->first != config_map.rbegin ()->first;
++		auto const rate = session.nominal_sample_rate ();
++		for (auto& pair : config_map) {
++			auto const& span = pair.first;
++			auto& spec = pair.second;
++			auto const& fmt = spec.format;
++			auto const& cc = spec.channel_config;
++			if (!span || !cc || !fmt || !spec.filename || span->realtime () || !span->vapor ().empty () ||
++			    cc->get_split () || fmt->type () != ExportFormatBase::T_Sndfile || fmt->extension () != "wav" ||
++			    cc->region_processing_type () != RegionExportChannelFactory::None ||
++			    fmt->format_id () != ExportFormatBase::F_WAV || fmt->sample_format () != ExportFormatBase::SF_Float ||
++			    (fmt->sample_rate () != rate && fmt->sample_rate () != ExportFormatBase::SR_Session) ||
++			    fmt->trim_beginning () || fmt->trim_end () || fmt->silence_beginning_at (span->get_start (), rate) ||
++			    fmt->silence_end_at (span->get_end (), rate) || fmt->with_toc () || fmt->with_cue () ||
++			    fmt->with_mp4chaps () || fmt->tag () || fmt->reimport () || fmt->soundcloud_upload () ||
++			    !fmt->command ().empty () || fmt->normalize_loudness ()) {
++				throw std::runtime_error ("Unsupported WAV batch configuration");
++			}
++			for (auto const& chan : cc->get_channels ()) {
++				if (!chan || chan->midi ()) {
++					throw std::runtime_error ("WAV batch requires audio channels");
++				}
++			}
++			spec.filename = add_filename_copy (spec.filename);
++			spec.filename->set_timespan (span);
++			spec.filename->set_channel_config (cc);
++			spec.filename->include_timespan |= many;
++		}
++		for (auto it = config_map.begin (); it != config_map.end ();) {
++			timespan_bounds = config_map.equal_range (it->first);
++			handle_duplicate_format_extensions ();
++			for (; it != timespan_bounds.second; ++it) {
++				auto const& s = it->first;
++				auto const& f = it->second;
++				wav_batch->expect (f.filename->get_path (f.format), {s->name (), s->get_start (), s->get_length (),
++				                                                    int (rate), int (f.channel_config->get_n_chans ())});
++			}
++		}
++	} catch (std::runtime_error const& e) {
++		error << e.what () << endmsg;
++		export_status->abort (true);
++		return -1;
++	}
++	return do_export ();
++}
++
++int
+ ExportHandler::do_export ()
+ {
+ 	/* Count timespans */
+@@ -251,7 +308,26 @@
+ 		session.reset_xrun_count ();
+ 	}
+ 
++	if (wav_batch && export_status->aborted ()) {
++		return -1;
++	}
+ 	if (config_map.empty()) {
++		if (wav_batch && export_status->running ()) {
++			/* Outside freewheel, after the last normalizer and writer closed.
++			 * The caller holds ExportStatus::lock until publication completes. */
++			if (graph_builder->_copy_failed.load () || export_status->errors ()) {
++				throw std::runtime_error ("WAV batch encoding failed");
++			}
++			wav_batch->publish (graph_builder->_pending);
++			graph_builder->discard ();
++			for (auto const& entry : wav_batch->planned ()) {
++				try {
++					Session::Exported (entry.second.range, entry.first, false, entry.second.start);
++				} catch (...) {
++					warning << _("WAV batch committed but notification failed") << endmsg;
++				}
++			}
++		}
+ 		// freewheeling has to be stopped from outside the process cycle
+ 		export_status->set_running (false);
+ 		return -1;
+@@ -305,7 +381,11 @@
+ 	}
+ 
+ 	// TODO check if it's a RegionExport.. set flag to skip  process_without_events()
+-	return session.start_audio_export (process_position, realtime, region_export);
++	int const rc = session.start_audio_export (process_position, realtime, region_export);
++	if (wav_batch && rc != 0) {
++		throw std::runtime_error ("Cannot start WAV batch range");
++	}
++	return rc;
+ }
+ 
+ void
+@@ -338,7 +418,7 @@
+ 
+ 	// Set this always, as the filenames are shared...
+ 	for (ConfigMap::iterator it = timespan_bounds.first; it != timespan_bounds.second; ++it) {
+-		assert (it->second.filename->include_format_name == duplicates_found);
++		assert (wav_batch || it->second.filename->include_format_name == duplicates_found);
+ 		it->second.filename->include_format_name = duplicates_found;
+ 	}
+ }
+@@ -446,6 +526,13 @@
+ 	}
+ 
+ 	graph_builder->get_analysis_results (export_status->result_map);
++	if (wav_batch) {
++		/* reset closes the span, preserving the D6 private file list. */
++		graph_builder->reset ();
++		config_map.erase (timespan_bounds.first, timespan_bounds.second);
++		timespan_thread_wakeup ();
++		return;
++	}
+ 
+ 	/* work-around: split-channel will produce several files
+ 	 * for a single config, config_map iterator below does not yet
+@@ -601,6 +688,10 @@
+ void
+ ExportHandler::reset ()
+ {
++	if (wav_batch) {
++		graph_builder->discard ();
++		wav_batch.reset ();
++	}
+ 	config_map.clear ();
+ 	graph_builder->reset ();
+ }

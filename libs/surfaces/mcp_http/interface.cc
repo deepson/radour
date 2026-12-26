@@ -26,11 +26,9 @@ using namespace ArdourSurface;
 static ControlProtocol*
 new_mcp_http_protocol (Session* s, std::string const & config)
 {
-	MCPHttp* surface = new MCPHttp (*s);
-
-	surface->set_active (true);
-
-	return surface;
+	/* The manager applies local settings, then calls set_active(). Starting
+	 * here would briefly open the default port before reading the chosen one. */
+	return new MCPHttp (*s);
 }
 
 static void

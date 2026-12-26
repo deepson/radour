@@ -101,6 +101,8 @@
 #include "ardour/boost_debug.h"
 #include "ardour/butler.h"
 #include "ardour/control_protocol_manager.h"
+#include "ardour/control_protocol_manager_local.h"
+#include "ardour/subtitle_command.h"
 #include "ardour/debug.h"
 #include "ardour/directory_names.h"
 #include "ardour/disk_reader.h"
@@ -130,6 +132,7 @@
 #include "ardour/send.h"
 #include "ardour/selection.h"
 #include "ardour/session.h"
+#include "session_key_state.h"
 #include "ardour/session_directory.h"
 #include "ardour/session_metadata.h"
 #include "ardour/session_playlists.h"
@@ -820,15 +823,19 @@ Session::save_state (string snapshot_name, bool pending, bool switch_to_snapshot
 		return 1;
 	}
 
+	/* Pair with StateProtector::save_in_progress before touching Extra or
+	 * UndoHistory. No lock is held by the editor during callbacks. */
+	PBD::ExceptionSafeIncDec<std::atomic<int>> saving (_saving_state);
 	if (_suspend_save.load ()) {
 		/* StateProtector cannot be used for templates or save-as */
 		assert (!template_only && !switch_to_snapshot && !for_archive && (snapshot_name.empty () || snapshot_name == _current_snapshot_name));
-		if (pending) {
-			_save_queued_pending = true;
-		} else {
-			_save_queued = true;
+		auto& queued = pending ? _save_queued_pending : _save_queued;
+		queued.store (true);
+		/* If the final protector just finished, either its destructor
+		 * took the request, or we must handle it ourselves. */
+		if (_suspend_save.load () || !queued.exchange (false)) {
+			return 1;
 		}
-		return 1;
 	}
 	if (pending) {
 		_save_queued_pending = false;
@@ -2231,8 +2238,20 @@ Session::state (bool save_template, snapshot_t snapshot_type, bool for_archive, 
 	{
 		std::shared_ptr<IOPlugList const> iop (_io_plugins.reader ());
 		XMLNode* iop_node = new XMLNode (X_("IOPlugins"));
+		auto missing = _unavailable_io_plugins.begin ();
+		size_t position = 0;
 		for (auto const& i : *iop) {
-			iop_node->add_child_nocopy (i->get_state());
+			while (missing != _unavailable_io_plugins.end () && missing->first <= position) {
+				iop_node->add_child_copy (*missing->second);
+				++missing;
+				++position;
+			}
+			iop_node->add_child_nocopy (i->get_state ());
+			++position;
+		}
+		// If live processors were removed there can be gaps in the original order.
+		for (; missing != _unavailable_io_plugins.end (); ++missing) {
+			iop_node->add_child_copy (*missing->second);
 		}
 		node->add_child_nocopy (*iop_node);
 	}
@@ -2319,7 +2338,11 @@ Session::maybe_copy_midifile (snapshot_t snapshot_type, std::shared_ptr<Source> 
 XMLNode&
 Session::get_control_protocol_state () const
 {
-	return ControlProtocolManager::instance().get_state ();
+	XMLNode& state = ControlProtocolManager::instance().get_state ();
+	/* Keep the listener configuration in the local preferences only.
+	 * Older versions also restore surfaces from session and template XML. */
+	state.remove_nodes_and_delete (X_("name"), local_mcp_http_name);
+	return state;
 }
 
 int
@@ -2484,6 +2507,7 @@ Session::set_state (const XMLNode& node, int version)
 	}
 
 	Stateful::save_extra_xml (node);
+	DAWLab::load_session_key (*this);
 
 	if (((child = find_named_node (node, "Options")) != 0)) { /* old style */
 		load_options (*child);
@@ -2733,7 +2757,9 @@ Session::set_state (const XMLNode& node, int version)
 		}
 	}
 
+	_unavailable_io_plugins.clear ();
 	if ((child = find_named_node (node, "IOPlugins"))) {
+		size_t position = 0;
 		RCUWriter<IOPlugList> writer (_io_plugins);
 		std::shared_ptr<IOPlugList> iopl = writer.get_copy ();
 		for (XMLNodeList::const_iterator n = child->children ().begin (); n != child->children ().end (); ++n) {
@@ -2742,8 +2768,11 @@ Session::set_state (const XMLNode& node, int version)
 				iopl->push_back (iop);
 				iop->LatencyChanged.connect_same_thread (*this, std::bind (&Session::update_latency_compensation, this, true, false));
 			} else {
-				/* TODO Unknown I/O Plugin, retain state */
+				// The engine cannot process this module. Retain the complete
+				// serialized state for a later open with a compatible host.
+				_unavailable_io_plugins.emplace_back (position, std::make_shared<XMLNode> (**n));
 			}
+			++position;
 		}
 		PBD::Mutex::Lock lm (AudioEngine::instance()->process_lock ());
 		for (auto const& i : *iopl) {
@@ -3586,6 +3615,11 @@ Session::save_template (const string& template_name, const string& description, 
 		root = &get_template ();
 	}
 
+	/* A reusable template must not distribute the previous project's
+	 * signed-off dialogue, actor names or original subtitle path. */
+	if (auto* extra = root->child ("Extra")) {
+		extra->remove_nodes_and_delete ("DAWLabSubtitles");
+	}
 	root->remove_nodes_and_delete (X_("description"));
 
 	if (!description.empty()) {
@@ -4875,6 +4909,11 @@ Session::restore_history (string snapshot_name)
 						ut->add_command(c);
 					}
 
+				} else if (n->name() == "DAWLabSubtitleCommand") {
+					if ((c = SubtitleCommand::restore (*this, *n))) {
+						ut->add_command (c);
+					}
+
 				} else if (n->name() == "TempoCommand") {
 
 					ut->add_command (new TempoCommand (*n));
@@ -4920,7 +4959,11 @@ Session::restore_history (string snapshot_name)
 				}
 			}
 
-			_history.add (ut);
+			if (ut->empty () && t->child ("DAWLabSubtitleCommand")) {
+				delete ut;
+			} else {
+				_history.add (ut);
+			}
 		}
 
 	} catch (std::exception const & e) {
@@ -4933,6 +4976,11 @@ Session::restore_history (string snapshot_name)
 void
 Session::config_changed (std::string p, bool ours)
 {
+	// A change to global discovery paths does not edit the current
+	// session. An earlier unsaved edit must retain its dirty state.
+	if (!ours && (p == "plugin-path-lxvst" || p == "plugin-path-vst3" || p == "plugin-path-vst")) {
+		return;
+	}
 	if (ours) {
 		set_dirty ();
 	}
@@ -6637,7 +6685,9 @@ Session::undo (uint32_t n)
 		return;
 	}
 	StateProtector stp (this);
-	_history.undo (n);
+	if (!stp.save_in_progress ()) {
+		_history.undo (n);
+	}
 }
 
 void
@@ -6648,7 +6698,9 @@ Session::redo (uint32_t n)
 	}
 
 	StateProtector stp (this);
-	_history.redo (n);
+	if (!stp.save_in_progress ()) {
+		_history.redo (n);
+	}
 }
 
 std::string

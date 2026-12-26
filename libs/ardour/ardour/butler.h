@@ -33,6 +33,7 @@
 #include "pbd/mpmc_queue.h"
 
 #include "ardour/libardour_visibility.h"
+#include "ardour/playlist_edit.h"
 #include "ardour/session_handle.h"
 #include "ardour/types.h"
 
@@ -61,6 +62,12 @@ public:
 	void drop_references ();
 
 	void map_parameters ();
+
+	/* Each session has its own butler. Only the process thread takes
+	 * this hint, before acquiring the route list. */
+	void request_playlist_scan () { _playlist_edits.publish (); }
+	bool playlist_scan_pending () const { return _playlist_edits.pending (); }
+	bool take_playlist_scan () { return _playlist_edits.take (); }
 
 	bool delegate (sigc::slot<void> const& work) {
 		bool rv = _delegated_work.push_back (work);
@@ -104,6 +111,7 @@ private:
 
 	pthread_t thread;
 	bool      have_thread;
+	PlaylistEditFlag _playlist_edits;
 
 	PBD::Mutex request_lock;
 	PBD::Cond  paused;

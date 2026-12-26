@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "uuid": "926fedf4-fc8a-4647-8772-5d4bd7dfc201",
+  "profile": {
+    "id": "voice",
+    "name": "Озвучка · монтаж",
+    "source_pin": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "environment_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "host": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "runtime": "wine-dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "prefix": "/demo/voice",
+    "rate": 48000,
+    "block": 128,
+    "max_instances": 3,
+    "modules": {
+      "Voice/EQ.so": {
+        "id": "voice-0",
+        "target": "/demo/voice/drive_c/FX/Voice/EQ.dll",
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "bitness": 64,
+        "state": "ready"
+      },
+      "Ess.so": {
+        "id": "voice-1",
+        "target": "/demo/voice/drive_c/FX/Ess.dll",
+        "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "bitness": 64,
+        "state": "ready"
+      },
+      "Comp.so": {
+        "id": "voice-2",
+        "target": "/demo/voice/drive_c/FX/Comp.dll",
+        "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "bitness": 64,
+        "state": "ready",
+        "options": {
+          "frame_rate": 60
+        }
+      },
+      "Duck.so": {
+        "id": "voice-3",
+        "target": "/demo/voice/drive_c/FX/Duck.dll",
+        "sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+        "bitness": 64,
+        "state": "ready"
+      }
+    }
+  },
+  "registry": {
+    "Voice/EQ.so": "1000",
+    "Ess.so": "1001",
+    "Comp.so": "1002",
+    "Duck.so": "1003"
+  },
+  "snapshots": {
+    "dub.ardour": "f3a47d3b1dda8adb22cb3615c9b1f05d6e8f2adf740644b8211b6dc926925404",
+    "edit.ardour": "3bb72861de6edcad3f624318e557b2a224ab2f24d754d2902d6da79a8f5ada6e"
+  },
+  "configs": {
+    "vst2": "764a64b2dcecb3696c493b2d39804067292b53a660e29f851dde04ea79d74298"
+  },
+  "confirmed": {
+    "exclusive_project": true,
+    "exclusive_snapshots": true,
+    "complete_registry": true,
+    "no_other_rules": true,
+    "transport_stopped": true,
+    "record_disarmed": true,
+    "monitoring_off": true
+  }
+}

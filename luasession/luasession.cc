@@ -29,6 +29,7 @@
 
 #include "ardour/ardour.h"
 #include "ardour/audioengine.h"
+#include "ardour/lab_locale.h"
 #include "ardour/filename_extensions.h"
 #include "ardour/filesystem_paths.h"
 #include "ardour/luabindings.h"
@@ -46,7 +47,6 @@ using namespace std;
 using namespace ARDOUR;
 using namespace PBD;
 
-static const char*               localedir = LOCALEDIR;
 static PBD::ScopedConnectionList engine_connections;
 static PBD::ScopedConnectionList session_connections;
 static Session*                  session = NULL;
@@ -144,7 +144,8 @@ static MyEventLoop* event_loop = NULL;
 static void
 init ()
 {
-	if (!ARDOUR::init (true, localedir)) {
+	const std::string localedir = DAWLab::init_cli_locale (LOCALEDIR);
+	if (!ARDOUR::init (true, localedir.c_str ())) {
 		cerr << "Ardour failed to initialize\n"
 		     << endl;
 		console_madness_end ();
@@ -435,10 +436,13 @@ setup_lua ()
 	    .addFunction ("set_debug_options", &set_debug_options)
 	    .endNamespace ();
 
-	// add a Session::close() method
+	/* Only the standalone interpreter waits before saving. Keep the
+	 * editor's bindings and interactive Session::save_state unchanged. */
 	luabridge::getGlobalNamespace (L)
 	    .beginNamespace ("ARDOUR")
 	    .beginClass<Session> ("Session")
+	    .addFunction ("wait_for_auto_connect", &Session::wait_for_auto_connect)
+	    .addFunction ("save_state", &Session::save_state_after_auto_connect)
 	    .addExtCFunction ("close", &close_session_lua)
 	    .endClass ()
 	    .endNamespace ();

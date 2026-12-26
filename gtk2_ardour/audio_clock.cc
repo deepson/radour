@@ -49,6 +49,7 @@
 #include "ardour/types.h"
 
 #include "ardour_ui.h"
+#include "public_editor.h"
 #include "audio_clock.h"
 #include "enums_convert.h"
 #include "gui_thread.h"
@@ -2274,7 +2275,7 @@ AudioClock::locate ()
 		return;
 	}
 
-	_session->request_locate (last_when().samples());
+	PublicEditor::request_manual_locate (_session, last_when().samples());
 }
 
 void

@@ -1,0 +1,286 @@
+{
+  "schema": 1,
+  "platform": "org.freedesktop.Platform//26.08",
+  "architecture": "x86_64",
+  "build": [
+    {
+      "project": "libsigc++",
+      "version_hint": "2.12.2",
+      "provides": [
+        "libsigc-2.0.so.0"
+      ],
+      "after": [],
+      "abi": "Сохранить линию 2.x для GTKmm."
+    },
+    {
+      "project": "glibmm",
+      "version_hint": "2.66.10",
+      "provides": [
+        "libglibmm-2.4.so.1",
+        "libgiomm-2.4.so.1"
+      ],
+      "after": [
+        "libsigc++"
+      ],
+      "abi": "Обе библиотеки из одной сборки с ABI 2.4."
+    },
+    {
+      "project": "cairomm",
+      "version_hint": "1.14.6",
+      "provides": [
+        "libcairomm-1.0.so.1"
+      ],
+      "after": [
+        "libsigc++"
+      ],
+      "abi": "Обёртка Cairo ABI 1.0."
+    },
+    {
+      "project": "pangomm",
+      "version_hint": "2.46.5",
+      "provides": [
+        "libpangomm-1.4.so.1"
+      ],
+      "after": [
+        "glibmm",
+        "cairomm"
+      ],
+      "abi": "Обёртка Pango ABI 1.4."
+    },
+    {
+      "project": "lv2",
+      "version_hint": "1.18.10",
+      "provides": [],
+      "after": [],
+      "abi": "Заголовки и спецификации LV2 для сборки."
+    },
+    {
+      "project": "zix",
+      "version_hint": "0.8.2",
+      "provides": [
+        "libzix-0.so.0"
+      ],
+      "after": [],
+      "abi": "Вспомогательная зависимость Sord и Lilv."
+    },
+    {
+      "project": "serd",
+      "version_hint": "0.32.10",
+      "provides": [
+        "libserd-0.so.0"
+      ],
+      "after": [],
+      "abi": "ABI serd-0."
+    },
+    {
+      "project": "sord",
+      "version_hint": "0.16.22",
+      "provides": [
+        "libsord-0.so.0"
+      ],
+      "after": [
+        "serd",
+        "zix"
+      ],
+      "abi": "ABI sord-0."
+    },
+    {
+      "project": "sratom",
+      "version_hint": "0.6.22",
+      "provides": [
+        "libsratom-0.so.0"
+      ],
+      "after": [
+        "lv2",
+        "serd",
+        "sord"
+      ],
+      "abi": "ABI sratom-0."
+    },
+    {
+      "project": "lilv",
+      "version_hint": "0.28.0",
+      "provides": [
+        "liblilv-0.so.0"
+      ],
+      "after": [
+        "lv2",
+        "serd",
+        "sord",
+        "sratom",
+        "zix"
+      ],
+      "abi": "Проверить поиск LV2, не добавлять второй Suil вместо встроенного."
+    },
+    {
+      "project": "raptor",
+      "version_hint": "2.0.16",
+      "provides": [
+        "libraptor2.so.0"
+      ],
+      "after": [],
+      "abi": "Собрать с curl, XML и ICU целевой платформы."
+    },
+    {
+      "project": "liblrdf",
+      "version_hint": "0.6.1",
+      "provides": [
+        "liblrdf.so.2"
+      ],
+      "after": [
+        "raptor"
+      ],
+      "abi": "Сохранить поддержку RDF для LADSPA."
+    },
+    {
+      "project": "liblo",
+      "version_hint": "0.36",
+      "provides": [
+        "liblo.so.7"
+      ],
+      "after": [],
+      "abi": "ABI OSC, сетевые разрешения остаются вне рецепта."
+    },
+    {
+      "project": "rubberband",
+      "version_hint": "4.0.0",
+      "provides": [
+        "librubberband.so.3"
+      ],
+      "after": [],
+      "abi": "Использовать FFTW и libsamplerate платформы."
+    },
+    {
+      "project": "vamp-plugin-sdk",
+      "version_hint": "2.10",
+      "provides": [
+        "libvamp-sdk.so.2",
+        "libvamp-hostsdk.so.3"
+      ],
+      "after": [],
+      "abi": "Общая сборка SDK и host SDK с согласованным C++ ABI."
+    },
+    {
+      "project": "libjpeg-turbo",
+      "version_hint": "3.2.1",
+      "provides": [
+        "libjpeg.so.8"
+      ],
+      "after": [],
+      "abi": "Нужны совместимость JPEG 8 и LIBJPEG_8.0. Вариант SDK с ABI 62 требует полной перелинковки потребителей."
+    },
+    {
+      "project": "libunibreak",
+      "version_hint": "7.0",
+      "provides": [
+        "libunibreak.so.7"
+      ],
+      "after": [],
+      "abi": "Для профиля libass с поддержкой переноса строк."
+    },
+    {
+      "project": "libass",
+      "version_hint": "0.17.5",
+      "provides": [
+        "libass.so.9"
+      ],
+      "after": [
+        "libunibreak"
+      ],
+      "abi": "Сохранить поддержку субтитров, собрать с HarfBuzz и FriBidi платформы."
+    },
+    {
+      "project": "ffmpeg",
+      "version_hint": "9.0.2",
+      "provides": [
+        "libavcodec.so.63",
+        "libavformat.so.63",
+        "libavutil.so.61",
+        "libswscale.so.10",
+        "libswresample.so.7"
+      ],
+      "after": [],
+      "abi": "Единая сборка shared. Пересобрать все потребители при переходе на другой набор ABI. Зафиксировать кодеки, конфигурацию и дополнительные зависимости."
+    },
+    {
+      "project": "aubio",
+      "version_hint": "0.4.9",
+      "provides": [
+        "libaubio.so.5"
+      ],
+      "after": [
+        "ffmpeg"
+      ],
+      "abi": "Согласовать FFmpeg с редактором, использовать FFTW, libsamplerate и libsndfile платформы."
+    },
+    {
+      "project": "libwebsockets",
+      "version_hint": "4.5.8",
+      "provides": [
+        "libwebsockets.so.21"
+      ],
+      "after": [],
+      "abi": "Общая библиотека для двух поверхностей управления. Использовать TLS целевой платформы."
+    },
+    {
+      "project": "fluidsynth",
+      "version_hint": "2.6.2",
+      "provides": [
+        "libfluidsynth.so.3"
+      ],
+      "after": [],
+      "abi": "Ветка Calf. Дополнительно перенести ресурсы и проверить SoundFonts."
+    },
+    {
+      "project": "krb5",
+      "version_hint": "1.22.2",
+      "provides": [
+        "libgssapi_krb5.so.2",
+        "libk5crypto.so.3",
+        "libkrb5.so.3"
+      ],
+      "after": [],
+      "abi": "Только частное окружение Wine, ABI MIT."
+    },
+    {
+      "project": "libgphoto2",
+      "version_hint": "2.5.34",
+      "provides": [
+        "libgphoto2.so.6",
+        "libgphoto2_port.so.12"
+      ],
+      "after": [],
+      "abi": "Модули Wine для камер. Не предоставлять устройствам доступ автоматически."
+    },
+    {
+      "project": "libpcap",
+      "version_hint": "1.11.0",
+      "provides": [
+        "libpcap.so.1"
+      ],
+      "after": [],
+      "abi": "Для поставляемого модуля Wine. Не запрашивать сеть или привилегии захвата."
+    },
+    {
+      "project": "pcsclite",
+      "version_hint": "2.5.3",
+      "provides": [
+        "libpcsclite.so.1"
+      ],
+      "after": [],
+      "abi": "Клиент PC/SC для модуля Wine, без открытия сокета службы."
+    },
+    {
+      "project": "sane",
+      "version_hint": "1.4.0",
+      "provides": [
+        "libsane.so.1"
+      ],
+      "after": [],
+      "abi": "Модуль SANE для Wine, без проброса устройств."
+    }
+  ],
+  "relink": {
+    "libcurl.so.4": "Перелинковать потребителей CURL_OPENSSL_4 с libcurl из SDK 26.08 и повторить проверку. Не подменять платформенный SONAME."
+  }
+}

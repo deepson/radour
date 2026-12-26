@@ -33,6 +33,7 @@ depcomp
 .gdb_history
 core
 core.*
+!/rust-daw/crates/core/
 vgcore.*
 .vscode
 cscope.files
@@ -152,3 +153,10 @@ waf3-*
 
 # misc custom files git should ignore
 /local
+
+# Local release outputs, never user sessions or credentials
+/dist/
+/.env
+/.env.*
+/exports/
+*.bundle

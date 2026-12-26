@@ -120,6 +120,10 @@ public:
 	void clear_history ();
 	void snapshot_history (bool need_lock);
 
+	/** Enable or suspend per-control mementos while a host owns the
+	 *  complete undoable pass. Change only between passes at rest. */
+	void set_write_pass_history (bool enabled);
+
 	ControlList::InterpolationStyle default_interpolation () const;
 
 private:

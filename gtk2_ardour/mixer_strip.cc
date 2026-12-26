@@ -83,6 +83,7 @@
 #include "mixer_ui.h"
 #include "keyboard.h"
 #include "public_editor.h"
+#include "route_time_axis.h"
 #include "send_ui.h"
 #include "io_selector.h"
 #include "utils.h"
@@ -1139,6 +1140,9 @@ MixerStrip::build_route_ops_menu ()
 	/* Plugin / Processor related */
 	if (active) {
 		items.push_back (SeparatorElem());
+		if (auto* view = dynamic_cast<RouteTimeAxisView*> (PublicEditor::instance ().time_axis_view_from_stripable (_route))) {
+			view->append_last_automation_items (items);
+		}
 	}
 
 	if (active && !Profile->get_mixbus ()) {

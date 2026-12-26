@@ -40,6 +40,9 @@ def build(bld):
     obj.vnum            = SUIL_VERSION
     obj.uselib          = [ 'LV2' ]
     obj.defines         = defines
+    if bld.env['DEST_OS'] == 'linux' and bld.env['PROGRAM_NAME'] == 'DAWLab':
+        # Only the loader, not the independently built wrapper, gets this option.
+        obj.defines = defines + ['DAWLAB_SUIL_ORIGIN']
     obj.install_path    = module_dir
 
     if sys.platform == 'darwin':

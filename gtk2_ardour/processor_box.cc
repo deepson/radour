@@ -84,6 +84,10 @@
 #include "actions.h"
 #include "ardour_dialog.h"
 #include "ardour_ui.h"
+#ifdef __linux__
+#include "lab_plugin_dialog.h"
+#include "pbd/enumwriter.h"
+#endif
 #include "gui_thread.h"
 #include "io_selector.h"
 #include "keyboard.h"
@@ -95,6 +99,8 @@
 #include "plugin_ui.h"
 #include "port_insert_ui.h"
 #include "processor_box.h"
+#include "insert_labels.h"
+#include "route_time_axis.h"
 #include "processor_selection.h"
 #include "public_editor.h"
 #include "return_ui.h"
@@ -158,6 +164,195 @@ static void set_routing_color (cairo_t* cr, bool midi)
 	}
 }
 
+sigc::signal<void, PluginInsert const*> Inserts::changed;
+
+namespace {
+
+#ifdef __linux__
+class PluginHostItem : public Gtk::MenuItem
+{
+public:
+	PluginHostItem () : Gtk::MenuItem (_("Хост этого плагина…"))
+	{
+		set_no_show_all (true);
+		signal_activate ().connect ([this] {
+			auto pi = target.lock ();
+			if (!pi || !pi->plugin ()) return;
+			std::string const format = enum_2_string (pi->type ());
+			std::string const id = pi->plugin ()->unique_id ();
+			std::string const name = pi->name ();
+			pi.reset ();
+			DAWLab::show_plugin_dialog (ARDOUR_UI::instance ()->main_window (), format, id, name);
+		});
+	}
+
+	void set_target (std::shared_ptr<PluginInsert> const& pi)
+	{
+		target = pi;
+		if (pi && pi->plugin ()) show (); else hide ();
+	}
+private:
+	std::weak_ptr<PluginInsert> target;
+};
+#endif
+
+/* The popup is shared by all strips. Keep only weak targets across both
+ * popup and dialog. Right-clicking an existing selection preserves its order. */
+class MixerLabelItem : public Gtk::MenuItem
+{
+public:
+	MixerLabelItem ()
+	{
+		set_no_show_all (true);
+		signal_activate ().connect (sigc::mem_fun (*this, &MixerLabelItem::edit));
+	}
+
+	void set_targets (std::shared_ptr<Route> const& route, ProcessorBox::ProcSelection const& selection)
+	{
+		_route = route;
+		_targets.clear ();
+		for (auto const& processor : selection) {
+			auto pi = std::dynamic_pointer_cast<PluginInsert> (processor);
+			if (pi && pi->plugin ()) {
+				_targets.push_back (pi);
+			}
+		}
+
+		if (_targets.empty ()) {
+			hide ();
+			return;
+		}
+		set_label (string_compose (_("Подпись и назначение… (%1)"), _targets.size ()));
+		set_sensitive (route->session ().writable ());
+		show ();
+	}
+
+private:
+	std::weak_ptr<Route> _route;
+	std::vector<std::weak_ptr<PluginInsert>> _targets;
+
+	void edit ()
+	{
+		auto const weak_route = _route;
+		auto route = weak_route.lock ();
+		if (!route || _targets.empty ()) {
+			return;
+		}
+
+		ArdourDialog dialog (string_compose (_("Подписи в микшере — %1"), route->name ()), true);
+		Gtk::Table table (_targets.size () + 1, 3);
+		table.set_row_spacings (6);
+		table.set_col_spacings (10);
+		auto label = [&table] (std::string const& text, unsigned col, unsigned row) {
+			auto* l = manage (new Gtk::Label (text));
+			l->set_alignment (0, 0.5);
+			l->set_max_width_chars (26);
+			l->set_ellipsize (Pango::ELLIPSIZE_END);
+			l->set_tooltip_text (text);
+			table.attach (*l, col, col + 1, row, row + 1, Gtk::FILL, Gtk::SHRINK);
+		};
+		label (_("Плагин"), 0, 0);
+		label (_("Подпись"), 1, 0);
+		label (_("Назначение"), 2, 0);
+
+		std::vector<Inserts::Edit> edits;
+		std::vector<std::pair<Gtk::Entry*, Gtk::Entry*>> fields;
+		for (auto const& weak : _targets) {
+			auto pi = weak.lock ();
+			if (!pi) {
+				return;
+			}
+			auto n = Inserts::number (*route, *pi);
+			if (!n) {
+				return;
+			}
+			auto const before = Inserts::read (*pi);
+			edits.push_back ({pi, before, {}});
+			unsigned const row = edits.size ();
+			label (std::to_string (n) + " · " + Inserts::original (*pi), 0, row);
+			auto entry = [&] (unsigned col, std::string const& text) {
+				auto* e = manage (new Gtk::Entry);
+				e->set_width_chars (col == 1 ? 16 : 24);
+				e->set_max_length (std::max<size_t> (96, Glib::ustring (text).size ()));
+				e->set_text (text);
+				e->set_activates_default (true);
+				table.attach (*e, col, col + 1, row, row + 1, Gtk::EXPAND | Gtk::FILL, Gtk::SHRINK);
+				return e;
+			};
+			auto* name = entry (1, before.text);
+			fields.emplace_back (name, entry (2, before.purpose));
+		}
+		route.reset ();
+
+		auto* box = dialog.get_vbox ();
+		box->set_border_width (12);
+		box->set_spacing (8);
+		Gtk::ScrolledWindow scroll;
+		scroll.set_policy (Gtk::POLICY_AUTOMATIC, Gtk::POLICY_AUTOMATIC);
+		scroll.add (table);
+		box->pack_start (scroll);
+		Gtk::Label hint (_("Пустая подпись возвращает имя процессора. Настройки звука сохраняются."));
+		hint.set_alignment (0, 0.5);
+		box->pack_start (hint, PACK_SHRINK);
+		Gtk::HBox tools (false, 8);
+		Gtk::Button fill (_("Назначение первой строки для всех"));
+		Gtk::Button clear (_("Очистить поля"));
+		if (fields.size () > 1) {
+			fill.signal_clicked ().connect ([&fields] {
+				auto const value = fields.front ().second->get_text ();
+				for (auto& f : fields) {
+					f.second->set_text (value);
+				}
+			});
+			tools.pack_start (fill, PACK_SHRINK);
+		}
+		clear.signal_clicked ().connect ([&fields] {
+			for (auto& f : fields) {
+				f.first->set_text ("");
+				f.second->set_text ("");
+			}
+		});
+		tools.pack_start (clear, PACK_SHRINK);
+		box->pack_start (tools, PACK_SHRINK);
+		dialog.add_button (Gtk::Stock::CANCEL, RESPONSE_CANCEL);
+		dialog.add_button (_("Применить"), RESPONSE_ACCEPT);
+		dialog.set_default_response (RESPONSE_ACCEPT);
+		table.show_all ();
+		auto const size = table.size_request ();
+		scroll.set_size_request (size.width + 32, std::min (size.height + 12, 380));
+		dialog.show_all ();
+		fields.front ().first->grab_focus ();
+		fields.front ().first->select_region (0, -1);
+
+		while (dialog.run () == RESPONSE_ACCEPT) {
+			for (size_t i = 0; i < edits.size (); ++i) {
+				auto& edit = edits[i];
+				edit.after = edit.before;
+				auto update = [] (Gtk::Entry* entry, std::string& value) {
+					if (entry->get_text ().raw () != value) {
+						value = Inserts::clean (entry->get_text ());
+					}
+				};
+				update (fields[i].first, edit.after.text);
+				update (fields[i].second, edit.after.purpose);
+			}
+			route = weak_route.lock ();
+			auto result = route ? Inserts::apply (*route, edits) : Inserts::Stale;
+			route.reset ();
+			if (result == Inserts::Saving) {
+				hint.set_text (_("Идёт сохранение. Повторите применение после его завершения."));
+			} else if (result == Inserts::Stale) {
+				hint.set_text (_("Выбор изменился или недоступен. Правки не применены. Откройте диалог заново."));
+				dialog.set_response_sensitive (RESPONSE_ACCEPT, false);
+			} else {
+				break;
+			}
+		}
+	}
+};
+
+} // namespace
+
 ProcessorEntry::ProcessorEntry (ProcessorBox* parent, std::shared_ptr<Processor> p, Width w)
 	: _button (ArdourButton::led_default_elements)
 	, _position (PreFader)
@@ -198,6 +393,17 @@ ProcessorEntry::ProcessorEntry (ProcessorBox* parent, std::shared_ptr<Processor>
 		std::shared_ptr<PluginInsert> pi = std::dynamic_pointer_cast<PluginInsert> (_processor);
 		if (pi && pi->plugin()) {
 			_plugin_preset_pointer = PluginPresetPtr (new PluginPreset (pi->plugin()->get_info()));
+			auto refresh = [this] (PluginInsert const* changed) {
+				if (_processor.get () == changed) {
+					_button.set_text (name (_width));
+					setup_tooltip ();
+				}
+			};
+#ifdef HAVE_SIGCPP2_12_1
+			Inserts::changed.connect (sigc::track_object (refresh, *this));
+#else
+			Inserts::changed.connect (sigc::track_obj (refresh, *this));
+#endif
 		}
 	}
 	if (_processor) {
@@ -394,10 +600,15 @@ ProcessorEntry::drag_data_get (Glib::RefPtr<Gdk::DragContext> const, Gtk::Select
 }
 
 void
-ProcessorEntry::set_position (ProcessorPosition p, uint32_t num)
+ProcessorEntry::set_position (ProcessorPosition p, uint32_t num, unsigned plugin_number)
 {
 	_position = p;
 	_position_num = num;
+	if (plugin_number != _plugin_number) {
+		_plugin_number = plugin_number;
+		_button.set_text (name (_width));
+		setup_tooltip ();
+	}
 	setup_visuals ();
 }
 
@@ -554,12 +765,19 @@ ProcessorEntry::setup_tooltip ()
 				postfix += string_compose(_("\nThis plugin has been replicated %1 times."), replicated);
 			}
 
-			if (pi->plugin()->has_editor()) {
-				set_tooltip (_button,
-						string_compose (_("<b>%1</b>\nDouble-click to show GUI.\n%2+double-click to show generic GUI.%3"), name (Wide), Keyboard::secondary_modifier_name (), postfix));
-			} else {
-				set_tooltip (_button,
-						string_compose (_("<b>%1</b>\nDouble-click to show generic GUI.%2"), name (Wide), postfix));
+			_plugin_title = Inserts::title (*pi, _plugin_number);
+			for (auto* control : _controls) {
+				if (control->visible ()) {
+					control->set_tooltip ();
+				}
+			}
+			std::string const title = Gtkmm2ext::markup_escape_text (_plugin_title);
+			std::string const tip = pi->plugin ()->has_editor ()
+				? string_compose (_("<b>%1</b>\nDouble-click to show GUI.\n%2+double-click to show generic GUI.%3"), title, Keyboard::secondary_modifier_name (), postfix)
+				: string_compose (_("<b>%1</b>\nDouble-click to show generic GUI.%2"), title, postfix);
+			set_tooltip (_button, tip);
+			if (_plugin_display) {
+				set_tooltip (*_plugin_display, tip);
 			}
 			return;
 		}
@@ -695,6 +913,17 @@ ProcessorEntry::name (Width w) const
 			}
 		}
 
+		if (pi) {
+			if (_plugin_number) {
+				name_display += std::to_string (_plugin_number) + (w == Wide ? " · " : " ");
+			}
+			std::string const label = Inserts::read (*pi).text;
+			if (!label.empty ()) {
+				/* Keep UTF-8 code points intact on narrow strips. */
+				name_display += w == Wide ? label : Glib::ustring (label).substr (0, 5).raw ();
+				return name_display;
+			}
+		}
 		switch (w) {
 		case Wide:
 			name_display += _processor->display_name();
@@ -1016,6 +1245,7 @@ bool
 ProcessorEntry::Control::build_ui ()
 {
 	if (_have_ui) {
+		set_tooltip ();
 		return true;
 	}
 
@@ -1098,10 +1328,14 @@ ProcessorEntry::Control::set_tooltip ()
 	if (!c) {
 		return;
 	}
-	std::string tt = _name + ": " + ARDOUR::value_as_string (c->desc(), c->get_value ());
+	std::string tt = _name;
+	if (!_entry._plugin_title.empty ()) {
+		tt = _entry._plugin_title + "\n" + tt + " [" + std::to_string (c->parameter ().id ()) + "]";
+	}
+	tt += ": " + ARDOUR::value_as_string (c->desc(), c->get_value ());
 	string sm = Gtkmm2ext::markup_escape_text (tt);
 	_slider_persistant_tooltip.set_tip (sm);
-	ArdourWidgets::set_tooltip (_button, Gtkmm2ext::markup_escape_text (sm));
+	ArdourWidgets::set_tooltip (_button, sm);
 }
 
 void
@@ -1162,6 +1396,9 @@ ProcessorEntry::Control::button_clicked ()
 
 	bool const n = _button.get_active ();
 
+	/* Inline toggles have no slider StartGesture. Report the GUI touch
+	 * without starting a write pass or changing Touch/Latch behaviour. */
+	Controllable::ControlTouched (c);
 	c->set_value (n ? 0 : 1, Controllable::NoGroup);
 	_button.set_active (!n);
 	set_tooltip ();
@@ -1798,15 +2035,7 @@ ProcessorEntry::PluginInlineDisplay::PluginInlineDisplay (ProcessorEntry& e, std
 	, _scroll (false)
 	, _given_max_height (max_height)
 {
-	std::string postfix = string_compose(_("\n%1+double-click to toggle inline-display"), Keyboard::tertiary_modifier_name ());
-
-	if (_plug->has_editor()) {
-		set_tooltip (*this,
-				string_compose (_("<b>%1</b>\nDouble-click to show GUI.\n%2+double-click to show generic GUI.%3"), e.name (Wide), Keyboard::primary_modifier_name (), postfix));
-	} else {
-		set_tooltip (*this,
-				string_compose (_("<b>%1</b>\nDouble-click to show generic GUI.%2"), e.name (Wide), postfix));
-	}
+	/* ProcessorEntry::setup_tooltip sets both tooltips after construction. */
 }
 
 
@@ -2217,7 +2446,9 @@ ProcessorBox::object_drop (DnDVBox<ProcessorEntry>* source, ProcessorEntry* posi
 		assert (otherproc && proc && pi && opi);
 
 		PBD::ID id = pi->id();
-		XMLNode& state = otherproc->get_state ();
+		std::unique_ptr<XMLNode> source_state (&otherproc->get_state ());
+		XMLNode& state = *source_state;
+		Inserts::preserve_destination (state, *pi);
 		/* strip side-chain state (processor inside processor must be a side-chain)
 		 * otherwise we'll end up with duplicate ports-names.
 		 * (this needs a better solution which retains connections)
@@ -2547,6 +2778,55 @@ ProcessorBox::show_processor_menu (int arg)
 		pi = std::dynamic_pointer_cast<PluginInsert> (single_selection->processor ());
 	}
 
+	MixerLabelItem* label_item = static_cast<MixerLabelItem*> (processor_menu->get_data ("mixer-label-item"));
+	if (!label_item) {
+		label_item = manage (new MixerLabelItem);
+		Gtk::Widget* rename = ActionManager::get_widget ("/ProcessorMenu/rename");
+		int position = 0;
+		for (auto& item : processor_menu->items ()) {
+			++position;
+			if (&item == rename) {
+				break;
+			}
+		}
+		processor_menu->insert (*label_item, position);
+		processor_menu->set_data ("mixer-label-item", label_item);
+	}
+	ProcSelection targets;
+	if (!channelstrip_selected ()) {
+		get_selected_processors (targets);
+	}
+	label_item->set_targets (_route, targets);
+
+#ifdef __linux__
+	auto* hosts = static_cast<PluginHostItem*> (processor_menu->get_data ("lab-plugin-host-item"));
+	if (!hosts) {
+		hosts = manage (new PluginHostItem);
+		processor_menu->append (*hosts);
+		processor_menu->set_data ("lab-plugin-host-item", hosts);
+	}
+	hosts->set_target (targets.size () == 1 ? pi : nullptr);
+#endif
+
+	auto* lanes = static_cast<Gtk::MenuItem*> (processor_menu->get_data ("insert-lanes"));
+	if (!lanes) {
+		lanes = manage (new Gtk::MenuItem (_("Полосы автоматизации")));
+		lanes->set_no_show_all (true);
+		processor_menu->insert (*lanes, 0);
+		processor_menu->set_data ("insert-lanes", lanes);
+	}
+	lanes->hide ();
+	lanes->unset_submenu ();
+	if (pi && !targets.empty ()) {
+		auto* view = dynamic_cast<RouteTimeAxisView*> (PublicEditor::instance ().time_axis_view_from_stripable (_route));
+		if (view) {
+			if (auto* menu = view->build_insert_automation_menu (pi)) {
+				lanes->set_submenu (*manage (menu));
+				lanes->show ();
+			}
+		}
+	}
+
 	manage_pins_action->set_sensitive (pi != 0 && !channelstrip_selected ());
 
 	if (std::dynamic_pointer_cast<Track>(_route)) {
@@ -2572,7 +2852,7 @@ ProcessorBox::show_processor_menu (int arg)
 	edit_generic_action->set_sensitive (one_processor_can_be_edited ());
 	edit_action->set_sensitive (pi && pi->plugin()->has_editor ());
 
-	/* disallow rename for multiple selections, for plugin inserts and for the fader */
+	/* Disallow rename for multiple selections and fixed processor names. */
 	rename_action->set_sensitive (single_selection
 #ifdef MIXBUS
 			&& !mixbus_is_channelstrip (single_selection->processor ())
@@ -3387,16 +3667,19 @@ ProcessorBox::setup_entry_positions ()
 	bool pre_fader = true;
 
 	uint32_t num = 0;
+	unsigned plugin_number = 0;
 	for (list<ProcessorEntry*>::iterator i = children.begin(); i != children.end(); ++i) {
+		auto pi = std::dynamic_pointer_cast<PluginInsert> ((*i)->processor ());
+		unsigned const slot = pi && pi->display_to_user () ? ++plugin_number : 0;
 		if (std::dynamic_pointer_cast<Amp>((*i)->processor()) &&
 		    std::dynamic_pointer_cast<Amp>((*i)->processor())->gain_control()->parameter().type() == GainAutomation) {
 			pre_fader = false;
 			(*i)->set_position (ProcessorEntry::Fader, num++);
 		} else {
 			if (pre_fader) {
-				(*i)->set_position (ProcessorEntry::PreFader, num++);
+				(*i)->set_position (ProcessorEntry::PreFader, num++, slot);
 			} else {
-				(*i)->set_position (ProcessorEntry::PostFader, num++);
+				(*i)->set_position (ProcessorEntry::PostFader, num++, slot);
 			}
 		}
 	}
@@ -3660,7 +3943,7 @@ ProcessorBox::rename_processor (std::shared_ptr<Processor> processor)
 	shared_ptr<PluginInsert> pi = std::dynamic_pointer_cast<PluginInsert> (processor);
 
 	Prompter name_prompter (true);
-	name_prompter.set_title (pi ? _("Rename Processor") : _("Rename Plugin"));
+	name_prompter.set_title (pi ? _("Rename Plugin") : _("Rename Processor"));
 	name_prompter.set_prompt (_("New name:"));
 	name_prompter.set_initial_text (processor->name());
 	name_prompter.add_button (_("Rename"), Gtk::RESPONSE_ACCEPT);
@@ -3683,11 +3966,9 @@ ProcessorBox::rename_processor (std::shared_ptr<Processor> processor)
 	}
 
 	if (pi) {
-		processor->set_name (result);
-
-		PluginUIWindow* plugin_ui = dynamic_cast<PluginUIWindow*> (get_processor_ui (pi));
-		if (plugin_ui) {
-			plugin_ui->set_title (generate_processor_title (pi));
+		if (_route && _route->processor_by_id (pi->id ()) == pi && processor->set_name (result)) {
+			pi->session ().set_dirty ();
+			Inserts::changed (pi.get ());
 		}
 		return;
 	}
@@ -3879,7 +4160,10 @@ ProcessorBox::paste_processor_state (const XMLNodeList& nlist, std::shared_ptr<P
 
 				/* Controllable and automation IDs should not be copied */
 				PBD::Stateful::ForceIDRegeneration force_ids;
-				p->set_state (state, Stateful::current_state_version);
+				if (p->set_state (state, Stateful::current_state_version)) {
+					error << _("Failed to load copied plugin") << endmsg;
+					continue;
+				}
 				/* but retain the processor's ID (LV2 state save) */
 				std::dynamic_pointer_cast<PluginInsert>(p)->update_id (id);
 			}
@@ -4659,11 +4943,13 @@ ProcessorBox::generate_processor_title (std::shared_ptr<PluginInsert> pi)
 
 	SessionObject* owner = pi->owner ();
 	std::string type = PluginManager::plugin_type_name (pi->type ());
+	auto* route = dynamic_cast<Route*> (owner);
+	auto const title = Inserts::title (*pi, route ? Inserts::number (*route, *pi) : 0);
 
 	if (owner) {
-		return string_compose(_("%1: %2 (by %3) [%4]"), owner->name(), pi->name(), maker, type);
+		return string_compose(_("%1: %2 (by %3) [%4]"), owner->name(), title, maker, type);
 	} else {
-		return string_compose(_("%1 (by %2) [%3]"), pi->name(), maker, type);
+		return string_compose(_("%1 (by %2) [%3]"), title, maker, type);
 	}
 }
 

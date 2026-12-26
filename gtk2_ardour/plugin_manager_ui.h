@@ -22,6 +22,9 @@
 #include <ytkmm/box.h>
 #include <ytkmm/button.h>
 #include <ytkmm/liststore.h>
+#if defined(__linux__)
+#include <ytkmm/label.h>
+#endif
 #include <ytkmm/scrolledwindow.h>
 #include <ytkmm/table.h>
 #include <ytkmm/textview.h>
@@ -47,6 +50,9 @@ private:
 	void refill ();
 	void maybe_refill (ArdourWidgets::ArdourButton*);
 	void selection_changed ();
+#if defined(__linux__)
+	void host_action (bool open);
+#endif
 	int name_sorter (Gtk::TreeModel::iterator a, Gtk::TreeModel::iterator b) const;
 	void blacklist_changed (std::string const&);
 	void favorite_changed (std::string const&);
@@ -101,6 +107,9 @@ private:
 			add (plugin);
 			add (can_blacklist);
 			add (can_fav_hide);
+#if defined(__linux__)
+			add (host_unavailable);
+#endif
 		}
 		Gtk::TreeModelColumn<std::string>                                    status;
 		Gtk::TreeModelColumn<bool>                                           blacklisted;
@@ -115,6 +124,9 @@ private:
 		Gtk::TreeModelColumn<ARDOUR::PluginInfoPtr>                          plugin;
 		Gtk::TreeModelColumn<bool>                                           can_blacklist;
 		Gtk::TreeModelColumn<bool>                                           can_fav_hide;
+#if defined(__linux__)
+		Gtk::TreeModelColumn<bool>                                           host_unavailable;
+#endif
 	};
 
 	PluginColumns                plugin_columns;
@@ -142,7 +154,12 @@ private:
 	ArdourWidgets::ArdourButton  _cb_search_base_name;
 	ArdourWidgets::ArdourButton  _cb_search_full_path;
 
+#if defined(__linux__)
+	Gtk::Button _btn_host;
+	Gtk::Label  _host_hint;
+#endif
 	Gtk::Table _top;
+	sigc::connection _selection_connection;
 
 	bool _in_row_change;
 	bool _in_search_change;

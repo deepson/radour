@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// HOST-05/06/15. Only a local, opt-in index created by windows_index.py.
+// No session or command carries executable paths, Wine variables or XML cache data.
+struct WindowsClass {
+    bool v3;
+    unsigned key;
+    PluginInfoPtr info;
+};
+static std::map<std::string,WindowsClass> windows_classes;
+static std::set<std::string> windows_modules;
+static fs::path wine_data, wine_prefix, pinned_wine_prefix;
+// Never change Wine under a live instance or its undo history.
+static bool windows_used=false, windows_live=false;
+static std::string wine_generation;
+
+static void capture_windows_env (bool live) {
+    windows_live=live;
+    if (auto p=getenv ("DAWLAB_WINDOWS_DATA_HOME"); p && *p && fs::path (p).is_absolute ())
+        wine_data=p;
+    if (auto p=getenv ("DAWLAB_GPUI_PINNED_PREFIX"); p && *p)
+        pinned_wine_prefix=p;
+}
+static std::string wine_hash (std::string const& text) {
+    auto h=g_compute_checksum_for_data (G_CHECKSUM_SHA256,reinterpret_cast<guchar const*> (text.data ()),text.size ());
+    std::string value (h); g_free (h);
+    return value;
+}
+static std::string private_data (fs::path const& path, size_t max_size) {
+    struct stat s {};
+    require (lstat (path.c_str (),&s)==0 && S_ISREG (s.st_mode) && s.st_uid==getuid () &&
+        !(s.st_mode & 0022) && s.st_size>0 && uint64_t (s.st_size)<=max_size &&
+        fs::canonical (path)==path,"invalid_index");
+    std::ifstream f (path);
+    std::string bytes (s.st_size,'\0');
+    require (bool (f.read (bytes.data (),s.st_size)),"invalid_index");
+    return bytes;
+}
+// Keep the verified scanner module and its .v?i untouched. A live engine
+// gets its own adapters, peer links and policy, also for verification/render.
+// No shared writable dawlab.toml in another DAW's profile.
+static Json bridge_settings () {
+    try {
+        auto cfg=Json::parse (private_data (wine_data/"dawlab9/windows/host.json",262144));
+        if (!cfg.is_object () || (cfg.contains ("realtime") && !cfg["realtime"].is_boolean ())) return Json::object ();
+        auto valid=[](Json const& n) {return n.is_number_unsigned () && n<=2;};
+        if (cfg.contains ("group") && !valid (cfg["group"])) return Json::object ();
+        if (cfg.contains ("exceptions")) {
+            if (!cfg["exceptions"].is_object ()) return Json::object ();
+            for (auto const& n:cfg["exceptions"]) if (!valid (n)) return Json::object ();
+        }
+        return cfg;
+    } catch (...) {}
+    return Json::object ();
+}
+static fs::path session_bridge (fs::path host, fs::path const& module, fs::path const& target,
+                                bool v3, PluginInfoPtr const& info, Json const& cfg) {
+    auto entry=host/(v3 ? "dawlab-host-vst3.so":"dawlab-host-vst2.so");
+    require (fs::is_regular_file (entry),"missing_adapter");
+    auto mode=cfg.value ("group",1u);
+    if (cfg.contains ("exceptions") && cfg["exceptions"].is_object ())
+        mode=cfg["exceptions"].value (info->unique_id,mode);
+    auto root=fs::path (getenv ("HOME"))/"bridge"/wine_hash (module.string ()+std::to_string (mode));
+    auto relative=v3 ? module.lexically_relative (module.parent_path ().parent_path ().parent_path ().parent_path ()) : module.filename ();
+    auto local=root/relative;
+    if (!fs::exists (local)) {
+        auto peer=v3 ? local.parent_path ().parent_path ()/"x86_64-win"/(module.stem ().string ()+".vst3")
+                     : fs::path (local).replace_extension (".dll");
+        fs::create_directories (local.parent_path ());
+        fs::create_directories (peer.parent_path ());
+        fs::create_symlink (target,peer);
+        std::ofstream out (root/"dawlab.toml");
+        out<<"[\"*\"]\n";
+        if (mode==2 || (mode==1 && !info->creator.empty ())) {
+            auto vendor=mode==2 ? std::string ("all") : info->creator;
+            out<<"group = \"dawlab-"<<getpid ()<<"-"<<wine_hash (vendor).substr (0,12)<<"\"\n";
+        }
+        out.close ();
+        require (out.good (),"bridge_config");
+        fs::copy_file (entry,local);
+    }
+    return local;
+}
+static bool windows_class (std::string const& id, std::string const& type) {
+    auto it=windows_classes.find (id);
+    return it!=windows_classes.end () && type==(it->second.v3 ? "vst3":"lxvst");
+}
+static bool load_windows_catalog () {
+#if defined(VST3_SUPPORT) && defined(LXVST_SUPPORT)
+    if (wine_data.empty ()) return false;
+    try {
+        auto host=fs::canonical ("/proc/self/exe").parent_path ();
+        auto box=host.parent_path ().parent_path ()/"DAW-Lab-Linux-67";
+        auto directory=wine_data/"dawlab9/windows";
+        auto selection=directory/("gpui-"+wine_hash (box.string ())+".json");
+        auto prefix=directory/"default/pfx";
+        if (!pinned_wine_prefix.empty ()) {
+            prefix=pinned_wine_prefix;
+        } else if (fs::exists (selection)) {
+            auto config=Json::parse (private_data (selection,1048576));
+            prefix=config.at ("prefix").get<std::string> ();
+        }
+        require (prefix.is_absolute () && prefix.string ().find ('\0')==std::string::npos);
+        if (wine_prefix.empty ()) wine_prefix=prefix;
+        if (windows_used && prefix!=wine_prefix) return false;
+        auto wine=box/"runtime/wine/bin/wine";
+        auto bridge=host;
+        auto hash=wine_hash (box.string ()+'\0'+prefix.string ()+'\0'+wine.string ());
+        auto base=directory/"scan"/hash;
+        if (!fs::exists (base/"gpui.json")) return false;
+        require (fs::canonical (prefix)==prefix && fs::is_regular_file (prefix/"system.reg") &&
+                 fs::canonical (prefix/"drive_c")==prefix/"drive_c");
+        auto index=Json::parse (private_data (base/"gpui.json",4194304));
+        auto rev=index.at ("profile").get<std::string> ();
+        require (rev.size ()==36 && rev.substr (0,4)=="rev-" && rev.find_first_not_of ("0123456789abcdef",4)==std::string::npos);
+        auto profile=base/rev;
+        auto raw=private_data (profile/"profile.json",16777216);
+        auto digest=wine_hash (raw);
+        require (index.at ("sha256")==digest);
+        bool own=index.value ("provider","")=="dawlab-1";
+        if (!own) {
+            // Previous profiles remain readable, but their adapters are never
+            // instantiated. Session paths always point to our own entry point.
+            auto pointer=Json::parse (private_data (base/"current.json",65536));
+            require (pointer.at ("sha256")==digest && pointer.at ("profile")==profile.string ());
+        }
+        auto info=Json::parse (raw);
+        auto const& env=info.at ("environment");
+        require (info.at ("root")==box.string () && env.at ("WINEPREFIX")==prefix.string () &&
+                 env.at ("WINELOADER")==fs::canonical (wine).string () &&
+                 env.at ("WINESERVER")==fs::canonical (wine.parent_path ()/"wineserver").string ());
+        if (wine_generation==digest) return !windows_classes.empty ();
+        auto& pm=PluginManager::instance ();
+        // Metadata can be replaced while no Windows code has run in this
+        // worker. The same UID may exist in both prefixes.
+        auto settings=bridge_settings ();
+        if (!windows_used) {
+            if (!windows_modules.empty ()) pm.forget_studio_wrappers (windows_modules);
+            windows_classes.clear ();
+            windows_modules.clear ();
+            wine_generation.clear ();
+            wine_prefix=prefix;
+            unsetenv ("WINEDLLOVERRIDES");
+            for (auto k:{"WINEPREFIX","WINELOADER","WINESERVER","WINEDLLOVERRIDES"})
+                if (env.contains (k)) setenv (k,env.at (k).get<std::string> ().c_str (),1);
+            setenv ("WINEDEBUG","-all",1);
+            setenv ("DAWLAB_HOST_DIR",bridge.c_str (),1);
+            setenv ("DAWLAB_WINE_RT",windows_live && settings.value ("realtime",true) ? "1":"0",1);
+            setenv ("PATH",(bridge.string ()+":"+wine.parent_path ().string ()+":/usr/bin:/bin").c_str (),1);
+            setenv ("LC_ALL","C.UTF-8",1);
+        }
+        for (auto const& entry:index.at ("modules")) {
+            try {
+                bool v3=entry.at ("v3").get<bool> ();
+                auto dir=profile/(v3?"home/.vst3/yabridge":"home/.vst/yabridge");
+                auto module=dir/entry.at ("module").get<std::string> ();
+                require (module.extension ()==".so" && fs::canonical (module)==module &&
+                         module.string ().find (dir.string ()+"/")==0);
+                auto peer=v3 ? module.parent_path ().parent_path ()/"x86_64-win"/(module.stem ().string ()+".vst3")
+                             : fs::path (module).replace_extension (".dll");
+                auto target=fs::canonical (peer).string ();
+                require (target.find (prefix.string ()+"/drive_c/")==0 &&
+                         std::find (info.at ("targets").begin (),info.at ("targets").end (),target)!=info.at ("targets").end ());
+                auto image=private_data (module,4194304);
+                if (own) {
+                    auto adapter=host/(v3?"dawlab-host-vst3.so":"dawlab-host-vst2.so");
+                    std::ifstream stream (adapter);
+                    std::string loader (image.size (), '\0');
+                    require (fs::file_size (adapter)==image.size () &&
+                             stream.read (loader.data (),loader.size ()) && loader==image);
+                } else {
+                    // Linux kit 67. Pin the old cache ABI without loading a
+                    // library from the private scan directory or Studio kit.
+                    require (wine_hash (image)==(v3?
+                        "6b13dd26a55fd3855dbcb3cad7168f7cdcaa7dceafa50f6096f35b58dfa89eca":
+                        "b4533abe7eb6a1699fec7d3bb8343c8a7c72f6da23f6305b03fde33dbe7e41bf"));
+                }
+                auto bundle=v3 ? module.parent_path ().parent_path ().parent_path () : module;
+                auto cache=fs::path (v3 ? vst3_cache_file (module.string ()) : vst2_cache_file (module.string ()));
+                require (cache.filename ().string ()==entry.at ("cache"));
+                auto bytes=private_data (profile/"gpui"/cache.filename (),4194304);
+                if (windows_modules.count (module.string ())) continue;
+                fs::create_directories (cache.parent_path ());
+                { std::ofstream out (cache); out<<bytes; require (out.good ()); }
+                if (!pm.add_studio_wrapper (bundle.string (),v3)) continue;
+                windows_modules.insert (module.string ());
+                for (auto const& p : v3 ? pm.vst3_plugin_info () : pm.lxvst_plugin_info ()) {
+                    if (p->path!=module.string () || studio_vst (p->unique_id) || windows_classes.count (p->unique_id)) continue;
+                    auto key=index.at ("keys").at (p->unique_id).get<unsigned> ();
+                    require (key>=102 && key<=1023);
+                    // Never let an indexed wrapper shadow a native class.
+                    auto const& plugins=v3 ? pm.vst3_plugin_info () : pm.lxvst_plugin_info ();
+                    auto it=std::find_if (plugins.begin (),plugins.end (),[&](auto const& t){return t->unique_id==p->unique_id;});
+                    if (it!=plugins.end () && *it==p) {
+                        auto adapter=session_bridge (host,module,target,v3,p,settings);
+                        p->path=adapter.string ();
+                        windows_modules.insert (p->path);
+                        windows_classes.emplace (p->unique_id,WindowsClass {v3,key,p});
+                    }
+                }
+            } catch (...) { std::cerr<<"DAW Lab: skipped invalid Windows VST entry\n"; }
+        }
+        if (!windows_classes.empty ()) wine_generation=digest;
+        return !windows_classes.empty ();
+    } catch (...) { std::cerr<<"DAW Lab: Windows VST index unavailable. Activate the profile again.\n"; }
+#endif
+    return false;
+}

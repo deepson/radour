@@ -1,0 +1,26 @@
+{
+    "id": "org.dawlab.Studio.LV2.EQ10Q",
+    "branch": "lv2-1-26.08",
+    "runtime": "org.dawlab.Studio",
+    "runtime-version": "26.08",
+    "sdk": "org.freedesktop.Sdk",
+    "build-extension": true,
+    "separate-locales": false,
+    "build-options": {
+        "no-debuginfo": true,
+        "strip": false,
+        "prefix": "/app/extensions/LV2/EQ10Q"
+    },
+    "modules": [
+        {
+            "name": "eq10q",
+            "buildsystem": "simple",
+            "build-commands": [
+                "cp -R payload/lv2 payload/share \"$FLATPAK_DEST/\""
+            ],
+            "sources": [
+                { "type": "dir", "path": "payload", "dest": "payload" }
+            ]
+        }
+    ]
+}

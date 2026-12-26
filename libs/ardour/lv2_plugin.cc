@@ -39,6 +39,9 @@
 #include <glibmm.h>
 
 #include "pbd/file_utils.h"
+#ifdef __linux__
+#include "lv2_search_path.h"
+#endif
 #include "pbd/stl_delete.h"
 #include "pbd/compose.h"
 #include "pbd/error.h"
@@ -64,6 +67,9 @@
 #include "ardour/debug.h"
 #include "ardour/lv2_evbuf.h"
 #include "ardour/lv2_plugin.h"
+#ifdef __linux__
+#include "lab_plugin_guard.h"
+#endif
 #include "ardour/midi_patch_manager.h"
 #include "ardour/session.h"
 #include "ardour/tempo.h"
@@ -71,6 +77,7 @@
 #include "ardour/utils.h"
 #include "ardour/worker.h"
 #include "ardour/search_paths.h"
+#include "ardour/filesystem_paths.h"
 
 #include "pbd/i18n.h"
 #include <locale.h>
@@ -3781,6 +3788,65 @@ LV2World::~LV2World()
 	world = NULL;
 }
 
+#if defined(__linux__)
+/* The optional bundles contain only ui:ui triples, never a second DSP.
+ * Keep global LV2_PATH intact and never associate a packaged UI with a
+ * user's replacement plugin that happens to use the same URI. */
+static void
+load_packaged_editors (LilvWorld* world)
+{
+	if (Glib::getenv ("DISPLAY").empty () || Glib::getenv ("DAWLAB_DISABLE_EXTERNAL_UI") == "1") {
+		return;
+	}
+	const string lib = ARDOUR::ardour_dll_directory ();
+	if (!Glib::path_is_absolute (lib) || lib.find (':') != string::npos) {
+		return;
+	}
+	const string data = Glib::path_get_dirname (Glib::path_get_dirname (lib)) + "/share/dawlab/editors/";
+	struct EditorInfo {
+		const char* uri;
+		const char* bank;
+		const char* ui;
+		const char* adapter;
+		const char* peer;
+	};
+	const EditorInfo editors[] = {
+		{"http://eq10q.sourceforge.net/eq/eq10qs", "sapistaEQv2.lv2", "eq10q/lv2/dawlab-eq10q-ui.lv2/",
+		 "eq10q-external.so", "eq10q-peer"},
+		{"http://calf.sourceforge.net/plugins/Compressor", "calf.lv2", "calf/lv2/dawlab-compressor-ui.lv2/",
+		 "compressor-ui.so", "compressor-peer"},
+		{"http://calf.sourceforge.net/plugins/Deesser", "calf.lv2", "deesser/lv2/dawlab-deesser-ui.lv2/",
+		 "deesser-ui.so", "deesser-peer"},
+	};
+	for (const auto& editor : editors) {
+		const string dir = data + editor.ui;
+		if (!Glib::file_test (dir + "manifest.ttl", Glib::FILE_TEST_IS_REGULAR) ||
+		    !Glib::file_test (dir + editor.adapter, Glib::FILE_TEST_IS_REGULAR) ||
+		    !Glib::file_test (dir + editor.peer, Glib::FILE_TEST_IS_EXECUTABLE)) {
+			continue;
+		}
+		LilvNode* uri = lilv_new_uri (world, editor.uri);
+		const LilvPlugin* plugin = lilv_plugins_get_by_uri (lilv_world_get_all_plugins (world), uri);
+		lilv_node_free (uri);
+		if (!plugin) {
+			continue;
+		}
+		const LilvNode* bundle = lilv_plugin_get_bundle_uri (plugin);
+		char* actual = bundle ? lilv_file_uri_parse (lilv_node_as_uri (bundle), nullptr) : nullptr;
+		const string expected = lib + "/LV2/" + editor.bank;
+		const bool bundled = actual && (expected == actual || expected + "/" == actual);
+		lilv_free (actual);
+		if (bundled) {
+			LilvNode* node = lilv_new_file_uri (world, nullptr, dir.c_str ());
+			if (node) {
+				lilv_world_load_bundle (world, node);
+				lilv_node_free (node);
+			}
+		}
+	}
+}
+#endif
+
 void
 LV2World::load_bundled_plugins(bool verbose)
 {
@@ -3802,7 +3868,13 @@ LV2World::load_bundled_plugins(bool verbose)
 			lilv_node_free(node);
 		}
 
+#if defined(__linux__) && defined(LILV_OPTION_LV2_PATH)
+		DAWLab::resolve_lv2_path (world);
+#endif
 		lilv_world_load_all(world);
+#if defined(__linux__)
+		load_packaged_editors (world);
+#endif
 		_bundle_checked = true;
 	}
 }
@@ -3822,6 +3894,11 @@ LV2PluginInfo::~LV2PluginInfo()
 PluginPtr
 LV2PluginInfo::load(Session& session)
 {
+#ifdef __linux__
+	if (!DAWLab::PluginGuard::allow (*this)) {
+		return PluginPtr ();
+	}
+#endif
 	try {
 		PluginPtr plugin;
 		const LilvPlugins* plugins = lilv_world_get_all_plugins(_world.world);

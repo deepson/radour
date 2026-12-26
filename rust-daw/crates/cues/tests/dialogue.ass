@@ -1,0 +1,14 @@
+[Script Info]
+Title: Смена
+[V4+ Styles]
+Format: Name, Fontname, Fontsize
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:02.07,0:00:04.15,Default, Лев ,0,0,0,,{\i1}Во сколько,{\i0}\Nты сказал?
+Comment: 0,0:00:00.10,0:00:03.02,Default,Света,0,0,0,,Не читать.
+Dialogue: 0,0:00:04.20,0:00:03.19,Default,Денис,0,0,0,,Перепутаны метки.
+Format: Actor, Text, End, Start
+Dialogue: Анна,В пять, если успею.,0:00:03.50,0:00:01.50
+Dialogue: Пётр,Всем\hдобрый вечер!,0:00:05.30,0:00:01.50
+[Fonts]
+Dialogue: A,text,0:00:04.00,0:00:01.00

@@ -29,6 +29,7 @@
 #include "ardour/disk_io.h"
 #include "ardour/midi_buffer.h"
 #include "ardour/midi_state_tracker.h"
+#include "ardour/playlist_edit.h"
 
 namespace ARDOUR
 {
@@ -101,6 +102,12 @@ public:
 	LIBARDOUR_API static PBD::Signal<void()> Underrun;
 
 	LIBARDOUR_API void playlist_modified ();
+
+	/* Process thread only. An edit after the exchange belongs to the next
+	 * overwrite, even if the butler is still working on this one. */
+	bool playlist_edit_pending () const { return _playlist_edit.pending (); }
+	bool take_playlist_edit () { return _playlist_edit.take (); }
+
 	LIBARDOUR_API void reset_tracker ();
 
 	LIBARDOUR_API bool declick_in_progress () const;
@@ -256,6 +263,8 @@ private:
 
 	bool _midi_catchup;
 	bool _need_midi_catchup;
+
+	PlaylistEditFlag _playlist_edit;
 };
 
 } // namespace ARDOUR

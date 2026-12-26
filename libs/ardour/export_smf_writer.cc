@@ -65,7 +65,10 @@ ExportSMFWriter::process (MidiBuffer const& buf, sampleoffset_t off, samplecnt_t
 	}
 	for (MidiBuffer::const_iterator i = buf.begin (); i != buf.end (); ++i) {
 		Evoral::Event<samplepos_t> ev (*i, false);
-		if (ev.time () < off) {
+		/* The MIDI port contains a whole cycle even when the requested
+		 * range ends part-way through it. Ignore subsequent events before
+		 * resolving held notes at the exact end of the range below. */
+		if (ev.time () < off || (last_cycle && ev.time () >= off + n_samples)) {
 			continue;
 		}
 

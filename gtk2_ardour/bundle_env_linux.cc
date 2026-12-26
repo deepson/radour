@@ -53,6 +53,17 @@ fixup_bundle_environment (int /*argc*/, char* argv[], string & localedir)
 	 */
 
 	if (!g_getenv ("ARDOUR_BUNDLED")) {
+#if ENABLE_NLS
+		// DAW Lab retains the Waf tree (lib/ardour9 and share/ardour9)
+		// when moved. Avoid binding gettext to the build machine's prefix.
+		const char* translations = g_getenv ("DAWLAB_LOCALEDIR");
+		if (translations && g_path_is_absolute (translations) &&
+		    g_file_test (translations, G_FILE_TEST_IS_DIR) &&
+		    ARDOUR::translations_are_enabled ()) {
+			localedir = translations;
+			Glib::setenv ("GTK_LOCALEDIR", localedir, true);
+		}
+#endif
 		return;
 	}
 

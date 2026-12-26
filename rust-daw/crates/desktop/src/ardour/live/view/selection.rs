@@ -1,0 +1,492 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! EDIT-03. Like Ardour, share a time selection across the selected lanes.
+//! The focused span is kept in Editor.range so the existing single-clip
+//! envelope editor and the separate track fader lane can still use it.
+use super::*;
+use edit::Editor;
+type Span = (i64, i64);
+
+#[derive(Clone, PartialEq, Eq, Default)]
+pub(super) struct Set {
+    pub lanes: Vec<String>,
+    other: Vec<Span>,
+    // Ruler triangles select only time. Never feed an implicit track into
+    // cut, delete or a gain edit when there is no track selection.
+    pub timeline: Option<Span>,
+}
+impl Set {
+    pub fn multiple(&self) -> bool {
+        self.lanes.len() > 1 || !self.other.is_empty()
+    }
+}
+
+pub(super) struct SpanDrag {
+    first: i64,
+    pub ruler: Option<(bool, Pixels)>,
+    scale: Scale,
+    pub at: Point<Pixels>,
+    bypass: bool,
+    pub previous: Editor,
+    pub previous_route: String,
+    pub original: i64,
+    pub original_row: ListOffset,
+    anchor_lane: String,
+    draw_midi: bool,
+    extend: bool,
+    edge: Option<Span>,
+    clip: Option<(String, i64, i64)>,
+}
+
+#[derive(Default)]
+pub(super) struct History {
+    back: Vec<(String, Editor)>,
+    forward: Vec<(String, Editor)>,
+}
+impl History {
+    pub fn can_undo(&self) -> bool {
+        !self.back.is_empty()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.forward.is_empty()
+    }
+}
+fn normalize(mut spans: Vec<Span>) -> Vec<Span> {
+    spans.sort_unstable();
+    let mut result = Vec::<Span>::new();
+    for (a, b) in spans {
+        if a >= b {
+            continue;
+        }
+        if let Some(last) = result.last_mut()
+            && a <= last.1
+        {
+            last.1 = last.1.max(b)
+        } else {
+            result.push((a, b))
+        }
+    }
+    result
+}
+fn inclusive(ids: &[String], a: &str, b: &str) -> Vec<String> {
+    let Some(i) = ids.iter().position(|k| k == a) else {
+        return Vec::new();
+    };
+    let j = ids.iter().position(|k| k == b).unwrap_or(i);
+    ids[i.min(j)..=i.max(j)].to_vec()
+}
+impl Editor {
+    pub fn spans(&self) -> Vec<Span> {
+        let Some(active) = self.range else {
+            return vec![];
+        };
+        let mut spans = self.selection.other.clone();
+        spans.push(active);
+        spans.sort_unstable();
+        spans
+    }
+    pub fn set_intervals(&mut self, lanes: Vec<String>, spans: Vec<Span>, active: i64) {
+        self.clear();
+        let mut spans = normalize(spans);
+        let i = spans
+            .iter()
+            .position(|&(a, b)| (a..b).contains(&active))
+            .unwrap_or(0);
+        self.range = (!spans.is_empty()).then(|| spans.remove(i));
+        self.selection = Set {
+            lanes,
+            other: spans,
+            timeline: None,
+        };
+    }
+}
+impl Live {
+    pub(super) fn selected_lane(&self, id: &str) -> bool {
+        if self.edit.selection.timeline.is_some() {
+            return false;
+        }
+        if self.edit.selection.lanes.is_empty() {
+            id == self.selected
+        } else {
+            self.edit.selection.lanes.iter().any(|k| k == id)
+        }
+    }
+    pub(super) fn marked_lanes(&self) -> Vec<String> {
+        if self.edit.selection.timeline.is_some() {
+            return Vec::new();
+        }
+        if self.edit.selection.lanes.is_empty() {
+            vec![self.selected.clone()]
+        } else {
+            self.edit.selection.lanes.clone()
+        }
+    }
+    pub(super) fn activate_interval(&mut self, t: i64) -> bool {
+        if self.edit.range.is_some_and(|(a, b)| (a..b).contains(&t)) {
+            return true;
+        }
+        if let Some(span) = self
+            .edit
+            .selection
+            .other
+            .iter_mut()
+            .find(|r| (r.0..r.1).contains(&t))
+            && let Some(focus) = &mut self.edit.range
+        {
+            std::mem::swap(span, focus);
+            return true;
+        }
+        false
+    }
+    pub(super) fn selection_checkpoint(&mut self, previous: (String, Editor)) {
+        if previous.0 == self.selected && previous.1 == self.edit {
+            return;
+        }
+        self.selections.forward.clear();
+        if self.selections.back.len() == 64 {
+            self.selections.back.remove(0);
+        }
+        self.selections.back.push(previous);
+    }
+    pub(super) fn selection_step(&mut self, redo: bool) -> Result<(), String> {
+        if self.gesture.is_some() {
+            return Err("Завершите жест".into());
+        }
+        let History { back, forward } = &mut self.selections;
+        let (src, dst) = if redo {
+            (forward, back)
+        } else {
+            (back, forward)
+        };
+        let (id, mut edit) = src.pop().ok_or("История выделения пуста")?;
+        if let Some(s) = &self.state {
+            edit.update(s)
+        }
+        dst.push((
+            std::mem::replace(&mut self.selected, id),
+            std::mem::replace(&mut self.edit, edit),
+        ));
+        Ok(())
+    }
+    pub(super) fn select_lanes(&mut self, action: &str) -> Result<(), String> {
+        if self.gesture.is_some() {
+            return Err("Завершите жест".into());
+        }
+        let old = (self.selected.clone(), self.edit.clone());
+        if action == "clear" {
+            self.edit.clear()
+        } else {
+            if !matches!(action, "all" | "invert") {
+                return Err("Неизвестная команда выделения".into());
+            }
+            let mut ids = self.lane_ids(self.state.as_ref().ok_or("Нет сессии")?);
+            if action == "invert" {
+                ids.retain(|id| !self.selected_lane(id));
+            }
+            if ids.len() > 256 {
+                return Err("Выбрано больше 256 дорожек".into());
+            }
+            if let Some(first) = ids.first() {
+                self.selected = first.clone();
+                let ranges = if self.edit.is_automation() {
+                    vec![]
+                } else {
+                    self.edit.spans()
+                };
+                self.edit
+                    .set_intervals(ids, ranges, self.edit.range.map_or(0, |p| p.0));
+            } else {
+                self.edit.clear()
+            }
+        }
+        self.selection_checkpoint(old);
+        Ok(())
+    }
+    pub(super) fn select_header(&mut self, id: &str, e: &MouseDownEvent) {
+        let Some(s) = self.state.as_ref() else { return };
+        let old = (self.selected.clone(), self.edit.clone());
+        let mut ids = self.lane_ids(s);
+        let multi = e.modifiers.control || e.modifiers.platform;
+        let spans = if self.edit.is_automation() {
+            vec![]
+        } else {
+            self.edit.spans()
+        };
+        if e.modifiers.shift {
+            ids = inclusive(&ids, &self.selected, id);
+        } else if multi {
+            ids.retain(|lane| self.selected_lane(lane) != (lane == id))
+        } else {
+            ids = vec![id.to_string()];
+        }
+        if let Some(g) = s
+            .music
+            .groups
+            .iter()
+            .find(|g| g.active && g.select && g.tracks.iter().any(|k| k == id))
+        {
+            let add = ids.iter().any(|k| k == id);
+            ids = self
+                .lane_ids(s)
+                .into_iter()
+                .filter(|k| {
+                    if g.tracks.contains(k) {
+                        add
+                    } else {
+                        ids.contains(k)
+                    }
+                })
+                .collect();
+        }
+        if ids.is_empty() || ids.len() > 256 {
+            return;
+        }
+        if !ids.contains(&self.selected) || !e.modifiers.shift {
+            self.selected = if ids.iter().any(|s| s == id) {
+                id.to_owned()
+            } else {
+                ids[0].clone()
+            };
+        }
+        self.edit
+            .set_intervals(ids, spans, self.edit.range.map_or(0, |p| p.0));
+        self.selection_checkpoint(old);
+    }
+    pub(super) fn start_range(
+        &mut self,
+        route: &str,
+        scale: Scale,
+        e: &MouseDownEvent,
+        opposite: Option<Span>,
+        clip: Option<(String, i64, i64)>,
+    ) {
+        let extend = (e.modifiers.control || e.modifiers.platform) && !self.edit.is_automation();
+        let first = opposite.map_or_else(
+            || self.snap_pointer(scale, e.position.x, e.modifiers.alt),
+            |(_, fixed)| fixed,
+        );
+        let draw_midi = self.edit.draws_regions()
+            && !extend
+            && opposite.is_none()
+            && clip.is_none()
+            && self.state.as_ref().is_some_and(|s| {
+                s.snap
+                    .session
+                    .tracks
+                    .iter()
+                    .any(|r| !r.audio && r.id == route)
+                    && !s
+                        .music
+                        .clips
+                        .iter()
+                        .any(|c| c.track == route && (c.frame..c.end_frame).contains(&first))
+            });
+        self.gesture = Some(Gesture::Selection(Box::new(SpanDrag {
+            draw_midi,
+            first,
+            ruler: None,
+            scale,
+            at: e.position,
+            bypass: e.modifiers.alt,
+            previous: self.edit.clone(),
+            previous_route: self.selected.clone(),
+            original: scale.start,
+            original_row: self.scroll.logical_scroll_top(),
+            anchor_lane: route.into(),
+            extend,
+            edge: opposite,
+            clip,
+        })));
+        self.selected = route.into();
+        if opposite.is_none() && !extend {
+            self.edit.clear()
+        }
+    }
+    pub(super) fn timeline_span(&mut self, a: i64, b: i64) -> Result<(), String> {
+        if self.gesture.is_some()
+            || a < 0
+            || a >= b
+            || self.state.as_ref().is_none_or(|s| b > s.snap.session.end)
+        {
+            return Err("Проверьте границы выделения времени".into());
+        }
+        let previous = (self.selected.clone(), self.edit.clone());
+        self.edit.clear();
+        self.edit.selection.timeline = Some((a, b));
+        self.selection_checkpoint(previous);
+        Ok(())
+    }
+    // gtk2_ardour/editor_drag.cc, SelectionMarkerDrag at 22ed8656.
+    pub(super) fn ruler_span(
+        &mut self,
+        bounds: Span,
+        start: bool,
+        scale: Scale,
+        e: &MouseDownEvent,
+    ) {
+        if self.gesture.is_some() {
+            return;
+        }
+        let route = self.selected.clone();
+        let edge = if start { bounds } else { (bounds.1, bounds.0) };
+        self.start_range(&route, scale, e, Some(edge), None);
+        if let Some(Gesture::Selection(d)) = &mut self.gesture {
+            d.ruler = Some((start, e.position.x));
+            self.edit.clear();
+            self.edit.selection.timeline = Some(bounds);
+        }
+    }
+    pub(super) fn drag_selection(&mut self, d: &mut SpanDrag, at: Point<Pixels>, finish: bool) {
+        d.at = at;
+        d.scale.start = self.camera.start;
+        let t = self.snap_pointer(d.scale, at.x, d.bypass);
+        if let Some((start, x)) = d.ruler {
+            if (at.x != x || d.scale.start != d.original)
+                && (if start { t < d.first } else { t > d.first })
+            {
+                self.edit.selection.timeline = Some((t.min(d.first), t.max(d.first)));
+            }
+            if finish {
+                self.selection_checkpoint((d.previous_route.clone(), d.previous.clone()))
+            }
+            return;
+        }
+        let span = (d.first.min(t), d.first.max(t));
+        let Some(s) = self.state.as_ref() else { return };
+        if d.draw_midi && span.0 < span.1 {
+            if finish {
+                self.edit.clear();
+                self.send(Action::Music(
+                    json!({"op":"music.region","track":&d.anchor_lane,"start":span.0,"end":span.1}),
+                ));
+            } else {
+                self.edit
+                    .set_intervals(vec![d.anchor_lane.clone()], vec![span], span.0);
+            }
+            return;
+        }
+        let ids = self.lane_ids(s);
+        let bounds = self.scroll.viewport_bounds();
+        let y =
+            at.y.clamp(bounds.top(), (bounds.bottom() - px(1.)).max(bounds.top()));
+        let target = ids
+            .iter()
+            .enumerate()
+            .find(|(i, _)| {
+                self.scroll
+                    .bounds_for_item(*i)
+                    .is_some_and(|b| b.top() <= y && y < b.bottom())
+            })
+            .map(|(_, id)| id.as_str())
+            .unwrap_or_else(|| {
+                if at.y >= bounds.bottom() {
+                    ids.last().map_or(d.anchor_lane.as_str(), String::as_str)
+                } else {
+                    &d.anchor_lane
+                }
+            });
+        let mut tracks = inclusive(&ids, &d.anchor_lane, target);
+        let mut spans = Vec::new();
+        if d.extend || d.edge.is_some() {
+            spans = d.previous.spans();
+            let original = &d.previous.selection.lanes;
+            let preserve = |id: &String| {
+                if original.is_empty() {
+                    id == &d.previous_route
+                } else {
+                    original.contains(id)
+                }
+            };
+            tracks = ids
+                .into_iter()
+                .filter(|id| preserve(id) || (d.edge.is_none() && tracks.contains(id)))
+                .collect();
+            if let Some((moving, fixed)) = d.edge {
+                spans.retain(|&s| s != (moving.min(fixed), moving.max(fixed)));
+            } else if t == d.first && finish {
+                spans.retain(|&(a, b)| !(a..b).contains(&t));
+            }
+        }
+        if span.0 == span.1 && d.edge.is_none() && !d.extend {
+            self.edit.clear();
+            if let Some((id, _, _)) = &d.clip {
+                self.edit.select_inside(id);
+            }
+            if finish {
+                self.send(Action::Seek(t));
+            }
+        } else {
+            if span.0 < span.1 {
+                spans.push(span)
+            }
+            if tracks.len() > 256 || spans.len() > 128 {
+                self.status = "Максимум 256 дорожек и 128 интервалов".into();
+                self.edit = d.previous.clone();
+                self.selected = d.previous_route.clone();
+                return;
+            }
+            self.edit.set_intervals(tracks, spans, span.0);
+            if !self.edit.selection.multiple()
+                && !d.extend
+                && let Some((id, a, b)) = &d.clip
+                && span.0 >= *a
+                && span.1 <= *b
+            {
+                self.edit.select_inside(id)
+            }
+        }
+        if finish {
+            self.selection_checkpoint((d.previous_route.clone(), d.previous.clone()))
+        }
+    }
+    pub(super) fn audio_ids(&self) -> Vec<String> {
+        let Some(s) = &self.state else { return vec![] };
+        let audio: HashSet<_> = s
+            .snap
+            .session
+            .tracks
+            .iter()
+            .filter(|t| t.audio)
+            .map(|t| &t.id)
+            .collect();
+        self.lane_ids(s)
+            .into_iter()
+            .filter(|id| audio.contains(id))
+            .collect()
+    }
+    pub(super) fn audio_lanes(&self) -> Vec<String> {
+        self.audio_ids()
+            .into_iter()
+            .filter(|id| self.selected_lane(id))
+            .collect()
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::{Editor, inclusive, normalize};
+    #[test]
+    fn overlapping_reversed_touching_intervals() {
+        assert_eq!(
+            normalize(vec![(30, 55), (1, 5), (5, 18), (14, 22), (45, 60), (2, 2)]),
+            vec![(1, 22), (30, 60)]
+        )
+    }
+    #[test]
+    fn symmetric_track_selection() {
+        let ids = vec!["a".to_string(), "b".into(), "c".into()];
+        assert_eq!(inclusive(&ids, "c", "b"), ids[1..]);
+        assert_eq!(inclusive(&ids, "b", "c"), ids[1..]);
+    }
+    #[test]
+    fn retain_primary_after_merging() {
+        let mut e = Editor::default();
+        e.set_intervals(
+            vec!["17".into()],
+            vec![(100, 200), (210, 360), (350, 450)],
+            358,
+        );
+        assert_eq!(e.range, Some((210, 450)));
+        assert_eq!(e.spans(), [(100, 200), (210, 450)]);
+        e.clear();
+        assert_eq!(e.spans(), []);
+    }
+}

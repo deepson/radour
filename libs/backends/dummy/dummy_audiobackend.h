@@ -130,6 +130,7 @@ class DummyAudioPort : public DummyPort {
 
 	private:
 		Sample _buffer[8192];
+		const uint64_t _registration;
 
 		// signal generator ('fake' physical inputs)
 		void generate (const pframes_t n_samples);

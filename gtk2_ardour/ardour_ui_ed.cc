@@ -56,6 +56,12 @@
 
 #include "application_bar.h"
 #include "ardour_ui.h"
+#ifdef __linux__
+#include "lab_plugin_dialog.h"
+#include "lab_rt_inspector.h"
+#include "ardour/audioengine.h"
+#include "pbd/enumwriter.h"
+#endif
 #include "public_editor.h"
 #include "audio_clock.h"
 #include "keyboard.h"
@@ -98,6 +104,19 @@ using namespace PBD;
 using namespace Gtkmm2ext;
 using namespace Gtk;
 using namespace Glib;
+
+#ifdef __linux__
+void
+DAWLab::show_current_rt_inspector (Gtk::Window& parent)
+{
+	auto* engine = ARDOUR::AudioEngine::instance ();
+	if (engine && engine->running ()) {
+		show_rt_inspector (parent, engine->sample_rate (), engine->samples_per_cycle ());
+	} else {
+		show_rt_inspector (parent);
+	}
+}
+#endif
 
 int
 ARDOUR_UI::create_editor ()
@@ -298,6 +317,12 @@ ARDOUR_UI::install_actions ()
 	if (Profile->get_mixbus()) {
 		ActionManager::register_action (common_actions, X_("show-ui-prefs"), _("Show more UI preferences"), sigc::mem_fun (*this, &ARDOUR_UI::show_ui_prefs));
 	}
+
+#ifdef __linux__
+	ActionManager::register_action (common_actions, X_("lab-plugin-hosts"), _("Хосты плагинов…"), [this] {
+		DAWLab::show_plugin_dialog (main_window (), "", "", "");
+	});
+#endif
 
 	ActionManager::register_action (common_actions, X_("toggle-meterbridge"), S_("Window|Meterbridge"),  sigc::mem_fun(*this, &ARDOUR_UI::toggle_meterbridge));
 

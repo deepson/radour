@@ -1,0 +1,490 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! REG-07. The x origin moves with the region. All values use the native
+//! control's interface mapping, independently of the waveform and gain.
+//! https://github.com/Ardour/ardour/blob/22ed8656c2533e325322ff11831448e5123e0d4b/gtk2_ardour/region_fx_line.cc#L47-L84
+use super::*;
+use daw_control::engine::Parameter;
+
+#[derive(Clone)]
+pub(super) struct Line {
+    region: String,
+    slot: String,
+    pub(super) name: String,
+    port: u32,
+    play: bool,
+    step: bool,
+    toggle: bool,
+    points: Vec<(i64, f64)>,
+}
+pub(super) struct Active {
+    line: Arc<Line>,
+    revision: u64,
+    request: Option<Receiver<Result<Value, String>>>,
+    pub(super) preview: Option<Arc<Line>>,
+}
+impl Active {
+    pub(super) fn status(&self) -> Value {
+        let l = &self.line;
+        json!({"region":l.region,"slot":l.slot,"index":l.port,"name":l.name,"points":l.points,
+            "play":l.play,"step":l.step,"revision":self.revision,"pending":self.request.is_some() || self.preview.is_some()})
+    }
+}
+impl Line {
+    fn new(region: &str, slot: &Slot, c: &Parameter) -> Result<Self, &'static str> {
+        let lane = c
+            .automation
+            .as_ref()
+            .filter(|l| !l.beats)
+            .ok_or("Параметр не поддерживает эту линию")?;
+        Ok(Self {
+            region: region.into(),
+            slot: slot.id.clone(),
+            name: format!("{} · {}", slot.name, c.label),
+            port: c.index,
+            play: lane.play,
+            step: lane.step,
+            toggle: c.toggle,
+            points: lane.points.iter().map(|p| (p.0, p.1)).collect(),
+        })
+    }
+    fn read(data: &Value, id: &str, index: u32) -> Result<Self, &'static str> {
+        let region = data["region"].as_str().ok_or("Нет области")?;
+        let fx = data["chain"]
+            .as_array()
+            .and_then(|v| v.iter().find(|f| f["id"] == id))
+            .ok_or("Нет вставки в этой области")?;
+        let fx: Slot = serde_json::from_value(fx.clone()).map_err(|_| "Нет описания вставки")?;
+        let c = fx
+            .controls
+            .iter()
+            .find(|c| c.index == index)
+            .ok_or("Нет такого параметра")?;
+        Self::new(region, &fx, c)
+    }
+    fn action(&self, mut cmd: Value) -> Action {
+        cmd["region"] = json!(self.region);
+        cmd["slot"] = json!(self.slot);
+        cmd["index"] = json!(self.port);
+        Action::Clip(cmd)
+    }
+    pub(super) fn paint(
+        &self,
+        w: &mut Window,
+        b: Bounds<Pixels>,
+        scale: Scale,
+        start: i64,
+        len: i64,
+        mark: bool,
+    ) {
+        if self.points.is_empty() {
+            return;
+        }
+        let left = (scale.start - start).max(0);
+        let right = (scale.start + scale.span - start).min(len);
+        if left >= right {
+            return;
+        }
+        let h = f32::from(b.size.height);
+        let pos = |t: i64, unit: f64| {
+            point(
+                px(scale.left + scale.x(start + t)),
+                b.origin.y + px(y(h, unit)),
+            )
+        };
+        let lo = self.points.partition_point(|p| p.0 < left);
+        let hi = self.points.partition_point(|p| p.0 <= right);
+        let nodes = &self.points[lo..hi];
+        let mut path = PathBuilder::stroke(px(1.));
+        let mut u = fx_lane::eval(&self.points, left, self.step, 0.);
+        path.move_to(pos(left, u));
+        for &(t, next) in nodes {
+            if self.step && u != next {
+                path.line_to(pos(t, u))
+            }
+            path.line_to(pos(t, next));
+            u = next;
+        }
+        path.line_to(pos(right, fx_lane::eval(&self.points, right, self.step, u)));
+        let color = if self.play { 0x4589ff } else { 0x9bacc3 };
+        if let Ok(p) = path.build() {
+            w.paint_path(p, rgb(color))
+        }
+        let mouse = w.mouse_position();
+        if mark || b.contains(&mouse) {
+            for &(t, unit) in nodes {
+                let p = pos(t, unit);
+                let hot = (p.x - mouse.x).abs() <= px(6.) && (p.y - mouse.y).abs() <= px(6.);
+                let d = px(if hot { 5. } else { 3. });
+                w.paint_quad(fill(
+                    Bounds::new(p - point(d, d), size(d * 2., d * 2.)),
+                    rgb(if hot { 0xe48c20 } else { color }),
+                ));
+            }
+        }
+    }
+}
+fn y(h: f32, u: f64) -> f32 {
+    1. + (1. - u.clamp(0., 1.) as f32) * (h - 2.).max(1.)
+}
+fn unit(h: f32, y: f32) -> f64 {
+    (1. - f64::from(y - 1.) / f64::from((h - 2.).max(1.))).clamp(0., 1.)
+}
+impl Live {
+    pub(super) fn active_region_parameter(&self, id: &str) -> bool {
+        self.region_line
+            .as_ref()
+            .is_some_and(|a| a.line.region == id)
+    }
+    pub(super) fn display_region_line(&self, id: &str) -> Option<Arc<Line>> {
+        let l = self.region_line.as_ref()?;
+        if l.line.region != id || !self.edit.draws_regions() {
+            return None;
+        }
+        if let Some(Gesture::RegionParameter(d)) = &self.gesture {
+            return Some(d.preview.clone());
+        }
+        Some(l.preview.as_ref().unwrap_or(&l.line).clone())
+    }
+    pub(super) fn line_for(&self, region: &str, slot: &str, port: u32) -> bool {
+        self.region_line
+            .as_ref()
+            .is_some_and(|a| a.line.region == region && a.line.slot == slot && a.line.port == port)
+    }
+    pub(super) fn choose_region_line(
+        &mut self,
+        region: &str,
+        fx: Option<(&Slot, &Parameter)>,
+    ) -> Result<(), String> {
+        let line = fx.map(|(slot, c)| Line::new(region, slot, c)).transpose()?;
+        self.use_line(region, line)
+    }
+    pub(super) fn remote_region_line(&mut self, a: &Value) -> Result<(), String> {
+        let id = a["region"].as_str().ok_or("Область")?;
+        let slot = a["slot"].as_str().ok_or("Вставка")?;
+        let port = a["index"].as_u64().ok_or("Параметр")? as u32;
+        let line = if slot.is_empty() {
+            if port != 0 {
+                return Err("Для усиления укажите индекс 0".into());
+            }
+            None
+        } else {
+            let reply = &a["_live_chain"];
+            if reply["region"] != id
+                || Some(&reply["revision"])
+                    != self
+                        .state
+                        .as_ref()
+                        .map(|s| json!(s.snap.version.revision))
+                        .as_ref()
+            {
+                return Err("Область изменилась".into());
+            }
+            Some(Line::read(reply, slot, port)?)
+        };
+        self.use_line(id, line)
+    }
+    fn use_line(&mut self, id: &str, line: Option<Line>) -> Result<(), String> {
+        let s = self.state.as_ref().ok_or("Сессия закрыта")?;
+        let r = s
+            .regions
+            .iter()
+            .find(|r| r.id == id)
+            .ok_or("Нет аудиообласти")?;
+        if self.gesture.is_some() || self.waiting || s.punch.is_some() {
+            return Err("Закончите текущую правку".into());
+        }
+        self.status = line.as_ref().map_or_else(
+            || "Огибающая усиления".into(),
+            |l| format!("{}   ·   Линия области", l.name),
+        );
+        self.region_line = line.map(|l| Active {
+            line: Arc::new(l),
+            revision: s.snap.version.revision,
+            request: None,
+            preview: None,
+        });
+        self.edit.clear();
+        self.edit.select_inside(id);
+        self.selected = r.track_id.clone();
+        self.set_tool("draw")?;
+        Ok(())
+    }
+    pub(super) fn poll_region_line(&mut self) -> bool {
+        let Some(active) = self.region_line.as_mut() else {
+            return false;
+        };
+        let Some(s) = self.state.as_ref() else {
+            return false;
+        };
+        if self.waiting
+            || s.punch.is_some()
+            || s.snap.session.transport.rolling
+            || s.snap.session.transport.exporting()
+        {
+            return false;
+        }
+        if let Some(rx) = &active.request {
+            let data = match rx.try_recv() {
+                Ok(Ok(reply)) => reply,
+                Err(mpsc::TryRecvError::Empty) => return false,
+                _ => {
+                    self.region_line = None;
+                    return true;
+                }
+            };
+            active.request = None;
+            if data["revision"] != s.snap.version.revision {
+                return false;
+            }
+            if let Ok(line) = Line::read(&data, &active.line.slot, active.line.port) {
+                active.line = Arc::new(line);
+                active.preview = None;
+                active.revision = s.snap.version.revision;
+            } else {
+                self.region_line = None
+            }
+            return true;
+        }
+        if active.revision == s.snap.version.revision {
+            return false;
+        }
+        if !s
+            .shapes
+            .get(&active.line.region)
+            .is_some_and(|c| c.effects > 0)
+        {
+            self.region_line = None;
+            return true;
+        }
+        let (tx, rx) = mpsc::channel();
+        if self
+            .tx
+            .try_send(Action::Remote((
+                "clip.fx_list".into(),
+                json!({"region":active.line.region}),
+                tx,
+            )))
+            .is_ok()
+        {
+            active.request = Some(rx);
+        }
+        false
+    }
+}
+pub(super) struct Drag {
+    src: Arc<Line>,
+    preview: Arc<Line>,
+    revision: u64,
+    scale: Scale,
+    top: f32,
+    height: f32,
+    start: i64,
+    len: i64,
+    at: Point<Pixels>,
+    hit: Option<usize>,
+    axis: rulers::points::Axis,
+    stroke: stroke::Stroke,
+    held: bool,
+    range: Option<(i64, i64)>,
+    bypass: bool,
+}
+impl Live {
+    pub(super) fn begin_region_line(
+        &mut self,
+        region: &str,
+        scale: Scale,
+        span: (i64, i64),
+        bounds: (f32, f32),
+        e: &MouseDownEvent,
+    ) -> bool {
+        let Some(active) = &self.region_line else {
+            return false;
+        };
+        if active.line.region != region {
+            return false;
+        }
+        let Some(s) = self.state.as_ref() else {
+            return true;
+        };
+        if self.waiting
+            || self.gesture.is_some()
+            || active.revision != s.snap.version.revision
+            || s.snap.session.transport.rolling
+            || s.punch.is_some()
+        {
+            self.status = "Остановите транспорт и дождитесь обновления линии".into();
+            return true;
+        }
+        let (start, len) = span;
+        let (top, height) = bounds;
+        let line = &active.line;
+        let x = f32::from(e.position.x) - scale.left;
+        let h = f32::from(e.position.y) - top;
+        let hit = line
+            .points
+            .iter()
+            .enumerate()
+            .map(|(i, &(t, u))| (i, (x - scale.x(start + t)).hypot(h - y(height, u))))
+            .filter(|(_, d)| *d < 6.)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i);
+        if e.button == MouseButton::Right {
+            if let Some(i) = hit {
+                let t = line.points[i].0;
+                if t > 0 && t < len {
+                    self.send(line.action(json!({"op":"clip.fx_curve_remove","from":t})));
+                } else {
+                    self.status = "Концевую точку можно перемещать только по вертикали".into()
+                }
+            } else if e.modifiers.shift {
+                self.region_line = None;
+                self.status = "Огибающая усиления".into();
+            } else {
+                self.send(line.action(
+                    json!({"op":"clip.fx_curve_mode","mode":if line.play{"manual"}else{"play"}}),
+                ));
+            }
+            return true;
+        }
+        let range = if e.modifiers.shift && hit.is_none() {
+            let Some((a, b)) = self
+                .edit
+                .range
+                .filter(|_| self.edit.region_id() == Some(region))
+                .map(|(a, b)| ((a - start).max(0), (b - start).min(len)))
+                .filter(|(a, b)| b - a >= 4)
+            else {
+                self.status = "Выберите участок реплики в режиме R".into();
+                return true;
+            };
+            Some((a, b))
+        } else {
+            None
+        };
+        let mut d = Drag {
+            src: line.clone(),
+            preview: line.clone(),
+            revision: active.revision,
+            scale,
+            top,
+            height,
+            start,
+            len,
+            at: e.position,
+            hit,
+            axis: rulers::points::Axis::new(e, self.views.current.lock_time),
+            held: !e.modifiers.shift && (e.modifiers.control || e.modifiers.platform),
+            stroke: stroke::Stroke::new(e.modifiers.control || e.modifiers.platform),
+            range,
+            bypass: e.modifiers.alt,
+        };
+        d.drag(self, e.position, false);
+        self.gesture = Some(Gesture::RegionParameter(Box::new(d)));
+        true
+    }
+}
+impl Drag {
+    pub(super) fn drag(&mut self, v: &mut Live, at: Point<Pixels>, finish: bool) {
+        let Some(s) = v.state.as_ref() else { return };
+        if s.snap.version.revision != self.revision {
+            return;
+        }
+        let rate = s.model.rate;
+        let dx = f32::from(at.x - self.at.x);
+        let dy = f32::from(at.y - self.at.y);
+        let moved = dx.abs() >= 1.5 || dy.abs() >= 1.5;
+        let snap = |x: Pixels| {
+            (v.snap_pointer(self.scale, x, self.bypass) - self.start).clamp(0, self.len)
+        };
+        let mut p = snap(at.x);
+        let force = |value: f64| {
+            if self.src.toggle {
+                value.round()
+            } else {
+                value
+            }
+        };
+        let mut u = force(unit(self.height, f32::from(at.y) - self.top));
+        let old = &self.src.points;
+        let mut points = old.clone();
+        let change;
+        let eval = |t| fx_lane::eval(old, t, self.src.step, 0.);
+        if let Some(i) = self.hit {
+            if !moved {
+                return;
+            }
+            self.axis.motion(dx, dy);
+            let (prior, value) = old[i];
+            p = if prior == 0
+                || prior == self.len
+                || dx == 0.
+                || self.axis == rulers::points::Axis::Level
+            {
+                prior
+            } else {
+                let a = i.checked_sub(1).map_or(0, |j| old[j].0 + 1);
+                let b = old.get(i + 1).map_or(self.len, |p| p.0 - 1);
+                let origin = self.scale.left + self.scale.x(self.start + prior);
+                snap(px(origin + dx)).clamp(a, b)
+            };
+            u = force(self.axis.level(value, dy, (self.height - 2.).max(1.)));
+            points[i] = (p, u);
+            change = json!({"op":"clip.fx_curve_point","from":prior,"at":p,"value":u});
+        } else if let Some((a, b)) = self.range {
+            let ms = v.edit.ramp_ms();
+            let ramp = ((ms as i64 * rate as i64 + 500) / 1000)
+                .max(1)
+                .min((b - a - 1) / 2);
+            points.retain(|(t, _)| *t < a || *t > b);
+            points.extend([(a, eval(a)), (a + ramp, u), (b - ramp, u), (b, eval(b))]);
+            points.sort_unstable_by_key(|p| p.0);
+            change = json!({"op":"clip.fx_curve_range","start":a,"end":b,"value":u,"ramp_ms":ms});
+        } else if self.held && !moved && self.stroke.len() == 0 {
+            fx_lane::hold(&mut points, p, u, old.first().map_or(u, |x| x.1));
+            change = json!({"op":"clip.fx_curve_step","at":p,"value":u});
+        } else if (moved || self.stroke.len() > 1)
+            && self.stroke.push(
+                (
+                    snap(self.at.x),
+                    force(unit(self.height, f32::from(self.at.y) - self.top)),
+                ),
+                (p, u),
+            )
+        {
+            self.stroke.preview(&mut points, self.len, 64, eval);
+            change = self.stroke.command("clip.fx_curve_draw");
+        } else {
+            match points.binary_search_by_key(&p, |q| q.0) {
+                Ok(i) => points[i] = (p, u),
+                Err(i) => points.insert(i, (p, u)),
+            }
+            change = json!({"op":"clip.fx_curve_point","from":p,"at":p,"value":u});
+        }
+        let line = Arc::make_mut(&mut self.preview);
+        line.points = points;
+        line.play = true;
+        v.status = format!("{}   ·   +{}   ·   {:.1} %", self.src.name, p, u * 100.);
+        if finish {
+            v.send(self.src.action(change));
+            if v.waiting
+                && let Some(l) = v.region_line.as_mut()
+            {
+                l.preview = Some(self.preview.clone());
+            }
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::{unit, y};
+    #[test]
+    fn height_is_relative_to_whole_region_and_not_channel_count() {
+        for h in [27., 48., 96., 768.] {
+            for u in [0., 0.07, 0.5, 0.96, 1.] {
+                assert!((unit(h, y(h, u)) - u).abs() < 2e-7);
+            }
+            assert_eq!(unit(h, -4.), 1.);
+            assert_eq!(unit(h, h + 1.), 0.);
+        }
+    }
+}

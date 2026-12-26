@@ -29,6 +29,7 @@
 #include "ardour/butler.h"
 #include "ardour/debug.h"
 #include "ardour/disk_writer.h"
+#include "ardour/capture_preview.h"
 #include "ardour/midi_playlist.h"
 #include "ardour/midi_source.h"
 #include "ardour/midi_track.h"
@@ -158,6 +159,20 @@ DiskWriter::check_record_status (samplepos_t transport_sample, double speed, boo
 	int possibly_recording = (speed != 0.0f ? 4 : 0)  | (record_enabled() ? 2 : 0) | (can_record ? 1 : 0);
 
 	if (possibly_recording == _last_possibly_recording) {
+		/* Input latency can settle after a seek has already prepared the
+		 * punch. Retain the frozen punch length and timeline origin. Only
+		 * move it if both old and new starts are still reachable. */
+		if (possibly_recording == fully_rec_enabled && !_was_recording && !_loop_location &&
+		    _alignment_style == ExistingMaterial && _capture_start_sample &&
+		    _session.config.get_punch_in () && transport_sample <= _first_recordable_sample) {
+			samplepos_t const first = *_capture_start_sample + _capture_offset + _playback_offset;
+			if (first != _first_recordable_sample && transport_sample <= first) {
+				if (_last_recordable_sample != max_samplepos) {
+					_last_recordable_sample += first - _first_recordable_sample;
+				}
+				_first_recordable_sample = first;
+			}
+		}
 		return;
 	}
 
@@ -531,7 +546,12 @@ DiskWriter::run (BufferSet& bufs, samplepos_t start_sample, samplepos_t end_samp
 		_last_recordable_sample = max_samplepos;
 	}
 
-	if (nominally_recording || (re && _was_recording && _session.get_record_enabled() && punch_in)) {
+	// PunchOut changes the global status before latency-compensated
+	// writers reach their frozen end. Drain that tail even if capture
+	// began manually (Punch In disabled). Coverage below still limits
+	// the write to [_first_recordable_sample, _last_recordable_sample).
+	const bool pending_punch = punch_in || _last_recordable_sample != max_samplepos;
+	if (nominally_recording || (re && _was_recording && _session.get_record_enabled() && pending_punch)) {
 
 		Temporal::OverlapType ot = Temporal::coverage_exclusive_ends (_first_recordable_sample, _last_recordable_sample, start_sample, end_sample);
 		// XXX should this be transport_sample + nframes - 1 ? coverage() expects its parameter ranges to include their end points
@@ -650,6 +670,10 @@ DiskWriter::run (BufferSet& bufs, samplepos_t start_sample, samplepos_t end_samp
 			}
 
 			chaninfo->wbuf->increment_write_ptr (rec_nframes);
+			auto* preview = static_cast<WriterChannelInfo*> (chaninfo)->preview.get ();
+			if (preview) {
+				preview->push (buf.data (rec_offset), rec_nframes);
+			}
 
 		}
 
@@ -1002,6 +1026,13 @@ DiskWriter::reset_capture ()
 
 	_accumulated_capture_offset = 0;
 	_capture_start_sample.reset ();
+	/* A non-RT seek (including a deferred buffering change) can happen
+	 * while armed and rolling towards punch-in. The transport flags may
+	 * still be identical on the next cycle, but the cached range has
+	 * lost its origin. Rebuild all three together in check_record_status. */
+	_first_recordable_sample = max_samplepos;
+	_last_recordable_sample = max_samplepos;
+	_last_possibly_recording = 0;
 	_was_recording = false;
 }
 

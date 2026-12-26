@@ -1,0 +1,671 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Audio pin wiring. The drawn wires and hit targets use one layout.
+//! The graph owner publishes the actual maps after every native edit.
+use super::*;
+use daw_control::engine::PinLayout;
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Pin {
+    Input(usize),
+    Sink(usize, usize),
+    Source(usize, usize),
+    Output(usize),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Wire(&'static str, usize, usize, usize);
+impl Wire {
+    fn between(a: Pin, b: Pin) -> Option<Self> {
+        use Pin::*;
+        Some(match (a, b) {
+            (Input(i), Sink(n, j)) | (Sink(n, j), Input(i)) => Self("in", n, j, i),
+            (Source(n, j), Output(o)) | (Output(o), Source(n, j)) => Self("out", n, j, o),
+            (Input(i), Output(o)) | (Output(o), Input(i)) => Self("thru", 0, o, i),
+            _ => return None,
+        })
+    }
+    fn active(self, m: &PinLayout) -> bool {
+        let Self(mode, n, j, i) = self;
+        let existing = match mode {
+            "in" => m.incoming.get(n).and_then(|row| row.get(j)),
+            "out" => m.outgoing.get(n).and_then(|row| row.get(j)),
+            _ => m.thru.get(j),
+        };
+        existing == Some(&Some(i as u32))
+    }
+    fn command(self, m: &PinLayout) -> Value {
+        let Self(path, n, j, i) = self;
+        json!({"op":"console.pin","path":path,"instance":n,"pin":j,"channel":i,"enabled":!self.active(m)})
+    }
+}
+#[derive(Clone)]
+pub(super) struct Panel {
+    route: String,
+    slot: String,
+    chosen: Option<Pin>,
+    sc: Option<usize>,
+}
+impl Panel {
+    fn target<'a>(&self, s: &'a State) -> Option<(&'a Strip, &'a Slot, &'a PinLayout)> {
+        let r = s.music.console.iter().find(|r| r.id == self.route)?;
+        let slot = r.slots.iter().find(|p| p.id == self.slot)?;
+        Some((r, slot, slot.pins.as_deref()?))
+    }
+    fn node(pin: Pin, pos: (f32, f32), side: bool, chosen: Option<Pin>, cx: &Context<Live>) -> Div {
+        let (x, y) = pos;
+        let square = matches!(pin, Pin::Input(_) | Pin::Output(_));
+        let color = if chosen == Some(pin) {
+            GOLD
+        } else if side {
+            0x357899
+        } else {
+            0x598916
+        };
+        div()
+            .absolute()
+            .left(px(x - 8.))
+            .top(px(y - 8.))
+            .size(px(16.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|b| b.bg(rgba(0xffffff39)))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, w, _| {
+                        let mut path = PathBuilder::fill();
+                        let corners = if square {
+                            [(0., 0.), (10., 0.), (10., 10.), (0., 10.)]
+                        } else {
+                            [(5., 0.), (10., 5.), (5., 10.), (0., 5.)]
+                        };
+                        for (i, (x, y)) in corners.into_iter().enumerate() {
+                            let p = bounds.origin + point(px(x), px(y));
+                            if i == 0 {
+                                path.move_to(p)
+                            } else {
+                                path.line_to(p)
+                            }
+                        }
+                        path.close();
+                        if let Ok(p) = path.build() {
+                            w.paint_path(p, rgb(color));
+                        }
+                    },
+                )
+                .size(px(10.)),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |v, e: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    v.pin_click(pin, false);
+                    if e.click_count == 1 {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |v, _, _, cx| {
+                    v.pin_click(pin, true);
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+    }
+    fn graph(&self, slot: &Slot, m: &PinLayout, frame: f32, cx: &Context<Live>) -> Div {
+        use Pin::*;
+        let n = m.incoming.len();
+        let stride = ((m.sinks.len().max(m.sources.len()) + 1) as f32 * 17.).max(59.);
+        let width = (n as f32 * stride + 32.)
+            .max(frame)
+            .max(slot.inputs.max(slot.outputs) as f32 * 17. + 32.);
+        let bed = width - 32.;
+        let step = bed / n.max(1) as f32;
+        let mut nodes = vec![];
+        let mut wires = vec![];
+        let mut graph = div().relative().flex_none().w(px(width)).h(px(174.)).child(
+            div()
+                .absolute()
+                .left(px(16.))
+                .top(px(42.))
+                .w(px(bed))
+                .h(px(117.))
+                .rounded_md()
+                .bg(dialog_style::button(0x4c4c4e)),
+        );
+        let input = |i: usize| {
+            if i >= slot.inputs as usize {
+                (width - 10., 51. + (i - slot.inputs as usize) as f32 * 15.)
+            } else {
+                (
+                    16. + (i as f32 + 0.5) * bed / slot.inputs.max(1) as f32,
+                    37.,
+                )
+            }
+        };
+        let output = |i: usize| {
+            (
+                16. + (i as f32 + 0.5) * bed / slot.outputs.max(1) as f32,
+                163.,
+            )
+        };
+        for i in 0..slot.inputs as usize + m.sc.len() {
+            let sc = i >= slot.inputs as usize;
+            nodes.push((Input(i), input(i), sc));
+        }
+        for i in 0..slot.outputs as usize {
+            nodes.push((Output(i), output(i), false));
+            if let Some(Some(s)) = m.thru.get(i) {
+                wires.push((input(*s as usize), output(i), true));
+            }
+        }
+        for k in 0..n {
+            let origin = 16. + step * k as f32;
+            graph = graph.child(
+                label(
+                    if step < 95. {
+                        format!("#{}", k + 1)
+                    } else {
+                        format!("Экземпляр #{}", k + 1)
+                    },
+                    INK,
+                )
+                .text_size(px(11.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .absolute()
+                .left(px(origin + 3.))
+                .top(px(82.))
+                .h(px(36.))
+                .w(px(step - 6.))
+                .bg(rgb(0x777777))
+                .rounded_sm(),
+            );
+            for (j, (_, sc)) in m.sinks.iter().enumerate() {
+                let p = (
+                    origin + step * (j + 1) as f32 / (m.sinks.len() + 1) as f32,
+                    82.,
+                );
+                nodes.push((Sink(k, j), p, *sc));
+                if let Some(Some(ch)) = m.incoming[k].get(j) {
+                    wires.push((input(*ch as usize), p, false));
+                }
+            }
+            for j in 0..m.sources.len() {
+                let p = (
+                    origin + step * (j + 1) as f32 / (m.sources.len() + 1) as f32,
+                    118.,
+                );
+                nodes.push((Source(k, j), p, false));
+                if let Some(Some(ch)) = m.outgoing[k].get(j) {
+                    wires.push((p, output(*ch as usize), false));
+                }
+            }
+        }
+        graph = graph
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |b, _, w, _| {
+                        for &((x, y), (u, v), thru) in &wires {
+                            let pos = |i: usize| {
+                                let t = i as f32 / 32.;
+                                let x = x + (u - x) * (t * t * (3. - 2. * t));
+                                let y = y + (v - y) * t;
+                                b.origin + point(px(x), px(y))
+                            };
+                            let mut p = PathBuilder::stroke(px(1.45));
+                            p.move_to(pos(0));
+                            for i in 1..=32 {
+                                if thru && i % 2 == 0 {
+                                    p.move_to(pos(i))
+                                } else {
+                                    p.line_to(pos(i))
+                                }
+                            }
+                            if let Ok(path) = p.build() {
+                                w.paint_path(path, rgb(0x629d16));
+                            }
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .child(
+                label(slot.name.clone(), INK)
+                    .absolute()
+                    .top(px(137.))
+                    .left(px(16.))
+                    .text_center()
+                    .w(px(bed))
+                    .text_size(px(11.))
+                    .truncate(),
+            );
+        for (node, p, side) in nodes {
+            graph = graph.child(Self::node(node, p, side, self.chosen, cx));
+        }
+        div()
+            .absolute()
+            .left(px(157.))
+            .top_0()
+            .w(px(frame))
+            .h(px(177.))
+            .child(
+                div()
+                    .id("port-bed")
+                    .size_full()
+                    .overflow_x_scroll()
+                    .child(graph),
+            )
+    }
+    fn title(pin: Pin, m: &PinLayout, slot: &Slot) -> String {
+        match pin {
+            Pin::Input(i) if i >= slot.inputs as usize => {
+                format!("Боковой вход {}", 1 + i - slot.inputs as usize)
+            }
+            Pin::Input(i) => format!("Вход {}", i + 1),
+            Pin::Output(i) => format!("Выход {}", i + 1),
+            Pin::Sink(n, j) => format!("#{} · {}", n + 1, m.sinks.get(j).map_or("Вход", |p| &p.0)),
+            Pin::Source(n, j) => format!(
+                "#{} · {}",
+                n + 1,
+                m.sources.get(j).map_or("Выход", |p| p.as_str())
+            ),
+        }
+    }
+    pub(super) fn render(&self, v: &Live, cx: &Context<Live>) -> Div {
+        let Some(s) = v.state.as_ref() else {
+            return div();
+        };
+        let Some((r, slot, m)) = self.target(s) else {
+            return div();
+        };
+        let count = m.incoming.len();
+        let frame = (count as f32 * 59. + 32.)
+            .max(151.)
+            .min((v.dimensions.0 - 350.).clamp(151., 550.));
+        let width = frame + 343.;
+        let left = (v.dimensions.0 - width - 2.).clamp(0., 314.5);
+        let x = frame + 173.;
+        let manual = m.manual;
+        let sc = m.sidechain;
+        let mut d = div()
+            .absolute()
+            .left(px(left))
+            .top(px(28.))
+            .w(px(width))
+            .h(px(201.))
+            .bg(dialog_style::raised(BAR))
+            .when_some(dialog_style::current(), |b, _| b.rounded(px(7.)))
+            .shadow_lg()
+            .occlude()
+            .on_mouse_down_out(cx.listener(|v, _, _, cx| {
+                v.floating = None;
+                cx.notify();
+            }))
+            .child(
+                tool(
+                    cx,
+                    "pins-manual",
+                    "Настройка вручную",
+                    manual,
+                    move |v, _, _| {
+                        v.pin_command(
+                            json!({"op":"console.pin_count","count":if manual {0}else{count}}),
+                        );
+                    },
+                )
+                .absolute()
+                .left(px(6.))
+                .top(px(8.))
+                .w(px(137.)),
+            )
+            .child(
+                label(format!("Экземпляры    {count}"), INK)
+                    .absolute()
+                    .top(px(31.))
+                    .left(px(9.))
+                    .text_size(px(11.)),
+            )
+            .child(
+                label(format!("Аудиовходы    {}", slot.inputs), INK)
+                    .absolute()
+                    .top(px(74.))
+                    .left(px(9.)),
+            )
+            .child(
+                label(format!("Аудиовыходы   {}", slot.outputs), INK)
+                    .absolute()
+                    .top(px(94.))
+                    .left(px(9.)),
+            )
+            .child(
+                label(
+                    if m.strict {
+                        "Строгий ввод/вывод"
+                    } else {
+                        "Гибкий ввод/вывод"
+                    },
+                    MUTED,
+                )
+                .absolute()
+                .top(px(115.))
+                .left(px(9.))
+                .text_size(px(11.)),
+            )
+            .child(
+                tool(
+                    cx,
+                    "pins-reset",
+                    "Сбросить связи",
+                    false,
+                    |v, _, _| v.pin_command(json!({"op":"console.pin_default"})),
+                )
+                .absolute()
+                .left(px(6.))
+                .top(px(147.))
+                .w(px(137.)),
+            )
+            .child(self.graph(slot, m, frame, cx))
+            .child(
+                label(r.name.clone(), INK)
+                    .absolute()
+                    .top(px(8.))
+                    .left(px(157.))
+                    .w(px(frame))
+                    .text_center()
+                    .truncate(),
+            )
+            .child(
+                tool(
+                    cx,
+                    "pins-sc",
+                    "Боковая цепь",
+                    sc,
+                    move |v, _, _| {
+                        v.pin_command(json!({"op":"console.pin_sidechain","enabled":!sc}))
+                    },
+                )
+                .absolute()
+                .left(px(x))
+                .top(px(8.))
+                .w(px(136.)),
+            )
+            .child(
+                tool(cx, "pins-close", "×", false, |v, _, _| v.floating = None)
+                    .absolute()
+                    .top(px(8.))
+                    .left(px(x + 139.))
+                    .w(px(21.)),
+            );
+        for (i, (text, n)) in [("+", count + 1), ("−", count.saturating_sub(1))]
+            .into_iter()
+            .enumerate()
+        {
+            let enabled = manual && (1..=64).contains(&n);
+            d = d.child(
+                tool(cx, ("pin-count", i), text, false, move |v, _, _| {
+                    if enabled {
+                        v.pin_command(json!({"op":"console.pin_count","count":n}));
+                    }
+                })
+                .absolute()
+                .left(px(30. + 66. * i as f32))
+                .top(px(46.))
+                .w(px(21.))
+                .when(!enabled, |el| el.opacity(0.35)),
+            );
+        }
+        let hint = self
+            .chosen
+            .map(|pin| format!("{}   →   выберите второй порт", Self::title(pin, m, slot)))
+            .unwrap_or_else(|| {
+                "Соедините два порта щелчками или перетащите. Повторный выбор снимает связь.".into()
+            });
+        d = d.child(
+            label(hint, MUTED)
+                .absolute()
+                .top(px(179.))
+                .left(px(8.))
+                .w(px(width - 16.))
+                .text_size(px(10.))
+                .truncate(),
+        );
+        let mut ports = stack()
+            .id("sidechain-ports")
+            .absolute()
+            .left(px(x))
+            .top(px(31.))
+            .w(px(160.))
+            .max_h(px(143.))
+            .overflow_y_scroll();
+        for (i, links) in m.sc.iter().enumerate() {
+            let mut rows = vec![];
+            for (id, j) in links {
+                if let Some(src) = s.music.console.iter().find(|r| &r.id == id) {
+                    rows.push(format!("{} / {}", src.name, j + 1));
+                }
+            }
+            let mut sends = vec![];
+            for (id, key) in &m.keys[i] {
+                if let Some(src) = s.music.console.iter().find(|r| &r.id == id)
+                    && let Some(delivery) = src.slots.iter().find(|p| &p.id == key)
+                {
+                    rows.push(format!("БЦ {}", src.name));
+                    sends.push((src, delivery));
+                }
+            }
+            let name = if rows.is_empty() {
+                format!("Вход {}   —", i + 1)
+            } else {
+                rows.join(" · ")
+            };
+            ports = ports.child(
+                tool(
+                    cx,
+                    ("choose-sc", i),
+                    name,
+                    self.sc == Some(i),
+                    move |v, _, _| {
+                        if let Some(p) = v.pins_mut() {
+                            p.sc = (p.sc != Some(i)).then_some(i);
+                            p.chosen = None;
+                        }
+                    },
+                )
+                .w_full()
+                .overflow_hidden(),
+            );
+            for (src, delivery) in sends {
+                ports = ports.child(v.aux_level(cx, src, delivery));
+            }
+        }
+        if Live::can_feed_key(slot) {
+            let pick = patchbay::Picker::KeySource(r.id.clone(), slot.id.clone());
+            ports = ports.child(
+                tool(
+                    cx,
+                    "pins-key",
+                    "Посыл из…",
+                    false,
+                    move |v, _, _| {
+                        v.pick(pick.clone(), point(px(left + x - 90.), px(59.)));
+                    },
+                )
+                .w_full(),
+            );
+        } else if !sc {
+            ports = ports.child(
+                label(
+                    "Включите боковую цепь для подключения другой дорожки",
+                    MUTED,
+                )
+                .w_full()
+                .text_size(px(11.))
+                .mt_2(),
+            );
+        }
+        d = d.child(ports);
+        if let Some(i) = self.sc.filter(|&i| i < m.sc.len()) {
+            let mut list = stack()
+                .absolute()
+                .top(px(54.))
+                .left(px(x - 25.))
+                .w(px(187.))
+                .bg(dialog_style::raised(BAR))
+                .border_1()
+                .border_color(dialog_style::edge(BLACK))
+                .when_some(dialog_style::current(), |b, _| b.rounded(px(7.)))
+                .shadow_lg()
+                .occlude();
+            let mut options = stack().id("sc-options").max_h(px(290.)).overflow_y_scroll();
+            for send in [true, false] {
+                options = options.child(
+                    label(
+                        if send {
+                            "Посыл до фейдера"
+                        } else {
+                            "Напрямую с выхода"
+                        },
+                        GOLD,
+                    )
+                    .px_1()
+                    .text_size(px(11.))
+                    .h(px(19.))
+                    .flex_none(),
+                );
+                for src in s
+                    .music
+                    .console
+                    .iter()
+                    .filter(|ch| ch.id != r.id && !ch.master && ch.outputs > 0)
+                {
+                    for j in 0..if send { 1 } else { src.outputs } {
+                        let linked = m.sc[i].contains(&(src.id.clone(), j));
+                        let key = m.keys[i].iter().find(|p| p.0 == src.id);
+                        let enabled = if send { key.is_some() } else { linked };
+                        if !enabled
+                            && (if send {
+                                !m.sc[i].is_empty() || !m.keys[i].is_empty()
+                            } else {
+                                !m.keys[i].is_empty()
+                            })
+                        {
+                            continue;
+                        }
+                        let command = if !send {
+                            json!({"op":"console.pin_patch","source":src.id,"out":j,"in":i,"enabled":!linked})
+                        } else if let Some((route, slot)) = key {
+                            json!({"op":"console.send_remove","route":route,"slot":slot})
+                        } else {
+                            json!({"op":"console.pin_send","source":src.id,"in":i})
+                        };
+                        let text = format!(
+                            "{} {}{}",
+                            if enabled { "✓" } else { "   " },
+                            src.name,
+                            if send {
+                                String::new()
+                            } else {
+                                format!(" / {}", j + 1)
+                            }
+                        );
+                        options = options.child(
+                            label(text, if enabled { GREEN } else { INK })
+                                .truncate()
+                                .px_1()
+                                .h(px(21.))
+                                .flex_none()
+                                .cursor_pointer()
+                                .hover(|el| el.bg(dialog_style::hover(0x53606b)))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |v, _, _, cx| {
+                                        cx.stop_propagation();
+                                        v.pin_command(command.clone());
+                                        cx.notify();
+                                    }),
+                                ),
+                        );
+                    }
+                }
+            }
+            list = list.child(options);
+            d = d.child(list);
+        }
+        d
+    }
+}
+impl Live {
+    pub(in super::super) fn open_pins(&mut self, route: &str, slot: &str) {
+        self.float_at(
+            Popup::Pins(Box::new(Panel {
+                route: route.into(),
+                slot: slot.into(),
+                chosen: None,
+                sc: None,
+            })),
+            point(px(0.), px(0.)),
+            String::new(),
+        );
+    }
+    fn pins_mut(&mut self) -> Option<&mut Panel> {
+        if let Popup::Pins(p) = &mut self.floating.as_mut()?.menu {
+            Some(p)
+        } else {
+            None
+        }
+    }
+    fn pin_command(&mut self, mut a: Value) {
+        let Some(p) = self.pins_mut() else { return };
+        p.chosen = None;
+        p.sc = None;
+        if a["op"] != "console.send_remove" {
+            a["route"] = json!(p.route);
+            a["slot"] = json!(p.slot);
+        }
+        self.send(Action::Console(a));
+    }
+    fn pin_click(&mut self, pin: Pin, up: bool) {
+        let Some(p) = self.pins_mut() else { return };
+        let prev = p.chosen;
+        if up && (prev.is_none() || prev == Some(pin)) {
+            return;
+        }
+        p.sc = None;
+        let Some(wire) = prev.and_then(|a| Wire::between(a, pin)) else {
+            if !up {
+                p.chosen = (prev != Some(pin)).then_some(pin);
+            }
+            return;
+        };
+        let Some(Popup::Pins(p)) = self.floating.as_ref().map(|f| &f.menu) else {
+            return;
+        };
+        let Some((_, _, m)) = self.state.as_ref().and_then(|s| p.target(s)) else {
+            return;
+        };
+        self.pin_command(wire.command(m));
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::{Pin, Wire};
+    #[test]
+    fn pin_pairs_work_both_directions_and_never_wire_two_outputs() {
+        use Pin::*;
+        for (a, b, w) in [
+            (Input(2), Sink(1, 1), Wire("in", 1, 1, 2)),
+            (Source(0, 1), Output(3), Wire("out", 0, 1, 3)),
+            (Input(1), Output(0), Wire("thru", 0, 0, 1)),
+        ] {
+            assert_eq!(Wire::between(a, b), Some(w));
+            assert_eq!(Wire::between(b, a), Some(w));
+        }
+        assert_eq!(Wire::between(Source(1, 0), Source(0, 1)), None);
+    }
+}

@@ -1,0 +1,321 @@
+diff --git a/libs/ardour/ardour/session.h b/libs/ardour/ardour/session.h
+--- a/libs/ardour/ardour/session.h
++++ b/libs/ardour/ardour/session.h
+@@ -1500,4 +1500,10 @@
+-	bool                    _silent;
+-	samplecnt_t             _remaining_latency_preroll;
+-	size_t                  _last_touched_mixer_scene_idx;
++	bool                    _silent;
++	/* Owned by the process callback. Do not retain the pooled EndRoll event. */
++	bool                     _after_punch_out { false };
++	bool                     _punch_clear { false };
++	uint32_t                 _punch_tail { 0 };
++	uint32_t punch_tail_frames () const;
++	void finish_punch_stop ();
++	samplecnt_t             _remaining_latency_preroll;
++	size_t                  _last_touched_mixer_scene_idx;
+
+diff --git a/libs/ardour/ardour/disk_writer.h b/libs/ardour/ardour/disk_writer.h
+--- a/libs/ardour/ardour/disk_writer.h
++++ b/libs/ardour/ardour/disk_writer.h
+@@ -46,3 +46,26 @@
+
+-	bool recordable () const { return _flags & Recordable; }
++	bool recordable () const { return _flags & Recordable; }
++
++	/* Between process cycles only. Zero means no tail and a negative
++	 * result vetoes waiting for any route in this capture pass. */
++	samplecnt_t pending_punch_audio (samplepos_t pos) const {
++		if (!_was_recording) {
++			return 0;
++		}
++		if (!record_enabled () || _loop_location || _alignment_style != ExistingMaterial ||
++		    !_xruns.empty () || !_capture_start_sample || *_capture_start_sample < 0 ||
++		    pos < *_capture_start_sample || _first_recordable_sample < *_capture_start_sample ||
++		    _last_recordable_sample == max_samplepos || _last_recordable_sample <= _first_recordable_sample ||
++		    _playback_offset < 0 || _playback_offset > _last_recordable_sample) {
++			return -1;
++		}
++		samplecnt_t const duration = _last_recordable_sample - _first_recordable_sample;
++		if (pos - *_capture_start_sample < duration || _capture_captured <= 0 || _capture_captured > duration) {
++			return -1;
++		}
++		/* If the count and frozen interval disagree, e.g. after a gap or
++		 * a playback-offset change, more rolling cannot repair the take. */
++		samplecnt_t const left = duration - _capture_captured;
++		return !left || left == _last_recordable_sample - _playback_offset - pos ? left : -1;
++	}
+
+diff --git a/libs/ardour/session_process.cc b/libs/ardour/session_process.cc
+--- a/libs/ardour/session_process.cc
++++ b/libs/ardour/session_process.cc
+@@ -39,2 +39,3 @@
+ #include "ardour/disk_reader.h"
++#include "ardour/disk_writer.h"
+ #include "ardour/graph.h"
+@@ -379,2 +380,47 @@
+
++/* Narrow experiment: only a local, uninterrupted audio punch with a
++ * verified finite tail. Never infer the tail from current input latency. */
++uint32_t
++Session::punch_tail_frames () const
++{
++	if (!_after_punch_out || process_function != &Session::process_with_events ||
++	    !config.get_punch_in () || !config.get_punch_out () || record_status () != Enabled ||
++	    get_play_loop () || get_play_range () || _exporting || config.get_external_sync () ||
++	    !_transport_fsm->rolling () || actual_speed () != 1.0 || _count_in_samples ||
++	    _remaining_latency_preroll || _transport_sample < 0) {
++		return 0;
++	}
++
++	samplecnt_t remaining = 0;
++	auto const rl = routes.reader ();
++	for (auto const& route : *rl) {
++		auto const& writer = route->_disk_writer;
++		if (!writer || !writer->record_enabled ()) {
++			continue;
++		}
++		if (route->data_type () != DataType::AUDIO) {
++			return 0;
++		}
++		samplecnt_t const left = writer->pending_punch_audio (_transport_sample);
++		if (left < 0 || left > nominal_sample_rate () / 10) {
++			return 0; // experimental guard: at most 100 ms plus block rounding
++		}
++		remaining = std::max (remaining, left);
++	}
++	if (next_event != events.end () && (*next_event)->action_sample >= _transport_sample &&
++	    (*next_event)->action_sample - _transport_sample < remaining + get_block_size ()) {
++		return 0; // do not roll through an unrelated scheduled action
++	}
++	return static_cast<uint32_t> (remaining);
++}
++
++void
++Session::finish_punch_stop ()
++{
++	_punch_tail = 0;
++	if (_transport_fsm->rolling ()) {
++		TFSM_STOP (false, _punch_clear);
++	}
++}
++
+ /** Process callback used when the auditioner is not active */
+@@ -397,3 +443,5 @@
+
+-	/* handle any pending events */
++	bool const waiting_for_tail = _punch_tail != 0;
++
++	/* handle any pending events */
+
+@@ -413,24 +461,35 @@
+
+-	/* Playlist edits may arrive much faster than the event queue drains.
+-	 * Take them only when we can hand the buffers to the butler. In
+-	 * particular, keep edits made during capture until recording ends.
+-	 * As with OverwriteAll, snapshot all offsets before waking the butler.
+-	 */
+-	if (!non_realtime_work_pending () && !actively_recording () && _butler->take_playlist_scan ()) {
+-		/* Clear before the snapshot, never after it. An edit published
+-		 * while scanning can request another pass. */
+-		bool overwrite = false;
+-		std::shared_ptr<RouteList const> r = routes.reader ();
+-		for (auto const& route : *r) {
+-			auto const& reader = route->_disk_reader;
+-			if (reader && reader->take_playlist_edit ()) {
+-				reader->set_pending_overwrite (PlaylistModified);
+-				overwrite = true;
+-			}
+-		}
+-		if (overwrite) {
+-			add_post_transport_work (PostTransportOverWrite);
+-			_butler->schedule_transport_work ();
+-		}
+-	}
++	/* Abort in this cycle wins. Further Stop requests cannot extend the
++	 * deadline. A stalled or discontinuous writer ends the wait. */
++	if (waiting_for_tail && _punch_tail && !non_realtime_work_pending ()) {
++		uint32_t const left = punch_tail_frames ();
++		if (!left || left >= _punch_tail) {
++			finish_punch_stop ();
++		} else {
++			_punch_tail = left;
++		}
++	}
++
++	/* Playlist edits may arrive much faster than the event queue drains.
++	 * Take them only when we can hand the buffers to the butler. In
++	 * particular, keep edits made during capture until recording ends.
++	 * As with OverwriteAll, snapshot all offsets before waking the butler.
++	 */
++	if (!_punch_tail && !non_realtime_work_pending () && !actively_recording () && _butler->take_playlist_scan ()) {
++		/* Clear before the snapshot, never after it. An edit published
++		 * while scanning can request another pass. */
++		bool overwrite = false;
++		std::shared_ptr<RouteList const> r = routes.reader ();
++		for (auto const& route : *r) {
++			auto const& reader = route->_disk_reader;
++			if (reader && reader->take_playlist_edit ()) {
++				reader->set_pending_overwrite (PlaylistModified);
++				overwrite = true;
++			}
++		}
++		if (overwrite) {
++			add_post_transport_work (PostTransportOverWrite);
++			_butler->schedule_transport_work ();
++		}
++	}
+
+@@ -949,29 +1008,51 @@
+
+-	bool const postpone = non_realtime_work_pending () && ev->type != SessionEvent::Locate && ev->type != SessionEvent::AutoLoop;
+-	if (postpone || ev->type == SessionEvent::RealTimeOperation) {
+-		/* Transfer ownership before queuing a postponed event or invoking
+-		 * an RT operation whose return can delete it synchronously.
+-		 * _remove_event would delete the event itself. */
+-		if (ev->action_sample != SessionEvent::Immediate) {
+-			auto i = std::find (events.begin (), events.end (), ev);
+-			assert (i != events.end ());
+-			if (i == events.end ()) {
+-				return;
+-			}
+-			if (next_event == i) {
+-				++next_event;
+-			}
+-			if (postpone) {
+-				immediate_events.splice (immediate_events.end (), events, i);
+-			} else {
+-				events.erase (i);
+-			}
+-		} else if (postpone) {
+-			immediate_events.push_back (ev);
+-		}
+-		if (postpone) {
+-			DEBUG_TRACE (DEBUG::SessionEvents, string_compose ("Postponing and moving event to immediate queue: %1 @ %2\n", enum_2_string (ev->type), _transport_sample));
+-			return;
+-		}
+-	}
++	/* Stop remains ordered before a subsequent immediate transport
++	 * command. In particular a Locate must not silently cancel Stop or
++	 * hit the FSM during DeclickToStop. Use the existing postponement. */
++	bool after_stop = false;
++	if (_punch_tail && ev->action_sample == SessionEvent::Immediate && !non_realtime_work_pending ()) {
++		switch (ev->type) {
++		case SessionEvent::StartRoll:
++		case SessionEvent::Locate:
++		case SessionEvent::LocateRoll:
++		case SessionEvent::LocateRollLocate:
++		case SessionEvent::SetTransportSpeed:
++		case SessionEvent::SetTransportMaster:
++		case SessionEvent::SetLoop:
++		case SessionEvent::SetPlayAudioRange:
++		case SessionEvent::Audition:
++			finish_punch_stop ();
++			after_stop = true;
++			break;
++		default:
++			break;
++		}
++	}
++	bool const postpone = after_stop || (non_realtime_work_pending () && ev->type != SessionEvent::Locate && ev->type != SessionEvent::AutoLoop);
++	if (postpone || ev->type == SessionEvent::RealTimeOperation) {
++		/* Transfer ownership before queuing a postponed event or invoking
++		 * an RT operation whose return can delete it synchronously.
++		 * _remove_event would delete the event itself. */
++		if (ev->action_sample != SessionEvent::Immediate) {
++			auto i = std::find (events.begin (), events.end (), ev);
++			assert (i != events.end ());
++			if (i == events.end ()) {
++				return;
++			}
++			if (next_event == i) {
++				++next_event;
++			}
++			if (postpone) {
++				immediate_events.splice (immediate_events.end (), events, i);
++			} else {
++				events.erase (i);
++			}
++		} else if (postpone) {
++			immediate_events.push_back (ev);
++		}
++		if (postpone) {
++			DEBUG_TRACE (DEBUG::SessionEvents, string_compose ("Postponing and moving event to immediate queue: %1 @ %2\n", enum_2_string (ev->type), _transport_sample));
++			return;
++		}
++	}
+
+@@ -1044,5 +1125,16 @@
+
+-	case SessionEvent::EndRoll:
+-		TFSM_STOP (ev->yes_or_no, ev->second_yes_or_no);
+-		break;
++	case SessionEvent::EndRoll:
++		if (ev->action_sample == SessionEvent::Immediate && !ev->yes_or_no && _after_punch_out) {
++			if (_punch_tail) {
++				_punch_clear = _punch_clear || ev->second_yes_or_no;
++				break;
++			}
++			_punch_tail = punch_tail_frames ();
++			if (_punch_tail) {
++				_punch_clear = ev->second_yes_or_no;
++				break;
++			}
++		}
++		TFSM_STOP (ev->yes_or_no, ev->second_yes_or_no);
++		break;
+
+@@ -1057,10 +1149,11 @@
+
+-	case SessionEvent::PunchIn:
+-		// cerr << "PunchIN at " << transport_sample() << endl;
+-		if (config.get_punch_in() && record_status() == Enabled) {
+-			enable_record ();
+-		}
+-		remove = false;
+-		del = false;
+-		break;
++	case SessionEvent::PunchIn:
++		_after_punch_out = false;
++		// cerr << "PunchIN at " << transport_sample() << endl;
++		if (config.get_punch_in() && record_status() == Enabled) {
++			enable_record ();
++		}
++		remove = false;
++		del = false;
++		break;
+
+@@ -1069,7 +1162,8 @@
+-		if (config.get_punch_out()) {
+-			step_back_from_record ();
+-		}
+-		remove = false;
+-		del = false;
+-		break;
++		if (config.get_punch_out()) {
++			_after_punch_out = actively_recording () && config.get_punch_in ();
++			step_back_from_record ();
++		}
++		remove = false;
++		del = false;
++		break;
+
+diff --git a/libs/ardour/session_transport.cc b/libs/ardour/session_transport.cc
+--- a/libs/ardour/session_transport.cc
++++ b/libs/ardour/session_transport.cc
+@@ -89,3 +89,5 @@
+ {
+-	ENSURE_PROCESS_THREAD;
++	ENSURE_PROCESS_THREAD;
++	_after_punch_out = false;
++	_punch_tail = 0;
+
+@@ -195,3 +197,5 @@
+-	_transport_sample = target_sample;
+-	_nominal_jack_transport_sample = std::nullopt;
++	_transport_sample = target_sample;
++	_after_punch_out = false;
++	_punch_tail = 0;
++	_nominal_jack_transport_sample = std::nullopt;
+
+--

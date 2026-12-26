@@ -420,6 +420,16 @@ Plugin::connect_and_run (BufferSet& bufs,
 			_immediate_events.read (bufs.get_midi (0), 0, 1, nframes - 1, true);
 		}
 
+		/* A stop or locate terminates notes from the preceding cycle only.
+		 * Reset that tracker before accepting this block's attacks. With
+		 * zero latency the very first block can already contain new notes.
+		 * Merge the old releases afterwards so that they don't cancel the
+		 * fresh tracker entries for a retrigger at the same sample. */
+		bool canderef (true);
+		if (_resolve_midi.compare_exchange_strong (canderef, false)) {
+			resolve_midi ();
+		}
+
 		/* Track notes that we are sending to the plugin */
 		const MidiBuffer& b = bufs.get_midi (0);
 
@@ -427,11 +437,6 @@ Plugin::connect_and_run (BufferSet& bufs,
 			if (ev.time () >= offset && ev.time () < nframes + offset) {
 				_tracker.track (ev);
 			}
-		}
-
-		bool canderef (true);
-		if (_resolve_midi.compare_exchange_strong (canderef, false)) {
-			resolve_midi ();
 		}
 
 		if (_have_pending_stop_events) {

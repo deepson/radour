@@ -60,6 +60,7 @@
 #include "ardour/midiport_manager.h"
 #include "ardour/mididm.h"
 #include "ardour/mtdm.h"
+#include "ardour/offline_clock.h"
 #include "ardour/port.h"
 #include "ardour/process_thread.h"
 #include "ardour/rc_configuration.h"
@@ -75,6 +76,30 @@ using namespace PBD;
 AudioEngine* AudioEngine::_instance = 0;
 
 static std::atomic<int> audioengine_thread_cnt (1);
+
+// The engine is a singleton. Only the private offline worker opts in
+// before start. Thereafter the count belongs to the process thread.
+// A stateful processor may subdivide the stream into its own frames,
+// e.g. 480 samples in a 1024-sample callback. Extra idle cycles between
+// warmup and the first freewheel callback would shift those boundaries.
+static int cold_export_remaining = -1;
+
+bool
+ARDOUR::cold_export_waiting ()
+{
+	return cold_export_remaining == 0;
+}
+
+bool
+ARDOUR::prepare_cold_export (AudioEngine& e, uint32_t idle_cycles)
+{
+	if (e.running () || e.session () || !e.current_backend () ||
+	    e.current_backend ()->name () != "Dummy" || !idle_cycles || idle_cycles > 128) {
+		return false;
+	}
+	cold_export_remaining = int (idle_cycles);
+	return true;
+}
 
 #ifdef SILENCE_AFTER
 #define SILENCE_AFTER_SECONDS 600
@@ -540,6 +565,7 @@ AudioEngine::process_callback (pframes_t nframes)
 	 */
 
 	if (_freewheeling && !Freewheel.empty()) {
+		if (cold_export_remaining >= 0) cold_export_remaining = -1;
 		Freewheel (nframes);
 	} else {
 		samplepos_t start_sample = _session->transport_sample ();
@@ -571,6 +597,11 @@ AudioEngine::process_callback (pframes_t nframes)
 		_session->send_ltc_for_cycle (start_sample, end_sample, nframes);
 		/* and MIDI Clock */
 		_session->send_mclk_for_cycle (start_sample, end_sample, nframes, pre_roll);
+		if (cold_export_remaining > 0) {
+			--cold_export_remaining;
+		} else if (cold_export_remaining == 0) {
+			PortManager::silence (nframes);
+		}
 	}
 
 	if (_freewheeling) {
@@ -817,6 +848,7 @@ AudioEngine::remove_session ()
 {
 	PBD::Mutex::Lock lm (_process_lock);
 
+	cold_export_remaining = -1;
 	if (_running) {
 
 		if (_session) {

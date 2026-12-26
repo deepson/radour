@@ -1,0 +1,612 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""HOST-05/06/15, AUTO-04, PIN-01. Synthetic Win32 plugins, private X and JACK.
+Run with --gpui local/GPUI from the same configured tree. No system Wine prefix.
+"""
+import argparse
+import array
+import ctypes as c
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess as sp
+import sys
+import tempfile
+import time
+import xml.etree.ElementTree as ET
+
+HERE = Path(__file__).resolve().parent
+KIT = "DAW-Lab-Linux-67"
+
+
+def run_fixture():
+    from test_overdub import CONFIG
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--gpui", type=Path, required=True)
+    parser.add_argument("--xbin", type=Path, help="Directory with Xvfb (default: bundled host or system PATH)")
+    parser.add_argument("--screens", type=Path)
+    parser.add_argument("--engine-root", type=Path, help="Checkout with configured libardour and its share tree")
+    parser.add_argument("--embedded", action="store_true", help="Drive the real editors through the channel surface")
+    parser.add_argument("--external", action="store_true", help="Switch from a populated catalog to an existing Wine prefix")
+    opt = parser.parse_args()
+    client = opt.gpui.resolve()
+    root = (opt.engine_root or HERE.parents[2]).resolve()
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        for version in [2, 3]:
+            build = HERE.parent / "ui_win_probe"
+            if version == 3:
+                build /= "vst3"
+            sp.run([sys.executable, "-B", build/"build.py", "--out", folder/f"v{version}"], check=True)
+        setup = folder / "test.c"
+        setup.write_text(r'''
+#include <windows.h>
+int main(void) {
+    CreateDirectoryA("C:\\VstPlugins", NULL);
+    CreateDirectoryA("C:\\VST3", NULL);
+    return !CopyFileA("Z:\\test\\v2\\ClickProbe.dll","C:\\VstPlugins\\ClickProbe.dll",FALSE) ||
+           !CopyFileA("Z:\\test\\v3\\ClickProbe3.vst3","C:\\VST3\\ClickProbe3.vst3",FALSE);
+}
+''')
+        sp.run(["x86_64-w64-mingw32-gcc", setup, "-o", folder/"setup.exe"], check=True)
+        (folder/"runtime").mkdir(0o700)
+        config = folder/"home/.config/pipewire/pipewire.conf.d"
+        config.mkdir(parents=True)
+        (config/"test.conf").write_text(CONFIG.replace("QUANTUM", "512"))
+        cmd = ["bwrap", "--die-with-parent", "--unshare-net", "--unshare-pid", "--clearenv",
+               "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/run"]
+        for path in ["/usr", "/etc", "/bin", "/lib", "/lib64", root/"build", root/"share"]:
+            cmd.extend(["--ro-bind", path, path])
+        for path, target in [(HERE, "/engine"), (client.parent/KIT, "/kit/"+KIT),
+                             ((opt.xbin or client/"host").resolve(), "/xbin"), (client/"examples", "/examples"),
+                             (client/"host", "/kit/GPUI/host"), (client/"bin", "/kit/GPUI/bin")]:
+            cmd.extend(["--ro-bind", path, target])
+        # Exercise the entire path with the old bridge inaccessible.
+        if (client.parent/KIT/"runtime/yabridge").is_dir():
+            cmd.extend(["--tmpfs", "/kit/"+KIT+"/runtime/yabridge"])
+        for name in ("dawlab-windows-vst", "dawlab-scan-windows", "dawlab-launch-windows", "dawlab-installer"):
+            if (client.parent/KIT/"lib/ardour9"/name).is_file():
+                cmd.extend(["--ro-bind", "/dev/null", "/kit/"+KIT+"/lib/ardour9/"+name])
+        for path in [*Path("/usr/bin").glob("yabridge*"), *Path("/usr/lib").glob("libyabridge*.so")]:
+            if path.is_file() and not path.is_symlink():
+                cmd.extend(["--ro-bind", "/dev/null", path])
+        cmd.extend(["--bind", folder, "/test", "--setenv", "HOME", "/test/home",
+                    "--setenv", "XDG_DATA_HOME", "/test/home/.local/share",
+                    # Fixed coordinates exercise the retained classic toolbar.
+                    "--setenv", "DAWLAB_CLASSIC_UI", "1",
+                    "--setenv", "TEST_EMBEDDED", str(int(opt.embedded)),
+                    "--setenv", "TEST_EXTERNAL", str(int(opt.external)),
+                    "--setenv", "XDG_RUNTIME_DIR", "/test/runtime", "--setenv", "LC_ALL", "C.UTF-8",
+                    "--setenv", "PATH", "/xbin:/usr/bin:/bin", "--setenv", "USER", "tester",
+                    "--setenv", "DISPLAY", ":77", "--chdir", "/test", "--",
+                    "dbus-run-session", "bash", "-ec",
+                    # The private mount and network namespaces also isolate the X sockets.
+                    "Xvfb :77 -screen 0 1680x1050x24 -nolisten tcp >xserver.log 2>&1 & "
+                    "pipewire >pw.log 2>&1 & sleep .5; wireplumber >>pw.log 2>&1 & sleep .7; "
+                    "exec python3 -Bu /engine/test_windows_gpui.py --private"])
+        try:
+            sp.run(cmd, check=True, timeout=300)
+        finally:
+            if opt.screens:
+                opt.screens.mkdir(parents=True, exist_ok=True)
+                for image in folder.glob("*.png"):
+                    shutil.copyfile(image, opt.screens/image.name)
+
+
+def verify_render(source, wet, prefix):
+    from test_live import Peer
+    target = Path(tempfile.mkdtemp())/"Studio"
+    shutil.copytree(source.parent, target)
+    f = target/source.name
+    if not wet:
+        xml = ET.parse(f)
+        master = xml.find('Routes/Route[@name="Master"]')
+        for child in list(master):
+            if child.tag == "Processor" and child.get("type") in ("lxvst", "vst3"):
+                master.remove(child)
+        xml.write(f, encoding="utf-8")
+    p = Peer.__new__(Peer)
+    p.p = sp.Popen(["/kit/GPUI/host/dawlab-engine", f, "--verify"], stdin=sp.PIPE, stdout=sp.PIPE,
+                   env=dict(os.environ, DAWLAB_WINDOWS_DATA_HOME=os.environ["XDG_DATA_HOME"],
+                            DAWLAB_GPUI_PINNED_PREFIX=str(prefix)))
+    p.n = p.rev = 0
+    p.token = ""
+    p.call("hello")
+    p.call("session.open_render_copy")
+    fx = [s for r in p.call("music.snapshot")["console"] for s in r["slots"] if s["windows"]]
+    assert [s["controls"][0]["value"] for s in fx] == ([.25, .5] if wet else [])
+    job = p.call("export.start", dict(start=0, end=768000, format="wav", bits=32, normalize=False,
+                                      dither=False, peak=-1., label="Bridge", routes=[]))
+    while job["state"] == "running":
+        time.sleep(.025)
+        job = p.call("export.poll")
+    assert job["state"] == "finished", job
+    p.close()
+    return array.array("f", sp.check_output(["ffmpeg", "-loglevel", "error", "-i",
+        target/"export"/job["folder"]/job["files"][0], "-f", "f32le", "-"]))
+
+
+def private():
+    if (HERE != Path("/engine") or Path.cwd() != Path("/test") or Path("/dev/snd").exists()
+            or os.environ["HOME"] != "/test/home" or not os.environ["DISPLAY"].startswith(":")):
+        raise RuntimeError("Private Xvfb fixture only")
+    x = c.CDLL("libX11.so.6")
+    xt = c.CDLL("libXtst.so.6")
+    x.XOpenDisplay.restype = c.c_void_p
+    d = c.c_void_p(x.XOpenDisplay(None))
+    assert d
+
+    def move_editor(popup=None):
+        children = c.POINTER(c.c_ulong)()
+        count, root, parent = c.c_uint(), c.c_ulong(), c.c_ulong()
+        assert x.XQueryTree(d, x.XDefaultRootWindow(d), c.byref(root), c.byref(parent),
+                            c.byref(children), c.byref(count))
+        for i in range(count.value):
+            name = c.c_char_p()
+            if not x.XFetchName(d, children[i], c.byref(name)):
+                continue
+            match = (name.value.startswith(b"Radour ") and popup in name.value) if popup else b"Windows VST" in name.value
+            x.XFree(name)
+            if match:
+                top = children[i]
+                x.XMoveWindow(d, top, 857, 462)
+                if popup:
+                    x.XRaiseWindow(d, top)
+                    x.XSetInputFocus(d, top, 2, 0)
+                x.XFlush(d)
+                x.XFree(children)
+                time.sleep(.65)
+                return top
+        raise AssertionError("Windows editor missing")
+
+    def editor_geometry(win, expected, depth=0):
+        # Check the X11 parent, socket and bridge container, not just the WM.
+        values = [c.c_int() for _ in range(6)]
+        root = c.c_ulong()
+        assert x.XGetGeometry(d, win, c.byref(root), *[c.byref(v) for v in values])
+        actual = (values[2].value, values[3].value)
+        assert actual == expected, (depth, actual, expected)
+        if depth < 2:
+            children = c.POINTER(c.c_ulong)()
+            count, parent = c.c_uint(), c.c_ulong()
+            assert x.XQueryTree(d, win, c.byref(root), c.byref(parent), c.byref(children), c.byref(count))
+            assert count.value >= 1
+            child = children[0]
+            x.XFree(children)
+            editor_geometry(child, expected, depth+1)
+
+    def input_at(x0, y0, double=False, end=None):
+        xt.XTestFakeMotionEvent(d, -1, x0, y0, 0)
+        x.XFlush(d)
+        time.sleep(.12)
+        for down in ([1, 0]*2 if double else [1, 0]):
+            if not down and end:
+                xt.XTestFakeMotionEvent(d, -1, *end, 0)
+                x.XFlush(d)
+                time.sleep(.18)
+            xt.XTestFakeButtonEvent(d, 1, down, 0)
+            x.XFlush(d)
+            time.sleep(.06)
+        time.sleep(.27)
+
+    def key(name, down):
+        code = x.XKeysymToKeycode(d, x.XStringToKeysym(name.encode()))
+        xt.XTestFakeKeyEvent(d, code, down, 0)
+        x.XFlush(d)
+        time.sleep(.16)
+
+    def shot(name):
+        time.sleep(.25)
+        sp.run(["magick", "import", "-window", "root", name+".png"], check=True)
+
+    def wait(check, timeout=8):
+        limit = time.monotonic()+timeout
+        while not check():
+            if time.monotonic() > limit:
+                shot("failure")
+                raise TimeoutError(check)
+            time.sleep(.35)
+
+    inline = os.environ["TEST_EMBEDDED"] == "1"
+    external = os.environ["TEST_EXTERNAL"] == "1"
+    kit = Path("/kit")/KIT
+    helper = Path("/kit/GPUI/host/dawlab-windows")
+    assert not (kit/"runtime/yabridge").exists() or not list((kit/"runtime/yabridge").iterdir())
+    directory = Path(os.environ["XDG_DATA_HOME"])/"dawlab9/windows"
+    default = directory/"default/pfx"
+    prefix = Path.home()/".wine" if external else default
+    sp.run([helper, "--prepare-default", "--dxvk", "--vkd3d",
+            "--exe", "/test/setup.exe"], check=True)
+    if external:
+        # Seed the managed catalog with only the VST2 class. Same class in
+        # both prefixes exercises wrapper replacement and stable favorite IDs.
+        (default/"drive_c/VST3/ClickProbe3.vst3").rename("/test/unused.vst3")
+        sp.run([helper, "--sync"], stdout=sp.DEVNULL, check=True)
+        selection, = directory.glob("gpui-*.json")
+        initial = json.loads(selection.read_bytes())
+        assert initial["prefix"] == str(default) and len(initial["keys"]) == 1
+        wine = kit/"runtime/wine/bin"
+        env = dict(os.environ, WINEPREFIX=str(prefix), WINEDEBUG="-all",
+                   WINELOADER=str(wine/"wine"), WINESERVER=str(wine/"wineserver"),
+                   PATH=f"{wine}:/usr/bin:/bin")
+        sp.run([wine/"wine", "cmd", "/c", "exit", "0"], env=env, check=True, timeout=60)
+        sp.run([wine/"wine", "reg", "add", r"HKCU\Control Panel\Desktop", "/v", "LogPixels",
+                "/t", "REG_DWORD", "/d", "144", "/f"], env=env, check=True, timeout=30)
+        sp.run([wine/"wineserver", "-w"], env=env, check=True, timeout=30)
+        sp.run([helper, "--prefix", prefix, "--exe", "/test/setup.exe"], check=True)
+        assert not (prefix/".dawlab-wine.json").exists()
+    out = Path("/test/exports")
+    out.mkdir()
+    def start(session):
+        return sp.Popen(["/kit/GPUI/bin/daw-lab", "--samples", "/examples", "--out", out,
+                         "--ardour", session, "--live", "--mcp"],
+                        env=dict(os.environ, DAWLAB_HOST_SCREEN="private" if inline else "desktop"),
+                        stdin=sp.PIPE, stdout=sp.PIPE, text=True)
+
+    app = start("/examples/Studio/Studio.ardour")
+    serial = 0
+
+    def rpc(method, params, notify=False):
+        nonlocal serial
+        serial += 1
+        query = dict(jsonrpc="2.0", method=method, params=params)
+        if not notify:
+            query["id"] = serial
+        print(json.dumps(query), file=app.stdin, flush=True)
+        if not notify:
+            result = json.loads(app.stdout.readline())
+            assert result["id"] == serial
+            return result["result"]
+
+    def call(tool, **args):
+        r = rpc("tools/call", dict(name=tool, arguments=args))
+        assert not r["isError"], r
+        return r["structuredContent"]
+
+    def channel(name="Master"):
+        return next(r for r in call("console.snapshot")["strips"] if r["name"] == name)
+
+    def windows():
+        return [s for s in channel()["slots"] if s["windows"]]
+
+    def connect():
+        rpc("initialize", dict(protocolVersion="2025-11-25", capabilities={}, clientInfo=dict(name="live", version="1")))
+        rpc("notifications/initialized", {}, True)
+        time.sleep(2)
+
+    connect()
+    voice = channel("Ника")
+    call("workspace.select", route=voice["id"])
+    call("workspace.panel", panel="dialogue", enabled=False)
+    call("workspace.grid", grid="quarter", snap=False)
+    call("workspace.lane", route=voice["id"], height=78, visible=True, narrow=False)
+    slot = next(p["id"] for p in voice["slots"] if p["kind"] == "fader")
+    addr = dict(route=voice["id"], slot=slot, index=0)
+    call("workspace.fx_lane", **addr, enabled=True)
+    call("workspace.fx_height", **addr, height=164)
+
+    def curve():
+        p = next(p for p in channel("Ника")["slots"] if p["id"] == slot)
+        return p["controls"][0]["automation"]["points"]
+
+    region = next(r["id"] for r in call("session.regions")["value"]
+                  if r["track"] == voice["id"] and r["start"] == 110400)
+    call("clip.step", region=region, at=12000, gain=.25)
+    pts = call("clip.snapshot", region=region)["env"]["points"]
+    assert pts[1:3] == [[11999, pts[0][1]], [12000, .25]], pts
+    call("edit.undo")
+    call("clip.fx_insert", region=region, uri="urn:ardour:a-eq")
+    def local_fx():
+        return call("clip.fx_list", region=region)["chain"][0]
+    call("clip.fx_curve_step", region=region, slot=local_fx()["id"], index=16, at=12000, value=.25)
+    pts = next(c["automation"]["points"] for c in local_fx()["controls"] if c["index"] == 16)
+    assert [p[0] for p in pts[1:3]] == [11999, 12000] and pts[0][1] == pts[1][1] and pts[2][1] == .25, pts
+    call("edit.undo")
+    call("edit.undo")
+    call("automation.step", track=voice["id"], at=12000, gain=.25)
+    assert [p[0] for p in curve()[1:3]] == [11999, 12000]
+    call("edit.undo")
+    old = curve()
+    call("console.curve_step", **addr, at=110400, value=.52)
+    assert [p[0] for p in curve()] == [0, 110399, 110400]
+    call("edit.undo")
+    assert old == curve()
+    call("edit.redo")
+    if not call("workspace.status")["layout"]["devices"]:
+        key("F6", 1)
+        key("F6", 0)
+    time.sleep(.6)
+    input_at(206, 482, end=(206, 535))
+    lane = call("workspace.status")["lanes"][voice["id"]]
+    assert lane["fx_heights"][slot+":0"] == 217, lane
+    key("Control_L", 1)
+    input_at(807, 372)
+    key("Control_L", 0)
+    points = curve()
+    shot("automation")
+    assert len(points) == 5 and points[-1][0]-points[-2][0] == 1
+    assert points[-3][1] == points[-2][1] and .75 < points[-1][1] < .8
+    master = channel()["id"]
+    call("workspace.select", route=master)
+    input_at(26, 19)
+    input_at(69, 346)
+    if external:
+        assert sum(e["format"].startswith("Windows ") for e in call("console.snapshot")["effects"]) == 1
+        input_at(680, 382)
+    input_at(969, 537, True)
+    wait(lambda: not call("workspace.status")["installer_busy"], 100)
+    shot("find")
+    if external:
+        assert json.loads(selection.read_bytes()) == initial
+    else:
+        assert not list(directory.glob("gpui-*.json"))
+    input_at(1094, 537)
+    wait(lambda: sum(e["format"].startswith("Windows ") for e in call("console.snapshot")["effects"]) == 2, 100)
+    shot("activate")
+    selection, = directory.glob("gpui-*.json")
+    active = json.loads(selection.read_bytes())
+    assert active["prefix"] == str(prefix)
+    if external:
+        assert initial["keys"].items() <= active["keys"].items()
+    input_at(582, 613)
+    shot("choose")
+    if inline:
+        def picker():
+            return call("workspace.status")["plugin_picker"]
+
+        def color(y):
+            # One pixel in the fixture's result row. The hover style used
+            # to hide the selected color until the pointer left the row.
+            x.XGetImage.restype = c.c_void_p
+            im = c.c_void_p(x.XGetImage(d, x.XDefaultRootWindow(d), 730, y, 1, 1,
+                                       c.c_ulong(-1), 2))
+            assert im
+            rgb = x.XGetPixel(im, 0, 0)
+            x.XDestroyImage(im)
+            return rgb
+
+        assert picker()["count"] == 2
+        selected = color(269)
+        assert selected != color(291)
+        xt.XTestFakeMotionEvent(d, -1, 505, 291, 0)
+        xt.XTestFakeButtonEvent(d, 1, 1, 0)
+        x.XFlush(d)
+        wait(lambda: color(291) == selected)
+        assert picker()["index"] == 1
+        xt.XTestFakeButtonEvent(d, 1, 0, 0)
+        x.XFlush(d)
+        time.sleep(.45)
+        input_at(1101, 218)  # Clear search and filters
+        input_at(977, 217)
+        input_at(965, 290)  # Calf
+        input_at(897, 218)
+        input_at(900, 381)  # Compressor
+        input_at(1041, 218)
+        input_at(1091, 272)  # LV2
+        result = picker()
+        assert (result["maker"], result["category"], result["format"]) == ("Calf", "Компрессор", "LV2"), result
+        assert result["count"] == 1 and result["uri"].endswith("/Compressor")
+        wait(lambda: any((directory.parent/"previews").glob("*.png")))
+        shot("filters")
+        input_at(1101, 218)
+        for letter in "windows":
+            key(letter, 1)
+            key(letter, 0)
+        assert picker()["count"] == 2
+    input_at(500, 269, True)
+    input_at(500, 292, True)
+    input_at(1252, 830)
+    wait(lambda: len(windows()) == 2, 30)
+    # This fixture runs in its own PID namespace. Check the actual code mapped
+    # by the engine and Wine, including when both VST formats share a group.
+    mapped = set()
+    for path in Path("/proc").glob("[0-9]*/maps"):
+        try:
+            for row in path.read_text(errors="replace").splitlines():
+                if "/kit/" in row or "yabridge" in row:
+                    mapped.add(row.rsplit("/", 1)[-1])
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            pass
+    expected = {"dawlab-wine.exe.so", "dawlab-vst2.so", "dawlab-vst3.so"}
+    assert expected <= mapped, expected - mapped
+    assert not any(name.startswith(("libyabridge-", "yabridge-host")) for name in mapped)
+    if inline:
+        targets = [[master, fx["id"]] for fx in windows()]
+        initial_right = windows()[1]["controls"][0]["value"]
+
+        def surfaces():
+            return {p["target"][1]: p for p in call("workspace.status")["plugin_host"]["editors"]}
+
+        def both_ready():
+            rows = surfaces()
+            return len(rows) == 2 and all(
+                (p := rows.get(target[1])) and p["target"] == target and p["windows"]
+                and not p["floating"] and p["size"] and p["bounds"][2] > 20 for target in targets
+            )
+
+        call("workspace.embedded_chain", route=master, enabled=True)
+        wait(both_ready, 25)
+        assert call("workspace.status")["plugin_host"]["private"]
+        for enabled in (False, True):
+            call("workspace.panel", panel="fit_chain", enabled=enabled)
+            assert call("workspace.status")["layout"]["fit_chain"] == enabled
+        left, right = [surfaces()[slot]["bounds"] for _, slot in targets]
+        assert left[0] + left[2] <= right[0], (left, right)
+    for i, level in enumerate([.25, .5]):
+        fx = windows()[i]
+        assert fx["instances"] == 1 and fx["inputs"] == fx["outputs"] == 2
+        if inline:
+            host = surfaces()[fx["id"]]
+            left, top, width, height = host["bounds"]
+            if i:
+                assert host["size"] == ([540, 324] if external else [360, 216])
+            xfrac, yfrac = (460/600, 110/360) if i else (70/host["size"][0], 66/host["size"][1])
+            input_at(round(left + width*xfrac), round(top + height*yfrac))
+        else:
+            input_at(202 + 334*i, 786, True)
+            wait(lambda: windows()[i]["editor_open"])
+            top = move_editor()
+            if i:
+                editor_geometry(top, (540,324) if external else (360,216))
+                x.XResizeWindow(d, top, 600, 360)
+                x.XFlush(d)
+                time.sleep(.6)
+                editor_geometry(top, (600,360))
+                input_at(857 + 460, 462 + 110)
+            else:
+                input_at(857 + 70, 462 + 66)
+        shot(f"editor{i+2}")
+        wait(lambda: windows()[i]["controls"][0]["value"] == level)
+        if inline:
+            assert windows()[1-i]["controls"][0]["value"] == (.25 if i else initial_right)
+        else:
+            call("workspace.native_editor", route=master, slot=fx["id"], enabled=False)
+            wait(lambda: not windows()[i]["editor_open"])
+    if inline:
+        first, second = [slot for _, slot in targets]
+
+        def tap(name):
+            key(name, 1)
+            key(name, 0)
+
+        def playing():
+            return call("session.status")["playing"]
+
+        def first_gain():
+            return windows()[0]["controls"][0]["value"]
+
+        def test_keys(plugin):
+            assert not playing() and first_gain() == .25
+            tap("space")
+            if plugin:
+                wait(lambda: first_gain() == .75)
+                assert not playing()
+                tap("a")
+                wait(lambda: first_gain() == .25)
+            else:
+                wait(playing)
+                tap("space")
+                wait(lambda: not playing())
+                assert first_gain() == .25
+            assert not playing() and windows()[1]["controls"][0]["value"] == .5
+
+        # Give the first Win32 child mouse focus. With capture off, its space
+        # handler must never fire. Capture on must change only that instance.
+        left, top, width, height = surfaces()[first]["bounds"]
+        input_at(round(left + width*.48), round(top + height*.08))
+        assert not surfaces()[first]["plugin_keyboard"]
+        test_keys(False)
+        # The button is in the pins row above the editor. It should
+        # hand the next keystroke to this card without a second click.
+        input_at(round(left + width) - 65, round(top) - 33)
+        wait(lambda: surfaces()[first]["plugin_keyboard"])
+        shot("keyboard-chain")
+        test_keys(True)
+        left, top, width, height = surfaces()[second]["bounds"]
+        input_at(round(left + width*.48), round(top + height*.08))
+        test_keys(False)
+        # Enable both cards. Their HWNDs deliberately change gain by
+        # different amounts for the same key. Only the focused one may react.
+        call("workspace.plugin_keyboard", route=master, slot=second, enabled=True)
+        assert all(p["plugin_keyboard"] for p in surfaces().values())
+        tap("space")
+        wait(lambda: windows()[1]["controls"][0]["value"] == 1.)
+        assert first_gain() == .25 and not playing()
+        tap("a")
+        wait(lambda: windows()[1]["controls"][0]["value"] == .5)
+        call("workspace.plugin_keyboard", route=master, slot=second, enabled=False)
+        call("workspace.plugin_keyboard", route=master, slot=first, enabled=False)
+        assert not any(p["plugin_keyboard"] for p in surfaces().values())
+        print("PASS inline DAW/FX keyboard routing and active insert", flush=True)
+        call("workspace.native_editor", route=master, slot=first, enabled=True)
+        wait(lambda: surfaces()[first]["floating"] and not surfaces()[second]["floating"])
+        time.sleep(1)
+        move_editor(b"Probe")
+        wait(lambda: 0 < surfaces()[first]["bounds"][1] < 100)
+        left, top, width, height = surfaces()[first]["bounds"]
+
+        def popup_toggle():
+            input_at(857+round(left+width)-77, 475)
+
+        input_at(857+round(left+width*.48), 462+round(top+height*.08))
+        shot("keyboard-daw")
+        test_keys(False)
+        tap("F6")
+        wait(lambda: not call("workspace.status")["layout"]["devices"])
+        tap("F6")
+        wait(lambda: call("workspace.status")["layout"]["devices"])
+        popup_toggle()
+        wait(lambda: surfaces()[first]["plugin_keyboard"])
+        shot("keyboard-fx")
+        test_keys(True)
+        popup_toggle()
+        wait(lambda: not surfaces()[first]["plugin_keyboard"])
+        test_keys(False)
+        print("PASS floating DAW/FX keyboard button, space, letter and F6", flush=True)
+        call("workspace.embedded_chain", route=master, enabled=False)
+        wait(lambda: list(surfaces()) == [first] and surfaces()[first]["floating"])
+        assert windows()[0]["editor_open"] and not windows()[1]["editor_open"]
+        call("workspace.embedded_editor", route=master, slot=second, enabled=True)
+        call("workspace.embedded_editor", route=master, slot=first, enabled=True)
+        wait(both_ready)
+        call("workspace.embedded_editor", route=master, slot=first, enabled=False)
+        wait(lambda: list(surfaces()) == [second] and not windows()[0]["editor_open"])
+        assert windows()[1]["editor_open"]
+        call("workspace.embedded_editor", route=master, slot=first, enabled=True)
+        wait(both_ready, 20)
+        call("workspace.embedded_chain", route=master, enabled=False)
+        wait(lambda: not surfaces() and not any(s["editor_open"] for s in windows()))
+
+        # The default native path on X11 should use the same GPUI title
+        # bar. Remove this temporary effect before checking the reference mix.
+        uri = "http://calf.sourceforge.net/plugins/Compressor"
+        call("console.insert", route=master, uri=uri, post=False)
+        native = next(p["id"] for p in channel()["slots"] if p.get("uri") == uri)
+        call("workspace.native_editor", route=master, slot=native, enabled=True)
+        wait(lambda: surfaces().get(native, {}).get("size"), 15)
+        assert surfaces()[native]["floating"] and not surfaces()[native]["plugin_keyboard"]
+        time.sleep(.65)
+        move_editor(b"Compressor")
+        test_keys(False)
+        shot("keyboard-lv2")
+        call("workspace.native_editor", route=master, slot=native, enabled=False)
+        wait(lambda: not surfaces())
+        call("edit.undo")
+        assert not any(p.get("uri") == uri for p in channel()["slots"])
+        print("PASS native LV2 floating editor DAW transport", flush=True)
+    call("session.save")
+    shot("channel")
+    input_at(1664, 20)
+    assert app.wait(timeout=45) == 0
+    session, = out.glob("*/Studio/Studio.ardour")
+    app = start(session)
+    connect()
+    assert [s["controls"][0]["value"] for s in windows()] == [.25, .5]
+    assert curve() == points
+    if external:
+        # The next launch should switch back to the managed prefix, which lacks
+        # VST3. This session, its save verifier and its render still need VST3.
+        input_at(26, 19)
+        input_at(69, 346)
+        input_at(617, 382)
+        input_at(969, 537)
+        wait(lambda: not call("workspace.status")["installer_busy"], 100)
+        input_at(1094, 537)
+        wait(lambda: json.loads(selection.read_bytes())["prefix"] == str(default), 70)
+        time.sleep(.8)
+        shot("pending")
+        assert [s["controls"][0]["value"] for s in windows()] == [.25, .5]
+        key("Escape", 1)
+        key("Escape", 0)
+        call("session.save")
+    input_at(1664, 20)
+    assert app.wait(timeout=45) == 0
+    wet, dry = (verify_render(session, flag, prefix) for flag in [True, False])
+    assert len(wet) == len(dry) == 1536000 and max(dry) > .001
+    assert all(x == y*.125 for x, y in zip(wet, dry))
+    mode = "embedded editors, filters, selection" if inline else "moved and resized windows"
+    print("PASS", prefix, "GPUI, step, VST2 + VST3,", mode, "save, reopen, exact PCM", len(wet))
+
+
+if __name__ == "__main__":
+    private() if sys.argv[1:] == ["--private"] else run_fixture()

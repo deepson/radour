@@ -71,6 +71,15 @@ public:
 	std::vector<std::shared_ptr<Playlist> > get_unused () const;
 	uint32_t n_playlists() const;
 
+	/** Detach only a retired playlist while a reversible create owns it.
+	 *  Keep the original InUse connection. Reattaching to a Track will
+	 *  register it again without reconnecting the same signals on redo.
+	 */
+	bool suspend_unused (std::shared_ptr<Playlist> const& pl) {
+		PBD::Mutex::Lock lm (lock);
+		return unused_playlists.erase (pl) != 0;
+	}
+
 	void start_domain_bounce (Temporal::DomainBounceInfo&);
 	void finish_domain_bounce (Temporal::DomainBounceInfo&);
 

@@ -148,6 +148,9 @@ private:
 	/* engine / thread connection */
 	PBD::ScopedConnectionList engine_connections;
 	void                      engine_stopped ();
+
+	/* Borrowed between callback_start and callback_done, like _graph_chain. */
+	RTTaskList const* _pending_tasklist = nullptr;
 };
 
 } // namespace ARDOUR

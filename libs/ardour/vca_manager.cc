@@ -93,7 +93,7 @@ VCAManager::create_vca (uint32_t howmany, std::string const & name_template)
 			int num = VCA::next_vca_number ();
 			string name = name_template;
 
-			if (name.find ("%n")) {
+			if (name.find ("%n") != string::npos) {
 				string sn = PBD::to_string (num);
 				replace_all (name, "%n", sn);
 			}

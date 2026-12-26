@@ -48,6 +48,7 @@
 #include "region_view.h"
 #include "automation_region_view.h"
 #include "public_editor.h"
+#include "region_event.h"
 #include "region_editor_window.h"
 #include "ghostregion.h"
 #include "ui_config.h"
@@ -188,20 +189,20 @@ RegionView::init (bool wfd)
 
 	if (name_highlight) {
 		name_highlight->set_data ("regionview", this);
-		name_highlight->Event.connect (sigc::bind (sigc::mem_fun (PublicEditor::instance(), &PublicEditor::canvas_region_view_name_highlight_event), name_highlight, this));
+		name_highlight->Event.connect (RegionEvent::bind (PublicEditor::instance (), &PublicEditor::canvas_region_view_name_highlight_event, name_highlight, this));
 	}
 
 	if (frame_handle_start) {
 		frame_handle_start->set_data ("regionview", this);
 		frame_handle_start->set_data ("isleft", (void*) 1);
-		frame_handle_start->Event.connect (sigc::bind (sigc::mem_fun (PublicEditor::instance(), &PublicEditor::canvas_frame_handle_event), frame_handle_start, this));
+		frame_handle_start->Event.connect (RegionEvent::bind (PublicEditor::instance (), &PublicEditor::canvas_frame_handle_event, frame_handle_start, this));
 		frame_handle_start->raise_to_top();
 	}
 
 	if (frame_handle_end) {
 		frame_handle_end->set_data ("regionview", this);
 		frame_handle_end->set_data ("isleft", (void*) 0);
-		frame_handle_end->Event.connect (sigc::bind (sigc::mem_fun (PublicEditor::instance(), &PublicEditor::canvas_frame_handle_event), frame_handle_end, this));
+		frame_handle_end->Event.connect (RegionEvent::bind (PublicEditor::instance (), &PublicEditor::canvas_frame_handle_event, frame_handle_end, this));
 		frame_handle_end->raise_to_top();
 	}
 
@@ -211,7 +212,7 @@ RegionView::init (bool wfd)
 
 	if (name_text) {
 		name_text->set_data ("regionview", this);
-		name_text->Event.connect (sigc::bind (sigc::mem_fun (PublicEditor::instance(), &PublicEditor::canvas_region_view_name_event), name_text, this));
+		name_text->Event.connect (RegionEvent::bind (PublicEditor::instance (), &PublicEditor::canvas_region_view_name_event, name_text, this));
 	}
 
 	XrunPositions xrp;

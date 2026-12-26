@@ -31,7 +31,10 @@
 #include <ytkmm/radiomenuitem.h>
 #include <ytkmm/checkmenuitem.h>
 
+#include <cstdint>
 #include <list>
+#include <memory>
+#include <vector>
 
 #include "ardour/types.h"
 
@@ -48,6 +51,13 @@ namespace ARDOUR {
 	class Processor;
 	class Location;
 	class AudioPlaylist;
+}
+
+namespace Dubbing {
+	struct Cue;
+	class CueCanvas;
+	class CueLane;
+	class TakeWatch;
 }
 
 class PublicEditor;
@@ -75,6 +85,11 @@ public:
 
 	void set_show_waveforms_recording (bool yn);
 
+	void set_dub_cues (const std::vector<Dubbing::Cue>&, const std::vector<size_t>& indices, int64_t offset_ms, bool lane = false);
+	void set_active_dub_cue (size_t index);
+	void set_selected (bool) override;
+	void set_samples_per_pixel (double) override;
+
 	void create_automation_child (const Evoral::Parameter& param, bool show);
 
 	void first_idle ();
@@ -94,6 +109,12 @@ private:
 	void build_automation_action_menu (bool);
 
 	void update_control_names ();
+
+	void update_dub_canvas ();
+	void update_dub_takes ();
+	std::shared_ptr<Dubbing::CueLane>   _dub_lane;
+	std::unique_ptr<Dubbing::CueCanvas> _dub_canvas;
+	std::unique_ptr<Dubbing::TakeWatch> _dub_takes;
 };
 
 

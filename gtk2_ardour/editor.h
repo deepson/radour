@@ -72,6 +72,7 @@
 #include "editing.h"
 #include "enums.h"
 #include "editor_items.h"
+#include "lab_follow.h"
 #include "midi_selection.h"
 #include "region_selection.h"
 #include "selection_memento.h"
@@ -171,6 +172,8 @@ public:
 	virtual bool     have_idled () const { return _have_idled; }
 
 	bool pending_locate_request() const { return _pending_locate_request; }
+
+	void center_screen (samplepos_t) override;
 
 	samplepos_t leftmost_sample() const { return _leftmost_sample; }
 
@@ -522,6 +525,18 @@ protected:
 	void set_global_quantization (Editing::GridType);
 
 private:
+	struct DubController;
+	DubController* _dub = nullptr;
+	void dub_load ();
+	void dub_reset ();
+	void dub_show ();
+	void dub_monitor ();
+	void dub_adjust_gain (int step);
+	void dub_step (int operation, bool project);
+	void dub_tracks_changed ();
+	void dub_selection_changed ();
+	void dub_manual_locate () override;
+
 
 	void color_handler ();
 	void dpi_reset ();
@@ -1075,6 +1090,14 @@ private:
 	sigc::connection super_rapid_screen_update_connection;
 
 	void super_rapid_screen_update ();
+
+	Glib::RefPtr<Gtk::ToggleAction> smooth_follow_action;
+	LabFollow _smooth_follow;
+	void smooth_follow_chosen ();
+	void cancel_smooth_follow ();
+	void interrupt_smooth_follow ();
+	bool smooth_follow_enabled () const;
+	void update_smooth_follow (int64_t now);
 
 	int64_t _last_update_time;
 	double _err_screen_engine;

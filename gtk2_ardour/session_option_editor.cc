@@ -23,6 +23,7 @@
 #include "pbd/configuration.h"
 
 #include "ardour/session.h"
+#include "../libs/ardour/session_key_state.h"
 #include "ardour/transport_master_manager.h"
 
 #include "actions.h"
@@ -500,6 +501,7 @@ SessionOptionEditor::scale_change ()
 {
 	ARDOUR::MusicalKey* key = scale_widget->get();
 	_session->set_key (key);
+	DAWLab::save_session_key (*_session);
 }
 
 void

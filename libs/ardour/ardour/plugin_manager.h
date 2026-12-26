@@ -84,6 +84,10 @@ public:
 	const ARDOUR::PluginInfoList& vst3_plugin_info ();
 
 	void refresh (bool cache_only = false);
+	bool load_studio_catalog (std::vector<std::string> const& vst3_bundles);
+	// GPUI HOST-15. Import only pre-scanned modules from a confirmed Wine profile.
+	bool add_studio_wrapper (std::string const& path, bool vst3);
+	void forget_studio_wrappers (std::set<std::string> const& modules);
 
 	void cancel_scan_all ();
 	void cancel_scan_one ();

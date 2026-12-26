@@ -19,6 +19,7 @@
  */
 
 #include "public_editor.h"
+#include "ardour/session.h"
 
 #include "pbd/i18n.h"
 
@@ -40,5 +41,22 @@ PublicEditor::PublicEditor ()
 
 PublicEditor::~PublicEditor()
 {
+	if (_instance == this) {
+		_instance = nullptr;
+	}
+}
+
+void
+PublicEditor::request_manual_locate (ARDOUR::Session* target, ARDOUR::samplepos_t position,
+                                    bool force, ARDOUR::LocateTransportDisposition disposition,
+                                    ARDOUR::TransportRequestSource origin)
+{
+	if (!target) {
+		return;
+	}
+	if (_instance && _instance->session () == target) {
+		_instance->dub_manual_locate ();
+	}
+	target->request_locate (position, force, disposition, origin);
 }
 

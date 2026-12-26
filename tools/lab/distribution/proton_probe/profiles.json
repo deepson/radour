@@ -1,0 +1,34 @@
+{
+  "1751423052 GE-Proton10-8": {
+    "files": {
+      "files/bin/wine": "459da6152ba460059dbd70e69afae2d26181d8ab450f1ba9772845d621765a29",
+      "files/bin/wine64": "e7b8c6cf1df44220fd295d06515e5f87f8b51aa417a879ea4e70d6a0579e03c6",
+      "files/bin/wine64-preloader": "eb44e49db7f51969f6b4a825064eb8b30263be790602cadc7495a9840e5a43a5",
+      "files/bin/wineserver": "ef4574f991d9e824e136343e658cacd22d9292a30aaf47d44d1ec47684d49716",
+      "files/lib/wine/x86_64-unix/ntdll.so": "863f80877da2927045c740bd461847d8b336eddfb7b8905412d6201892c6ca29",
+      "files/lib/wine/x86_64-unix/win32u.so": "99b51fcaec800ce7abc812f963ef40b4f604d7c6dfb5af25cef6fe8b18e74c6c",
+      "files/lib/wine/x86_64-unix/winealsa.so": "1cdbb1ea51b2b6fa3e0e14954b71244584c9dba3928e520bcf1e5eec276039d3",
+      "files/lib/wine/x86_64-unix/winepulse.so": "c4c497306ea8254c78117f0ec13dbdd15f4041341dd0ce7e337b9f9bc1190cc6",
+      "files/lib/wine/x86_64-unix/winex11.so": "b5e607641ac0b76fda99201daf993c296149795511d73ec825bc8a90ed3d62b2",
+      "files/lib/wine/x86_64-windows/ntdll.dll": "30593045adaddb5332425ae13916a37340bd239ca343d54f0229e9ea26159926",
+      "proton": "45f4c1e913b4e6c46395f8a45f97f6fb912f6b9fddd241edb852c4eb4d4470c9",
+      "version": "f4c27b440887e41032ebf1c8db65c91837b2d94c11c8e68b347d78876ac600e6"
+    },
+    "prefix_version": "GE-Proton10-8"
+  },
+  "1795610945 experimental-11.0-20261123b-x86_64": {
+    "files": {
+      "files/bin/wine": "7a6de49c00d8ed2ba55c6967d3643c5ef729f5e562fb51e47e4f41c6cdb5c92a",
+      "files/bin/wineserver": "6900ee01f91cb53e5657878c13a36ccf8f348328e9baa1249b05413754475fd6",
+      "files/lib/wine/x86_64-unix/ntdll.so": "bd3abb9bcaa5d6f9067b9462bcb64e4d538253e1535a3af6eb2c4a9990d1952f",
+      "files/lib/wine/x86_64-unix/win32u.so": "b7c315935651f8d5a299b52ccc9e1723b50dfe6207ea37dfe27def536e1e2243",
+      "files/lib/wine/x86_64-unix/winealsa.so": "f5a764d9e93fa344999d31802f245295121efe574bbb549d1b9bf7062a0b118d",
+      "files/lib/wine/x86_64-unix/winepulse.so": "4b286880fb1c8e83440906a7861d87780f73fee21edbf65608d2f6bfaea44923",
+      "files/lib/wine/x86_64-unix/winex11.so": "bce208ec93de67d39b9a049b0a6ac95deb8bd2e6db93c81969b0343c927c2bec",
+      "files/lib/wine/x86_64-windows/ntdll.dll": "94a25e35ec0538e4354b7ce96eefb8704b4ec90ea19bf78258c40699349460a0",
+      "proton": "43043f73954eee6c9e76ce5ba9185fa290cd6262576de975029fc3b00c585b23",
+      "version": "4e659ac0b6659b5696ab12c1dea8cf2c32704fbe57bffe90c66ff04524fcff7f"
+    },
+    "prefix_version": "11.0-100"
+  }
+}

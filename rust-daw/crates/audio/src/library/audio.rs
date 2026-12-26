@@ -1,0 +1,279 @@
+use super::scan::Progress;
+use serde::{Deserialize, Serialize};
+use std::fs::File;
+use std::io::{self, Error, ErrorKind};
+use std::os::unix::fs::FileExt;
+use std::path::Path;
+use symphonia::core::{
+    codecs::audio::{
+        AudioDecoder,
+        well_known::{CODEC_ID_PCM_F32LE, CODEC_ID_PCM_F64LE},
+    },
+    common::Limit,
+    formats::{FormatReader, SeekMode, SeekTo, TrackType, probe::Hint},
+    io::MediaSourceStream,
+    meta::{MetadataOptions, StandardTag},
+    units::Timestamp,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Format {
+    Wav,
+    Flac,
+}
+
+impl Format {
+    pub(super) fn from_path(path: &Path) -> Option<Self> {
+        match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+            "wav" | "wave" => Some(Self::Wav),
+            "flac" => Some(Self::Flac),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Metadata {
+    pub format: Format,
+    pub rate: u32,
+    pub channels: usize,
+    pub bits: Option<u32>,
+    pub frames: u64,
+    /// Full-file absolute maxima across all channels, up to 128 equal time bins.
+    pub peaks: Vec<f32>,
+    pub title: String,
+    pub artist: String,
+    /// Embedded tags only. No tempo or key inference.
+    pub bpm: Option<f32>,
+    pub key: String,
+}
+
+impl Metadata {
+    pub fn seconds(&self) -> f64 {
+        self.frames as f64 / f64::from(self.rate)
+    }
+}
+
+#[derive(Debug)]
+pub struct Preview {
+    pub rate: u32,
+    pub channels: usize,
+    pub interleaved: Vec<f32>,
+}
+
+fn invalid(message: impl std::fmt::Display) -> Error {
+    Error::new(ErrorKind::InvalidData, message.to_string())
+}
+
+pub(super) struct Reader {
+    demux: Box<dyn FormatReader>,
+    decoder: Box<dyn AudioDecoder>,
+    info: Metadata,
+}
+
+impl Reader {
+    fn open(file: &File, format: Format) -> io::Result<Self> {
+        let mut magic = [0; 4];
+        file.read_exact_at(&mut magic, 0)?;
+        if magic
+            != match format {
+                Format::Wav => *b"RIFF",
+                Format::Flac => *b"fLaC",
+            }
+        {
+            return Err(invalid("unexpected audio header"));
+        }
+        let stream = MediaSourceStream::new(Box::new(file.try_clone()?), Default::default());
+        let options = MetadataOptions::default()
+            .limit_tag_bytes(Limit::Maximum(65536))
+            .limit_visual_bytes(Limit::Maximum(0));
+        let mut demux = symphonia::default::get_probe()
+            .probe(&Hint::new(), stream, Default::default(), options)
+            .map_err(invalid)?;
+        let track = demux
+            .default_track(TrackType::Audio)
+            .ok_or_else(|| invalid("no track"))?;
+        let params = track
+            .codec_params
+            .as_ref()
+            .and_then(|c| c.audio())
+            .ok_or_else(|| invalid("no audio codec"))?;
+        let rate = params.sample_rate.unwrap_or(0);
+        let channels = params.channels.as_ref().map_or(0, |c| c.count());
+        let frames = track.num_frames.unwrap_or(0);
+        if !(1..=384000).contains(&rate) || !(1..=32).contains(&channels) || frames == 0 {
+            return Err(invalid("unsupported rate, channel count or missing length"));
+        }
+        let bits = match params.codec {
+            CODEC_ID_PCM_F32LE => Some(32),
+            CODEC_ID_PCM_F64LE => Some(64),
+            _ => params.bits_per_sample,
+        };
+        let decoder = symphonia::default::get_codecs()
+            .make_audio_decoder(params, &Default::default())
+            .map_err(invalid)?;
+        let mut info = Metadata {
+            format,
+            rate,
+            channels,
+            bits,
+            frames,
+            peaks: vec![],
+            title: String::new(),
+            artist: String::new(),
+            bpm: None,
+            key: String::new(),
+        };
+        if let Some(revision) = demux.metadata().skip_to_latest() {
+            for tag in &revision.media.tags {
+                let value = tag.raw.value.to_string();
+                if value.len() > 1024 || value.contains(char::is_control) {
+                    continue;
+                }
+                match (&tag.std, tag.raw.key.to_ascii_uppercase().as_str()) {
+                    (Some(StandardTag::Artist(_)), _) => info.artist = value,
+                    (Some(StandardTag::TrackTitle(_)), _) => info.title = value,
+                    (Some(StandardTag::Bpm(_)), _) | (_, "BPM" | "TEMPO") => {
+                        info.bpm = value
+                            .parse::<f32>()
+                            .ok()
+                            .filter(|v| v.is_finite() && *v > 0.);
+                    }
+                    (Some(StandardTag::InitialKey(_)), _)
+                    | (_, "KEY" | "INITIALKEY" | "INITIAL_KEY") => info.key = value,
+                    _ => {}
+                }
+            }
+        }
+        Ok(Self {
+            demux,
+            decoder,
+            info,
+        })
+    }
+
+    pub(super) fn checked(file: &File, info: &Metadata) -> io::Result<Self> {
+        let reader = Reader::open(file, info.format)?;
+        let channels = reader.info.channels;
+        let rate = reader.info.rate;
+        if reader.info.frames != info.frames || channels != info.channels || rate != info.rate {
+            return Err(invalid("metadata changed, rescan"));
+        }
+        Ok(reader)
+    }
+
+    /// Keep a single reusable packet buffer. Packet seeks can land before start.
+    pub(super) fn read(
+        &mut self,
+        start: u64,
+        end: u64,
+        mut visit: impl FnMut(&[f32]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let mut pos = 0;
+        if start != 0 {
+            let target = SeekTo::Timestamp {
+                ts: Timestamp::new(start as i64),
+                track_id: 0,
+            };
+            pos = self
+                .demux
+                .seek(SeekMode::Accurate, target)
+                .map_err(invalid)?
+                .actual_ts
+                .get() as u64;
+            if pos > start {
+                return Err(invalid("seek overshot"));
+            }
+            self.decoder.reset();
+        }
+        let mut buffer = Vec::<f32>::new();
+        let channels = self.info.channels;
+        while pos < end {
+            let packet = self
+                .demux
+                .next_packet()
+                .map_err(invalid)?
+                .ok_or_else(|| invalid("unexpected end of audio"))?;
+            if packet.pts.get() != pos as i64 {
+                return Err(invalid("non-contiguous packet"));
+            }
+            let decoded = self.decoder.decode(&packet).map_err(invalid)?;
+            let n = decoded.frames() as u64;
+            let spec = decoded.spec();
+            if n == 0
+                || spec.channels().count() != channels
+                || spec.rate() != self.info.rate
+                || n > self.info.frames - pos
+            {
+                return Err(invalid("invalid audio packet"));
+            }
+            buffer.resize(decoded.samples_interleaved(), 0.);
+            decoded.copy_to_slice_interleaved(&mut buffer);
+            let take = n.min(end - pos);
+            let skip = take.min(start.saturating_sub(pos));
+            let pcm = &buffer[skip as usize * channels..take as usize * channels];
+            if pcm.iter().any(|s| !s.is_finite()) {
+                return Err(invalid("non-finite sample"));
+            }
+            visit(pcm)?;
+            pos += take;
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn analyze(file: &File, format: Format, progress: &Progress) -> io::Result<Metadata> {
+    let mut reader = Reader::open(file, format)?;
+    let channels = reader.info.channels;
+    let frames = reader.info.frames;
+    let bins = frames.min(128);
+    let mut peaks = vec![0f32; bins as usize];
+    let mut index = 0;
+    reader.read(0, frames, |pcm| {
+        progress.check()?;
+        for frame in pcm.chunks_exact(channels) {
+            let bin = (index * bins / frames) as usize;
+            for x in frame {
+                peaks[bin] = peaks[bin].max(x.abs());
+            }
+            index += 1;
+        }
+        Ok(())
+    })?;
+    reader.info.peaks = peaks;
+    Ok(reader.info)
+}
+
+pub(super) fn preview(
+    file: &File,
+    info: &Metadata,
+    start: u64,
+    frames: u32,
+    db: f32,
+) -> io::Result<Preview> {
+    let mut reader = Reader::checked(file, info)?;
+    let channels = info.channels;
+    let rate = info.rate;
+    let count = u64::from(frames).min(info.frames - start);
+    let mut interleaved = Vec::with_capacity(count as usize * channels);
+    reader.read(start, start + count, |pcm| {
+        interleaved.extend_from_slice(pcm);
+        Ok(())
+    })?;
+    // One gain across all channels, attenuate over-range float sources without
+    // boosting quiet material. The final clamp covers rounding at the ceiling.
+    let ceiling = crate::amp(db);
+    let peak = info
+        .peaks
+        .iter()
+        .chain(&interleaved)
+        .fold(1.0f32, |p, x| p.max(x.abs()));
+    for x in &mut interleaved {
+        *x = (*x / peak).clamp(-1., 1.) * ceiling;
+    }
+    Ok(Preview {
+        rate,
+        channels,
+        interleaved,
+    })
+}

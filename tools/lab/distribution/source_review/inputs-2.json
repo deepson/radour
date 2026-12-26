@@ -1,0 +1,45 @@
+{
+  "arch": {
+    "eq10q-2.2-8-x86_64.pkg.tar.zst": "2a880354397a7c4a149db9dc7ecb0c615d01f006a0758355c8e49a56b3395b1f",
+    "lsp-plugins-lv2-1.2.37-1-x86_64.pkg.tar.zst": "6386c3fecc40bf2eda355cb35dfb0dd10976c603a48daf01a5414a561801e90a",
+    "wine-staging-11.22-1-x86_64.pkg.tar.zst": "485cdd58b9dde5c883be00ddf4f282c549991e0d9459c506905a4ff08e21e5c3"
+  },
+  "debian": {
+    "gtkmm.deb": "35912348e199fbd965d43321def82aaeca9139fab500a64b6149d27a5198254b"
+  },
+  "headers": {
+    "asio-ed6aa8a13d51dfc6c00ae453fc9fb7df5d6ea963.tar.gz": "9d4619e1ea963d3c72c8dc07d5d8c9c4fab67141990b4f8cb10e5d8ad2c83f42",
+    "bitsery-d1a47e06e2104b195a19c73b61f1d5c1dceaa228.tar.gz": "766e82e66c56dfa70f91728800428904028090aa3c6802c03eb1250e1fc1c401",
+    "function2-9e303865d14f1204f09379e37bbeb30c4375139a.tar.gz": "698e86a5230567899422525cf7d53ef4bef5461eb1832b170a22a3d97b7eff78",
+    "ghc_filesystem-8a2edd6d92ed820521d42c94d179462bf06b5ed3.tar.gz": "3742a0d47da885da0e671008d72e7de5b7dbc3ccd3eed731166268b52e176cd4"
+  },
+  "publications": {
+    "30-win32-aliases.conf": "9901a5ee619f24662b241672a7358364617227937d5f6d3126f70528ee5111e7",
+    "SPIRV-Headers-8b246ff75c6615ba4532fe4fde20f1be090c3764.tar.gz": "cfeed5f9a97d12a9761a26e7f5bd10fedb1a8ce92033075151ae3bc7206fc229",
+    "Vulkan-Headers-234c4b7370a8ea3239a214c9e871e4b17c89f4ab.tar.gz": "b5dc57fc79fade0a2bc563bdbacf4f0902d0144c5ba85e9e162ab2995f9ac2ea",
+    "clap-094bb76c85366a13cc6c49292226d8608d6ae50c.tar.gz": "b8846278c7cde906d15458c86d014a0a54facf127559c55f4bddd9d202b54c0e",
+    "dxvk-2.7.1.tar.gz": "4966be884da4a1ded7e38ee018caef5626bd06bbd0853715084b1a1644aaaf02",
+    "dxvk-recursive.json": "3db23653b705eb31e544f8500d908c61a60fbd551dd4f2e82b42c4e455e5f07f",
+    "eq10q-2.2-cmakelists.patch": "39e55b414e319f0e056aaff249fc6e5e12df78355b543d30fac066af3dc3a859",
+    "eq10q-2.2-lv2.patch": "df03664dffe4228867847a87b45ca4613271b432479e94b5fbed357c830e42b3",
+    "eq10q-2.2-replace_pow10.patch": "720424aee86e27176d92f591e7cb3af1888bb1d955ab73617b7b45639d58bce5",
+    "eq10q-2.2.tar.gz": "337f4c703ba31902565faad1cd450cf0312ad5a48dc499661277f287b662b09a",
+    "eq10q.PKGBUILD": "d09dea2f8d2918125ef326dd9a0584ab4e606ea9d3664ca605dd8b1805c3b4ce",
+    "gtkmm2.4_2.24.5-6.debian.tar.xz": "8d553bcf858686efef79c9636b5677ee5ad9cbd65702e2315d68501301301cde",
+    "gtkmm2.4_2.24.5-6.dsc": "e223c2d6b578afa50be5b24917c4cf915e7a95047cbfdba68d5fef55708c4f78",
+    "gtkmm2.4_2.24.5.orig.tar.xz": "0680a53b7bf90b4e4bf444d1d89e6df41c777e0bacc96e9c09fc4dd2f5fe6b72",
+    "libdisplay-info-275e6459c7ab1ddd4b125f28d0440716e4888078.tar.gz": "c83c3e600f90a3ac98932e9259de62ad8ad3a65dd5efb1d2abcb1e4d1c8f494a",
+    "lsp-plugins-src-1.2.37.tar.gz": "ae7f22b249b41a37db965229ae2ab7237330f83279369f9961277d8bf10d2df4",
+    "lsp-plugins.PKGBUILD": "a4e1f2b9cc3b568147a58b7d9a6a2be4d72f40136fe3c54090313b7d1b00c552",
+    "mingw-directx-headers-9df86f2341616ef1888ae59919feaa6d4fad693d.tar.gz": "9c1b8bbfd2d6c758fac4d93c2808a46bc1eee429fe656b4f21b29e02615aa8aa",
+    "vst3-recursive.json": "e2e420373794326002b233d47a69555d6b7f7ae6215ca55a86bfd368eb878c46",
+    "vst3_base-ea2bac9a109cce69ced21833fa6ff873dd6e368a.tar.gz": "d74834b48b50dc3d92c47c43ca3f7e14847c54eab30850517a1f940319e50006",
+    "vst3_pluginterfaces-bc5ff0f87aaa3cd28c114810f4f03c384421ad2c.tar.gz": "e32c2130afac93332b32761eeeede637607528c5962cc6490daf5125ee7d2ee9",
+    "vst3_public_sdk-bbb0538535b171e805c8a8b612c2cd8a5f95738b.tar.gz": "662541a479d299e82a0f5151a3671918349a30b1d27e84d2c468bd0f6f1d2c39",
+    "vst3sdk-v3.7.7_build_19-patched.tar.gz": "1bdc2790f912035246cbaf5446c39959ac13afe371be5810b8c3fd5c00cdd7f5",
+    "wine-11.22.tar.gz": "4f36ffee1b638a205174a10121ea4ca3bdb82c672b541385d56584318b210636",
+    "wine-binfmt.conf": "6dfdefec305024ca11f35ad7536565f5551f09119dda2028f194aee8f77077a4",
+    "wine-staging-11.22.tar.gz": "9c7dd979f23c551fa15caa16ba1ea039ab74c2ee5b17fdd471b5115f74a6ceb1",
+    "wine-staging.PKGBUILD": "dff2a770df87a5c3ce77b48b0900e411b411319747f632518e0416efacb9e156"
+  }
+}

@@ -18,6 +18,7 @@
  */
 
 #include "ardour/graph_edges.h"
+#include "graph_connections.h"
 #include "ardour/route.h"
 #include "ardour/track.h"
 
@@ -285,18 +286,21 @@ ARDOUR::topological_sort (GraphNodeList& nodes, GraphEdges& edges)
 	 * either by a port connection or by an internal send.
 	 */
 
-	for (auto const& i : nodes) {
+	{
+		GraphConnections connections;
+		for (auto const& i : nodes) {
 
-		for (auto const& j : nodes) {
+			for (auto const& j : nodes) {
 
-			bool via_sends_only = false;
+				bool via_sends_only = false;
 
-			/* See if this *j feeds *i according to the current state of
-			 * port connections and internal sends.
-			 */
-			if (j->direct_feeds_according_to_reality (i, &via_sends_only)) {
-				/* add the edge to the graph (part #1) */
-				edges.add (j, i, via_sends_only);
+				/* See if this *j feeds *i according to the current state of
+				 * port connections and internal sends.
+				 */
+				if (j->direct_feeds_according_to_reality (i, &via_sends_only)) {
+					/* add the edge to the graph (part #1) */
+					edges.add (j, i, via_sends_only);
+				}
 			}
 		}
 	}

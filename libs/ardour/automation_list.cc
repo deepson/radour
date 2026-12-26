@@ -31,6 +31,7 @@
 #include "temporal/types_convert.h"
 
 #include "ardour/automation_list.h"
+#include "fade_event_cache.h"
 #include "ardour/event_type_map.h"
 #include "ardour/parameter_descriptor.h"
 #include "ardour/parameter_types.h"
@@ -174,7 +175,20 @@ AutomationList::create_curve_if_necessary()
 		break;
 	}
 
-	WritePassStarted.connect_same_thread (_writepass_connection, std::bind (&AutomationList::snapshot_history, this, false));
+	set_write_pass_history (true);
+}
+
+void
+AutomationList::set_write_pass_history (bool enabled)
+{
+	if (enabled) {
+		if (!_writepass_connection.the_connection ()) {
+			WritePassStarted.connect_same_thread (_writepass_connection, std::bind (&AutomationList::snapshot_history, this, false));
+		}
+	} else {
+		_writepass_connection = PBD::UnscopedConnection ();
+		clear_history ();
+	}
 }
 
 AutomationList&
@@ -298,7 +312,7 @@ AutomationList::clear_history ()
 void
 AutomationList::snapshot_history (bool need_lock)
 {
-	if (!in_new_write_pass ()) {
+	if (!_writepass_connection.the_connection () || !in_new_write_pass ()) {
 		return;
 	}
 	delete _before;
@@ -368,23 +382,28 @@ XMLNode&
 AutomationList::serialize_events (bool need_lock) const
 {
 	XMLNode* node = new XMLNode (X_("events"));
-	stringstream str;
 
 	PBD::RWLock::ReaderLock lm (Evoral::ControlList::_lock, PBD::RWLock::NotLock);
 	if (need_lock) {
 		lm.acquire ();
 	}
-	for (const_iterator xx = _events.begin(); xx != _events.end(); ++xx) {
-		str << PBD::to_string ((*xx)->when);
-		str << ' ';
-		str << PBD::to_string ((*xx)->value);
-		str << '\n';
-	}
+	auto render = [this] () {
+		stringstream str;
+		for (const_iterator xx = _events.begin (); xx != _events.end (); ++xx) {
+			str << PBD::to_string ((*xx)->when);
+			str << ' ';
+			str << PBD::to_string ((*xx)->value);
+			str << '\n';
+		}
+		return str.str ();
+	};
+	auto* cache = (_parameter.type () == FadeInAutomation || _parameter.type () == FadeOutAutomation)
+	                  ? FadeEventCache::current () : nullptr;
 
 	/* XML is a bit weird */
 
 	XMLNode* content_node = new XMLNode (X_("foo")); /* it gets renamed by libxml when we set content */
-	content_node->set_content (str.str());
+	content_node->set_content (cache ? cache->text (_events, render) : render ());
 
 	node->add_child_nocopy (*content_node);
 

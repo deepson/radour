@@ -1,0 +1,2 @@
+# Preserve literal diff context, including a space before a tab or newline.
+sdk-3.7.7.diff -whitespace

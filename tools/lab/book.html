@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' file:; base-uri 'none'">
+<title>Radour · Руководство</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--base:#171a1d;--bar:#101316;--ink:#edf0ec;--sub:#a5afb4;--line:#363d42;--cue:#97e2b4;--amber:#f3c673;font:16px/1.63 system-ui,"Noto Sans",sans-serif}
+body,h1,h2,h3,p{margin:0}body{background:var(--base);color:var(--ink)}a{color:var(--cue);text-underline-offset:.2em;text-decoration-color:#557c66}a:hover{color:white}
+aside{background:var(--bar);position:fixed;inset:0 auto 0 0;width:265px;overflow:auto;border-right:1px solid var(--line);padding:24px 18px 36px}
+.brand{font-size:23px;font-weight:720;letter-spacing:-.7px;display:flex;align-items:center;gap:12px;padding:0 10px 20px;text-decoration:none;color:var(--ink)}
+.brand svg{height:36px;width:36px;color:var(--cue)}nav h2,.overline{font-size:11px;letter-spacing:1.55px;font-weight:720;text-transform:uppercase;color:var(--sub)}
+nav h2{margin:21px 10px 6px}nav a{display:block;color:#cad2d4;padding:6px 10px;text-decoration:none;font-size:14px;border-radius:4px;border-left:3px solid transparent}
+nav a:hover,button:hover{background:#24292c}nav a[aria-current]{background:#263b32;color:var(--cue);border-color:var(--cue)}
+main{margin-left:265px}header{display:flex;align-items:center;justify-content:space-between;background:#171a1df5;position:sticky;top:0;gap:12px;z-index:5;min-height:64px;border-bottom:1px solid var(--line);padding:10px clamp(22px,5vw,76px)}
+header .overline{color:#b4bdc2}input,select,button{background:#202629;border:1px solid #444d52;border-radius:6px;color:var(--ink);font:inherit;font-size:14px;padding:9px 13px;min-width:0}button,select{cursor:pointer}input::placeholder{color:#a7b2b7}input:focus,select:focus,button:focus,a:focus-visible,summary:focus-visible{outline:2px solid var(--cue);outline-offset:2px}header input{width:min(300px,47vw)}
+article{max-width:1070px;margin:auto;padding:43px clamp(22px,5vw,76px) 100px;overflow-wrap:anywhere}
+h1{font-size:clamp(28px,3vw,42px);line-height:1.18;letter-spacing:-.035em;margin-bottom:23px}article h2{font-size:25px;line-height:1.35;letter-spacing:-.025em;margin:40px 0 13px;border-top:1px solid var(--line);padding-top:27px}
+h3{font-size:19px;margin:27px 0 10px}p,ul,ol{color:#d2d9dc;margin-bottom:16px}li{margin:8px 0}li::marker{font-weight:bold;color:var(--cue)}ul,ol{padding-left:23px}strong{color:#f3f5ef;font-weight:655}p:first-of-type{font-size:17px}
+code,.id{font: .91em/1.5 ui-monospace,monospace;color:var(--amber);background:#292822;border-radius:3px;padding:2px 4px}pre{padding:18px;border:1px solid var(--line);background:#101316;border-radius:6px;overflow:auto}pre code{background:none;color:#b8e3cf;padding:0}
+.scroll{overflow:auto;margin:18px 0 26px;border:1px solid var(--line);border-radius:6px}table{width:100%;border-collapse:collapse;text-align:left;font-size:14px;line-height:1.55;min-width:500px}th,td{vertical-align:top;padding:12px 14px;text-align:left;overflow-wrap:normal}td:first-child{min-width:125px;color:#e3e8ea}td{border-top:1px solid var(--line);color:#cbd2d6}th{background:#282f33;color:#f0f3ef}tbody tr:nth-child(even){background:#1d2125}
+blockquote{border-left:3px solid var(--cue);padding:8px 20px;background:#1a2823;margin:18px 0}blockquote p:last-child{margin:0}
+img{display:block;width:100%;height:auto;border-radius:6px;border:1px solid #42484d;cursor:zoom-in;margin:24px auto}dialog{border:none;background:none;max-width:98vw;padding:0}dialog::backdrop{background:#05080ae8}dialog img{max-height:92vh;object-fit:contain;cursor:zoom-out;margin:0}
+.filter{display:flex;gap:9px;flex-wrap:wrap;margin:23px auto 13px}.filter input{flex:1;min-width:145px}.status{color:var(--sub);font-size:14px;margin:12px 0 22px}.row{border-top:1px solid var(--line);padding:15px 0}
+summary{display:flex;align-items:baseline;gap:12px;cursor:pointer;list-style:none}summary::after{content:'+';color:var(--cue);margin-left:auto}details[open] summary::after{content:'−'}summary strong{font-weight:550;line-height:1.4}details .status{margin:7px 0 0 94px}details[open] .status{margin-bottom:16px}.id{min-width:82px;flex-shrink:0;text-align:center;font-size:13px}details p{font-size:15px!important;margin:10px 0}details b{color:#b0d1bf}.result{display:block;text-decoration:none}.result small{display:block;color:var(--sub);font-size:14px}.result:hover{background:#1c2523}#menu{display:none}#more{margin-top:20px}
+@media(max-width:850px){aside{display:none;width:min(290px,86vw);z-index:7;top:64px;box-shadow:4px 10px 60px #000b}aside.open{display:block}main{margin-left:0}#menu{display:block}header .overline{display:none}header input{flex:1}article{padding-top:28px}.filter input{flex-basis:100%}.filter select{flex-grow:1}details .status{margin-left:0}summary{flex-wrap:wrap;gap:7px}summary strong{flex:1;min-width:135px}p:first-of-type{font-size:16px}}
+@media print{aside,header,.filter,button{display:none}main,article{margin:0;padding:0}*{background:white!important;color:black!important}.scroll{overflow:visible}table{min-width:0}}
+</style></head>
+<body><aside id="side"><a class="brand" href="#start"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="8" fill="#263e33"/><path d="M5 18h3m3-6v12m5-18v24m5-20v16m5-10v4m4-2h1" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>Radour</a><nav>%%NAV%%</nav></aside>
+<main><header><button id="menu" aria-label="Содержание" aria-expanded="false">☰</button><span class="overline">Форк Ardour 9.8 · Linux</span><input id="search" type="search" aria-label="Поиск по руководству" placeholder="Поиск по руководству"></header>
+<article id="view"></article></main>
+<dialog id="zoom"><img id="image" alt=""></dialog>
+%%PAGES%%
+<script>
+const data=%%DATA%%;
+const el=id=>document.getElementById(id), view=el("view"), search=el("search"), side=el("side");
+const nav=[...document.querySelectorAll("nav a")], lower=x=>x.toLocaleLowerCase("ru").replace(/ё/g,"е");
+const documents=nav.map(a=>[a.hash,a.textContent,el("p-"+a.hash.slice(1))?.content.textContent.replace(/\s+/g," ")||""]);
+function make(parent,tag,txt,cls){const node=document.createElement(tag);if(txt!=null)node.textContent=txt;if(cls)node.className=cls;parent.append(node);return node}
+function panel(on){side.classList.toggle("open",on);el("menu").setAttribute("aria-expanded",String(on))}
+el("menu").onclick=()=>panel(!side.classList.contains("open"));
+side.onclick=ev=>{if(ev.target.closest("a")){panel(false);if(ev.target.closest("a").hash===location.hash)display()}};
+view.onclick=ev=>{panel(false);if(ev.target.tagName==="IMG"){el("image").src=ev.target.src;el("image").alt=ev.target.alt;el("zoom").showModal()}};
+el("zoom").onclick=()=>el("zoom").close();
+function list(id){
+ const jobs=id==="jobs",rows=data[id], cols=jobs?[1,2,11]:[2,6];
+ make(view,"h1",jobs?"Задачи команды":"Матрица функций");
+ make(view,"p",jobs?"План переноса на Rust и GPUI. Раскройте задачу, чтобы посмотреть сценарий, критерий и зависимости.":"Исходная оценка клиента Rust. В нативном редакторе действуют унаследованные возможности Ardour.");
+ const note=make(view,"p");make(note,"a","Текущий план").href="#steps";note.append(" · ");make(note,"a","Результаты проверок").href="#checked";note.append(" · ");make(note,"a","Открыть CSV").href="rust-daw/docs/"+(jobs?"backlog":"parity")+".csv";
+ const form=make(view,"div",null,"filter"), q=make(form,"input");q.placeholder="ID или текст";q.type="search";q.setAttribute('aria-label',q.placeholder);
+ const filters=cols.map((col,i)=>{const s=make(form,"select"),title=(jobs?["Все этапы","Все агенты","Любой риск"]:["Все разделы","Любой статус"])[i];s.setAttribute("aria-label",title);s.add(new Option(title,""));[...new Set(rows.map(r=>r[col]))].sort().forEach(x=>s.add(new Option(x,x)));return s});
+ const info=make(view,"div",null,"status"),out=make(view,"div"),more=make(view,'button','Показать ещё');more.id="more";info.setAttribute("aria-live","polite");
+ let count=30;
+ function render(){out.replaceChildren();let terms=lower(q.value).trim().split(/\s+/);let hits=rows.filter(r=>filters.every((s,i)=>!s.value||s.value===r[cols[i]])&&terms.every(w=>lower(r.join(" ")).includes(w)));
+ info.textContent="Найдено "+hits.length+" из "+rows.length;more.hidden=hits.length<=count;
+ for(const r of hits.slice(0,count)){let d=make(out,"details",null,"row"),s=make(d,"summary");make(s,"span",r[0],"id");make(s,"strong",r[jobs?5:3]);make(d,"div",jobs?[r[1],r[2],r[11]+" риск",r[9]+"–"+r[10]+" дн."].join(" · "):[r[2],r[4],r[6]].join(" · "),"status");for(const [title,txt] of [["Сценарий",r[jobs?6:7]],["Приёмка",r[jobs?7:8]],["Зависимости",jobs?r[8]:null]]){if(!txt)continue;const p=make(d,"p");make(p,"b",title+" · ");p.append(txt)}
+ if(!jobs)for(const url of r[9].split(" | ")){if(url.startsWith("https://")){d.append(" ");make(d,"a","Источник "+(d.querySelectorAll("a").length+1)).href=url}}}
+ }
+ form.oninput=()=>{count=30;render()};more.onclick=()=>{count+=40;render()};render()
+}
+function display(){
+ search.value="";const id=location.hash.slice(1)||"start";view.replaceChildren();window.scrollTo(0,0);
+ for(const a of nav){if(a.hash==="#"+id){a.setAttribute("aria-current","page");document.title=a.textContent+" · Radour";a.scrollIntoView({block:"nearest"})}else a.removeAttribute("aria-current")}
+ if(id==="matrix"||id==="jobs")list(id);else view.append((el("p-"+id)||el("p-start")).content.cloneNode(true));
+}
+search.oninput=()=>{const word=lower(search.value.trim());if(!word)return display();view.replaceChildren();window.scrollTo(0,0);make(view,"h1","Поиск по руководству");let found=0;
+ for(const [hash,label,body] of documents){const at=lower(body).indexOf(word);if(at<0&&!lower(label).includes(word))continue;
+ const a=make(view,"a",label,"row result");a.href=hash;make(a,"small",body.slice(Math.max(at-65,0),Math.max(at,0)+135)+"…");a.onclick=()=>{if(hash===location.hash)display()};found++}
+ if(!found)make(view,"p","Нет совпадений. В задачах и матрице функций есть собственный поиск.")}
+window.onhashchange=display;display()
+</script></body></html>

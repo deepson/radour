@@ -71,6 +71,9 @@
 #include "gui_thread.h"
 #include "automation_controller.h"
 #include "gain_meter.h"
+#include "public_editor.h"
+#include "route_time_axis.h"
+#include "track_view_list.h"
 #include "timers.h"
 #include "ui_config.h"
 
@@ -1223,6 +1226,15 @@ GenericPluginUI::astate_button_event (GdkEventButton* ev, ControlUI* cui)
 				   sigc::bind (sigc::mem_fun(*this, &GenericPluginUI::set_automation_state), (AutoState) Touch, cui)));
 	items.push_back (MenuElem (GainMeterBase::astate_string (Latch),
 				   sigc::bind (sigc::mem_fun(*this, &GenericPluginUI::set_automation_state), (AutoState) Latch, cui)));
+
+	/* Bind to a live axis by control identity. Two plugin instances can
+	 * have identical parameter names and numbers on different tracks. */
+	for (auto* view : PublicEditor::instance ().get_track_views ()) {
+		auto* route = dynamic_cast<RouteTimeAxisView*> (view);
+		if (route && route->append_pin_automation_item (items, cui->control)) {
+			break;
+		}
+	}
 
 	anchored_menu_popup (automation_menu, &cui->automate_button,
 	                     GainMeterBase::astate_string (_pi->get_parameter_automation_state (cui->parameter())),

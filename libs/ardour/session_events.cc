@@ -109,18 +109,15 @@ SessionEvent::operator delete (void *ptr, size_t /*size*/)
 
 	DEBUG_TRACE (DEBUG::SessionEvents, string_compose (
 		             "%1 Deleting SessionEvent @ %2 type %3 action %4 ev thread pool = %5 ev pool = %6 size %7 free %8 used %9\n",
-		             pthread_name(), ev, enum_2_string (ev->type), enum_2_string (ev->action), p->name(), ev->own_pool->name(), ev->own_pool->total(), ev->own_pool->available(), ev->own_pool->used()
+		             pthread_name(), ev, enum_2_string (ev->type), enum_2_string (ev->action), (p ? p->name() : string ("-")), ev->own_pool->name(), ev->own_pool->total(), ev->own_pool->available(), ev->own_pool->used()
 		             ));
 
 	if (p && p == ev->own_pool) {
 		p->release (ptr);
 	} else {
 		assert(ev->own_pool);
+		/* The owner may recycle the storage as soon as push publishes it. */
 		ev->own_pool->push (ev);
-		DEBUG_TRACE (DEBUG::SessionEvents, string_compose ("%1 was wrong thread for this pool, pushed event onto pending list, will be deleted on next alloc from %2 pool size %3 free %4 used %5 pending %6\n",
-		                                                   pthread_name(), ev->own_pool->name(),
-		                                                   ev->own_pool->total(), ev->own_pool->available(), ev->own_pool->used(),
-		                                                   ev->own_pool->pending_size()));
 	}
 }
 
@@ -166,7 +163,12 @@ SessionEventManager::clear_events (SessionEvent::Type type, std::function<void (
 
 	ev->event_loop = PBD::EventLoop::get_event_loop_for_thread ();
 	if (ev->event_loop) {
-		ev->rt_return = std::bind (&CrossThreadPool::flush_pending_with_ev, ev->event_pool(), _1);
+		ev->rt_return = [] (SessionEvent* event) {
+			/* Returning raw storage alone skips destruction of the slot
+			 * and everything captured by it. */
+			event->event_pool ()->flush_pending ();
+			delete event;
+		};
 	}
 
 	queue_event (ev);
@@ -215,10 +217,8 @@ SessionEventManager::merge_event (SessionEvent* ev)
 		if (ev->rt_slot) {
 			ev->rt_slot ();
 		}
-		if (ev->event_loop) {
-			/* run non-realtime callback (in some other thread) */
-			ev->event_loop->call_slot (MISSING_INVALIDATOR, std::bind (ev->rt_return, ev));
-		} else {
+		/* Ownership transfers only if the return was accepted. */
+		if (!ev->event_loop || !ev->event_loop->call_slot (MISSING_INVALIDATOR, std::bind (ev->rt_return, ev))) {
 			delete ev;
 		}
 		return;
@@ -244,11 +244,17 @@ SessionEventManager::merge_event (SessionEvent* ev)
 		_clear_event_type (ev->type);
 		break;
 	default:
-		for (Events::iterator i = events.begin(); i != events.end(); ++i) {
-			if ((*i)->type == ev->type && (*i)->action_sample == ev->action_sample) {
-			  error << string_compose(_("Session: cannot have two events of type %1 at the same sample (%2)."),
-						  enum_2_string (ev->type), ev->action_sample) << endmsg;
-				return;
+		/* Postponed scheduled events retain their original timestamp. */
+		for (auto const* queue : { &events, &immediate_events }) {
+			for (auto* existing : *queue) {
+				if (existing->type == ev->type && existing->action_sample == ev->action_sample) {
+					error << string_compose (_("Session: cannot have two events of type %1 at the same sample (%2)."),
+					                         enum_2_string (ev->type), ev->action_sample) << endmsg;
+					if (existing != ev) {
+						delete ev;
+					}
+					return;
+				}
 			}
 		}
 	}
@@ -267,9 +273,27 @@ SessionEventManager::_replace_event (SessionEvent* ev)
 	Events::iterator i;
 
 	/* use only for events that can only exist once in the respective queue */
-	Events& e (ev->action_sample == SessionEvent::Immediate ? immediate_events : events);
+	bool const immediate = ev->action_sample == SessionEvent::Immediate;
+	Events& e (immediate ? immediate_events : events);
+
+	if (!immediate) {
+		/* A new punch point supersedes a postponed one, too. */
+		for (auto j = immediate_events.begin (); j != immediate_events.end (); ++j) {
+			if (*j == ev) {
+				return false;
+			}
+			if ((*j)->type == ev->type && (*j)->action_sample != SessionEvent::Immediate) {
+				delete *j;
+				immediate_events.erase (j);
+				break;
+			}
+		}
+	}
 
 	for (i = e.begin(); i != e.end(); ++i) {
+		if (*i == ev) {
+			return false;
+		}
 		if ((*i)->type == ev->type && ev->type == SessionEvent::Overwrite && (*i)->track.lock() == ev->track.lock()) {
 			assert (ev->action_sample == SessionEvent::Immediate);
 			(*i)->overwrite = ARDOUR::OverwriteReason ((*i)->overwrite | ev->overwrite);
@@ -281,9 +305,7 @@ SessionEventManager::_replace_event (SessionEvent* ev)
 			assert (ev->type == SessionEvent::PunchIn || ev->type == SessionEvent::PunchOut ||  ev->type == SessionEvent::AutoLoop);
 			(*i)->action_sample = ev->action_sample;
 			(*i)->target_sample = ev->target_sample;
-			if ((*i) == ev) {
-				ret = true;
-			}
+			ret = true;
 			delete ev;
 			break;
 		}
@@ -293,7 +315,7 @@ SessionEventManager::_replace_event (SessionEvent* ev)
 		e.insert (e.begin(), ev);
 	}
 
-	if (ev->action_sample == SessionEvent::Immediate) {
+	if (immediate) {
 		/* no need to sort immediate events */
 		return ret;
 	}
@@ -312,8 +334,19 @@ SessionEventManager::_remove_event (SessionEvent* ev)
 	bool ret = false;
 	Events::iterator i;
 
+	/* An explicit removal names a type and time. Completion of a
+	 * dispatched event, by contrast, releases that exact object only. */
+	if (ev->action == SessionEvent::Remove) {
+		for (auto j = immediate_events.begin (); j != immediate_events.end (); ++j) {
+			if ((*j)->type == ev->type && (*j)->action_sample == ev->action_sample) {
+				delete *j;
+				immediate_events.erase (j);
+				return false;
+			}
+		}
+	}
 	for (i = events.begin(); i != events.end(); ++i) {
-		if ((*i)->type == ev->type && (*i)->action_sample == ev->action_sample) {
+		if (*i == ev || (ev->action == SessionEvent::Remove && (*i)->type == ev->type && (*i)->action_sample == ev->action_sample)) {
 			assert ((*i)->action_sample != SessionEvent::Immediate);
 			if ((*i) == ev) {
 				ret = true;

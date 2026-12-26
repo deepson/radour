@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# P0-A10. Build an in-tree Linux developer installation from this checkout.
+set -euo pipefail
+
+usage() {
+    cat <<'HELP'
+Radour 0.1 · Linux x86-64
+  tools/release/build-linux.sh [--output DIR]
+  tools/release/build-linux.sh --tree DIR [--studio DIR] [--output DIR]
+  tools/release/build-linux.sh --check
+  tools/release/build-linux.sh --smoke [--output DIR]
+
+Default: build Waf + Rust and install to a NEW local/GPUI directory.
+  --tree DIR    Reuse a matching, previously built Waf tree (skip Waf).
+  --studio DIR  CLI installation to use with --tree (default TREE/local/Studio).
+  --output DIR  GPUI installation directory (default CHECKOUT/local/GPUI).
+  --check       Check build prerequisites without downloading or installing.
+  --smoke       Check an existing installation without a GUI or audio device.
+  JOBS          Parallel build jobs (default 2).
+  CARGO_TARGET_DIR, CARGO_NET_OFFLINE and RUSTUP_TOOLCHAIN are respected.
+See doc/lab/build-linux.md for prerequisites, test scope and limitations.
+HELP
+}
+fail() { printf 'Radour — %s\n' "$*" >&2; exit 1; }
+
+root=$(cd "$(dirname "$0")/../.." && pwd -P)
+helpers="$root/tools/release/linux"
+mode=build
+output="$root/local/GPUI"
+tree=
+studio=
+while (( $# )); do
+    case "$1" in
+        -h|--help) usage; exit 0 ;;
+        --check|--smoke)
+            [[ "$mode" == build ]] || fail 'choose only one mode'
+            mode="${1#--}" ;;
+        --output|--tree|--studio)
+            (( $# >= 2 )) && [[ -n "$2" && "$2" != --* ]] || fail "missing path after $1"
+            case "$1" in
+                --output)
+                    [[ ! -L "$2" ]] || fail 'refusing an output symlink'
+                    output=$(realpath -m "$2") ;;
+                --tree) tree=$(realpath -e "$2") ;;
+                --studio) studio=$(realpath -e "$2") ;;
+            esac
+            shift ;;
+        *) fail "unknown option $1" ;;
+    esac
+    shift
+done
+
+[[ -z "$studio" || -n "$tree" ]] || fail '--studio requires --tree'
+[[ "$mode" == build || -z "$tree" ]] || fail '--tree is a build option'
+[[ $(uname -sm) == 'Linux x86_64' ]] || fail 'this script targets Linux x86-64'
+if [[ "$mode" == smoke ]]; then
+    exec python3 -B "$helpers/smoke.py" "$output"
+fi
+
+missing=()
+for cmd in python python3 pkg-config git clang g++ make cargo rustc msgfmt readelf ffmpeg ffprobe; do
+    command -v "$cmd" >/dev/null || missing+=("$cmd")
+done
+if command -v pkg-config >/dev/null; then
+    for dep in alsa jack libpipewire-0.3 glibmm-2.4 giomm-2.4 sndfile fftw3f libxml-2.0 \
+        libcurl libarchive liblo taglib vamp-sdk vamp-hostsdk rubberband aubio samplerate \
+        flac ogg 'lv2 >= 1.18.6' lilv-0 serd-0 sord-0 sratom-0 cairomm-1.0 pangomm-1.4 \
+        wayland-client xkbcommon x11 xtst xcomposite xrandr xi fontconfig libpng zlib; do
+        pkg-config --exists "$dep" || missing+=("pkg-config($dep)")
+    done
+fi
+if (( ${#missing[@]} )); then
+    printf 'Missing %s\n' "${missing[@]}" >&2
+    fail 'see doc/lab/build-linux.md'
+fi
+# Waf does not probe all headers used directly by the engine or the GTK client.
+g++ -std=c++17 -x c++ -fsyntax-only - <<'CPP'
+#include <boost/version.hpp>
+#include <boost/ptr_container/ptr_list.hpp>
+#include <nlohmann/json.hpp>
+#include <filesystem>
+static_assert(BOOST_VERSION >= 106800, "Boost 1.68+ required");
+CPP
+python -c 'import sys; sys.exit(sys.version_info.major != 3)' || fail 'waf needs python pointing to Python 3'
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' || fail 'Python 3.10+ required'
+cargo --version
+rustc --version
+cargo metadata --manifest-path "$root/rust-daw/Cargo.toml" --locked --no-deps --format-version 1 >/dev/null
+if [[ "$mode" == check ]]; then
+    echo 'PASS preliminary Linux toolchain and pkg-config checks. Waf and Cargo verify the full build.'
+    exit 0
+fi
+
+jobs="${JOBS:-2}"
+[[ "$jobs" =~ ^[1-9][0-9]*$ ]] || fail 'JOBS must be a positive integer'
+[[ ! -e "$output" && ! -L "$output" ]] || fail "choose a new --output directory, $output already exists"
+export CARGO_BUILD_JOBS="$jobs"
+CARGO_TARGET_DIR=$(realpath -m "${CARGO_TARGET_DIR:-$root/rust-daw/target}")
+export CARGO_TARGET_DIR
+cd "$root"
+if [[ -z "$tree" ]]; then
+    tree="$root"
+    studio="$root/local/Studio"
+    PREFIX="$studio" JOBS="$jobs" tools/lab/build.sh
+fi
+studio="${studio:-$tree/local/Studio}"
+for file in c4che/_cache.py libs/ardour/libardour.so libs/backends/dummy/libdummy_audiobackend.so \
+    libs/backends/jack/libjack_audiobackend.so libs/LV2/a-comp.lv2/manifest.ttl \
+    libs/LV2/a-eq.lv2/manifest.ttl libs/LV2/reasonablesynth.lv2/manifest.ttl; do
+    [[ -s "$tree/build/$file" ]] || fail "missing $tree/build/$file"
+done
+for tool in ardour9-lua dawlab9-new_session; do
+    [[ -x "$studio/bin/$tool" ]] || fail "missing $studio/bin/$tool"
+done
+
+cargo build --locked --manifest-path rust-daw/Cargo.toml --release --workspace
+cargo build --locked --manifest-path rust-daw/Cargo.toml --release -p daw-lab -p daw-control \
+    --example engine --example ardour_session
+
+# Build and test at the destination's filesystem before exposing the new kit.
+mkdir -p "$(dirname "$output")"
+stage=$(mktemp -d "$(dirname "$output")/.radour-build-XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+mkdir "$stage/bin" "$stage/examples"
+release="$CARGO_TARGET_DIR/release"
+install -m 755 "$release"/{daw-lab,daw-control,daw-video} "$release"/examples/{engine,ardour_session} "$stage/bin/"
+install -m 755 "$helpers/start.sh" "$stage/start.sh"
+install -m 644 rust-daw/examples/{Etude.wav,Studio.ass,grid.mp4,grid.srt,pattern.lua} "$stage/examples/"
+python3 -B tools/lab/engine/build.py "$stage/host" --tree "$tree"
+python3 -B tools/lab/music/kit.py "$stage/host" "$release/libdaw_lab_octet.a"
+python3 -B tools/lab/make_demo.py --bin "$studio/bin" --workspace "$stage/examples/Studio"
+python3 -B "$helpers/fixtures.py" "$studio/bin" "$stage"
+python3 -B "$helpers/smoke.py" "$stage"
+mv -Tn "$stage" "$output"
+[[ ! -e "$stage" ]] || fail "could not install to $output"
+trap - EXIT
+printf 'Installed Radour into %s\n' "$output"

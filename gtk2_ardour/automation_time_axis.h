@@ -83,6 +83,7 @@ public:
 	std::string name() const { return _name; }
 	Gdk::Color color () const;
 	void update_name_from_param ();
+	void update_processor_name (std::string const&, std::string const&);
 
 	std::shared_ptr<ARDOUR::Stripable> stripable() const;
 	ARDOUR::PresentationInfo const & presentation_info () const;

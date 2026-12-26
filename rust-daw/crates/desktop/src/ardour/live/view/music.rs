@@ -1,0 +1,894 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Native linked MIDI sources. Only this view's focus, grid and selection are local.
+use super::*;
+pub(super) mod note_edit;
+use daw_control::engine::{Clip, MusicNote};
+mod tools;
+use note_edit::GridPos;
+use serde_json::{Value, json};
+
+const PADS: [(i64, &str); 8] = [
+    (36, "Kick"),
+    (38, "Snare"),
+    (42, "Closed"),
+    (46, "Open"),
+    (41, "Low"),
+    (43, "Mid"),
+    (45, "Clap"),
+    (49, "Crash"),
+];
+const NAME: [&str; 12] = [
+    "C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B",
+];
+const GOLD: u32 = 0xf0c782;
+const CYAN: u32 = 0x8dd3df;
+const VELOCITY_SCALE: f32 = 0.49;
+const SIDE_BAR: f32 = 193.;
+const KEY: f32 = 78.;
+
+pub(super) struct Roll {
+    tools: tools::Tools,
+    pending: Option<tools::Pending>,
+    pub(super) enabled: bool,
+    clip: usize,
+    page: i64,
+    bottom: i64,
+    step: i64,
+    keys: std::collections::BTreeSet<(i64, i64, i64)>,
+    selection: Option<(i64, i64, i64)>,
+    cc: i64,
+    velocity: i64,
+    channel: i64,
+}
+impl Default for Roll {
+    fn default() -> Self {
+        Self {
+            tools: Default::default(),
+            pending: None,
+            enabled: true,
+            clip: 0,
+            page: 0,
+            bottom: 48,
+            step: 480,
+            keys: Default::default(),
+            selection: None,
+            cc: -1,
+            velocity: 96,
+            channel: 0,
+        }
+    }
+}
+fn name(key: i64) -> String {
+    format!("{}{}", NAME[(key % 12) as usize], key / 12 - 1)
+}
+fn drums(clip: &Clip) -> bool {
+    clip.octet
+}
+fn selected(n: MusicNote) -> (i64, i64, i64) {
+    (n[0], n[1], n[4])
+}
+impl Roll {
+    fn clip<'a>(&self, s: &'a State) -> Option<&'a Clip> {
+        s.music
+            .clips
+            .get(self.clip)
+            .or_else(|| s.music.clips.first())
+    }
+    fn visible(&self, c: &Clip) -> Option<MusicNote> {
+        c.notes
+            .iter()
+            .copied()
+            .find(|&n| Some(selected(n)) == self.selection)
+    }
+    pub(super) fn choose(&mut self, i: usize, c: &Clip) {
+        self.clip = i;
+        self.set_notes(&[]);
+        self.page = 0;
+        self.channel = c
+            .notes
+            .first()
+            .map_or(if drums(c) { 9 } else { 0 }, |n| n[4]);
+        self.bottom = (c.notes.iter().map(|n| n[1]).min().unwrap_or(48) / 12 * 12).clamp(0, 103);
+    }
+}
+
+impl Live {
+    fn step_note(&mut self, key: i64, tick: i64) {
+        let Some(c) = self.state.as_deref().and_then(|s| self.roll.clip(s)) else {
+            return;
+        };
+        if tick < 0 || tick >= c.length {
+            return;
+        }
+        let hit = c
+            .notes
+            .iter()
+            .copied()
+            .filter(|n| n[1] == key && n[0] <= tick && tick < n[0] + n[2])
+            .max_by_key(|n| n[4] == self.roll.channel);
+        if let Some(n) = hit {
+            if Some(selected(n)) == self.roll.selection {
+                self.commit_notes(c.id.clone(), &[n], &[], "remove");
+            } else {
+                self.roll.set_notes(&[n]);
+            }
+        } else if self.note_editable(c) {
+            let at = tick / self.roll.step * self.roll.step;
+            let duration = (self.roll.step * 4 / 5).min(c.length - at);
+            let channel = if drums(c) { 9 } else { self.roll.channel };
+            let a = json!({"op":"music.add","clip":c.id,"tick":at,"key":key,"channel":channel,"length":duration,"velocity":self.roll.velocity});
+            self.roll
+                .set_notes(&[[at, key, duration, self.roll.velocity, channel, 64]]);
+            self.send(Action::Music(a));
+        }
+    }
+    pub(super) fn music_bar(&self, cx: &Context<Self>, s: &State) -> Div {
+        let m = &s.music;
+        let show = self.roll.enabled && !m.clips.is_empty();
+        let mut bar = row()
+            .h(px(38.))
+            .bg(rgb(0x303235))
+            .px_2()
+            .child(btn(cx, "arrange", "Дорожки", !show, |v, _, _| {
+                v.show(Page::Editor)
+            }))
+            .when(!m.clips.is_empty(), |r| {
+                r.child(btn(cx, "roll", "Piano roll", show, |v, _, _| {
+                    v.show(Page::Piano)
+                }))
+            })
+            .child(div().w(px(6.)))
+            .child(
+                label(
+                    format!(
+                        "{:.1} BPM",
+                        s.snap
+                            .session
+                            .transport
+                            .analysis
+                            .as_ref()
+                            .map_or(m.bpm, |a| a.bpm)
+                    ),
+                    GREEN,
+                )
+                .font_weight(FontWeight::BOLD),
+            );
+        if m.simple {
+            for d in [-1, 1] {
+                let bpm = (m.bpm.round() as i64 + d).clamp(30, 300);
+                bar = bar.child(btn(
+                    cx,
+                    if d < 0 { "slower" } else { "faster" },
+                    if d < 0 { "−" } else { "+" },
+                    false,
+                    move |v, _, _| v.send(Action::Music(json!({"op":"music.tempo","bpm":bpm}))),
+                ));
+            }
+        }
+        let beats = m.meter[0] % 7 + 1;
+        bar = bar
+            .child(btn(
+                cx,
+                "meter",
+                format!("{} / {}", m.meter[0], m.meter[1]),
+                false,
+                move |v, _, _| v.send(Action::Music(json!({"op":"music.meter","beats":beats}))),
+            ))
+            .child(div().w(px(12.)));
+        let analysis = s.snap.session.transport.analysis.as_ref();
+        let clock = analysis.is_some_and(|a| a.clock);
+        bar = bar.child(btn(cx, "clock", "MIDI Clock", clock, move |v, _, _| {
+            v.send(Action::Music(json!({"op":"music.clock","enabled":!clock})))
+        }));
+        if !m.scenes.is_empty() {
+            bar = bar.child(label("Сцены", MUTED));
+            for &i in m.scenes.iter().take(6) {
+                bar = bar.child(btn(
+                    cx,
+                    ("scene", i as usize),
+                    format!("▶  {}", i + 1),
+                    analysis.is_some_and(|a| a.row == i),
+                    move |v, _, _| v.send(Action::Scene(i)),
+                ));
+            }
+            bar = bar.child(btn(
+                cx,
+                "scenes-stop",
+                "■  Сцены",
+                false,
+                |v, _, _| v.send(Action::Scene(-1)),
+            ));
+        }
+        bar.child(div().flex_1())
+            .child(label(format!("{} PPQN", m.ppqn), MUTED))
+            .child(btn(
+                cx,
+                "music-undo",
+                "↶  Отменить",
+                false,
+                |v, _, _| v.send(Action::Undo),
+            ))
+            .child(btn(
+                cx,
+                "music-redo",
+                "↷  Вернуть",
+                false,
+                |v, _, _| v.send(Action::Redo),
+            ))
+    }
+
+    fn instruments(&self, cx: &Context<Self>, s: &State, c: &Clip) -> Div {
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .w(px(SIDE_BAR))
+            .flex_none()
+            .bg(rgb(0x25272a))
+            .child(
+                label("ИНСТРУМЕНТЫ", MUTED)
+                    .px_3()
+                    .py_2()
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::BOLD),
+            );
+        let mut seen = HashSet::new();
+        for (i, t) in s.music.clips.iter().enumerate() {
+            if !seen.insert(&t.track) {
+                continue;
+            }
+            let on = t.track == c.track;
+            col = col.child(
+                btn(
+                    cx,
+                    ("inst", i),
+                    format!("{}     {} вых.", t.name, t.outputs),
+                    on,
+                    move |v, _, _| {
+                        if let Some(c) = v.state.as_ref().and_then(|s| s.music.clips.get(i)) {
+                            v.roll.choose(i, c);
+                        }
+                    },
+                )
+                .h(px(34.))
+                .justify_start()
+                .truncate()
+                .rounded_none(),
+            );
+        }
+        let analysis = s.snap.session.transport.analysis.as_ref();
+        if let Some(a) = analysis
+            && !a.pads.is_empty()
+        {
+            let mut display = row()
+                .items_end()
+                .px_2()
+                .py_1()
+                .gap_1()
+                .h(px(42.))
+                .bg(rgb(0x14191c));
+            for &height in &a.pads {
+                display = display.child(
+                    div()
+                        .flex_1()
+                        .h(px(f32::from(height.max(1))))
+                        .bg(rgb(if height > 0 { 0x74ddaa } else { 0x52646c })),
+                );
+            }
+            col = col.child(display);
+        }
+        if !s.music.buses.is_empty() {
+            col = col.child(
+                label("ШИНЫ   /   дБ", MUTED)
+                    .px_3()
+                    .py_2()
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::BOLD),
+            );
+        }
+        for (i, b) in s.music.buses.iter().enumerate() {
+            let db = 20. * b.gain.log10();
+            let id = b.id.clone();
+            let mut r = row()
+                .px_1()
+                .h(px(37.))
+                .child(label(b.name.clone(), INK).truncate().flex_1().min_w_0());
+            for d in [-1, 0, 1] {
+                let gain = if d == 0 {
+                    if b.gain > 0. { 0. } else { 1. }
+                } else {
+                    10_f64.powf(((db.max(-60.) + d as f64).clamp(-60., 6.)) / 20.)
+                };
+                let a = json!({"op":"music.bus","bus":id,"gain":gain});
+                let text = match d {
+                    -1 => "−".into(),
+                    1 => "+".into(),
+                    _ if b.gain == 0. => "−∞".into(),
+                    _ => format!("{db:+.1}"),
+                };
+                r = r.child(
+                    btn(
+                        cx,
+                        ("stem", i * 3 + (d + 1) as usize),
+                        text,
+                        false,
+                        move |v, _, _| v.send(Action::Music(a.clone())),
+                    )
+                    .w(px(if d == 0 { 43. } else { 24. }))
+                    .px_0()
+                    .bg(rgb(if d == 0 { 0x15181b } else { BAR }))
+                    .text_color(rgb(if b.gain == 0. { GOLD } else { INK })),
+                );
+            }
+            col = col.child(r);
+        }
+        if let Some(a) = analysis {
+            let mut display = div()
+                .flex()
+                .items_end()
+                .gap(px(1.))
+                .h(px(66.))
+                .px_2()
+                .bg(rgb(0x13181b));
+            for &db in &a.spectrum {
+                display = display.child(
+                    div()
+                        .flex_1()
+                        .h(px((f32::from(db) * 0.88).max(1.)))
+                        .bg(rgb(if db > 65 { GOLD } else { CYAN })),
+                );
+            }
+            col = col
+                .child(
+                    label("RTA    /    МАСТЕР", MUTED)
+                        .px_3()
+                        .py_1()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::BOLD),
+                )
+                .child(display)
+                .child(label("   20      100       1k        10k   Гц", MUTED).text_size(px(11.)));
+        }
+        div().flex_none().w(px(SIDE_BAR)).h_full().child(
+            div()
+                .id("midi-tracks")
+                .size_full()
+                .overflow_y_scroll()
+                .child(col),
+        )
+    }
+    fn inspector(&self, cx: &Context<Self>, c: &Clip) -> Div {
+        let mut r = row().h(px(40.)).px_2().bg(rgb(BAR));
+        if let Some(n) = self
+            .piano_drag(c)
+            .and_then(|d| d.lead())
+            .or_else(|| self.roll.visible(c))
+        {
+            r = r.child(
+                label(
+                    format!(
+                        "{}  ·  t {}  ·  длина {}  ·  атака {}  ×{}",
+                        name(n[1]),
+                        n[0],
+                        n[2],
+                        n[3],
+                        self.roll.keys.len().max(1)
+                    ),
+                    GOLD,
+                )
+                .w(px(275.)),
+            );
+            for (i, text) in [
+                "←",
+                "→",
+                "♭",
+                "♯",
+                "Длина −",
+                "Длина +",
+                "Атака −",
+                "Атака +",
+                "К сетке",
+                "Удалить",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                r = r.child(btn(cx, ("note", i), text, false, move |v, _, _| {
+                    v.note_action(i);
+                }));
+            }
+        } else {
+            r = r.child(label(
+                if drums(c) {"ЛКМ · шаг    ПКМ · действия"}else{"Потяните ноту или её край    ·    Shift · выделение мышью    ·    Ctrl · копия    ·    Alt · без сетки    ·    ПКМ · действия"},
+                MUTED,
+            ));
+        }
+        r
+    }
+    pub(super) fn piano(&self, cx: &Context<Self>, s: &State, w: &Window) -> Div {
+        let c = self.roll.clip(s).unwrap();
+        let step = self.roll.step;
+        let span = step * 16;
+        let base = (self.roll.page * span).min((c.length - 1).max(0) / span * span);
+        let width = (f32::from(w.viewport_size().width) - SIDE_BAR - KEY).max(1.);
+        let scale = width / span as f32;
+        let x = move |p: i64| (p - base) as f32 * scale;
+        let drum = drums(c);
+        let count = if drum { 8 } else { 25 };
+        let h = ((f32::from(w.viewport_size().height)
+            - 366.
+            - if s.cues.is_some() { 46. } else { 0. })
+            / count as f32)
+            .max(10.);
+        let grid = GridPos { base, scale, h };
+        let (notes, keys) = self.note_preview(c);
+        let at = s.snap.session.transport.tick;
+        let play = s
+            .music
+            .clips
+            .iter()
+            .find(|b| b.source == c.source && (b.start..b.start + b.length).contains(&at))
+            .map_or(-1, |b| at - b.start + b.offset - c.offset);
+        let last_page = ((c.length - 1) / span).max(0);
+        let mut top = row().h(px(40.)).px_2().bg(rgb(BAR));
+        let linked = s
+            .music
+            .clips
+            .iter()
+            .filter(|b| b.source == c.source)
+            .count();
+        let clips: Vec<_> = s
+            .music
+            .clips
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.track == c.track)
+            .map(|(i, _)| i)
+            .collect();
+        let index = clips
+            .iter()
+            .position(|&i| i == self.roll.clip)
+            .unwrap_or_default();
+        top = top.child(btn(
+            cx,
+            "piano-panel",
+            if self.roll.tools.open {
+                "‹ Партии"
+            } else {
+                "Инспектор"
+            },
+            self.roll.tools.open,
+            |v, _, _| v.roll.tools.open = !v.roll.tools.open,
+        ));
+        top = top.child(label(
+            if c.locked {
+                "Только чтение".into()
+            } else {
+                format!("Связано × {linked}")
+            },
+            if c.locked { RED } else { CYAN },
+        ));
+        for (j, &i) in clips.iter().enumerate().skip(index / 8 * 8).take(8) {
+            let t = &s.music.clips[i];
+            let active = (t.start..t.start + t.length).contains(&at);
+            top = top.child(
+                btn(
+                    cx,
+                    ("repeat", i),
+                    format!("{}", j + 1),
+                    t.id == c.id,
+                    move |v, _, _| {
+                        if let Some(c) = v.state.as_ref().and_then(|s| s.music.clips.get(i)) {
+                            v.roll.choose(i, c);
+                        }
+                    },
+                )
+                .when(active, |b| b.border_color(rgb(GOLD))),
+            );
+        }
+        if clips.len() > 8 {
+            let next = clips.get(index / 8 * 8 + 8).copied().unwrap_or(clips[0]);
+            top = top.child(btn(cx, "next-bank", "››", false, move |v, _, _| {
+                if let Some(c) = v.state.as_ref().and_then(|s| s.music.clips.get(next)) {
+                    v.roll.choose(next, c);
+                }
+            }));
+        }
+        top = top
+            .child(div().flex_1())
+            .child(label("Сетка", MUTED))
+            .child(btn(
+                cx,
+                "grid",
+                format!("1/{}", 7680 / step),
+                false,
+                move |v, _, _| {
+                    v.roll.step = match step {
+                        480 => 240,
+                        240 => 960,
+                        _ => 480,
+                    };
+                    v.roll.page = 0;
+                },
+            ))
+            .child(btn(cx, "earlier", "‹", false, |v, _, _| {
+                v.roll.page = (v.roll.page - 1).max(0)
+            }))
+            .child(label(
+                format!("{}–{}", base, (base + span).min(c.length)),
+                INK,
+            ))
+            .child(btn(cx, "later", "›", false, move |v, _, _| {
+                v.roll.page = (base / span + 1).min(last_page)
+            }));
+        if !drum {
+            top = top
+                .child(btn(cx, "lower", "−8va", false, |v, _, _| {
+                    v.roll.bottom = (v.roll.bottom - 12).max(0)
+                }))
+                .child(btn(cx, "higher", "+8va", false, |v, _, _| {
+                    v.roll.bottom = (v.roll.bottom + 12).min(103)
+                }));
+        }
+        let mut ruler = row().h(px(27.)).bg(rgb(0x141619)).gap_0().child(
+            btn(
+                cx,
+                "channel",
+                format!("Кан. {}", if drum { 10 } else { self.roll.channel + 1 }),
+                false,
+                move |v, _, _| {
+                    if !drum {
+                        v.roll.channel = (v.roll.channel + 1) % 16;
+                        v.roll.set_notes(&[]);
+                    }
+                },
+            )
+            .w(px(KEY)),
+        );
+        for i in 0..16 {
+            let p = base + step * i;
+            let tick = c.start + p;
+            let unit = 7680 / s.music.meter[1].max(1);
+            let bar = unit * s.music.meter[0].max(1);
+            let caption = if p >= c.length {
+                String::new()
+            } else if tick % unit == 0 {
+                format!("  {} | {}", 1 + tick / bar, 1 + (tick % bar) / unit)
+            } else {
+                format!("   +{}", tick % unit)
+            };
+            ruler = ruler.child(
+                label(caption, if tick % unit == 0 { INK } else { 0x889299 })
+                    .when(p < c.length && (0..=1_000_000_000).contains(&tick), |b| {
+                        b.cursor_pointer().hover(|a| a.bg(rgb(BAR))).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |v, _, _, cx| {
+                                v.send(Action::Locate(tick));
+                                cx.notify();
+                            }),
+                        )
+                    })
+                    .w(px(width / 16.))
+                    .text_size(px(11.)),
+            );
+        }
+        let mut lines = div().flex().flex_col().flex_none().relative();
+        let mut dynamics = div()
+            .h(px(64.))
+            .bg(rgb(0x212528))
+            .relative()
+            .overflow_hidden()
+            .flex_1();
+        for i in 0..16 {
+            dynamics = dynamics.child(line(width * i as f32 / 16., BAR));
+        }
+        let cc = self.roll.cc;
+        let channel = if drum { 9 } else { self.roll.channel };
+        let choose_cc = btn(
+            cx,
+            "lane",
+            if cc < 0 {
+                "Velocity".to_string()
+            } else {
+                format!("CC {cc}")
+            },
+            cc >= 0,
+            |v, _, _| {
+                v.roll.cc = match v.roll.cc {
+                    -1 => 1,
+                    1 => 7,
+                    7 => 10,
+                    10 => 11,
+                    11 => 64,
+                    _ => -1,
+                };
+            },
+        )
+        .w(px(KEY));
+        if cc >= 0 {
+            let id = c.id.clone();
+            let id2 = c.id.clone();
+            let tick = move |p: Pixels| {
+                base + ((f32::from(p) - SIDE_BAR - KEY) / scale) as i64 / step * step
+            };
+            let height = f32::from(w.viewport_size().height);
+            dynamics=dynamics.cursor_crosshair()
+              .on_mouse_down(MouseButton::Left,cx.listener(move|v,e:&MouseDownEvent,_,cx|{
+                let value=(((height-89.-f32::from(e.position.y))*2.).round() as i64).clamp(0,127);
+                v.send(Action::Music(json!({"op":"music.cc","clip":id,"controller":cc,"channel":channel,"tick":tick(e.position.x),"value":value})));cx.notify();
+              }))
+              .on_mouse_down(MouseButton::Right,cx.listener(move|v,e:&MouseDownEvent,_,cx|{
+                v.send(Action::Music(json!({"op":"music.cc","clip":id2,"controller":cc,"channel":channel,"tick":tick(e.position.x),"value":-1})));cx.notify();
+              }));
+            for &[t, k, value, ch] in &c.cc {
+                if ch == channel && cc == k && (base..base + span).contains(&t) {
+                    dynamics = dynamics
+                        .child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left(px(x(t) + 1.))
+                                .h(px((value as f32 * 0.49).max(2.)))
+                                .w(px(10.))
+                                .bg(rgb(GOLD)),
+                        )
+                        .child(
+                            label(value.to_string(), INK)
+                                .absolute()
+                                .top_0()
+                                .left(px(x(t) + 13.))
+                                .text_size(px(11.)),
+                        );
+                }
+            }
+        } else {
+            let mut offsets = std::collections::BTreeMap::<i64, usize>::new();
+            for n in notes.iter().copied() {
+                if (base..base + span).contains(&n[0]) {
+                    let on = keys.contains(&selected(n));
+                    let slot = offsets.entry(n[0]).or_default();
+                    let left = (x(n[0]) + 2. + 8. * (*slot as f32)).min(width - 7.);
+                    *slot += 1;
+                    dynamics = dynamics.child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .left(px(left))
+                            .h(px((n[3] as f32 * VELOCITY_SCALE).max(3.)))
+                            .w(px(7.))
+                            .cursor_row_resize()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |v, e: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    v.start_note(e, Some(n), n[1], grid, true);
+                                    cx.notify()
+                                }),
+                            )
+                            .bg(rgb(if on { GOLD } else { CYAN })),
+                    );
+                }
+            }
+        }
+        let rows: Vec<_> = if drum {
+            PADS.iter().map(|&(k, n)| (k, n.to_owned())).collect()
+        } else {
+            (0..count)
+                .map(|j| {
+                    let k = self.roll.bottom + 24 - j as i64;
+                    (k, name(k))
+                })
+                .collect()
+        };
+        let tonality = s
+            .music
+            .properties
+            .as_ref()
+            .and_then(|p| p.key.as_ref())
+            .filter(|_| !drum);
+        for (key, title) in rows {
+            let tonic = tonality.is_some_and(|k| i64::from(k.root) == key % 12);
+            let outside = tonality.is_some_and(|k| !k.contains(key as u8));
+            let black = !drum && matches!(key % 12, 1 | 3 | 6 | 8 | 10);
+            let pos =
+                move |p: Pixels| base + ((f32::from(p) - SIDE_BAR - KEY) / scale).floor() as i64;
+            let mut lane = div()
+                .relative()
+                .flex_1()
+                .h_full()
+                .overflow_hidden()
+                .cursor_crosshair()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |v, e: &MouseDownEvent, _, cx| {
+                        if drum {
+                            v.step_note(key, pos(e.position.x));
+                        } else {
+                            v.start_note(e, None, key, grid, false);
+                        }
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |v, e: &MouseDownEvent, _, cx| {
+                        v.note_menu(None, e.position);
+                        cx.notify();
+                    }),
+                );
+            for i in 0..16 {
+                let p = base + i * step;
+                let bg = if p >= c.length {
+                    0x1d1e20
+                } else if tonic {
+                    if (p / 1920) % 2 == 0 {
+                        0x3e4f45
+                    } else {
+                        0x495c50
+                    }
+                } else if outside {
+                    if (p / 1920) % 2 == 0 {
+                        0x303438
+                    } else {
+                        0x36393d
+                    }
+                } else if (p / 1920) % 2 == 0 {
+                    if black { 0x303438 } else { 0x393e42 }
+                } else if black {
+                    0x383c40
+                } else {
+                    0x41464a
+                };
+                lane = lane.child(
+                    div()
+                        .absolute()
+                        .left(px(x(p)))
+                        .w(px(width / 16. - 1.))
+                        .h_full()
+                        .bg(rgb(bg)),
+                );
+            }
+            for n in notes
+                .iter()
+                .filter(|n| n[1] == key && n[0] + n[2] > base && n[0] < base + span)
+                .copied()
+            {
+                let on = keys.contains(&selected(n));
+                let width = (scale * n[2] as f32 - 1.).max(3.);
+                let mut note = div()
+                    .absolute()
+                    .left(px(x(n[0])))
+                    .top(px(if drum { 4. } else { 0.5 }))
+                    .bottom(px(if drum { 4. } else { 0.5 }))
+                    .w(px(width))
+                    .border_1()
+                    .border_color(rgb(if on { 0xffe6aa } else { 0x311a1a }))
+                    .bg(rgb(if on {
+                        GOLD
+                    } else if drum {
+                        0xc9947c
+                    } else {
+                        0x8c423e + ((n[3] as u32 * 86 / 127) << 16)
+                    }))
+                    .overflow_hidden()
+                    .text_size(px(11.))
+                    .text_color(rgb(if on { 0x1e1e1e } else { 0xfff0de }))
+                    .pl_1()
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |v, e: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            v.note_menu(Some(n), e.position);
+                            cx.notify()
+                        }),
+                    );
+                if !drum {
+                    note = note
+                        .cursor_move()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |v, e: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                v.start_note(e, Some(n), key, grid, false);
+                                cx.notify()
+                            }),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top(px((h - 4.) / 2.))
+                                .h(px(1.))
+                                .w(px((width - 2.) * n[3] as f32 / 127.))
+                                .bg(rgb(0x261e1d)),
+                        );
+
+                    for left in [true, false] {
+                        note = note.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .when(left, |b| b.left_0())
+                                .when(!left, |b| b.right_0())
+                                .w(px(note_edit::grip(width)))
+                                .cursor_col_resize()
+                                .when(on, |b| b.bg(rgba(0xffffff3c))),
+                        );
+                    }
+                }
+                lane = lane.child(note);
+            }
+            if let Some(rect) = self.note_rectangle(c, key) {
+                lane = lane.child(rect);
+            }
+            if (base..base + span).contains(&play) {
+                lane = lane.child(line(x(play), RED));
+            }
+            lines = lines.child(
+                row()
+                    .gap_0()
+                    .h(px(h))
+                    .border_b_1()
+                    .border_color(rgb(0x242627))
+                    .child(
+                        label(
+                            format!("  {title}"),
+                            if (black && !tonic) || drum {
+                                INK
+                            } else {
+                                0x15181a
+                            },
+                        )
+                        .flex()
+                        .items_center()
+                        .w(px(KEY))
+                        .h_full()
+                        .text_size(px(if h < 16. { 10. } else { 12. }))
+                        .bg(rgb(if tonic {
+                            0x91bc87
+                        } else if black {
+                            0x15181b
+                        } else if drum {
+                            BAR
+                        } else {
+                            0xd2d4d7
+                        })),
+                    )
+                    .child(lane),
+            );
+        }
+        let main = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(top)
+            .child(ruler)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .id("keys")
+                    .overflow_y_scroll()
+                    .child(lines),
+            )
+            .child(
+                row()
+                    .gap_0()
+                    .bg(rgb(0x26282a))
+                    .child(choose_cc)
+                    .child(dynamics),
+            )
+            .child(self.inspector(cx, c));
+        div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .child(if self.roll.tools.open {
+                self.note_tools(cx, c, linked)
+            } else {
+                self.instruments(cx, s, c)
+            })
+            .child(main)
+    }
+}

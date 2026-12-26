@@ -757,7 +757,19 @@ private:
 	void unpan ();
 
 	void set_processor_positions ();
-	samplecnt_t update_port_latencies (PortSet& ports, PortSet& feeders, bool playback, samplecnt_t) const;
+	// Lives only on the stack of a playback latency callback. A route
+	// with no output has no graph edge ordering it after the Master.
+	struct PlaybackLatency {
+		samplecnt_t master = -1;
+		samplecnt_t pending = -1;
+		bool mixed = false;
+
+		bool needs_refresh () const {
+			return master >= 0 && pending >= 0 && (mixed || pending != master);
+		}
+	};
+	samplecnt_t propagate_port_latencies (bool playback, PlaybackLatency*) const;
+	samplecnt_t update_port_latencies (PortSet& ports, PortSet& feeders, bool playback, samplecnt_t, PlaybackLatency*) const;
 
 	void setup_invisible_processors ();
 

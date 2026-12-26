@@ -728,14 +728,18 @@ public:
 			StateProtector (Session* s) : _session (s) {
 				PBD::atomic_inc (s->_suspend_save);
 			}
+			/* A control surface may already have passed the suspend check.
+			 * Inspect after incrementing _suspend_save. Never wait here,
+			 * including from callbacks emitted during a save. */
+			bool save_in_progress () const { return _session->_saving_state.load () != 0; }
 			~StateProtector () {
 				if (PBD::atomic_dec_and_test (_session->_suspend_save)) {
-					while (_session->_save_queued) {
-						_session->_save_queued = false;
+					/* If a new protector intervenes, its destructor handles
+					 * any requeued request. Don't spin waiting for it. */
+					if (_session->_save_queued.exchange (false)) {
 						_session->save_state ("");
 					}
-					while (_session->_save_queued_pending) {
-						_session->_save_queued_pending = false;
+					if (_session->_save_queued_pending.exchange (false)) {
 						_session->save_state ("", true);
 					}
 				}
@@ -1199,6 +1203,10 @@ public:
 
 	void cut_copy_section (Temporal::timepos_t const& start, Temporal::timepos_t const& end, Temporal::timepos_t const& to, SectionOperation const op);
 
+	/** Perform the same edit, handing the applied transaction to an external
+	 * undo owner instead of committing it to the session's UndoHistory. */
+	std::unique_ptr<PBD::UndoTransaction> edit_section (Temporal::timepos_t const& start, Temporal::timepos_t const& end, Temporal::timepos_t const& to, SectionOperation op, bool external_history = true);
+
 	/* buffers for gain and pan */
 
 	gain_t* gain_automation_buffer () const;
@@ -1369,6 +1377,14 @@ public:
 	VCAManager* vca_manager_ptr() { return _vca_manager; }
 
 	void auto_connect_thread_wakeup ();
+
+	/* Non-RT, with no process or session locks held. Wait for previously
+	 * queued route connections, not for successful routing to a given port.
+	 * A zero timeout only checks readiness. */
+	bool wait_for_auto_connect (int32_t timeout_ms = 5000);
+	int save_state_after_auto_connect (std::string snapshot_name, bool pending = false,
+	                                   bool switch_to_snapshot = false, bool template_only = false,
+	                                   bool for_archive = false, bool only_used_assets = false);
 
 	double compute_speed_from_master (pframes_t nframes);
 	bool   transport_master_is_external() const;
@@ -1660,8 +1676,9 @@ private:
 
 	friend class     StateProtector;
 	std::atomic<int> _suspend_save;
-	volatile bool    _save_queued;
-	volatile bool    _save_queued_pending;
+	std::atomic<int> _saving_state {0};
+	std::atomic<bool> _save_queued;
+	std::atomic<bool> _save_queued_pending;
 	bool             _no_save_signal;
 
 	PBD::Mutex save_state_lock;
@@ -1708,6 +1725,9 @@ private:
 	void try_run_lua (pframes_t);
 
 	SerializedRCUManager<IOPlugList> _io_plugins;
+	// Session serialization only. Unavailable I/O modules own no ports,
+	// participate in no process cycle and can be retried on the next open.
+	std::vector<std::pair<size_t, std::shared_ptr<XMLNode const>>> _unavailable_io_plugins;
 
 	std::vector<std::shared_ptr<MixerScene>> _mixer_scenes;
 	mutable PBD::RWLock                      _mixer_scenes_lock;
@@ -1804,6 +1824,8 @@ private:
 
 	pthread_t        _auto_connect_thread;
 	std::atomic<int> _ac_thread_active;
+	/* Writers hold _auto_connect_queue_lock. Includes the in-flight request. */
+	std::atomic<bool> _auto_connect_pending {false};
 	pthread_mutex_t  _auto_connect_mutex;
 	pthread_cond_t   _auto_connect_cond;
 

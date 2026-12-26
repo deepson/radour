@@ -1,0 +1,106 @@
+--- a/gtk2_ardour/vst3_x11_plugin_ui.cc
++++ b/gtk2_ardour/vst3_x11_plugin_ui.cc
+@@ -37,0 +38 @@
++#include "vst3_resize_target.h"
+@@ -43,0 +45,13 @@
++
++#if defined(__linux__) && !defined(DAWLAB_RESIZE_CONTROL)
++namespace {
++// The bridge can pump GUI work while getSize is waiting on Winelib.
++// Only capture during the query, never on a host-initiated onSize echo.
++struct SizeQuery {
++	VST3X11PluginUI* owner;
++	int width = 0;
++	int height = 0;
++};
++thread_local SizeQuery* current_query = nullptr;
++}
++#endif
+@@ -125 +139,30 @@
+-	if (view->getSize (&rect) == kResultOk
++	tresult result;
++#if defined(__linux__) && !defined(DAWLAB_RESIZE_CONTROL)
++	if (_bridge_geometry && _gui_widget.get_mapped ()) {
++		SizeQuery query {this};
++		{
++			PBD::Unwinder<SizeQuery*> capture (current_query, &query);
++			result = view->getSize (&rect);
++		}
++		if (query.width > 0 && query.height > 0 &&
++		    (query.width != allocation.get_width () || query.height != allocation.get_height ())) {
++			// GTK is still allocating. Consume the last request once, after unwinding.
++			// Never write the stale allocation back to the plug-in first.
++			auto apply = [this, query] {
++				if (_bridge_geometry && _gui_widget.get_mapped ()) {
++					resize_callback (query.width, query.height);
++				}
++			};
++#ifdef HAVE_SIGCPP2_12_1
++			Glib::signal_idle ().connect_once (sigc::track_object (apply, *this));
++#else
++			Glib::signal_idle ().connect_once (sigc::track_obj (apply, *this));
++#endif
++			return;
++		}
++	} else
++#endif
++	{
++		result = view->getSize (&rect);
++	}
++	if (result == kResultOk
+@@ -127,0 +171,4 @@
++#ifdef DAWLAB_RESIZE_TRACE
++		g_printerr ("LAB_RESIZE allocation=%dx%d view=%dx%d\n",
++		            allocation.get_width (), allocation.get_height (), rect.getWidth (), rect.getHeight ());
++#endif
+@@ -146 +193,15 @@
+-	// printf ("VST3X11PluginUI::resize_callback %d x %d\n", width, height);
++#ifdef DAWLAB_RESIZE_TRACE
++	g_printerr ("LAB_RESIZE request=%dx%d busy=%d realized=%d bridge=%d mapped=%d\n",
++	            width, height, int (_resize_in_progress), int (_view_realized),
++	            int (bool (_bridge_geometry)), int (_gui_widget.get_mapped ()));
++#endif
++#if defined(__linux__) && !defined(DAWLAB_RESIZE_CONTROL)
++	if (_resize_in_progress && current_query && current_query->owner == this) {
++#ifdef DAWLAB_RESIZE_TRACE
++		g_printerr ("LAB_RESIZE capture=%dx%d\n", width, height);
++#endif
++		current_query->width = width;
++		current_query->height = height;
++		return;
++	}
++#endif
+@@ -151,0 +213,25 @@
++#ifdef __linux__
++		if (_bridge_geometry && _view_realized && _gui_widget.get_mapped ()) {
++			Gtk::Widget* top = _gui_widget.get_toplevel ();
++			if (top && top->get_mapped () && GTK_IS_WINDOW (top->gobj ())) {
++				Gtk::Allocation const child = _gui_widget.get_allocation ();
++				Gtk::Allocation const outer = top->get_allocation ();
++				int w, h;
++				if (!DAWLab::vst3_resize_target (width, child.get_width (), outer.get_width (), w) ||
++				    !DAWLab::vst3_resize_target (height, child.get_height (), outer.get_height (), h)) {
++					return;
++				}
++#ifdef DAWLAB_RESIZE_TRACE
++				g_printerr ("LAB_RESIZE plan=%dx%d socket=%dx%d top=%dx%d\n", w, h, child.get_width (),
++				            child.get_height (), outer.get_width (), outer.get_height ());
++#endif
++#ifndef DAWLAB_RESIZE_CONTROL
++				// Let GTK track its own configure request. Never adjust the socket minimum
++				// or call onSize here: allocation already handles host-initiated changes.
++				PBD::Unwinder<bool> uw (_resize_in_progress, true);
++				gtk_window_resize (GTK_WINDOW (top->gobj ()), w, h);
++				return;
++#endif
++			}
++		}
++#endif
+@@ -157,0 +244,3 @@
++#ifdef DAWLAB_RESIZE_TRACE
++			g_printerr ("LAB_RESIZE gdk=%dx%d\n", width + xx, height + yy);
++#endif
+@@ -160,0 +250,3 @@
++#ifdef DAWLAB_RESIZE_TRACE
++		g_printerr ("LAB_RESIZE fixed=%dx%d\n", width, height);
++#endif

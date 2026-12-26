@@ -1,2 +1,6 @@
-/* export-ignore
-/README-GITHUB.txt -export-ignore
+# GitHub source archives must include the complete Radour source tree.
+*.sh text eol=lf
+/waf -text
+*.png binary
+*.wav binary
+*.mp4 binary

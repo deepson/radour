@@ -1,0 +1,33 @@
+diff --git a/libs/tk/suil/suil_internal.h b/libs/tk/suil/suil_internal.h
+index c55e2ee..6106822 100644
+--- a/libs/tk/suil/suil_internal.h
++++ b/libs/tk/suil/suil_internal.h
+@@ -106,8 +106,12 @@ suil_open_module(const char* module_name)
+ {
+-	const char* const env_dir  = getenv("SUIL_MODULE_DIR");
+-	const char* const mod_dir  = env_dir ? env_dir : SUIL_MODULE_DIR;
+-	const size_t      path_len = strlen(mod_dir)
+-		+ strlen(SUIL_DIR_SEP SUIL_MODULE_PREFIX SUIL_MODULE_EXT)
+-		+ strlen(module_name)
+-		+ 2;
++	const char* const env_dir = getenv("SUIL_MODULE_DIR");
++#if defined(DAWLAB_SUIL_ORIGIN) && defined(__linux__) && defined(__GLIBC__) && !defined(__UCLIBC__)
++	/* glibc resolves $ORIGIN against the calling DSO. An empty override
++	   must not turn the module path into a file in the filesystem root. */
++	const char* const mod_dir = (env_dir && *env_dir) ? env_dir : "$ORIGIN";
++#else
++	const char* const mod_dir = env_dir ? env_dir : SUIL_MODULE_DIR;
++#endif
++	const size_t path_len = strlen(mod_dir) + strlen(module_name)
++		+ strlen(SUIL_DIR_SEP SUIL_MODULE_PREFIX SUIL_MODULE_EXT) + 2;
+
+diff --git a/libs/tk/suil/wscript b/libs/tk/suil/wscript
+index fa3bc7e..b4f8a0e 100644
+--- a/libs/tk/suil/wscript
++++ b/libs/tk/suil/wscript
+@@ -42,2 +42,5 @@ def build(bld):
+     obj.defines         = defines
++    if bld.env['DEST_OS'] == 'linux' and bld.env['PROGRAM_NAME'] == 'DAWLab':
++        # Only the loader, not the independently built wrapper, gets this option.
++        obj.defines = defines + ['DAWLAB_SUIL_ORIGIN']
+     obj.install_path    = module_dir

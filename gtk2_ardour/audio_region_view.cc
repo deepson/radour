@@ -60,6 +60,7 @@
 #include "audio_time_axis.h"
 #include "enums_convert.h"
 #include "public_editor.h"
+#include "region_event.h"
 #include "audio_region_editor.h"
 #include "audio_streamview.h"
 #include "mergeable_line.h"
@@ -262,19 +263,19 @@ AudioRegionView::init (bool wfd)
 	reset_width_dependent_items (_pixel_width);
 
 	if (fade_in_handle) {
-		fade_in_handle->Event.connect (sigc::bind (sigc::mem_fun (PublicEditor::instance(), &PublicEditor::canvas_fade_in_handle_event), fade_in_handle, this, false));
+		fade_in_handle->Event.connect (RegionEvent::bind (PublicEditor::instance (), &PublicEditor::canvas_fade_in_handle_event, fade_in_handle, this, false));
 	}
 
 	if (fade_out_handle) {
-		fade_out_handle->Event.connect (sigc::bind (sigc::mem_fun (PublicEditor::instance(), &PublicEditor::canvas_fade_out_handle_event), fade_out_handle, this, false));
+		fade_out_handle->Event.connect (RegionEvent::bind (PublicEditor::instance (), &PublicEditor::canvas_fade_out_handle_event, fade_out_handle, this, false));
 	}
 
 	if (fade_in_trim_handle) {
-		fade_in_trim_handle->Event.connect (sigc::bind (sigc::mem_fun (PublicEditor::instance(), &PublicEditor::canvas_fade_in_handle_event), fade_in_trim_handle, this, true));
+		fade_in_trim_handle->Event.connect (RegionEvent::bind (PublicEditor::instance (), &PublicEditor::canvas_fade_in_handle_event, fade_in_trim_handle, this, true));
 	}
 
 	if (fade_out_trim_handle) {
-		fade_out_trim_handle->Event.connect (sigc::bind (sigc::mem_fun (PublicEditor::instance(), &PublicEditor::canvas_fade_out_handle_event), fade_out_trim_handle, this, true));
+		fade_out_trim_handle->Event.connect (RegionEvent::bind (PublicEditor::instance (), &PublicEditor::canvas_fade_out_handle_event, fade_out_trim_handle, this, true));
 	}
 
 	set_colors ();
@@ -828,7 +829,7 @@ AudioRegionView::redraw_start_xfade_to (std::shared_ptr<AudioRegion> ar, samplec
 		start_xfade_rect->set_outline_color (UIConfiguration::instance().color ("crossfade line"));
 		start_xfade_rect->set_fill (false);
 		start_xfade_rect->set_outline (false);
-		start_xfade_rect->Event.connect (sigc::bind (sigc::mem_fun (PublicEditor::instance(), &PublicEditor::canvas_start_xfade_event), start_xfade_rect, this));
+		start_xfade_rect->Event.connect (RegionEvent::bind (PublicEditor::instance (), &PublicEditor::canvas_start_xfade_event, start_xfade_rect, this));
 		start_xfade_rect->set_data ("regionview", this);
 	}
 
@@ -918,7 +919,7 @@ AudioRegionView::redraw_end_xfade_to (std::shared_ptr<AudioRegion> ar, samplecnt
 		end_xfade_rect->set_outline_color (UIConfiguration::instance().color ("crossfade line"));
 		end_xfade_rect->set_fill (false);
 		end_xfade_rect->set_outline (false);
-		end_xfade_rect->Event.connect (sigc::bind (sigc::mem_fun (PublicEditor::instance(), &PublicEditor::canvas_end_xfade_event), end_xfade_rect, this));
+		end_xfade_rect->Event.connect (RegionEvent::bind (PublicEditor::instance (), &PublicEditor::canvas_end_xfade_event, end_xfade_rect, this));
 		end_xfade_rect->set_data ("regionview", this);
 	}
 
@@ -1388,7 +1389,7 @@ AudioRegionView::create_one_wave (uint32_t which, bool direct)
 	wave->set_clip_level (UIConfiguration::instance().get_waveform_clip_level ());
 	wave->set_start_shift (1.0);
 
-	wave->Event.connect (sigc::bind (sigc::mem_fun (PublicEditor::instance(), &PublicEditor::canvas_wave_view_event), wave, this));
+	wave->Event.connect (RegionEvent::bind (PublicEditor::instance (), &PublicEditor::canvas_wave_view_event, wave, this));
 
 	switch (UIConfiguration::instance().get_waveform_shape()) {
 	case Rectified:
@@ -1805,7 +1806,7 @@ AudioRegionView::transients_changed ()
 		canvas_item->show ();
 
 		canvas_item->set_data ("regionview", this);
-		canvas_item->Event.connect (sigc::bind (sigc::mem_fun (PublicEditor::instance(), &PublicEditor::canvas_feature_line_event), canvas_item, this));
+		canvas_item->Event.connect (RegionEvent::bind (PublicEditor::instance (), &PublicEditor::canvas_feature_line_event, canvas_item, this));
 
 		feature_lines.push_back (make_pair(0, canvas_item));
 	}

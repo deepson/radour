@@ -22,6 +22,7 @@
 #include <string>
 
 #include "ardour/automation_list.h"
+#include "ardour/dub_gain_undo.h"
 #include "ardour/location.h"
 #include "ardour/midi_automation_list_binder.h"
 #include "ardour/playlist.h"
@@ -124,6 +125,12 @@ Session::memento_command_factory(XMLNode *n)
 		} else {
 			error << string_compose (X_("Route %1 not found in session"), id) << endmsg;
 		}
+
+    } else if (type_name == "ARDOUR::DubGainUndo") {
+	    auto route = have_id ? route_by_id (id) : nullptr;
+	    if (route && route->gain_control () && before && !after && before->name () == "ManualGain") {
+		    return new MementoCommand<GainControl> (new DubGainUndo (*route), before, nullptr);
+	    }
 
     } else if (type_name == "Evoral::Curve" || type_name == "ARDOUR::AutomationList") {
 	    if (have_id) {

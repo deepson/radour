@@ -1,0 +1,7 @@
+DAW Lab Windows VST host. HOST-05, HOST-06, HOST-15.
+Upstream VST2/VST3 files in src/ and sdk-3.7.7.diff from
+https://github.com/robbert-vdh/yabridge/tree/7529c2d67330f7507649e903ce90782b58153a95
+Copyright (C) 2020-2026 Robbert van der Helm, GPL-3.0-or-later.
+See COPYING and individual files, including LLVM code in src/include.
+The initial import excludes unrelated formats, chainloaders and build tools.
+Local changes are tracked in Git relative to the HOST-15 import commit.

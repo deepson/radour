@@ -33,6 +33,8 @@
 #include <pbd/windows_timer_utils.h>
 #endif
 
+#include "dummy_mix_order.h"
+#include <atomic>
 #include "dummy_audiobackend.h"
 #include "dummy_midi_seq.h"
 
@@ -1146,8 +1148,11 @@ DummyPort::pulse_position () const
 
 /******************************************************************************/
 
+static std::atomic<uint64_t> audio_port_id {0};
+
 DummyAudioPort::DummyAudioPort (DummyAudioBackend &b, const std::string& name, PortFlags flags)
 	: DummyPort (b, name, flags)
+	, _registration (audio_port_id.fetch_add (1, std::memory_order_relaxed))
 	, _gen_type (Silence)
 	, _b0 (0)
 	, _b1 (0)
@@ -1593,30 +1598,43 @@ void*
 DummyAudioPort::get_buffer (pframes_t n_samples)
 {
 	if (is_input ()) {
-		const std::set<BackendPortPtr>& connections = get_connections ();
-		std::set<BackendPortPtr>::const_iterator it = connections.begin ();
-		if (it == connections.end ()) {
+		auto const& connections = get_connections ();
+		if (connections.empty ()) {
 			memset (_buffer, 0, n_samples * sizeof (Sample));
-		} else {
-			std::shared_ptr<DummyAudioPort> source = std::dynamic_pointer_cast<DummyAudioPort>(*it);
-			assert (source && source->is_output ());
-			if (source->is_physical() && source->is_terminal()) {
-				source->get_buffer(n_samples); // generate signal.
-			}
-			memcpy (_buffer, source->const_buffer (), n_samples * sizeof (Sample));
-			while (++it != connections.end ()) {
-				source = std::dynamic_pointer_cast<DummyAudioPort>(*it);
-				assert (source && source->is_output ());
-				Sample* dst = buffer ();
-				if (source->is_physical() && source->is_terminal()) {
-					source->get_buffer(n_samples); // generate signal.
-				}
-				const Sample* src = source->const_buffer ();
-				for (uint32_t s = 0; s < n_samples; ++s, ++dst, ++src) {
-					*dst += *src;
-				}
-			}
+			return _buffer;
 		}
+
+		/* The shared backend's set is ordered by pointer. Summing in that
+		 * order makes two exports of the same session differ as soon as the
+		 * allocator places one of three or more inputs in a different hole.
+		 * Keep float accumulation but always visit ports in registration
+		 * order. No allocation, locks or reference count changes in get_buffer.
+		 * For very wide mixes consume the next 64 sources per pass. */
+		bool first = true;
+		auto mix = [&] (DummyAudioPort* source) {
+			assert (source && source->is_output ());
+			if (source->is_physical () && source->is_terminal ()) {
+				source->get_buffer (n_samples);
+			}
+			auto src = source->const_buffer ();
+			if (first) {
+				memcpy (_buffer, src, n_samples * sizeof (Sample));
+				first = false;
+			} else {
+				for (pframes_t s = 0; s < n_samples; ++s) {
+					_buffer[s] += src[s];
+				}
+			}
+		};
+		if (connections.size () <= 2) {
+			// A single float addition is commutative.
+			for (auto const& p : connections) {
+				mix (static_cast<DummyAudioPort*> (p.get ()));
+			}
+			return _buffer;
+		}
+		dummy_mix_order<DummyAudioPort> (connections, mix,
+			[] (DummyAudioPort const* port) { return port->_registration; });
 	} else if (is_output () && is_physical () && is_terminal()) {
 		if (!_gen_cycle) {
 			generate(n_samples);

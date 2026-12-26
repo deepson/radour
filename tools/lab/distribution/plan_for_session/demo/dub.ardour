@@ -1,0 +1,82 @@
+<Session version="7003" name="dub" uuid="926fedf4-fc8a-4647-8772-5d4bd7dfc201" sample-rate="48000">
+  <Routes>
+    <Route id="1" name="Анна" default-type="audio" active="1">
+      <PresentationInfo flags="AudioTrack,OrderSet"/>
+      <Controllable name="rec-enable" value="0"/>
+      <Controllable name="monitor" value="0"/>
+      <IO direction="Input">
+        <Port name="Анна/in" type="audio" direction="Input">
+        </Port>
+      </IO>
+      <IO direction="Output">
+        <Port name="Анна/out" type="audio" direction="Output">
+          <Connection other="Мастер/in"/>
+        </Port>
+      </IO>
+      <Processor id="11" type="lxvst" name="Voice/EQ" unique-id="1000" active="1" count="1" custom="0"/>
+      <Processor id="12" type="lxvst" name="Ess" unique-id="1001" active="1" count="1" custom="0"/>
+      <Processor id="13" type="lxvst" name="Comp" unique-id="1002" active="1" count="1" custom="0"/>
+      <Processor id="14" type="amp" active="1"/>
+      <Processor id="15" type="main-outs" active="1"/>
+    </Route>
+    <Route id="2" name="Реплика" default-type="audio" active="1">
+      <PresentationInfo flags="AudioTrack,OrderSet"/>
+      <Controllable name="rec-enable" value="0"/>
+      <Controllable name="monitor" value="0"/>
+      <IO direction="Input">
+        <Port name="Реплика/in" type="audio" direction="Input">
+        </Port>
+      </IO>
+      <IO direction="Output">
+        <Port name="Реплика/out" type="audio" direction="Output">
+          <Connection other="Детектор/in"/>
+          <Connection other="Мастер/in"/>
+        </Port>
+      </IO>
+      <Processor id="21" type="lxvst" name="Voice/EQ" unique-id="1000" active="1" count="1" custom="0"/>
+      <Processor id="22" type="amp" active="1"/>
+      <Processor id="23" type="main-outs" active="1"/>
+    </Route>
+    <Route id="3" name="Музыка" default-type="audio" active="1">
+      <PresentationInfo flags="AudioTrack,OrderSet"/>
+      <Controllable name="rec-enable" value="0"/>
+      <Controllable name="monitor" value="0"/>
+      <IO direction="Input">
+        <Port name="Музыка/in" type="audio" direction="Input">
+        </Port>
+      </IO>
+      <IO direction="Output">
+        <Port name="Музыка/out" type="audio" direction="Output">
+          <Connection other="Мастер/in"/>
+        </Port>
+      </IO>
+      <Processor id="31" type="lxvst" name="Duck" unique-id="1003" active="1" count="1" custom="0">
+        <Processor id="311" type="sidechain" active="1">
+          <IO direction="Input">
+            <Port name="Детектор/in" type="audio" direction="Input">
+              <Connection other="Реплика/out"/>
+            </Port>
+          </IO>
+        </Processor>
+      </Processor>
+      <Processor id="32" type="amp" active="1"/>
+      <Processor id="33" type="main-outs" active="1"/>
+    </Route>
+    <Route id="4" name="Мастер" default-type="audio" active="1">
+      <PresentationInfo flags="MasterOut,OrderSet"/>
+      <IO direction="Input">
+        <Port name="Мастер/in" type="audio" direction="Input">
+          <Connection other="Анна/out"/>
+          <Connection other="Музыка/out"/>
+          <Connection other="Реплика/out"/>
+        </Port>
+      </IO>
+      <IO direction="Output">
+        <Port name="Мастер/out" type="audio" direction="Output">
+        </Port>
+      </IO>
+      <Processor id="41" type="amp" active="1"/>
+      <Processor id="42" type="main-outs" active="1"/>
+    </Route>
+  </Routes>
+</Session>

@@ -1150,17 +1150,21 @@ Item::clear_items (bool with_delete)
 void
 Item::raise_child_to_top (Item* i)
 {
-	if (!_items.empty()) {
-		if (_items.back() == i) {
-			return;
-		}
+	if (!i || i->parent () != this || (!_items.empty () && _items.back () == i)) {
+		return;
 	}
 
-	_items.remove (i);
-	_items.push_back (i);
+	/* Raising an already ordered set of siblings in turn normally moves
+	 * the first node each time. list::remove scans every remaining node. */
+	auto const pos = find (_items.begin (), _items.end (), i);
+	assert (pos != _items.end ());
+	if (pos == _items.end ()) {
+		return;
+	}
+	_items.splice (_items.end (), _items, pos);
 
 	invalidate_lut ();
-        redraw ();
+	redraw ();
 }
 
 void

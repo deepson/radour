@@ -28,6 +28,7 @@
 #include "ardour/types.h"
 #include "ardour/debug.h"
 #include "ardour/audioplaylist.h"
+#include "audio_read_coverage.h"
 #include "ardour/audioregion.h"
 #include "ardour/region_sorters.h"
 #include "ardour/session.h"
@@ -218,7 +219,8 @@ AudioPlaylist::read (Sample *buf, Sample *mixdown_buffer, float *gain_buffer, ti
 	   handled completely (ie for which no more regions need to be read).
 	   It is a list of ranges in session samples.
 	*/
-	Temporal::RangeList done;
+	AudioReadCoverage done;
+	std::vector<Temporal::Range> region_to_do;
 
 	/* This will be a list of the bits of regions that we need to read */
 	list<Segment> to_do;
@@ -247,16 +249,13 @@ AudioPlaylist::read (Sample *buf, Sample *mixdown_buffer, float *gain_buffer, ti
 
 		/* ... and then remove the bits that are already done */
 
-		Temporal::RangeList region_to_do = region_range.subtract (done);
+		done.subtract (region_range, region_to_do);
 
 		/* Make a note to read those bits, adding their bodies (the parts between end-of-fade-in
 		   and start-of-fade-out) to the `done' list.
 		*/
 
-		Temporal::RangeList::List t = region_to_do.get ();
-
-		for (Temporal::RangeList::List::iterator j = t.begin(); j != t.end(); ++j) {
-			Temporal::Range d = *j;
+		for (auto d : region_to_do) {
 			to_do.push_back (Segment (ar, d));
 
 			if (ar->opaque ()) {

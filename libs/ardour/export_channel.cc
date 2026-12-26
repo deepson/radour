@@ -229,6 +229,7 @@ PortExportMIDI::read (Buffer const*& buf, samplecnt_t samples) const
 	if (!p) {
 		_buf.clear ();
 		buf = &_buf;
+		return;
 	}
 	MidiBuffer& mb (p->get_midi_buffer (samples));
 	if (_delayline.delay () == 0) {

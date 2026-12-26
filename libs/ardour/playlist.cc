@@ -41,6 +41,7 @@
 #include "ardour/debug.h"
 #include "ardour/midi_region.h"
 #include "ardour/playlist.h"
+#include "fade_event_cache.h"
 #include "ardour/playlist_factory.h"
 #include "ardour/playlist_source.h"
 #include "ardour/region.h"
@@ -2439,6 +2440,7 @@ Playlist::state (bool full_state) const
 
 		node->set_property ("combine-ops", _combine_ops);
 
+		FadeEventCache fade_cache;
 		for (auto const & r : regions) {
 			assert (r->sources ().size () > 0 && r->master_sources ().size () > 0);
 			node->add_child_nocopy (r->get_state ());

@@ -1,0 +1,8 @@
+/target/
+/bin/
+DAW Lab-*.json
+DAW Lab-*.wav
+DAW-*.fcproj
+DAW-*.mp4
+DAW-*.mid
+__pycache__/

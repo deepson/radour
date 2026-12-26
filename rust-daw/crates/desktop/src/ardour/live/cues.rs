@@ -1,0 +1,588 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Saved DAWLabSubtitles v1 and explicit sidecars. Echo the GTK fork's
+//! editor_dubbing.cc / dub_navigation.h lead-in and role selection policy.
+use super::{Arc, DawResult, PathBuf, Value, json};
+use base64::prelude::{BASE64_STANDARD, Engine as _};
+use daw_cues::Cue;
+use std::collections::HashMap;
+
+#[derive(Default, PartialEq, Clone)]
+pub(crate) struct CueOptions {
+    pub path: Option<PathBuf>,
+    pub pattern: Option<String>,
+    pub lead: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(super) struct Settings {
+    pub pattern: String,
+    pub auto: bool,
+    pub offset: i64,
+    pub lead: u32,
+    pub visible: bool,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self::from(None, &CueOptions::default())
+    }
+}
+impl Settings {
+    fn from(node: Option<roxmltree::Node<'_, '_>>, opt: &CueOptions) -> Self {
+        let attr = |k| node.and_then(|n| n.attribute(k));
+        Self {
+            pattern: opt
+                .pattern
+                .clone()
+                .unwrap_or_else(|| attr("pattern").unwrap_or("").into()),
+            auto: opt.pattern.is_none() && attr("match") != Some("0"),
+            offset: attr("offset-ms")
+                .and_then(|v| v.parse::<i64>().ok())
+                .unwrap_or_default()
+                .clamp(-86400000, 86400000),
+            lead: opt
+                .lead
+                .or_else(|| attr("lead-ms").and_then(|v| v.parse().ok()))
+                .unwrap_or(2000)
+                .min(30000),
+            visible: attr("visible") != Some("0"),
+        }
+    }
+}
+
+/// The result is a time range only. It never arms a track or enables punch.
+#[derive(Clone, Copy, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Segment {
+    Listen,
+    Context,
+    Loop,
+    Punch,
+}
+
+#[derive(Clone)]
+pub(super) struct Sheet {
+    pub rows: Arc<[Cue]>,
+    settings: Arc<HashMap<String, Settings>>,
+    pub scope: String,
+    pub ids: Arc<[usize]>,
+    pub selected: Option<usize>,
+    pub lead: u32,
+    through: Option<i64>,
+    pub visible: bool,
+    rate: i64,
+    offset: i64,
+    ends: Arc<[i64]>,
+}
+
+impl Sheet {
+    pub fn load(xml: &str, rate: u32, options: &CueOptions) -> DawResult<Option<Self>> {
+        let doc = roxmltree::Document::parse(xml)?;
+        let saved = doc
+            .root_element()
+            .children()
+            .find(|n| n.has_tag_name("Extra"))
+            .and_then(|n| {
+                n.children().find(|c| {
+                    c.has_tag_name("DAWLabSubtitles") && c.attribute("version") == Some("1")
+                })
+            })
+            .filter(|_| options.path.is_none());
+        let mut settings = HashMap::from([(String::new(), Settings::from(saved, options))]);
+        let mut raw = Vec::new();
+        if let Some(path) = &options.path {
+            use std::io::Read;
+            let file = std::fs::File::open(path)?;
+            if !file.metadata()?.is_file() {
+                return Err("Укажите файл субтитров".into());
+            }
+            file.take(daw_cues::MAX_BYTES as u64 + 1)
+                .read_to_end(&mut raw)?;
+        } else if let Some(node) = saved {
+            // Never reopen the source path from project XML.
+            for child in node.children() {
+                if child.has_tag_name("Chunk") {
+                    let data = child.text().unwrap_or("").trim();
+                    if data.len() > 262144 || data.is_empty() {
+                        return Err("Повреждён фрагмент субтитров".into());
+                    }
+                    BASE64_STANDARD.decode_vec(data, &mut raw)?;
+                    if raw.len() > daw_cues::MAX_BYTES {
+                        return Err("Слишком большие субтитры".into());
+                    }
+                } else if child.has_tag_name("Track")
+                    && let Some(id) = child.attribute("id").filter(|s| !s.is_empty())
+                {
+                    settings.insert(id.to_string(), Settings::from(Some(child), options));
+                }
+            }
+        }
+        if options.path.is_none() && raw.is_empty() {
+            if options.pattern.is_some() && !doc.descendants().any(|n| n.has_tag_name("DAWLabFilm"))
+            {
+                return Err("Нет субтитров для фильтра роли".into());
+            }
+            return Ok(None);
+        }
+        let report = daw_cues::parse(&raw)?;
+        if report.skipped != 0 {
+            eprintln!("{}", report.warning());
+        }
+        let mut sheet = Self {
+            rows: report.cues.into(),
+            settings: Arc::new(settings),
+            scope: String::new(),
+            ids: Arc::from([]),
+            selected: None,
+            lead: 0,
+            through: None,
+            visible: true,
+            rate: i64::from(rate),
+            offset: 0,
+            ends: Arc::from([]),
+        };
+        sheet.scope("", "")?;
+        Ok(Some(sheet))
+    }
+    pub(super) fn conform(
+        existing: Option<&Self>,
+        captions: &Value,
+        rate: u32,
+        options: &CueOptions,
+        name: &str,
+    ) -> DawResult<Self> {
+        let mut rows = Vec::new();
+        for r in captions.as_array().ok_or("Нет дорожки реплик")? {
+            let start_ms = r["start_ms"].as_i64().ok_or("start_ms")?;
+            let end_ms = r["end_ms"].as_i64().ok_or("end_ms")?;
+            if end_ms > start_ms {
+                rows.push(Cue {
+                    start_ms,
+                    end_ms,
+                    actor: r["actor"].as_str().ok_or("actor")?.into(),
+                    text: r["text"].as_str().ok_or("text")?.into(),
+                });
+            }
+        }
+        let mut result = existing.cloned().unwrap_or_else(|| Self {
+            rows: Arc::from([]),
+            settings: Arc::new(HashMap::from([(
+                String::new(),
+                Settings::from(None, options),
+            )])),
+            scope: String::new(),
+            ids: Arc::from([]),
+            selected: None,
+            lead: 0,
+            through: None,
+            visible: true,
+            rate: i64::from(rate),
+            offset: 0,
+            ends: Arc::from([]),
+        });
+        result.rows = rows.into();
+        let id = result.scope.clone();
+        result.scope(&id, name)?;
+        if let Some(old) = existing {
+            result.lead = old.lead;
+            result.visible = old.visible;
+        }
+        Ok(result)
+    }
+    pub fn scope(&mut self, id: &str, name: &str) -> DawResult<()> {
+        let opt = self.settings.get(id).unwrap_or(&self.settings[""]);
+        let actors: Vec<_> = self.rows.iter().map(|r| r.actor.as_str()).collect();
+        let mut ids = daw_cues::filter(&opt.pattern, &actors)?;
+        if opt.pattern.is_empty() && opt.auto && !id.is_empty() && !name.trim().is_empty() {
+            let role = name.trim().to_lowercase();
+            let exact: Vec<_> = ids
+                .iter()
+                .copied()
+                .filter(|&i| actors[i].trim().to_lowercase() == role)
+                .collect();
+            if !exact.is_empty() {
+                ids = exact;
+            }
+        }
+        ids.retain(|&i| self.rows[i].end_ms + opt.offset > 0);
+        self.offset = opt.offset;
+        self.ids = ids.into();
+        self.scope = id.to_string();
+        self.lead = opt.lead;
+        self.visible = opt.visible;
+        self.selected = None;
+        self.through = None;
+        let mut latest = 0;
+        self.ends = (0..self.ids.len())
+            .map(|i| {
+                latest = latest.max(self.bounds(i).1);
+                latest
+            })
+            .collect();
+        Ok(())
+    }
+    pub fn window(&self, start: i64, end: i64) -> std::ops::Range<usize> {
+        let first = self.ends.partition_point(|&t| t <= start);
+        let last = self.ids.partition_point(|&i| self.bounds_index(i).0 < end);
+        first..last
+    }
+    pub fn bounds(&self, i: usize) -> (i64, i64, i64) {
+        self.bounds_index(self.ids[i])
+    }
+    pub fn target(&self, here: i64) -> Option<usize> {
+        self.selected
+            .or_else(|| {
+                self.window(here, here + 1)
+                    .find(|&i| self.bounds(i).1 > here)
+            })
+            .or_else(|| self.choose(here, 1))
+    }
+    pub fn span(&self, i: usize, limit: i64, tail_ms: Option<u32>) -> Result<(i64, i64), String> {
+        if i >= self.ids.len() {
+            return Err("Нет такой реплики".into());
+        }
+        let (start, end, locate) = self.bounds(i);
+        if start >= end || end > limit {
+            return Err("Реплика выходит за границы сессии".into());
+        }
+        if let Some(tail) = tail_ms {
+            if tail > 30000 {
+                return Err("Отступ после реплики не более 30 с".into());
+            }
+            return Ok((
+                locate,
+                (end + (self.rate * i64::from(tail) + 500) / 1000).min(limit),
+            ));
+        }
+        Ok((start, end))
+    }
+    pub fn anchor(&mut self, i: usize, through: Option<i64>) {
+        self.selected = Some(i);
+        self.through = through;
+    }
+    pub fn choose(&self, here: i64, step: i8) -> Option<usize> {
+        if let Some(selected) = self.selected {
+            let (_, end, seek) = self.bounds(selected);
+            if step == 0 {
+                return Some(selected);
+            }
+            if (seek..end).contains(&here)
+                || self.through.is_some_and(|t| (seek..=t).contains(&here))
+            {
+                return selected
+                    .checked_add_signed(isize::from(step))
+                    .filter(|&i| i < self.ids.len());
+            }
+        }
+        if step == 0 {
+            return None;
+        }
+        let next = self.ids.partition_point(|&i| self.bounds_index(i).0 < here);
+        if step < 0 {
+            next.checked_sub(1)
+        } else {
+            (next < self.ids.len()).then_some(next)
+        }
+    }
+    fn bounds_index(&self, idx: usize) -> (i64, i64, i64) {
+        let frame = |ms: i64| (ms.max(0) * self.rate + 500) / 1000;
+        let r = &self.rows[idx];
+        let start = r.start_ms + self.offset;
+        (
+            frame(start),
+            frame(r.end_ms + self.offset),
+            frame(start - i64::from(self.lead)),
+        )
+    }
+    pub fn row(&self, i: usize) -> &Cue {
+        &self.rows[self.ids[i]]
+    }
+    pub(super) fn same_saved(&self, other: &Self, options: &CueOptions) -> bool {
+        // Navigation, transient lead-in changes and ruler visibility live outside the document.
+        // CLI overrides also shadow the saved settings of untouched tracks.
+        self.rows == other.rows
+            && self.rate == other.rate
+            && (options.lead.is_some()
+                || options.pattern.is_some()
+                || self.settings == other.settings)
+    }
+    pub fn policy(&self, id: &str) -> Settings {
+        let mut settings = self.settings.get(id).unwrap_or(&self.settings[""]).clone();
+        if self.scope == id {
+            settings.lead = self.lead;
+            settings.visible = self.visible;
+        }
+        settings
+    }
+    pub fn page(&self, first: usize) -> Value {
+        let mut bytes = 0;
+        let mut items = Vec::new();
+        for n in (first..self.ids.len()).take(32) {
+            let row = self.row(n);
+            bytes += row.text.len() + row.actor.len();
+            if !items.is_empty() && bytes > 192 * 1024 {
+                break;
+            }
+            let (start, end, seek) = self.bounds(n);
+            items.push(json!({"index":n,"start":start,"end":end,"locate":seek,"text":row.text,"actor":row.actor}));
+        }
+        json!({"total":self.ids.len(),"items":items,"track":self.scope,"lead_ms":self.lead,"selected":self.selected,"settings":self.policy(&self.scope),"override":!self.scope.is_empty() && self.settings.contains_key(&self.scope)})
+    }
+}
+
+#[derive(Clone)]
+pub(super) enum Change {
+    Import(PathBuf),
+    Configure(String, Settings),
+}
+pub(super) fn allowed(name: &str) -> bool {
+    name.len() <= 256
+        && !name.starts_with('.')
+        && !name.chars().any(|c| c.is_control() || "/\\:".contains(c))
+        && std::path::Path::new(name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "srt" | "ass" | "ssa"))
+}
+pub(super) fn inbox(file: &std::path::Path) -> DawResult<Vec<PathBuf>> {
+    super::import_audio::inbox_matching(file, allowed)
+}
+fn filename(path: &std::path::Path) -> DawResult<&str> {
+    path.file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| allowed(s))
+        .ok_or_else(|| "Выберите файл ASS, SSA или SRT".into())
+}
+impl Change {
+    pub fn read(file: &std::path::Path, id: &str, a: &Value) -> DawResult<Self> {
+        if id == "cue.import" {
+            let name = a["file"].as_str().ok_or("file")?;
+            let path = inbox(file)?
+                .into_iter()
+                .find(|p| filename(p).ok() == Some(name))
+                .ok_or("Нет субтитров с этим именем в Import")?;
+            return Ok(Self::Import(path));
+        }
+        let track = a["track"].as_str().ok_or("track")?;
+        Ok(Self::Configure(
+            if track == "project" {
+                String::new()
+            } else {
+                track.to_string()
+            },
+            serde_json::from_value(a.clone())?,
+        ))
+    }
+}
+impl Settings {
+    pub fn check(&self) -> Result<(), String> {
+        if self.lead > 30_000 || !(-86_400_000..=86_400_000).contains(&self.offset) {
+            return Err("Проверьте смещение и отступ".into());
+        }
+        if self.pattern.chars().any(char::is_control) {
+            return Err("Шаблон роли должен быть однострочным".into());
+        }
+        daw_cues::filter(&self.pattern, &[]).map(|_| ())
+    }
+}
+impl super::Desk {
+    pub(super) fn change_cues(&mut self, change: Change) -> DawResult<String> {
+        use std::fs;
+        use std::io::Read;
+        let s = &self.state;
+        let snap = &s.snap;
+        if s.film.is_some() {
+            return Err("Реплики связаны с видеомонтажом".into());
+        }
+        if !snap.session.transport.stopped || s.punch.is_some() || s.pending_fader.is_some() {
+            return Err("Для правки реплик остановите транспорт и завершите проход фейдера".into());
+        }
+        let before = snap.session.cue_version;
+        let (next, params, warning) = match change {
+            Change::Import(path) => {
+                let source = filename(&path)?;
+                let meta = path.symlink_metadata()?;
+                if !meta.is_file() || meta.len() > daw_cues::MAX_BYTES as u64 {
+                    return Err("Нужен обычный файл до 32 МиБ".into());
+                }
+                let mut raw = Vec::new();
+                fs::File::open(&path)?
+                    .take(daw_cues::MAX_BYTES as u64 + 1)
+                    .read_to_end(&mut raw)?;
+                let report = daw_cues::parse(&raw)?;
+                let warning = if report.skipped > 0 {
+                    format!("   ·   {}", report.warning())
+                } else {
+                    String::new()
+                };
+                if report.cues.is_empty() {
+                    return Err("Не найдено ни одной реплики".into());
+                }
+                let policy = Settings::default();
+                let mut params = serde_json::to_value(&policy)?;
+                let mut sheet = Sheet {
+                    rows: report.cues.into(),
+                    settings: Arc::new(HashMap::from([(String::new(), policy)])),
+                    scope: String::new(),
+                    ids: Arc::from([]),
+                    selected: None,
+                    lead: 0,
+                    through: None,
+                    visible: true,
+                    rate: i64::from(snap.session.rate),
+                    offset: 0,
+                    ends: Arc::from([]),
+                };
+                sheet.scope("", "")?;
+                // Each independently encoded 36 KiB multiple of three fits
+                // inside one bounded engine message and splits no Base64 group.
+                let mut at = 0;
+                for chunk in raw.chunks(36 * 1024) {
+                    let data = BASE64_STANDARD.encode(chunk);
+                    let size = data.len();
+                    let n = self.engine.cue_push(&snap.version, at, data)?;
+                    if n != at + size {
+                        return Err("Неполная передача субтитров".into());
+                    }
+                    at = n;
+                }
+                params["kind"] = json!("import");
+                params["track"] = json!("");
+                params["source"] = json!(source);
+                params["size"] = json!(at);
+                (sheet, params, warning)
+            }
+            Change::Configure(track, policy) => {
+                policy.check()?;
+                if self.options.path.is_some() && before == 0 {
+                    return Err(
+                        "Сначала импортируйте внешний файл субтитров в рабочую сессию".into(),
+                    );
+                }
+                let name = if track.is_empty() {
+                    ""
+                } else {
+                    &snap
+                        .session
+                        .tracks
+                        .iter()
+                        .find(|t| t.audio && t.id == track)
+                        .ok_or("Нет такой аудиодорожки")?
+                        .name
+                };
+                let mut sheet = s.cues.clone().ok_or("Нет субтитров")?;
+                let mut params = serde_json::to_value(&policy)?;
+                Arc::make_mut(&mut sheet.settings).insert(track.clone(), policy);
+                sheet.scope(&track, name)?;
+                params["kind"] = json!("settings");
+                params["track"] = json!(track);
+                (sheet, params, String::new())
+            }
+        };
+        let saved = self.engine.cue_edit(&snap.version, params)?;
+        let token = saved.session.cue_version;
+        if token != before {
+            self.cue_versions.retain(|version, _| *version <= before);
+            self.cue_versions.insert(before, s.cues.clone());
+            self.cue_versions.insert(token, Some(next.clone()));
+            self.changed = true;
+        }
+        let count = next.ids.len();
+        self.state.snap = saved;
+        self.state.cues = Some(next);
+        Ok(format!("Реплик в выборке   ·   {count}{warning}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const LINES: &str = "[Events]\nFormat: Start, End, Name, Text\n\
+        Dialogue: 0:00:00.10,0:00:03.00,Друг,Фон\n\
+        Dialogue: 0:00:00.20,0:00:00.30,Анна,Один\n\
+        Dialogue: 0:00:00.20,0:00:00.40,Анна,Два\n\
+        Dialogue: 0:00:01.50,0:00:02.30,Друг,Три";
+    fn xml() -> String {
+        let chunks: String = LINES
+            .as_bytes()
+            .chunks(35)
+            .map(|s| format!("<Chunk>{}</Chunk>", BASE64_STANDARD.encode(s)))
+            .collect();
+        format!(
+            r#"<Session><Extra><DAWLabSubtitles version="1" source="/unused" offset-ms="25">{chunks}
+        <Track id="2" pattern="^Друг$" offset-ms="-120" lead-ms="50" visible="0"/>
+        </DAWLabSubtitles></Extra></Session>"#
+        )
+    }
+    fn sheet() -> Sheet {
+        Sheet::load(&xml(), 48000, &CueOptions::default())
+            .unwrap()
+            .unwrap()
+    }
+    #[test]
+    fn bounded_audition_does_not_skip_overlapping_lines() {
+        let mut s = sheet();
+        s.scope("1", "Анна").unwrap();
+        assert_eq!(s.span(0, 48000, None).unwrap(), (10800, 15600));
+        assert_eq!(s.span(0, 48000, Some(500)).unwrap(), (0, 39600));
+        assert_eq!(s.span(0, 48000, Some(1500)).unwrap(), (0, 48000));
+        assert!(s.span(0, 15599, None).is_err());
+        assert!(s.span(2, 48000, None).is_err());
+        s.anchor(0, Some(39600));
+        assert_eq!(s.choose(39600, 1), Some(1));
+        s.scope("2", "").unwrap();
+        assert!(s.span(0, 48000, None).is_err());
+        assert!(s.selected.is_none() && s.through.is_none());
+    }
+    #[test]
+    fn embedded_roles_keep_order_and_same_preroll_anchors() {
+        let mut s = sheet();
+        assert_eq!(s.ids.len(), 4);
+        s.scope("1", " АННА ").unwrap();
+        assert_eq!(&*s.ids, &[1, 2]);
+        assert_eq!(s.bounds(0), (10800, 15600, 0));
+        assert_eq!(s.choose(0, 1), Some(0));
+        s.selected = Some(0);
+        assert_eq!(s.choose(0, 1), Some(1));
+        s.selected = Some(1);
+        assert_eq!(s.choose(0, 1), None);
+        assert_eq!(s.choose(0, -1), Some(0));
+        assert_eq!(s.choose(150000, 0), Some(1));
+        assert_eq!(s.choose(150000, 1), None);
+        assert_eq!(s.page(1)["items"][0]["text"], "Два");
+        s.scope("3", "Другая").unwrap();
+        assert_eq!(s.ids.len(), 4);
+        assert_eq!(s.selected, None);
+        assert_eq!(s.window(130000, 140000).next(), Some(0));
+        assert!(s.window(145200, 150000).is_empty());
+    }
+    #[test]
+    fn track_override_and_explicit_pattern_take_precedence() {
+        let mut s = sheet();
+        s.scope("2", "Анна").unwrap();
+        assert_eq!(&*s.ids, &[0, 3]);
+        assert!(!s.visible);
+        assert_eq!(s.bounds(0), (0, 138240, 0));
+        assert_eq!(s.bounds(1), (66240, 104640, 63840));
+        let opt = CueOptions {
+            pattern: Some("(?i)^АННА$".into()),
+            lead: Some(0),
+            ..Default::default()
+        };
+        let mut s = Sheet::load(&xml(), 44100, &opt).unwrap().unwrap();
+        s.scope("2", "Друг").unwrap();
+        assert_eq!(&*s.ids, &[1, 2]);
+        assert_eq!(s.bounds(0), (3528, 7938, 3528));
+    }
+    #[test]
+    fn never_open_saved_path_or_use_partial_subtitles() {
+        let options = CueOptions::default();
+        let bare = r#"<Session><Extra><DAWLabSubtitles version="1" source="/does/not/exist"/></Extra></Session>"#;
+        assert!(Sheet::load(bare, 48000, &options).unwrap().is_none());
+        assert!(Sheet::load(&xml().replacen("<Chunk>", "<Chunk>!", 1), 48000, &options).is_err());
+        let bad = CueOptions {
+            pattern: Some("(".into()),
+            ..Default::default()
+        };
+        assert!(Sheet::load(&xml(), 48000, &bad).is_err());
+    }
+}

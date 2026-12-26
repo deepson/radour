@@ -506,7 +506,7 @@ class EditingContext : public ARDOUR::SessionHandlePtr, public AxisViewProvider,
 	virtual bool allow_trim_cursors () const;
 	virtual void make_a_region() {}
 
-	void center_screen (samplepos_t);
+	virtual void center_screen (samplepos_t);
 	void reset_x_origin_to_follow_playhead ();
 
 	void enable_automation_bindings ();
@@ -774,7 +774,8 @@ class EditingContext : public ARDOUR::SessionHandlePtr, public AxisViewProvider,
 			TimeOrigin = 0x1,
 			ZoomLevel = 0x2,
 			YOrigin = 0x4,
-			VideoTimeline = 0x8
+			VideoTimeline = 0x8,
+			FollowOrigin = 0x10 // editor only, yields to TimeOrigin and ZoomLevel
 		};
 
 		Type        pending;
@@ -789,6 +790,9 @@ class EditingContext : public ARDOUR::SessionHandlePtr, public AxisViewProvider,
 		VisualChange() : pending ((VisualChange::Type) 0), time_origin (0), samples_per_pixel (0), idle_handler_id (-1), being_handled (false) {}
 		void add (Type t) {
 			pending = Type (pending | t);
+		}
+		void remove (Type t) {
+			pending = Type (pending & ~t);
 		}
 	};
 

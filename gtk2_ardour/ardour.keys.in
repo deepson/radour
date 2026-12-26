@@ -299,6 +299,19 @@ This mode provides many different operations on both regions and control points,
 @wvis|Common/previous-tab|           <@PRIMARY@>Page_Up|previous tab
 @vis|Editor/scroll-tracks-down|               Page_Down|scroll down (page)
 @vis|Editor/scroll-tracks-up|                   Page_Up|scroll up (page)
+@ranges|Editor/dub-gain|<@PRIMARY@><@SECONDARY@>g|Adjust range gain and transitions
+@ranges|Editor/dub-gain-up|<@PRIMARY@><@SECONDARY@>equal|Raise range gain by 1 dB
+@ranges|Editor/dub-gain-down|<@PRIMARY@><@SECONDARY@>minus|Lower range gain by 1 dB
+@movp|Editor/dub-monitor|<@PRIMARY@><@SECONDARY@>End|Video monitor with captions
+@movp|Editor/dub-show|<@SECONDARY@>End|dub-show
+@movp|Editor/dub-prev|<@SECONDARY@>Page_Up|dub-prev
+@movp|Editor/dub-next|<@SECONDARY@>Page_Down|dub-next
+@movp|Editor/dub-repeat|<@SECONDARY@>Insert|dub-repeat
+@movp|Editor/dub-range|<@SECONDARY@>Home|dub-range
+@movp|Editor/dub-prev-project|<@PRIMARY@><@SECONDARY@>Page_Up|dub-prev-project
+@movp|Editor/dub-next-project|<@PRIMARY@><@SECONDARY@>Page_Down|dub-next-project
+@movp|Editor/dub-repeat-project|<@PRIMARY@><@SECONDARY@>Insert|dub-repeat-project
+@movp|Editor/dub-range-project|<@PRIMARY@><@SECONDARY@>Home|dub-range-project
 @movp|Transport/GotoStart|                         Home|to start marker
 @movp|Transport/GotoEnd|                            End|to end marker
 @editing|Editing/editor-delete|                   Delete|delete

@@ -555,6 +555,30 @@ ConnectionProxy::disconnect (Vst::IConnectionPoint* dst)
 	return kResultTrue;
 }
 
+void
+ConnectionProxy::set_display_tap (DisplayTap* tap)
+{
+	// A notification may be in flight on a plugin-owned thread.
+	// Only the owner waits. Notifications never wait or transfer ownership.
+	_display.store (nullptr);
+	while (_readers.load () != 0) {
+		g_usleep (50);
+	}
+	_display.store (tap);
+}
+
+bool
+ConnectionProxy::display_to_source (HostMessage& message)
+{
+	return _dst && _src && _src->notify (&message) == kResultOk;
+}
+
+bool
+ConnectionProxy::display_to_destination (HostMessage& message)
+{
+	return _dst && _dst->notify (&message) == kResultOk;
+}
+
 tresult
 ConnectionProxy::notify (Vst::IMessage* message)
 {
@@ -566,6 +590,19 @@ ConnectionProxy::notify (Vst::IMessage* message)
 		return kResultFalse;
 	}
 #endif
+	if (_display.load ()) {
+		++_readers;
+		bool pass = true;
+		if (DisplayTap* tap = _display.load ()) {
+			if (HostMessage* m = dynamic_cast<HostMessage*> (message)) {
+				pass = tap->forward (*m, m->getMessageID ());
+			}
+		}
+		--_readers;
+		if (!pass) {
+			return kResultOk;
+		}
+	}
 	return _dst->notify (message);
 }
 

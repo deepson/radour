@@ -100,6 +100,7 @@ public:
 	IPlugView* view ();
 	void       close_view ();
 	void       update_contoller_param ();
+	ConnectionProxy* component_messages () const { return _component_cproxy.get (); }
 	PBD::Signal<void(int, int)> OnResizeView;
 
 	tresult PLUGIN_API queryInterface (const TUID _iid, void** obj) SMTG_OVERRIDE;
@@ -462,6 +463,7 @@ public:
 	Steinberg::IPlugView* view ();
 	void                  close_view ();
 	void                  update_contoller_param ();
+	Steinberg::ConnectionProxy* component_messages () const { return _plug->component_messages (); }
 
 	PBD::Signal<void(int, int)> OnResizeView;
 
@@ -472,6 +474,9 @@ private:
 	void        find_presets ();
 	void        forward_resize_view (int w, int h);
 	void        parameter_change_handler (Steinberg::VST3PI::ParameterChange, uint32_t, float);
+
+	friend class VST3AutomationBlock;
+	void drain_parameter_queue ();
 
 	Steinberg::VST3PI* _plug;
 

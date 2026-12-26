@@ -41,6 +41,7 @@
 #include "canvas/debug.h"
 
 #include "audio_region_view.h"
+#include "layer_order.h"
 #include "streamview.h"
 #include "region_view.h"
 #include "route_time_axis.h"
@@ -243,58 +244,9 @@ StreamView::display_track (std::shared_ptr<Track> tr)
 }
 
 void
-StreamView::layer_regions()
+StreamView::layer_regions ()
 {
-	// In one traversal of the region view list:
-	// - Build a list of region views sorted by layer
-	// - Remove invalid views from the actual region view list
-	RegionViewList copy;
-	list<RegionView*>::iterator i, tmp;
-	for (i = region_views.begin(); i != region_views.end(); ) {
-		tmp = i;
-		tmp++;
-
-		if (!(*i)->is_valid()) {
-			delete *i;
-			region_views.erase (i);
-			i = tmp;
-			continue;
-		}
-
-		if (copy.size() == 0) {
-			copy.push_front((*i));
-			i = tmp;
-			continue;
-		}
-
-		RegionViewList::iterator k = copy.begin();
-		RegionViewList::iterator l = copy.end();
-		l--;
-
-		if ((*i)->region()->layer() <= (*k)->region()->layer()) {
-			copy.push_front((*i));
-			i = tmp;
-			continue;
-		} else if ((*i)->region()->layer() >= (*l)->region()->layer()) {
-			copy.push_back((*i));
-			i = tmp;
-			continue;
-		}
-
-		for (RegionViewList::iterator j = copy.begin(); j != copy.end(); ++j) {
-			if ((*j)->region()->layer() >= (*i)->region()->layer()) {
-				copy.insert(j, (*i));
-				break;
-			}
-		}
-
-		i = tmp;
-	}
-
-	// Fix canvas layering by raising each to the top in the sorted order.
-	for (RegionViewList::iterator i = copy.begin(); i != copy.end(); ++i) {
-		(*i)->visual_layer_on_top ();
-	}
+	Editing::raise_region_views (region_views);
 }
 
 void

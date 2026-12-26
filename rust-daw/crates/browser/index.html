@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; connect-src 'none'; object-src 'none'; base-uri 'none'">
+<title>DAW Lab · Реплики</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--bg:#111418;--panel:#1a1e24;--line:#30353d;--ink:#f3f5f8;--dim:#a4aebc;--mint:#79e3bc;--amber:#ffb773;--blue:#8ebeff}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,sans-serif}
+header,.bar,.row,.actions{display:flex;align-items:center;gap:12px}
+header{height:66px;background:var(--panel);border-bottom:1px solid var(--line);padding:0 max(3vw,(100vw - 1376px)/2)}
+header svg{color:var(--mint)}header b{font-size:18px;letter-spacing:-.7px}header span,small,p,footer{color:var(--dim)}
+header span{border-left:1px solid #444c58;padding-left:14px}
+main{width:min(94%,1376px);margin:26px auto}
+.actions{margin-left:auto}
+button,input,select,.open{font:inherit}
+button,input[type=search],.open{border:1px solid #3c434d;border-radius:6px;color:var(--ink);background:#262b33;min-height:35px;padding:7px 12px}
+button,.open,input[type=range],input[type=checkbox],.check{cursor:pointer}
+button:hover,.open:hover{filter:brightness(1.17)}
+button:disabled,input:disabled{opacity:.42;cursor:default}
+button:focus-visible,input:focus-visible,.open:focus-within{outline:2px solid white;outline-offset:3px}
+.open,.primary{background:var(--mint);color:#082b20;border-color:transparent;font-weight:650}
+.open{display:inline-flex;align-items:center;gap:7px;position:relative}
+.open input{position:absolute;width:1px;height:1px;opacity:0}
+h1,h2,p{margin:0}h1{font-size:22px;letter-spacing:-.6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}h2{font-size:16px;letter-spacing:-.25px}
+.bar{margin-bottom:17px}
+small,p,footer{font-size:13px}small{white-space:nowrap}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) 335px;align-items:start;gap:18px}
+.panel,aside{background:var(--panel);border:1px solid var(--line);border-radius:11px;overflow:hidden}
+.tools{padding:14px 18px;justify-content:space-between}
+input[type=search]{width:min(47%,335px);background:#12161b;padding-left:12px}
+input[type=search]::placeholder{color:#939fad}
+.mono,time,output,.ruler,.page,.head{font-family:ui-monospace,"DejaVu Sans Mono",monospace;font-variant-numeric:tabular-nums}
+.timeline{position:relative;display:grid;grid-template-columns:125px 1fr;background:#15191f;border-block:1px solid var(--line)}
+.lane,.track{position:relative;height:48px;border-bottom:1px solid #292f37}
+.lane{display:flex;align-items:center;gap:8px;padding:0 12px;background:#1e242c;border-radius:0;border-left:0;border-top:0;font-size:13px;text-align:left;}
+.lane span,.cut{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--tone);flex-shrink:0}
+.track{background:repeating-linear-gradient(90deg,#2c323b 0 1px,transparent 1px 5%);cursor:crosshair}
+.clip{position:absolute;min-height:0;top:6px;height:35px;border:0;border-left:3px solid var(--tone);border-radius:4px;padding:0 7px;text-align:left;font-size:12px;font-weight:600;background:color-mix(in srgb,var(--tone) 23%,#14191e);color:var(--tone)}
+.ruler{position:relative;cursor:crosshair;border-bottom:1px solid #343943;font-size:11px;color:var(--dim);height:32px;background:repeating-linear-gradient(90deg,#454d58 0 1px,transparent 1px 2.5%) bottom /100% 6px no-repeat}
+.ruler span{position:absolute;top:5px;padding-left:5px}
+.lanes-title,.head{font-size:11px;color:var(--dim);letter-spacing:.08em;text-transform:uppercase}
+.lanes-title{padding:8px 13px;background:#1e242c;border-right:1px solid var(--line)}
+.markers{position:absolute;inset:0 0 0 125px;pointer-events:none;overflow:hidden}
+.marker{position:absolute;top:22px;bottom:0;background:currentColor;width:2px;color:var(--mint)}
+.marker:before{content:'';position:absolute;left:-4px;top:0;border:5px solid transparent;border-top:8px solid currentColor}
+#bob{color:var(--amber);width:1px}
+.log{width:100%;text-align:left;background:transparent;border:0;border-radius:0;display:grid;align-items:center;grid-template-columns:98px 98px 134px 1fr;gap:8px;padding:12px 18px;border-bottom:1px solid var(--line);min-height:46px}
+.log time{font-size:12px;color:#b9c3cf}.log strong{font-weight:550;color:var(--tone)}
+.log .line{white-space:pre-line;overflow-wrap:anywhere}
+button.log:hover{background:#242932}
+.log.current{background:#213632;box-shadow:inset 3px 0 var(--mint)}
+.log time{overflow-wrap:anywhere}.head{background:#1c2128;min-height:0;padding-block:10px}
+.page{justify-content:flex-end;color:var(--dim);font-size:12px;padding:10px 16px}
+.page button{padding:3px 10px;min-height:30px}
+#count{margin-right:auto}
+#notice,#empty{color:var(--amber);padding:10px 18px;overflow-wrap:anywhere}
+#empty{color:var(--dim);text-align:center;padding:35px}
+aside section{padding:19px}aside section+section{border-top:1px solid var(--line)}
+aside p{margin:7px 0 15px}
+.person{display:flex;align-items:center;gap:9px;font-weight:600}
+.person output{margin-left:auto;color:var(--tone);font-size:13px}
+.avatar{display:grid;place-items:center;width:25px;height:25px;border-radius:50%;font-size:12px;color:#14231f;background:var(--tone)}
+.a{--tone:var(--mint)}.b{--tone:var(--amber)}
+input[type=range]{width:100%;height:17px;margin:9px 0 14px;accent-color:var(--tone)}
+.check{display:flex;align-items:center;gap:9px;font-size:13px}.check input{width:17px;height:17px;margin:0;accent-color:var(--mint)}
+.tabs{display:flex;background:#11161c;padding:3px;gap:3px;border-radius:7px;margin:14px 0}
+.tabs button{font-size:12px;flex:1;background:none;border:0;min-height:30px;padding:5px 2px;color:var(--dim)}
+.tabs button[aria-pressed=true]{background:#333b45;color:white}
+.op{display:flex;gap:7px;align-items:center;padding:6px 0;font-size:13px}
+.op span{color:var(--tone);min-width:52px;font-weight:600}
+#merge{width:100%;margin-top:11px}
+#result{color:var(--mint);font-size:13px;min-height:23px;margin-top:12px}
+#policy{margin-bottom:0;font-size:12px}
+footer{padding-top:18px}#status{margin-left:auto;font-size:12px;color:var(--mint)}
+@media(max-width:1020px){.grid{grid-template-columns:1fr}aside{display:grid;grid-template-columns:1fr 1fr}aside section+section{border-top:none;border-left:1px solid var(--line)}}
+@media(max-width:690px){header{height:auto;min-height:62px;gap:8px}header span,#status,.end{display:none}.open,#sample{font-size:12px;padding:6px 8px}header b{font-size:15px}.actions{gap:6px}.log{grid-template-columns:78px 83px 1fr;gap:6px;padding:11px;font-size:13px}.log time{font-size:11px}.timeline{grid-template-columns:88px 1fr}.markers{left:88px}.lane{padding:0 6px;gap:5px}.ruler span:nth-child(even){display:none}aside{display:block}aside section+section{border-left:none;border-top:1px solid var(--line)}.tools{padding:12px;gap:8px}.tools h2{font-size:14px}input[type=search]{width:58%;font-size:12px}.bar{gap:8px}h1{font-size:18px}}
+</style>
+</head>
+<body>
+<header>
+<svg width="30" height="28" viewBox="0 0 30 28" aria-hidden="true"><path d="M3 11v7M9 5v18M15 2v24M21 8v12M27 11v6" stroke="currentColor" fill="none" stroke-width="3.3" stroke-linecap="round"/></svg>
+<b>DAW Lab</b><span>Проверка в браузере</span>
+<div class="actions"><button id="sample">Пример</button><label class="open"><input type="file" id="file" accept=".srt,.ass,.ssa">＋ Открыть субтитры</label></div>
+</header>
+<main>
+<div class="bar"><h1 id="filename">Реплики</h1><small id="duration"></small><span id="status" role="status">Загружается WebAssembly…</span></div>
+<div class="grid">
+<section class="panel">
+<div class="row tools"><h2>Журнал реплик</h2><input id="pattern" type="search" aria-label="Роль или регулярное выражение" placeholder="Роль или выражение · Лена|Игорь"></div>
+<div id="notice" role="alert" hidden></div>
+<div class="timeline" id="timeline"></div>
+<div class="log head"><span>Начало</span><span class="end">Конец</span><span>Роль</span><span>Текст</span></div>
+<div id="list"></div>
+<div id="empty" hidden>Реплик с такой ролью нет. Очистите фильтр.</div>
+<div class="row page"><span id="count"></span><button id="prev" aria-label="Предыдущая страница">←</button><span id="page"></span><button id="next" aria-label="Следующая страница">→</button></div>
+</section>
+<aside>
+<section>
+<h2>Два участника</h2>
+<p>Выберите реплику или переместите курсор Анны. Борис может следовать за ней или выбрать свою позицию.</p>
+<div class="person a"><span class="avatar">А</span>Анна<output id="ta"></output></div>
+<input class="a" id="a" type="range" min="0" step="1" aria-label="Позиция Анны">
+<div class="person b"><span class="avatar">Б</span>Борис<output id="tb"></output></div>
+<input class="b" id="b" type="range" min="0" step="1" aria-label="Позиция Бориса">
+<label class="check"><input id="follow" type="checkbox">Борис следует за Анной</label>
+</section>
+<section>
+<h2>Правки одного дубля</h2>
+<p>Отдельный пример с двумя локальными копиями одного проекта.</p>
+<div class="tabs"><button id="independent" aria-pressed="true">Разные поля</button><button id="conflict" aria-pressed="false">Одно поле</button></div>
+<div class="op a"><span>Анна</span><div id="left"></div></div>
+<div class="op b"><span>Борис</span>Усиление −3 дБ</div>
+<button id="merge" class="primary">Объединить правки</button>
+<div id="result" role="status"></div>
+<p id="policy"></p>
+</section>
+</aside>
+</div>
+<footer>Локальная проверка Rust и WebAssembly. Файлы остаются на устройстве. Участники моделируются в этой вкладке. Звук и сеть выключены.</footer>
+</main>
+<script>
+'use strict';
+const wasm64 = "__DAW_WASM__";
+const example = String.raw`[Events]
+Format: Start, End, Name, Text
+Dialogue: 0:00:00.40,0:00:04.30,Лена,Видишь огни за рекой?
+Dialogue: 0:00:03.80,0:00:07.20,Игорь,На старой станции?
+Dialogue: 0:00:07.50,0:00:11.70,Лена,Да. Там кто-то есть.
+Dialogue: 0:00:10.80,0:00:15.10,Диспетчер,Пятый, ответьте.\NКак слышно?
+Dialogue: 0:00:14.40,0:00:17.90,Игорь,Слышу вас хорошо.
+Dialogue: 0:00:17.00,0:00:20.80,Лена,Подожди. Они движутся.
+Dialogue: 0:00:21.10,0:00:25.80,Диспетчер,Оставайтесь на месте.
+Dialogue: 0:00:24.50,0:00:29.20,Игорь,Это же ночной поезд.`;
+const $ = id => document.getElementById(id);
+const make = (tag, cls, content) => {
+  const el=document.createElement(tag); el.className=cls;
+  if(content !== undefined) el.textContent=content;
+  return el;
+};
+const encoder = new TextEncoder(), decoder = new TextDecoder();
+let w, cues=[], ids=[], page=0, warning='', conflict=false, start=0, end=1, revision=0;
+const size=8, tones=['#86c2ff','#ffba82','#bba8ff','#70dabb','#e797b6','#a2d881'];
+function clock(value) {
+  const ms=Math.round(value), ss=Math.floor(ms/1000), h=Math.floor(ss/3600);
+  const two=x=>String(x).padStart(2,'0');
+  return (h?two(h)+':':'')+two(Math.floor(ss/60)%60)+':'+two(ss%60)+'.'+String(ms%1000).padStart(3,'0');
+}
+function decode(offset,length){return decoder.decode(new Uint8Array(w.memory.buffer,offset,length))}
+function msg(){return decode(w.message(),w.message_len())}
+function send(bytes){
+  const ptr=w.prepare(bytes.length);
+  if(!ptr && bytes.length) throw Error('Файл превышает 32 МиБ.');
+  new Uint8Array(w.memory.buffer,ptr,bytes.length).set(bytes);
+}
+function notice(text){$('notice').hidden=!text;$('notice').textContent=text}
+function load(bytes,name){
+  send(bytes);
+  const n=w.load_cues();
+  if(n<0){notice(msg()+' Сохранён предыдущий журнал.');return}
+  warning=msg();
+  const data=new Float64Array(w.memory.buffer,w.rows(),n*6);
+  const colors=new Map();
+  cues=Array.from({length:n},(_,i)=>{
+    const k=6*i,role=decode(data[k+2],data[k+3]);
+    if(!colors.has(role))colors.set(role,tones[colors.size%tones.length]);
+    return {start:data[k],end:data[k+1],role,text:decode(data[k+4],data[k+5]),color:colors.get(role)};
+  });
+  const duration=cues.reduce((m,c)=>Math.max(m,c.end),0);
+  $('filename').textContent=name;
+  $('duration').textContent=clock(duration);
+  $('pattern').value=''; $('follow').checked=false;
+  for(const key of ['a','b']) $(key).max=duration;
+  $('a').value=cues[0].start;
+  $('b').value=Math.round(duration*.57);
+  filter();
+}
+function filter(){
+  const pattern=encoder.encode($('pattern').value);
+  if(pattern.length>4096){notice('Фильтр длиннее 4096 байт.');return}
+  send(pattern);
+  const n=w.filter_cues();
+  if(n<0){notice(msg()+' Показан предыдущий результат.');return}
+  notice(warning);
+  ids=new Uint32Array(w.memory.buffer,w.matches(),n).slice();
+  page=0; render();
+}
+function position(){
+  const a=+$('a').value;
+  $('b').disabled=$('follow').checked;
+  $('b').value=Math.round(w.follow_position(a,+$('b').value,$('follow').checked));
+  const b=+$('b').value;
+  $('ta').textContent=clock(a);$('tb').textContent=clock(b);
+  for(const [id,t] of [['bob',b],['anna',a]]){
+    const mark=$(id);
+    if(mark){mark.style.left=Math.min(99.75,percent(t))+'%';mark.hidden=t<start||t>end}
+  }
+  for(const row of $('list').children){
+    const c=cues[row.dataset.id];
+    row.classList.toggle('current',a>=c.start&&a<c.end);
+  }
+}
+function percent(t){return 100*(t-start)/(end-start)}
+function seek(t){$('a').value=t;position()}
+function scrub(ev){
+  const rect=ev.currentTarget.getBoundingClientRect();
+  seek(Math.round(start+(ev.clientX-rect.left)/rect.width*(end-start)));
+}
+function render(){
+  const from=page*size, visible=Array.from(ids.slice(from,from+size),i=>cues[i]);
+  $('count').textContent='Реплики '+ids.length+' / '+cues.length;
+  $('page').textContent=(ids.length?page+1:0)+' / '+Math.ceil(ids.length/size);
+  $('prev').disabled=!page;$('next').disabled=from+size>=ids.length;
+  const tl=$('timeline'), list=$('list');
+  tl.replaceChildren();list.replaceChildren();$('empty').hidden=!!visible.length;
+  if(!visible.length){position();return}
+  start=Math.floor(visible[0].start/1000)*1000;
+  end=Math.ceil(Math.max(...visible.map(c=>c.end))/1000)*1000;
+  const ruler=make('div','ruler');
+  ruler.onclick=scrub;
+  tl.append(make('div','lanes-title','По ролям'),ruler);
+  for(let i=0;i<5;i++){
+    const tick=make('span','',clock(start+i*(end-start)/5).replace(/\.000$/,'').replace(/(\.\d)00$/,'$1'));
+    tick.style.left=i*20+'%';ruler.append(tick);
+  }
+  const lanes=[];
+  visible.forEach((c,j)=>{
+    let lane=lanes.find(x=>x.role===c.role&&x.end<=c.start);
+    const role=c.role||'Без роли';
+    if(!lane){
+      const name=make('button','lane');
+      name.style.setProperty('--tone',c.color);
+      name.append(make('i','dot'),make('span','',role));
+      name.title='Показать только эту роль';
+      name.onclick=()=>{$('pattern').value='^'+c.role.replace(/[.*+?^$()|[\]{}\\]/g,'\\$&')+'$';filter()};
+      lane={role:c.role,track:make('div','track')};lanes.push(lane);
+      lane.track.onclick=scrub;tl.append(name,lane.track);
+    }
+    lane.end=c.end;
+    const clip=make('button','clip cut',c.text);
+    clip.style.setProperty('--tone',c.color);
+    clip.style.left=percent(c.start)+'%';
+    clip.style.width=(percent(c.end)-percent(c.start))+'%';
+    clip.style.maxWidth=(100-percent(c.start))+'%';
+    if(percent(c.end)-percent(c.start)<2)clip.style.padding='0';
+    clip.title=role+' · '+c.text;
+    clip.onclick=ev=>{ev.stopPropagation();seek(c.start)};
+    lane.track.append(clip);
+    const row=make('button','log');row.dataset.id=ids[from+j];
+    row.style.setProperty('--tone',c.color);
+    row.append(make('time','',clock(c.start)),make('time','end',clock(c.end)),make('strong','cut',role),make('span','line',c.text));
+    row.onclick=()=>seek(c.start);list.append(row);
+  });
+  const marks=make('div','markers');
+  for(const id of ['bob','anna']){const el=make('i','marker');el.id=id;marks.append(el)}
+  tl.append(marks);position();
+}
+function scenario(same){
+  conflict=same;
+  $('independent').setAttribute('aria-pressed',String(!same));
+  $('conflict').setAttribute('aria-pressed',String(same));
+  $('left').textContent=same?'Усиление +4 дБ':'Название «Финал»';
+  $('result').textContent='';
+  $('policy').textContent=same?'Оба меняют усиление одновременно. При равных счётчиках решает ID автора. У Бориса он больше.':'Анна переименовывает дубль, Борис меняет громкость. Проверьте, сохранятся ли обе правки.';
+}
+function sample(){revision++;load(encoder.encode(example),'Ночная смена.ass')}
+async function init(){
+  const bytes=Uint8Array.from(atob(wasm64),c=>c.charCodeAt(0));
+  w=(await WebAssembly.instantiate(bytes,{})).instance.exports;
+  $('a').oninput=$('b').oninput=$('follow').onchange=position;
+  $('pattern').oninput=filter;
+  $('sample').onclick=sample;
+  $('next').onclick=()=>{page++;render();seek(cues[ids[page*size]].start)};
+  $('prev').onclick=()=>{page--;render();seek(cues[ids[page*size]].start)};
+  $('independent').onclick=()=>scenario(false);
+  $('conflict').onclick=()=>scenario(true);
+  $('merge').onclick=()=>{w.merge_edits(conflict,4,-3);$('result').textContent=msg()};
+  $('file').onchange=async()=>{
+    const file=$('file').files[0];if(!file)return;
+    $('file').value='';
+    const current=++revision;
+    if(file.size>32*1024*1024){notice('Файл превышает 32 МиБ.');return}
+    try {
+      const bytes=new Uint8Array(await file.arrayBuffer());
+      if(current===revision) load(bytes,file.name);
+    } catch {notice('Не удалось прочитать файл.')}
+  };
+  sample();scenario(false);
+  $('status').textContent='●  WebAssembly работает';
+}
+init().catch(e=>{notice('Не удалось запустить модуль. '+e);$('status').textContent='Ошибка запуска'});
+</script>
+</body>
+</html>

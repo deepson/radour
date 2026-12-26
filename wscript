@@ -170,21 +170,23 @@ compiler_flags_dictionaries['clang15-darwin'] = clang15_darwin_dict
 
 # Version stuff
 
+# Radour's public tags (e.g. v0.1) must not change libardour's ABI,
+# executable names or resource directories. A shallow checkout can also
+# lack upstream tags entirely. Preserve the 9.8 base and identify the fork.
+ENGINE_BASE = '9.8'
+SOURCE_DATE = '2026-12-27'  # Source archive without Git metadata.
+
 def fetch_git_revision_date ():
-    cmd = ["git", "describe", "HEAD"]
-    output = subprocess.Popen(cmd, stderr=subprocess.STDOUT, stdout=subprocess.PIPE).communicate()[0].splitlines()
-    rev = re.sub(r"^[A-Za-z0-9]*\+", "", output[0].decode('utf-8'))
-
-    cmd = ["git", "log", "-1", "--pretty=format:%ci", "HEAD"]
-    output = subprocess.Popen(cmd, stderr=subprocess.STDOUT, stdout=subprocess.PIPE).communicate()[0].splitlines()
-    date = output[0].decode('utf-8').split(None, 2)[0]
-
-    return rev, date
+    info = subprocess.check_output(
+        ['git', 'log', '-1', '--format=%H %cs', 'HEAD']).decode('ascii').split()
+    if (len(info) != 2 or not re.fullmatch('[a-f0-9]{40,64}', info[0])
+            or not re.fullmatch('[0-9]{4}-[0-9]{2}-[0-9]{2}', info[1])):
+        raise ValueError('Could not determine engine revision')
+    return ENGINE_BASE + '-0-g' + info[0][:12], info[1]
 
 def fetch_tarball_revision_date():
     if not os.path.exists ('libs/ardour/revision.cc'):
-        print ('This tarball was not created correctly - it is missing libs/ardour/revision.cc')
-        sys.exit (1)
+        return ENGINE_BASE, SOURCE_DATE
     with open('libs/ardour/revision.cc', 'rb') as f:
         content = f.readlines()
         remove_punctuation_map = dict((ord(char), None) for char in '";')
@@ -261,7 +263,7 @@ def set_version (from_file = False):
     global PROGRAM_VERSION
     global rev_date
 
-    if not from_file and os.path.isdir (os.path.join(os.getcwd(), '.git')):
+    if not from_file and os.path.exists (os.path.join(os.getcwd(), '.git')):
         rev, rev_date = fetch_git_revision_date()
     else:
         rev, rev_date = fetch_tarball_revision_date()
@@ -301,8 +303,7 @@ def create_stored_revision():
         print("Using packaged revision")
         return
     else:
-        print("Missing libs/ardour/revision.cc.  Blame the packager.")
-        sys.exit(-1)
+        rev, rev_date = fetch_tarball_revision_date()
 
     try:
         #

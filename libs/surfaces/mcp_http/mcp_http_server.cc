@@ -76,6 +76,7 @@
 #include "ardour/track.h"
 
 #include "mcp_http_server.h"
+#include "mcp_owner.h"
 
 namespace pt = boost::property_tree;
 
@@ -223,6 +224,7 @@ canonical_tool_name (std::string tool_name)
 	}
 
 	static const char* known_groups[] = {
+		"cues",
 		"session",
 		"transport",
 		"markers",
@@ -3017,6 +3019,7 @@ MCPHttpServer::MCPHttpServer (ARDOUR::Session& session, uint16_t port, int debug
 	, _event_loop (event_loop)
 	, _context (0)
 	, _running (false)
+	, _cues (session, event_loop, _running)
 {
 	memset (_protocols, 0, sizeof (_protocols));
 	memset (&_info, 0, sizeof (_info));
@@ -3045,6 +3048,9 @@ MCPHttpServer::start ()
 #endif
 
 	_info.port      = _port;
+	/* Match MCPHttp::endpoint_url. The surface has no authentication. */
+	_info.iface     = "127.0.0.1";
+	_info.options  |= LWS_SERVER_OPTION_DISABLE_IPV6;
 	_info.protocols = _protocols;
 	_info.gid       = -1;
 	_info.uid       = -1;
@@ -4013,6 +4019,11 @@ handle_session_save_tool (ARDOUR::Session& session, const pt::ptree& root, const
 	const std::string snapshot_name      = root.get<std::string> ("params.arguments.snapshotName", "");
 	const bool        switch_to_snapshot = root.get<bool> ("params.arguments.switchToSnapshot", false);
 
+	/* Session::save_state requires a different, nonempty name for a switch. */
+	if (switch_to_snapshot && (snapshot_name.empty () || snapshot_name == session.snap_name ())) {
+		return jsonrpc_error (id, -32602, "Switching snapshots requires a new snapshotName");
+	}
+
 	const int rc = session.save_state (snapshot_name, false, switch_to_snapshot);
 	if (rc != 0) {
 		return jsonrpc_error (id, -32000, "Failed to save session state");
@@ -4135,6 +4146,11 @@ handle_session_quick_snapshot_tool (ARDOUR::Session& session, const pt::ptree& r
 	const std::string before_snapshot    = session.snap_name ();
 	const std::string snapshot_name      = quick_snapshot_name_localtime ();
 
+	/* Two requests in the same second can generate the same name. */
+	if (switch_to_snapshot && snapshot_name == before_snapshot) {
+		return jsonrpc_error (id, -32602, "Quick snapshot name matches the current snapshot");
+	}
+
 	/* Match ARDOUR_UI::quick_snapshot_session behavior without invoking GUI actions. */
 	if (switch_to_snapshot && session.dirty ()) {
 		if (session.save_state ("") != 0) {
@@ -4234,6 +4250,42 @@ dispatch_session_tool_call (ARDOUR::Session& session, const std::string& tool_na
 	}
 
 	return false;
+}
+
+static std::string
+handle_session_tool (ARDOUR::Session& session, PBD::EventLoop* owner, const std::atomic<bool>& running,
+                     const std::string& tool_name, const pt::ptree& root, const std::string& id)
+{
+	std::string response;
+	auto dispatch = [&] {
+		if (!dispatch_session_tool_call (session, tool_name, root, id, response)) {
+			response = jsonrpc_error (id, -32602, "Unknown tool name");
+		}
+	};
+	try {
+		if (auto* ui = dynamic_cast<BaseUI*> (owner)) {
+			/* Session::save_state takes the control-protocols lock. During
+			 * shutdown the owner holds that lock while joining this thread.
+			 * Run the entire operation on the owner, or cancel before it starts. */
+			on_owner (*ui, running, [&] {
+				if (session.deletion_in_progress ()) {
+					throw std::runtime_error ("Session is closing");
+				}
+				if (g_main_depth () > 1) {
+					throw std::runtime_error ("Session owner is in a nested event loop");
+				}
+				dispatch ();
+			});
+		} else {
+			/* Preserve legacy session tools on hosts with no dispatching UI. */
+			dispatch ();
+		}
+	} catch (std::exception const& e) {
+		return jsonrpc_error (id, -32000, e.what ());
+	} catch (...) {
+		return jsonrpc_error (id, -32000, "Session command failed");
+	}
+	return response;
 }
 
 static std::string
@@ -7986,6 +8038,73 @@ dispatch_midi_region_tool_call (ARDOUR::Session& session, const std::string& too
 	return false;
 }
 
+static std::string
+handle_cue_tool (const MCPCues& cues, bool locate, const pt::ptree& root, const std::string& id)
+{
+	CueQuery q;
+	if (auto args = root.get_child_optional ("params.arguments")) {
+		for (auto const& arg : *args) {
+			auto const& key = arg.first;
+			auto const& value = arg.second.data ();
+			if (!arg.second.empty () || args->count (key) != 1) {
+				return jsonrpc_error (id, -32602, "Invalid cue argument");
+			}
+			if (key == "trackId" && is_decimal_pbd_id_string (value)) {
+				q.track = value;
+			} else if (key == "ifVersion" && value.size () == 64 && value.find_first_not_of ("0123456789abcdef") == std::string::npos) {
+				q.if_version = value;
+			} else if (locate && key == "cueId") {
+				q.cue_id = value;
+			} else if (!locate && key == "activeOnly" && (value == "true" || value == "false")) {
+				q.active_only = value == "true";
+			} else if (!locate && (key == "offset" || key == "limit") && value.size () <= 6 && is_decimal_pbd_id_string (value)) {
+				(key == "offset" ? q.offset : q.limit) = std::stoul (value);
+			} else {
+				return jsonrpc_error (id, -32602, "Invalid cue argument");
+			}
+		}
+	}
+	if (locate && q.cue_id.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing cueId from cues_list");
+	}
+	try {
+		auto page = cues.query (q);
+		std::ostringstream out;
+		out.imbue (std::locale::classic ());
+		out << std::boolalpha << R"({"content":[],"structuredContent":{"trackId":")" << q.track
+		    << R"(","version":")" << page.version
+		    << R"(","playheadMs":)" << page.playhead_ms << R"(,"leadMs":)" << page.lead_ms
+		    << R"(,"offsetMs":)" << page.offset_ms << R"(,"autoPlay":)" << page.auto_play
+		    << R"(,"snapshotOnly":)" << page.snapshot_only;
+		if (locate) {
+			out << R"(,"requested":true,"targetSample":)" << page.target_sample;
+		} else {
+			out << R"(,"total":)" << page.count << R"(,"offset":)" << q.offset;
+			if (q.offset + page.rows.size () < page.count) {
+				out << R"(,"nextOffset":)" << q.offset + page.rows.size ();
+			}
+		}
+		if (!page.warning.empty ()) {
+			out << R"(,"warning":")" << json_escape (page.warning) << '"';
+		}
+		out << R"(,"cues":[)";
+		bool first = true;
+		for (auto const& row : page.rows) {
+			out << (first ? "" : ",") << R"({"cueId":")" << row.id
+			    << R"(","actor":")" << json_escape (row.actor) << R"(","text":")" << json_escape (row.text)
+			    << R"(","startMs":)" << row.start_ms << R"(,"endMs":)" << row.end_ms
+			    << R"(,"locateMs":)" << row.locate_ms << R"(,"active":)" << row.active << "}";
+			first = false;
+		}
+		out << "]}}";
+		return jsonrpc_result (id, out.str ());
+	} catch (std::invalid_argument const& e) {
+		return jsonrpc_error (id, -32602, e.what ());
+	} catch (std::exception const& e) {
+		return jsonrpc_error (id, -32000, e.what ());
+	}
+}
+
 std::string
 MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 {
@@ -8051,6 +8170,9 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 
 	if (method == "tools/call") {
 		std::string tool_name = canonical_tool_name (root.get<std::string> ("params.name", ""));
+		if (tool_name == "cues/list" || tool_name == "cues/locate") {
+			return handle_cue_tool (_cues, tool_name == "cues/locate", root, id);
+		}
 		if (tool_name == "hello_world") {
 			std::string caller = root.get<std::string> ("params.arguments.name", "");
 			std::string text   = "Hello from Ardour";
@@ -8069,9 +8191,8 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 			return track_tool_response;
 		}
 
-		std::string session_tool_response;
-		if (dispatch_session_tool_call (_session, tool_name, root, id, session_tool_response)) {
-			return session_tool_response;
+		if (tool_name.compare (0, 8, "session/") == 0) {
+			return handle_session_tool (_session, _event_loop, _running, tool_name, root, id);
 		}
 
 		std::string transport_tool_response;

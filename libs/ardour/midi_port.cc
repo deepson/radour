@@ -74,6 +74,7 @@ MidiPort::cycle_start (pframes_t nframes)
 {
 	Port::cycle_start (nframes);
 
+	_export_sent = 0;
 	_buffer->clear ();
 
 	if (sends_output () && _port_handle) {
@@ -117,9 +118,11 @@ MidiPort::get_midi_buffer (pframes_t nframes)
 			pframes_t timestamp;
 			size_t size;
 			uint8_t const* buf;
-			int note_number;
+			int note_number = 0;
 
-			port_engine.midi_event_get (timestamp, size, &buf, buffer, i);
+			if (port_engine.midi_event_get (timestamp, size, &buf, buffer, i) != 0 || !buf || !size) {
+				continue;
+			}
 
 			if (buf[0] == 0xfe) {
 				/* throw away active sensing */
@@ -128,7 +131,10 @@ MidiPort::get_midi_buffer (pframes_t nframes)
 
 			uint8_t status = buf[0] & 0xf0;
 
-			if ((size == 3) && ((status == MIDI_CMD_NOTE_ON) || (status == MIDI_CMD_NOTE_OFF))) {
+			if (status == MIDI_CMD_NOTE_ON || status == MIDI_CMD_NOTE_OFF) {
+				if (size != 3) {
+					continue;
+				}
 
 				note_number = buf[1];
 
@@ -296,6 +302,7 @@ MidiPort::cycle_end (pframes_t nframes)
 void
 MidiPort::cycle_split ()
 {
+	_export_sent = 0;
 	_data_fetched_for_cycle = false;
 	_buffer->clear ();
 }
@@ -332,31 +339,28 @@ MidiPort::flush_buffers (pframes_t nframes)
 		return;
 	}
 
-	void* port_buffer = 0;
-
-	if (_resolve_required && (_global_port_buffer_offset + nframes) > 0) {
-		port_buffer = port_engine.get_buffer (_port_handle, nframes);
-		/* This is called from ARDOUR::PortManager::cycle_end() at which
-		 * point other MIDI data has already been written to the port.
-		 * So we "resolve notes" (panic) at the end of he buffer.
-		 */
-		resolve_notes (port_buffer, _global_port_buffer_offset + nframes -1);
-		_resolve_required = false;
-	}
-
-	if (_buffer->empty()) {
+	bool const resolve = _resolve_required && (_global_port_buffer_offset + nframes) > 0;
+	if (_buffer->empty () && !resolve) {
 		return;
 	}
 
-	if (!port_buffer) {
-		port_buffer = port_engine.get_buffer (_port_handle, nframes);
-	}
+	void* port_buffer = port_engine.get_buffer (_port_handle, nframes);
 
 	double speed_ratio = (flags () & TransportGenerator) ? 1.0 : resample_ratio ();
 
 	std::shared_ptr<MIDI::Parser> trace_parser = _trace_parser.lock ();
 
-	for (MidiBuffer::iterator i = _buffer->begin(); i != _buffer->end(); ++i) {
+	/* Route::run_route delivers the events before dependent routes run.
+	 * During export PortExportMIDI::read still needs this buffer, but
+	 * PortManager::cycle_end and AudioEngine::split_cycle also flush.
+	 * Keep the data without submitting it to the backend or tracing it
+	 * twice. Walk by complete events, never by unchecked byte offsets. */
+	auto first = _buffer->begin ();
+	for (uint32_t n = 0; n < _export_sent && first != _buffer->end (); ++n) {
+		++first;
+	}
+	uint32_t sent = _export_sent;
+	for (MidiBuffer::iterator i = first; i != _buffer->end (); ++i, ++sent) {
 
 		const Evoral::Event<MidiBuffer::TimeType> ev (*i, false);
 
@@ -417,12 +421,23 @@ MidiPort::flush_buffers (pframes_t nframes)
 		}
 	}
 
-	/* done.. the data has moved to the port buffer, mark it so,
-	 * unless we're exporting in which PortExportMIDI::read
-	 * needs to read it at the end of a process cycle.
-	 */
-	if (!AudioEngine::instance()->session()->exporting ()) {
-		_buffer->clear ();
+	/* JACK requires nondecreasing timestamps. The port may still have
+	 * events at sample zero on a locate or reversal. Append the final
+	 * sustain-off and all-notes-off after those events, even if the
+	 * ordinary buffer was empty for this cycle. */
+	if (resolve) {
+		resolve_notes (port_buffer, _global_port_buffer_offset + nframes - 1);
+		_resolve_required = false;
+	}
+
+	if (!_buffer->empty ()) {
+		auto s = AudioEngine::instance ()->session ();
+		if (s && s->exporting ()) {
+			_export_sent = sent;
+		} else {
+			_export_sent = 0;
+			_buffer->clear ();
+		}
 	}
 }
 
@@ -451,6 +466,7 @@ void
 MidiPort::reset ()
 {
 	Port::reset ();
+	_export_sent = 0;
 	delete _buffer;
 	cerr << name() << " new MIDI buffer of size " << AudioEngine::instance()->raw_buffer_size (DataType::MIDI) << endl;
 	_buffer = new MidiBuffer (AudioEngine::instance()->raw_buffer_size (DataType::MIDI));

@@ -865,6 +865,10 @@ ARDOUR::cleanup ()
 	vstfx_exit ();
 #endif
 	delete &PluginManager::instance ();
+	/* A short-lived session utility can exit while MIDNAM files are still
+	 * being parsed. Join the loader before PBD teardown and thread cancellation.
+	 */
+	MIDI::Name::MidiPatchManager::destroy ();
 	delete Config;
 	PBD::cleanup ();
 

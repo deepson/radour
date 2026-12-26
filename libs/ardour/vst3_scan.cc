@@ -43,6 +43,7 @@
 #include "ardour/vst3_module.h"
 #include "ardour/vst3_host.h"
 #include "ardour/vst3_scan.h"
+#include "lab_vst_cache.h"
 
 using namespace std;
 using namespace Steinberg;
@@ -454,8 +455,12 @@ ARDOUR::vst3_valid_cache_file (std::string const& module_path, bool verbose, boo
 	GStatBuf sb_v3i;
 
 	if (g_stat (module_path.c_str(), &sb_vst) == 0 && g_stat (cache_file.c_str (), &sb_v3i) == 0) {
-		if (sb_vst.st_mtime < sb_v3i.st_mtime) {
-			/* plugin is older than cache file */
+#ifdef __linux__
+		bool const valid_time = sb_vst.st_mtime <= sb_v3i.st_mtime;
+#else
+		bool const valid_time = sb_vst.st_mtime < sb_v3i.st_mtime;
+#endif
+		if (valid_time) {
 			if (verbose) {
 				PBD::info << "Cache file timestamp is valid." << endmsg;
 			}
@@ -467,6 +472,14 @@ ARDOUR::vst3_valid_cache_file (std::string const& module_path, bool verbose, boo
 				}
 				return "";
 			}
+#ifdef __linux__
+			if (!tree.root () || !DAWLab::valid_vst_stamp (sb_vst, sb_v3i, *tree.root (), module_path)) {
+				if (verbose) {
+					PBD::info << "Stale module metadata." << endmsg;
+				}
+				return "";
+			}
+#endif
 			int cf_version = 0;
 			if (!tree.root()->get_property ("version", cf_version) || cf_version < ARDOUR_VST3_CACHE_FILE_VERSION) {
 				if (verbose) {
@@ -537,6 +550,9 @@ bool
 ARDOUR::vst3_scan_and_cache (std::string const& module_path, std::string const& bundle_path, std::function<void (std::string const&, std::string const&, VST3Info const&)> cb, bool verbose)
 {
 	XMLNode* root = new XMLNode ("VST3Cache");
+#ifdef __linux__
+	DAWLab::stamp_vst (*root, module_path);
+#endif
 	root->set_property ("version", ARDOUR_VST3_CACHE_FILE_VERSION);
 	root->set_property ("bundle", bundle_path);
 	root->set_property ("module", module_path);

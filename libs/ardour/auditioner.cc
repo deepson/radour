@@ -151,9 +151,10 @@ Auditioner::load_synth ()
 	unload_synth (true);
 
 	std::shared_ptr<Plugin> p = audition_synth_info->load (_session);
-	if (p) {
-		asynth = std::shared_ptr<Processor> (new PluginInsert (_session, *this, p));
+	if (!p) {
+		return false;
 	}
+	asynth = std::shared_ptr<Processor> (new PluginInsert (_session, *this, p));
 
 	if (asynth) {
 		ProcessorStreams ps;

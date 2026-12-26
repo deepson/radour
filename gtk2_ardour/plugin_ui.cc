@@ -93,6 +93,7 @@ extern VST3PluginUI* create_mac_vst3_gui (std::shared_ptr<ARDOUR::PlugInsertBase
 #include "plugin_presets_ui.h"
 #include "plugin_ui.h"
 #include "processor_box.h"
+#include "insert_labels.h"
 #include "public_editor.h"
 #include "timers.h"
 #include "ui_config.h"
@@ -183,6 +184,31 @@ PluginUIWindow::PluginUIWindow (std::shared_ptr<PlugInsertBase> pib,
 	add_events (Gdk::KEY_PRESS_MASK | Gdk::KEY_RELEASE_MASK | Gdk::BUTTON_PRESS_MASK | Gdk::BUTTON_RELEASE_MASK);
 
 	pib->DropReferences.connect (death_connection, invalidator (*this), std::bind (&PluginUIWindow::plugin_going_away, this), gui_context ());
+
+	/* A generic window can be open alongside the native editor. Keep both
+	 * titles in sync without looking up (or creating) a window proxy. */
+	if (auto pi = std::dynamic_pointer_cast<PluginInsert> (pib)) {
+		std::weak_ptr<PluginInsert> weak (pi);
+		auto refresh = [this, weak] (PluginInsert const* changed) {
+			auto target = weak.lock ();
+			if (target && target->plugin () && (!changed || target.get () == changed)) {
+				set_title (ProcessorBox::generate_processor_title (target));
+			}
+		};
+#ifdef HAVE_SIGCPP2_12_1
+		Inserts::changed.connect (sigc::track_object (refresh, *this));
+#else
+		Inserts::changed.connect (sigc::track_obj (refresh, *this));
+#endif
+		if (auto* route = dynamic_cast<Route*> (pi->owner ())) {
+			route->processors_changed.connect (_title_connections, invalidator (*this), [refresh] (RouteProcessorChange) { refresh (nullptr); }, gui_context ());
+			route->PropertyChanged.connect (_title_connections, invalidator (*this), [refresh] (PropertyChange const& what) {
+				if (what.contains (ARDOUR::Properties::name)) {
+					refresh (nullptr);
+				}
+			}, gui_context ());
+		}
+	}
 
 	gint h = _pluginui->get_preferred_height ();
 	gint w = _pluginui->get_preferred_width ();
@@ -520,6 +546,7 @@ PluginUIWindow::plugin_going_away ()
 		_pluginui->stop_updating (0);
 	}
 
+	_title_connections.drop_connections ();
 	death_connection.disconnect ();
 }
 

@@ -1,0 +1,141 @@
+{
+  "banks": {
+    "Crackle": {
+      "masked_peak": 0.0,
+      "pcm_sha256": "ac60ff45839610d7ec905ea6ee5e9c76d81e6da52870ffbf7e00ba73e961a122",
+      "peak": 0.171628132463,
+      "reopened_pcm_sha256": "ac60ff45839610d7ec905ea6ee5e9c76d81e6da52870ffbf7e00ba73e961a122",
+      "rms": [
+        0.00795991427963,
+        0.00364344791302
+      ]
+    },
+    "Crinkle": {
+      "masked_peak": 0.0,
+      "pcm_sha256": "f83889ceec7e7f78331d1970ce4dc86882e514b0142310ae3fa73c0d8188b406",
+      "peak": 0.0778182968497,
+      "reopened_pcm_sha256": "f83889ceec7e7f78331d1970ce4dc86882e514b0142310ae3fa73c0d8188b406",
+      "rms": [
+        0.00186200442839,
+        0.00186200442839
+      ]
+    },
+    "Hum": {
+      "masked_peak": 0.0,
+      "pcm_sha256": "c453dc5bb7f4f3894688d66a2d1af84d636f07cd11a80f726100ae92f76e774d",
+      "peak": 0.185428574681,
+      "reopened_pcm_sha256": "c453dc5bb7f4f3894688d66a2d1af84d636f07cd11a80f726100ae92f76e774d",
+      "rms": [
+        0.0959586302523,
+        0.0959586302523
+      ]
+    },
+    "Motor": {
+      "masked_peak": 0.0,
+      "pcm_sha256": "0eae25a7bca471ec6e8970e3f884133e12b2b162dbfee1ead145920adf72325d",
+      "peak": 0.130329877138,
+      "reopened_pcm_sha256": "0eae25a7bca471ec6e8970e3f884133e12b2b162dbfee1ead145920adf72325d",
+      "rms": [
+        0.0336376791472,
+        0.0336376791472
+      ]
+    },
+    "Noise": {
+      "masked_peak": 0.0,
+      "pcm_sha256": "0a23025395186e1fb4fcf59fe416ff1c8c605740da29e7ec02f7ab201735a0ad",
+      "peak": 0.11970217526,
+      "reopened_pcm_sha256": "0a23025395186e1fb4fcf59fe416ff1c8c605740da29e7ec02f7ab201735a0ad",
+      "rms": [
+        0.0230035655119,
+        0.0230035655119
+      ]
+    },
+    "Rumble": {
+      "masked_peak": 0.0,
+      "pcm_sha256": "31ef60d9dabb1ab2f7f81d726ad3520c4cc4f3d555575aec3e4f15bfa3c1f26d",
+      "peak": 0.139314830303,
+      "reopened_pcm_sha256": "31ef60d9dabb1ab2f7f81d726ad3520c4cc4f3d555575aec3e4f15bfa3c1f26d",
+      "rms": [
+        0.0403307980809,
+        0.037454078984
+      ]
+    },
+    "Static": {
+      "masked_peak": 0.0,
+      "pcm_sha256": "5f4a687cc176af6d40c7f5fd99be9bcf0274f2a78af29595ddea46f1edb449df",
+      "peak": 0.138955935836,
+      "reopened_pcm_sha256": "5f4a687cc176af6d40c7f5fd99be9bcf0274f2a78af29595ddea46f1edb449df",
+      "rms": [
+        0.01149429291,
+        0.0113329307956
+      ]
+    }
+  },
+  "compiled_soundfonts": [
+    "/usr/share/calf/sf2/Crackle.sf2",
+    "/usr/share/calf/sf2/Crinkle.sf2",
+    "/usr/share/calf/sf2/Hum.sf2",
+    "/usr/share/calf/sf2/Motor.sf2",
+    "/usr/share/calf/sf2/Noise.sf2",
+    "/usr/share/calf/sf2/Rumble.sf2",
+    "/usr/share/calf/sf2/Static.sf2"
+  ],
+  "default_peak": 0.0,
+  "files": {
+    "Crackle.sf2": "3acee501c61fe00fa511f8dba2201c61bb3caeb86ffca59555996f0a9f508bfb",
+    "Crinkle.sf2": "4ffd5966ab380eedde2392f5d2e106c22dab7f13f8b6716f1c2636b96955d6e0",
+    "Hum.sf2": "b79ff5020e32c552d76b99303ee8da74fe42048910d2c8faab4f29ad935c1ff9",
+    "Motor.sf2": "59830c3a5d65185c1add4a4bff4a598ce1606c7242543ab1ab76726fc400d8d5",
+    "Noise.sf2": "c1ffb4d2856419dec44cc9ba9dac8d62fa752fbaeb9824b9378b4634f90d6142",
+    "Rumble.sf2": "8368b92b73763366055a0357da920a5cf516c3826c9e0c42c95a7904d0f7d7e8",
+    "Static.sf2": "71645b5c5ce0be4af6cde63f6d73d687134924bd43fa918fcafab6a8ae8f1a91",
+    "calf.so": "af3eb26e3f4eb4d9f99136d7116ace4df3174a76ced3f2e269568f09965539d7"
+  },
+  "portable": false,
+  "schema": 1,
+  "session_dbfs": {
+    "alias": [
+      -14.63646697998,
+      -14.63646697998
+    ],
+    "create": [
+      -14.63646697998,
+      -14.63646697998
+    ],
+    "moved": null,
+    "reopen": [
+      -14.63646697998,
+      -14.63646697998
+    ]
+  },
+  "session_saved_sf2": "/package/lib/ardour9/LV2/calf.lv2/resources/sf2/Hum.sf2",
+  "vinyl": {
+    "mounted": [
+      0.186310201883,
+      0.130949541926,
+      0.145150572062,
+      0.125357165933,
+      0.139977216721,
+      0.172444149852,
+      0.0781882852316
+    ],
+    "package_only": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "slots": {
+      "Crackle": 5,
+      "Crinkle": 6,
+      "Hum": 0,
+      "Motor": 1,
+      "Noise": 3,
+      "Rumble": 4,
+      "Static": 2
+    }
+  }
+}

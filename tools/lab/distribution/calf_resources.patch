@@ -1,0 +1,144 @@
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -132 +132 @@
+-if(USE_LV2)
++if(USE_LV2 AND NOT DAWLAB_DSP_ONLY)
+--- a/src/calf/giface.h
++++ b/src/calf/giface.h
+@@ -462,0 +463 @@
++    std::string soundfont_dir; // per LV2 instance, initialized before post_instantiate
+--- a/src/calf/modules_dist.h
++++ b/src/calf/modules_dist.h
+@@ -138,0 +139 @@
++    bool loaded[_synths];
+--- /dev/null
++++ b/src/calf/resources_dawlab.h
+@@ -0,0 +1,67 @@
++// SPDX-License-Identifier: LGPL-2.0-or-later
++// DAW Lab changes to Calf 0.90.9, Linux LV2 DSP only.
++#pragma once
++
++#include <cerrno>
++#include <dlfcn.h>
++#include <string>
++#include <unistd.h>
++
++namespace calf_resources {
++
++// Metadata and built-in presets have no LV2 instance. Locate this module,
++// not the executable, without caching a global path from one host instance.
++static inline std::string data_root()
++{
++    static const char anchor = 0;
++    Dl_info info = {};
++    if (dladdr(&anchor, &info) && info.dli_fname && info.dli_fname[0] == '/') {
++        const std::string file(info.dli_fname);
++        return file.substr(0, file.rfind('/') + 1) + "resources/";
++    }
++    return {};
++}
++
++static inline std::string soundfonts(const char* bundle)
++{
++    if (!bundle || bundle[0] != '/') {
++        const std::string root = data_root();
++        return root.empty() ? root : root + "sf2/";
++    }
++    std::string dir(bundle);
++    if (dir.back() != '/') dir += '/';
++    return dir + "resources/sf2/";
++}
++
++// Order is the Vinyl port order. Never interpret a state suffix as a path.
++static const char* const banks[] = {
++    "Hum.sf2", "Motor.sf2", "Static.sf2", "Noise.sf2",
++    "Rumble.sf2", "Crackle.sf2", "Crinkle.sf2"
++};
++static const std::string token = "urn:dawlab:calf-sf2:";
++
++static inline std::string save(const std::string& dir, const std::string& path)
++{
++    if (!dir.empty())
++        for (const char* bank : banks)
++            if (path == dir + bank) return token + bank;
++    return path;
++}
++
++static inline std::string restore(const std::string& dir, const std::string& value)
++{
++    if (dir.empty() || value.empty()) return value;
++    for (const char* bank : banks) {
++        if (value == token + bank) return dir + bank;
++        // Old DAW Lab sessions stored an absolute atom:String. Preserve any
++        // existing user file, even one named like a factory bank.
++        const std::string suffix = std::string("/lib/ardour9/LV2/calf.lv2/resources/sf2/") + bank;
++        if (value.front() == '/' && value.size() >= suffix.size() &&
++            value.compare(value.size() - suffix.size(), suffix.size(), suffix) == 0 &&
++            value != dir + bank && access(value.c_str(), F_OK) != 0 && errno == ENOENT)
++            return dir + bank;
++    }
++    return value;
++}
++
++} // namespace calf_resources
+--- a/src/giface.cpp
++++ b/src/giface.cpp
+@@ -20,0 +21 @@
++#include <calf/resources_dawlab.h>
+@@ -325 +326,3 @@
+-        return strdup(calf_utils::load_file((std::string(PKGLIBDIR) + "/" + plugin_id + ".xml").c_str()).c_str());
++        const std::string root = calf_resources::data_root();
++        if (root.empty()) return NULL;
++        return strdup(calf_utils::load_file((root + plugin_id + ".xml").c_str()).c_str());
+--- a/src/lv2wrap.cpp
++++ b/src/lv2wrap.cpp
+@@ -0,0 +1 @@
++#include <calf/resources_dawlab.h>
+@@ -29,0 +31 @@
++    module->soundfont_dir = calf_resources::soundfonts(bundle_path);
+@@ -106 +108,6 @@
+-            configure(vars[i].name.c_str(), std::string((const char *)ptr, len).c_str());
++            std::string value(static_cast<const char*>(ptr), len);
++            if (vars[i].name == "soundfont" && type == string_type) {
++                if (!value.empty() && value.back() == '\0') value.pop_back();
++                value = calf_resources::restore(module->soundfont_dir, value);
++            }
++            configure(vars[i].name.c_str(), value.c_str());
+@@ -270,0 +278,5 @@
++    std::string portable;
++    if (!strcmp(key, "soundfont") && value) {
++        portable = calf_resources::save(inst->module->soundfont_dir, value);
++        value = portable.c_str();
++    }
+--- a/src/modules_dist.cpp
++++ b/src/modules_dist.cpp
+@@ -20,0 +21 @@
++#include <calf/resources_dawlab.h>
+@@ -726,0 +728 @@
++            if (!loaded[j]) continue;
+@@ -843,9 +845,2 @@
+-    char const * paths[] = {
+-        PKGLIBDIR "sf2/Hum.sf2",
+-        PKGLIBDIR "sf2/Motor.sf2",
+-        PKGLIBDIR "sf2/Static.sf2",
+-        PKGLIBDIR "sf2/Noise.sf2",
+-        PKGLIBDIR "sf2/Rumble.sf2",
+-        PKGLIBDIR "sf2/Crackle.sf2",
+-        PKGLIBDIR "sf2/Crinkle.sf2"
+-    };
++    static_assert(sizeof(calf_resources::banks) / sizeof(*calf_resources::banks) == _synths,
++                  "Vinyl bank count");
+@@ -855,2 +850,3 @@
+-        int id = fluid_synth_sfload(synth, paths[i], 0);
+-        fluid_synth_program_select (synth, i, id, 0, 0);
++        const std::string path = soundfont_dir + calf_resources::banks[i];
++        const int id = soundfont_dir.empty() ? -1 : fluid_synth_sfload(synth, path.c_str(), 0);
++        loaded[i] = id >= 0 && fluid_synth_program_select(synth, i, id, 0, 0) == FLUID_OK;
+--- a/src/preset.cpp
++++ b/src/preset.cpp
+@@ -21,0 +22 @@
++#include <calf/resources_dawlab.h>
+@@ -143 +144,2 @@
+-        return PKGLIBDIR "/presets.xml";
++        const std::string root = calf_resources::data_root();
++        return root.empty() ? root : root + "presets.xml";

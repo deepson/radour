@@ -970,6 +970,10 @@ RegionEditor::RegionFxBox::plugin_drop (Gtk::SelectionData const& data, RegionFx
 		tv->get_object_drag_data (nfos, &source);
 		for (auto const& i : nfos) {
 			PluginPtr p = (i)->load (_region->session ());
+			if (!p) {
+				++errors;
+				continue;
+			}
 			if (!_region->add_plugin (std::shared_ptr<RegionFxPlugin> (new RegionFxPlugin (_region->session (), _region->time_domain (), p)), at)) {
 				++errors;
 			}

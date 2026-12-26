@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Shared block decoder for peak calculation and recording recovery.
+//! Never opened on the realtime callback.
+use super::model::Source;
+type Result<T> = std::result::Result<T, String>;
+pub(super) const BLOCK: u64 = 32768;
+pub(super) use decoder::Reader;
+impl Reader {
+    pub fn recording(path: &std::path::Path, rate: u32) -> Result<Self> {
+        let r = Self::open(
+            &Source {
+                file: path.to_owned(),
+                channel: 0,
+                gain: 1.,
+            },
+            rate,
+        )?;
+        r.mono_length()?;
+        #[cfg(target_os = "linux")]
+        r.check_recording()?;
+        Ok(r)
+    }
+}
+#[cfg(target_os = "linux")]
+mod decoder {
+    use super::*;
+    use std::{ffi::c_void, os::fd::AsRawFd, ptr::NonNull};
+    #[repr(C)]
+    #[derive(Default)]
+    struct Info {
+        frames: i64,
+        rate: i32,
+        channels: i32,
+        format: i32,
+        sections: i32,
+        seekable: i32,
+    }
+    #[link(name = "sndfile")]
+    unsafe extern "C" {
+        fn sf_open_fd(fd: i32, mode: i32, info: *mut Info, close: i32) -> *mut c_void;
+        fn sf_seek(file: *mut c_void, offset: i64, whence: i32) -> i64;
+        fn sf_readf_float(file: *mut c_void, data: *mut f32, frames: i64) -> i64;
+        fn sf_close(file: *mut c_void) -> i32;
+    }
+    pub(crate) struct Reader {
+        handle: NonNull<c_void>,
+        file: std::fs::File,
+        format: i32,
+        frames: u64,
+        width: usize,
+        channel: usize,
+    }
+    impl Drop for Reader {
+        fn drop(&mut self) {
+            // SAFETY: this worker owns the only handle. The fd remains open through Drop.
+            unsafe {
+                sf_close(self.handle.as_ptr());
+            }
+        }
+    }
+    impl Reader {
+        pub fn open(src: &Source, rate: u32) -> Result<Self> {
+            let file = std::fs::File::open(&src.file).map_err(|e| e.to_string())?;
+            let mut info = Info::default();
+            // SAFETY: SFM_READ. Valid writable SF_INFO and borrowed fd, close_desc = 0.
+            let handle = NonNull::new(unsafe { sf_open_fd(file.as_raw_fd(), 0x10, &mut info, 0) })
+                .ok_or("Формат файла")?;
+            let r = Self {
+                handle,
+                file,
+                format: info.format,
+                frames: info.frames as u64,
+                width: info.channels as usize,
+                channel: src.channel as usize,
+            };
+            if info.frames < 0
+                || info.rate != rate as i32
+                || !(1..=64).contains(&r.width)
+                || r.channel >= r.width
+            {
+                return Err("Частота или канал источника".into());
+            }
+            Ok(r)
+        }
+        // Only allow lossless native take formats here. The waveform
+        // decoder remains open to other imported sources. libsndfile can
+        // report fewer frames than a truncated RIFF header declared.
+        pub(super) fn check_recording(&self) -> Result<()> {
+            use std::os::unix::fs::FileExt;
+            // sndfile.h: WAV, W64, WAVEX, FLAC, CAF, RF64 and PCM16/24, float.
+            if !matches!(
+                self.format & 0x0fff0000,
+                0x010000 | 0x0b0000 | 0x130000 | 0x170000 | 0x180000 | 0x220000
+            ) || !matches!(self.format & 0xffff, 2 | 3 | 6)
+                || self.frames == 0
+            {
+                return Err("Неизвестный формат или пустой дубль".into());
+            }
+            let mut h = [0u8; 28];
+            self.file
+                .read_exact_at(&mut h, 0)
+                .map_err(|e| e.to_string())?;
+            let len = self.file.metadata().map_err(|e| e.to_string())?.len();
+            let declared = match &h[..4] {
+                b"RIFF" => u64::from(u32::from_le_bytes(h[4..8].try_into().unwrap())) + 8,
+                b"riff" => u64::from_le_bytes(h[16..24].try_into().unwrap()),
+                b"RF64" if &h[12..16] == b"ds64" => {
+                    u64::from_le_bytes(h[20..28].try_into().unwrap()).saturating_add(8)
+                }
+                _ => 0,
+            };
+            if declared > len {
+                return Err("Незавершённый контейнер записи".into());
+            }
+            Ok(())
+        }
+        pub fn mono_length(&self) -> Result<usize> {
+            if self.width != 1 {
+                return Err("Ожидался один канал в источнике дубля".into());
+            }
+            self.frames.try_into().map_err(|_| "Длина источника".into())
+        }
+        pub fn read(&mut self, at: u64) -> Result<Vec<f32>> {
+            let n = self.frames.saturating_sub(at).min(BLOCK) as usize;
+            if n == 0 {
+                return Err("Нет данных источника".into());
+            }
+            let mut data = vec![0f32; n * self.width];
+            // SAFETY: one live handle on this thread. n frames of width floats
+            // are allocated, including all interleaved channels.
+            unsafe {
+                if sf_seek(self.handle.as_ptr(), at as i64, 0) != at as i64
+                    || sf_readf_float(self.handle.as_ptr(), data.as_mut_ptr(), n as i64) != n as i64
+                {
+                    return Err("Обрыв PCM".into());
+                }
+            }
+            if self.width != 1 {
+                for i in 0..n {
+                    data[i] = data[i * self.width + self.channel];
+                }
+                data.truncate(n);
+                data.shrink_to_fit();
+            }
+            Ok(data)
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+mod decoder {
+    use super::*;
+    pub(crate) struct Reader(hound::WavReader<std::io::BufReader<std::fs::File>>, usize);
+    impl Reader {
+        pub fn open(src: &Source, rate: u32) -> Result<Self> {
+            let reader = hound::WavReader::open(&src.file).map_err(|e| e.to_string())?;
+            if reader.spec().sample_rate != rate || reader.spec().channels <= src.channel {
+                return Err("Частота или канал".into());
+            }
+            Ok(Self(reader, usize::from(src.channel)))
+        }
+        pub fn mono_length(&self) -> Result<usize> {
+            if self.0.spec().channels != 1 {
+                return Err("Ожидался один канал в источнике дубля".into());
+            }
+            Ok(self.0.duration() as usize)
+        }
+        pub fn read(&mut self, at: u64) -> Result<Vec<f32>> {
+            self.0
+                .seek(at.try_into().map_err(|_| "Позиция")?)
+                .map_err(|e| e.to_string())?;
+            let spec = self.0.spec();
+            let stride = spec.channels as usize;
+            let scale = 2f32.powi(i32::from(spec.bits_per_sample) - 1);
+            if spec.sample_format == hound::SampleFormat::Float {
+                self.0
+                    .samples::<f32>()
+                    .skip(self.1)
+                    .step_by(stride)
+                    .take(BLOCK as usize)
+                    .map(|r| r.map_err(|e| e.to_string()))
+                    .collect()
+            } else {
+                self.0
+                    .samples::<i32>()
+                    .skip(self.1)
+                    .step_by(stride)
+                    .take(BLOCK as usize)
+                    .map(|r| r.map(|n| n as f32 / scale).map_err(|e| e.to_string()))
+                    .collect()
+            }
+        }
+    }
+}

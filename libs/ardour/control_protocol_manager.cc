@@ -51,6 +51,7 @@ static bool                           _hotplug_thread_run = false;
 #include "control_protocol/control_protocol.h"
 
 #include "ardour/control_protocol_manager.h"
+#include "ardour/control_protocol_manager_local.h"
 #include "ardour/debug.h"
 
 #include "ardour/search_paths.h"
@@ -552,6 +553,12 @@ ControlProtocolManager::set_state (const XMLNode& node, int session_specific_sta
 			if (!child->get_property (X_("active"), active) ||
 			    !child->get_property (X_("name"), name) ||
 			    !child->get_property (X_("config"), config)) {
+				continue;
+			}
+
+			/* A shared session must neither start a listener nor override
+			 * a local choice of port, logging level or activation state. */
+			if (session_specific_state && name == local_mcp_http_name) {
 				continue;
 			}
 

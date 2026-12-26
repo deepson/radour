@@ -1,0 +1,56 @@
+--- a/src/wine-host/bridges/vst2.h
++++ b/src/wine-host/bridges/vst2.h
+@@ -26,6 +26,7 @@
+ #include "../../common/mutual-recursion.h"
+ #include "../editor.h"
+ #include "common.h"
++#include "vst2_priority.h"
+
+ /**
+  * This hosts a Windows VST2 plugin, forwards messages sent by the Linux VST
+@@ -205,6 +206,7 @@
+      * The thread that responds to `getParameter` and `setParameter` requests.
+      */
+     Win32Thread parameters_handler_;
++    lab_vst2::Priority priority_;
+     /**
+      * The thread that handles calls to `processReplacing` (and `process` as a
+      * fallback) and `processDoubleReplacing`.
+--- a/src/wine-host/bridges/vst2.cpp
++++ b/src/wine-host/bridges/vst2.cpp
+@@ -260,7 +260,8 @@
+     });
+
+     process_replacing_handler_ = Win32Thread([&]() {
+-        set_realtime_priority(true);
++        // utils.h in 7529c2d6 defaults to FIFO priority 5.
++        priority_.startup.attempt(5, set_realtime_priority);
+         pthread_setname_np(pthread_self(), "audio");
+
+         // Most plugins will already enable FTZ, but there are a handful of
+@@ -290,9 +291,10 @@
+             // As suggested by Jack Winter, we'll synchronize this thread's
+             // audio processing priority with that of the host's audio
+             // thread every once in a while
++            lab_vst2::increment(priority_.blocks);
+             if (process_request.new_realtime_priority) {
+-                set_realtime_priority(true,
+-                                      *process_request.new_realtime_priority);
++                priority_.sync.attempt(*process_request.new_realtime_priority,
++                                       set_realtime_priority);
+             }
+
+             // Let the plugin process the MIDI events that were received
+@@ -453,6 +455,12 @@
+                             .run_in_context([&]() -> intptr_t {
+                                 if (is_realtime_request) {
+                                     set_realtime_priority(true);
++                                }
++
++                                // An individual host uses TerminateProcess
++                                // after run(). Report before the close reply.
++                                if (opcode == effClose) {
++                                    priority_.report();
+                                 }
+
+                                 const intptr_t result = dispatch_wrapper(

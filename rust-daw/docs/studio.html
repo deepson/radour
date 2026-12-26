@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Studio · Ardour 9.8 и DAW Lab</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#191c1f;color:#e5e8ec;font:14px/1.35 system-ui,sans-serif}
+header,footer,.slider{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 16px}
+strong{font-size:16px;margin-right:8px}
+small{font-size:13px;color:#bec4ca}
+button{color:inherit;background:#303438;border:1px solid #52585c;border-radius:4px;padding:5px 12px;font:inherit;cursor:pointer}
+button:hover{background:#404449}
+button[aria-pressed=true]{border-color:#86c58d;background:#36543c}
+.slider{background:#262a2e;padding-block:6px}
+input{flex:1;accent-color:#ffc461;cursor:ew-resize}
+main{overflow:auto;max-height:calc(100dvh - 135px);background:#101010}
+figure{margin:0;position:relative;width:min(100%,3840px);aspect-ratio:3840/2016;overflow:hidden;--cut:50%}
+figure.native{width:3840px}
+img{position:absolute;width:100%;user-select:none;pointer-events:none}
+#gpui{bottom:0}
+#stock{top:0;clip-path:inset(0 calc(100% - var(--cut)) 0 0)}
+figure::after{position:absolute;content:"";left:var(--cut);height:100%;width:1px;background:#ffc461}
+figure.full::after{display:none}
+footer{padding-block:7px}
+a{color:#a7d6ef}
+</style>
+<header>
+<strong>Studio</strong>
+<button id="editor" aria-pressed="true">Редактор</button>
+<button id="mixer" aria-pressed="false">Микшер</button>
+<button id="zoom" aria-pressed="false">1:1</button>
+<small>48 кГц · 240 сэмплов на пиксель · курсор 2,500 с</small>
+</header>
+<div class="slider">
+<button id="left">Ardour 9.8</button>
+<input id="split" type="range" min="0" max="100" step="0.1" value="50" aria-label="Доля снимка Ardour слева">
+<button id="right">DAW Lab · GPUI</button>
+</div>
+<main>
+<figure id="stage">
+<img id="gpui" src="screens/gpui-editor.png" alt="Клиент Rust и GPUI">
+<img id="stock" src="screens/stock-editor.png" alt="Установленный Ardour 9.8">
+</figure>
+</main>
+<footer><small>Двигайте ползунок или нажмите на название программы. Совмещена клиентская область 3840 × 2016 без заголовка окна. Пробел переключает снимки.</small>
+<a id="original" href="screens/stock-editor.png">Оригинал</a>
+<a id="client" href="screens/gpui-editor.png">GPUI с заголовком</a></footer>
+<script>
+const el = id => document.getElementById(id)
+const show = n => {
+  el("split").value = n
+  el("stage").style.setProperty("--cut",n+"%")
+  el("stage").classList.toggle("full",n==0||n==100)
+}
+el("left").onclick=()=>show(100)
+el("right").onclick=()=>show(0)
+el("split").oninput=e=>show(e.target.value)
+el("zoom").onclick=()=>el("zoom").setAttribute("aria-pressed",el("stage").classList.toggle("native"))
+for (const mode of ["editor","mixer"]) el(mode).onclick=()=>{
+  el("editor").setAttribute("aria-pressed",mode==="editor")
+  el("mixer").setAttribute("aria-pressed",mode==="mixer")
+  el("original").href=el("stock").src="screens/stock-"+mode+".png"
+  el("client").href=el("gpui").src="screens/gpui-"+mode+".png"
+}
+document.onkeydown=e=>{
+  if(e.code==="Space"&&!e.repeat&&!e.altKey&&!e.ctrlKey&&!e.metaKey){
+    e.preventDefault()
+    show(el("split").value>50?0:100)
+  }
+}
+</script>
+</html>

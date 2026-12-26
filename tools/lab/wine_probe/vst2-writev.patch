@@ -1,0 +1,22 @@
+--- a/src/common/communication/common.h
++++ b/src/common/communication/common.h
+@@ -18,0 +19 @@
++#include <array>
+@@ -19,0 +21 @@
++#include <type_traits>
+@@ -119,0 +122,2 @@
++struct Vst2ProcessRequest;
++
+@@ -141,0 +146,12 @@
++
++    // Send only the VST2 process command as a scatter/gather sequence.
++    // The blocking write keeps both buffers alive even on short writes.
++    // Audio stays in the existing shared memory. The reply is unchanged.
++    if constexpr (std::is_same_v<T, Vst2ProcessRequest>) {
++        const std::array<uint64_t, 1> length{size};
++        const std::array<asio::const_buffer, 2> parts{
++            asio::buffer(length), asio::buffer(buffer, size)};
++        const auto written = asio::write(socket, parts);
++        assert(written == sizeof(uint64_t) + size);
++        return;
++    }

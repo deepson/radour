@@ -26,6 +26,7 @@
 #include <unordered_map>
 
 #include <libwebsockets.h>
+#include "mcp_cues.h"
 
 namespace PBD
 {
@@ -70,7 +71,8 @@ private:
 	struct lws_context_creation_info _info;
 	ClientMap                        _clients;
 	std::thread                      _service_thread;
-	bool                             _running;
+	std::atomic<bool>                _running;
+	MCPCues                          _cues;
 
 	void run ();
 

@@ -3560,6 +3560,9 @@ Mixer_UI::delete_selected_preset ()
 		return;
 	}
 	PluginPtr plugin = ppp->_pip->load (*_session);
+	if (!plugin) {
+		return;
+	}
 	plugin->get_presets();
 	plugin->remove_preset (ppp->_preset.label);
 }

@@ -67,6 +67,11 @@ Butler::Butler (Session& s)
 	should_do_transport_work.store (0);
 	SessionEvent::pool->set_trash (&pool_trash);
 
+	/* Edits may precede add_routes(), e.g. on tracks under construction.
+	 * A scan of the old list cannot take those readers' flags. Re-arm
+	 * once the new list is published, even if a scan already ran. */
+	s.RouteAdded.connect_same_thread (*this, [this] (RouteList&) { request_playlist_scan (); });
+
 	/* catch future changes to parameters */
 	Config->ParameterChanged.connect_same_thread (*this, std::bind (&Butler::config_changed, this, _1));
 }
@@ -87,8 +92,14 @@ Butler::map_parameters ()
 void
 Butler::config_changed (std::string p)
 {
+	/* start_thread applies the preset before it creates the worker.
+	 * Channels created during session load already use its sizes.
+	 * Do not leave a redundant resize behind the playlist load events:
+	 * the butler would hold the process lock during the first take. */
+	if (!have_thread) {
+		return;
+	}
 	if (p == "playback-buffer-seconds") {
-		_session.adjust_playback_buffering ();
 		if (Config->get_buffering_preset () == Custom) {
 			/* size is in Samples, not bytes */
 			samplecnt_t audio_playback_buffer_size = (uint32_t)floor (Config->get_audio_playback_buffer_seconds () * _session.sample_rate ());
@@ -148,9 +159,12 @@ Butler::start_thread ()
 	//pthread_detach (thread);
 	have_thread = true;
 
-	// we are ready to request buffer adjustments
-	_session.adjust_capture_buffering ();
-	_session.adjust_playback_buffering ();
+	// New disk channels are allocated by DiskReader/Writer::add_channel_to
+	// with these sizes. Only pre-existing routes require a resize.
+	if (!_session.get_routes ()->empty ()) {
+		_session.adjust_capture_buffering ();
+		_session.adjust_playback_buffering ();
+	}
 
 	return 0;
 }
@@ -163,6 +177,7 @@ Butler::terminate_thread ()
 		DEBUG_TRACE (DEBUG::Butler, string_compose ("%1: ask butler to quit @ %2\n", DEBUG_THREAD_SELF, g_get_monotonic_time ()));
 		queue_request (Request::Quit);
 		pthread_join (thread, &status);
+		have_thread = false;
 	}
 }
 
@@ -512,8 +527,12 @@ Butler::process_delegated_work ()
 void
 Butler::drop_references ()
 {
-	SessionEvent::pool->set_trash (0);
+	/* The thread has joined and the session has released its queued
+	 * events. Complete returns already delegated by the RT thread, then
+	 * detach the collector before the last pass over retired pools. */
 	process_delegated_work ();
+	SessionEvent::pool->set_trash (0);
+	empty_pool_trash ();
 }
 
 } // namespace ARDOUR

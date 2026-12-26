@@ -800,10 +800,15 @@ bool
 EditorSummary::on_button_release_event (GdkEventButton* ev)
 {
 	bool const was_suspended = suspending_editor_updates ();
+	bool const was_dragging = _move_dragging || _zoom_trim_dragging;
 
 	_move_dragging = false;
 	_zoom_trim_dragging = false;
 	_editor.set_follow_playhead (_old_follow_playhead, false);
+	if (was_dragging) {
+		// Follow was temporarily off while the summary owned the view.
+		_editor.interrupt_smooth_follow ();
+	}
 
 	if (was_suspended && _pending_editor_changed) {
 		set_editor (_pending_editor_x);

@@ -53,6 +53,7 @@ namespace ARDOUR {
 	class RouteGroup;
 	class IOProcessor;
 	class Processor;
+	class PluginInsert;
 	class Location;
 	class Playlist;
 }
@@ -138,6 +139,9 @@ public:
 	void effective_gain_display () { gm.effective_gain_display(); }
 
 	static sigc::signal<void, bool> signal_ctrl_touched;
+	void append_last_automation_items (Gtk::Menu_Helpers::MenuList&);
+	Gtk::Menu* build_insert_automation_menu (std::shared_ptr<ARDOUR::PluginInsert> const&);
+	bool append_pin_automation_item (Gtk::Menu_Helpers::MenuList&, const std::shared_ptr<ARDOUR::AutomationControl>&);
 
 	std::string state_id() const;
 
@@ -165,6 +169,8 @@ protected:
 		bool                                  valid;
 		Gtk::Menu*                            menu;
 		std::vector<ProcessorAutomationNode*> lines;
+		unsigned number = 0;
+		std::weak_ptr<ARDOUR::AutomationControl> touched;
 
 		ProcessorAutomationInfo (std::shared_ptr<ARDOUR::Processor> i)
 		    : processor (i), valid (true), menu (0) {}
@@ -179,7 +185,8 @@ protected:
 
 	virtual void processors_changed (ARDOUR::RouteProcessorChange);
 
-	virtual void add_processor_to_subplugin_menu (std::weak_ptr<ARDOUR::Processor>);
+	void add_processor_to_subplugin_menu (std::weak_ptr<ARDOUR::Processor>, unsigned);
+	void update_insert_name (ARDOUR::PluginInsert const*);
 	void remove_processor_automation_node (ProcessorAutomationNode* pan);
 
 	void processor_menu_item_toggled (RouteTimeAxisView::ProcessorAutomationInfo*,
@@ -267,7 +274,11 @@ protected:
 	 */
 	std::list<ProcessorAutomationInfo*> processor_automation;
 
-	std::map<std::shared_ptr<PBD::Controllable>, Gtk::CheckMenuItem*> ctrl_item_map;
+	struct ControlItem {
+		Gtk::CheckMenuItem* item;
+		ProcessorAutomationInfo* owner;
+	};
+	std::map<std::shared_ptr<PBD::Controllable>, ControlItem> ctrl_item_map;
 
 	typedef std::vector<std::shared_ptr<EditorAutomationLine> > ProcessorAutomationCurves;
 	ProcessorAutomationCurves processor_automation_curves;
@@ -301,7 +312,13 @@ private:
 	void parameter_changed (std::string const & p);
 	void update_track_number_visibility();
 	void show_touched_automation (std::weak_ptr<PBD::Controllable>);
-	void maybe_hide_automation (bool, ARDOUR::WeakAutomationControlList);
+	void maybe_hide_automation (bool);
+	bool can_pin_automation (const std::shared_ptr<ARDOUR::AutomationControl>&);
+	void append_parameters (Gtk::Menu*, std::weak_ptr<ARDOUR::PluginInsert>, ARDOUR::WeakAutomationControlList const&);
+	bool forget_auto_shown (std::shared_ptr<ARDOUR::AutomationControl> const&);
+	void hide_automation_lane (std::weak_ptr<ARDOUR::AutomationControl>);
+	void pin_automation (std::weak_ptr<ARDOUR::AutomationControl>);
+	void scroll_to_pinned_automation (std::weak_ptr<ARDOUR::AutomationControl>);
 
 	void drop_instrument_ref ();
 	void reread_midnam ();
@@ -309,5 +326,7 @@ private:
 
 	PBD::ScopedConnection ctrl_touched_connection;
 	sigc::connection      ctrl_autohide_connection;
+	std::weak_ptr<ARDOUR::AutomationControl> _last_touched_control;
+	ARDOUR::WeakAutomationControlList        _auto_shown_controls;
 };
 

@@ -1,0 +1,1654 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Audio ports and bundled LV2 inserts in the editor strip and mixer.
+use super::*;
+use daw_control::engine::Effect;
+
+pub(super) fn sidechain(effect: &Effect) -> bool {
+    matches!(
+        effect.uri.as_str(),
+        "urn:ardour:a-comp"
+            | "urn:ardour:a-comp#stereo"
+            | "urn:ardour:a-exp"
+            | "urn:ardour:a-exp#stereo"
+    ) || effect.uri.starts_with("http://lsp-plug.in/plugins/lv2/sc_")
+}
+pub(super) fn accepts(effect: &Effect, text: &str) -> bool {
+    if text.is_empty() {
+        return true;
+    }
+    let content = plugin_tags::Tags::from(effect).search;
+    text.split_whitespace()
+        .all(|word| content.contains(&word.to_lowercase()))
+}
+
+#[derive(Default)]
+pub(super) struct Browser {
+    search: HashMap<u16, String>,
+    pub index: usize,
+    pub scroll: UniformListScrollHandle,
+}
+impl Browser {
+    pub(super) fn with_catalog(effects: &[Effect]) -> Self {
+        Self {
+            search: effects
+                .iter()
+                .map(|e| (e.key, plugin_tags::Tags::from(e).search))
+                .collect(),
+            ..Default::default()
+        }
+    }
+    fn matches(&self, effect: &Effect, lower: &str) -> bool {
+        lower.is_empty()
+            || self.search.get(&effect.key).map_or_else(
+                || accepts(effect, lower),
+                |search| lower.split_whitespace().all(|word| search.contains(word)),
+            )
+    }
+    pub(super) fn step(
+        &mut self,
+        query: &str,
+        effects: &[Effect],
+        layout: &Layout,
+        key: &str,
+    ) -> bool {
+        let lower = query.to_lowercase();
+        let last = effects
+            .iter()
+            .filter(|e| !layout.hidden(e.key) && self.matches(e, &lower))
+            .count()
+            .saturating_sub(1);
+        self.index = match key {
+            "up" => self.index.saturating_sub(1),
+            "down" => self.index + 1,
+            "pageup" => self.index.saturating_sub(10),
+            "pagedown" => self.index + 10,
+            "home" => 0,
+            "end" => last,
+            _ => return false,
+        }
+        .min(last);
+        self.scroll
+            .scroll_to_item(self.index, ScrollStrategy::Nearest);
+        true
+    }
+    pub(super) fn status(&self, query: &str, effects: &[Effect], layout: &Layout) -> Value {
+        let lower = query.to_lowercase();
+        let rows: Vec<_> = effects
+            .iter()
+            .filter(|e| !layout.hidden(e.key) && self.matches(e, &lower))
+            .collect();
+        json!({"query":query,"count":rows.len(),"index":self.index,"uri":rows.get(self.index).map(|fx|&fx.uri)})
+    }
+}
+#[derive(Clone, Copy)]
+pub(super) struct Side {
+    pub input: bool,
+    pub midi: bool,
+}
+impl Side {
+    pub(super) fn audio(input: bool) -> Self {
+        Self { input, midi: false }
+    }
+    pub(super) fn resolve(self, r: &Strip) -> Self {
+        if self.count(r) == 0 && self.other().count(r) > 0 {
+            self.other()
+        } else {
+            self
+        }
+    }
+    pub(super) fn other(self) -> Self {
+        Self {
+            midi: !self.midi,
+            ..self
+        }
+    }
+    pub(super) fn count(self, r: &Strip) -> u32 {
+        match (self.input, self.midi) {
+            (true, true) => r.midi_inputs,
+            (true, false) => r.inputs,
+            (false, true) => r.midi_outputs,
+            (false, false) => r.outputs,
+        }
+    }
+    pub(super) fn label(self) -> &'static str {
+        if self.midi { "MIDI" } else { "Аудио" }
+    }
+}
+
+#[derive(Clone)]
+pub(super) enum Picker {
+    Pan(String),
+    Meter(String, bool, bool),
+    Record(String),
+    Take(String),
+    Ports(String, Side, u32),
+    Apps(String, Side, u32),
+    Matrix(String, Side, usize),
+    Automation(String),
+    Curve(String, fx_lane::Endpoint, Option<i64>),
+    Plugins(String, bool),
+    Sends(String),
+    Slot(String, String),
+    KeySource(String, String),
+    Inline(String, String),
+}
+
+#[derive(Clone)]
+pub(super) struct Insert {
+    name: String,
+    slot: Option<(String, String)>,
+    uri: String,
+}
+impl Insert {
+    pub fn from_slot(route: &str, slot: &Slot) -> Self {
+        Self {
+            name: slot.name.clone(),
+            slot: Some((route.to_owned(), slot.id.clone())),
+            uri: String::new(),
+        }
+    }
+    fn new(effect: &Effect) -> Self {
+        Self {
+            name: effect.name.clone(),
+            uri: effect.uri.clone(),
+            slot: None,
+        }
+    }
+    fn action(&self, route: &str, post: bool) -> Action {
+        Action::Console(json!({"op":"console.insert","uri":self.uri,"route":route,"post":post}))
+    }
+}
+impl Render for Insert {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let sign = if self.slot.is_some() { "↕" } else { "＋" };
+        label(format!("{sign} {}", self.name), INK)
+            .text_size(px(11.))
+            .px_2()
+            .py_1()
+            .bg(rgb(0x405e39))
+            .rounded_sm()
+            .shadow_md()
+    }
+}
+
+impl Live {
+    pub(super) fn favorites(&self, cx: &Context<Self>) -> Div {
+        let mut group = stack()
+            .flex_none()
+            .border_t_1()
+            .border_color(rgb(BAR))
+            .child(
+                label(
+                    "   Избранные   ·   перетащите на канал",
+                    if self.cinema() {
+                        self.colors().sub
+                    } else {
+                        MUTED
+                    },
+                )
+                .h(px(22.))
+                .text_size(px(11.))
+                .pt(px(3.))
+                .truncate(),
+            );
+        let Some(s) = self.state.as_ref() else {
+            return group;
+        };
+        let mut rows = stack().h(px(147.)).id("favorites-list").overflow_y_scroll();
+        for effect in s
+            .music
+            .effects
+            .iter()
+            .filter(|e| self.views.current.favorite(e.key))
+        {
+            let fx = Insert::new(effect);
+            let add = fx.clone();
+            rows = rows.child(
+                label(
+                    format!("   ＋   {}", effect.name),
+                    if self.cinema() {
+                        self.colors().text
+                    } else {
+                        INK
+                    },
+                )
+                .id(("favorite", effect.key as usize))
+                .h(px(21.))
+                .flex_none()
+                .text_size(px(11.))
+                .pt(px(3.))
+                .truncate()
+                .cursor_pointer()
+                .hover(|b| {
+                    b.bg(rgb(if self.cinema() {
+                        self.colors().hot()
+                    } else {
+                        0x465640
+                    }))
+                })
+                .on_drag(fx, |fx, _, _, cx| cx.new(|_| fx.clone()))
+                .on_click(cx.listener(move |v, e: &ClickEvent, _, cx| {
+                    if e.click_count() == 2 && !v.selected.is_empty() {
+                        v.send(add.action(&v.selected, false));
+                        cx.notify();
+                    }
+                })),
+            );
+        }
+        group = group.child(rows);
+        group
+    }
+    pub(super) fn can_feed_key(slot: &Slot) -> bool {
+        slot.pins.as_ref().is_some_and(|p| {
+            !p.manual
+                && p.incoming.len() == 1
+                && (1..=2).contains(&p.sinks.iter().filter(|(_, key)| *key).count())
+                && p.sc.iter().all(Vec::is_empty)
+                && p.keys.iter().all(Vec::is_empty)
+        })
+    }
+    pub(super) fn apply_effect(
+        &mut self,
+        route: &str,
+        post: bool,
+        text: &str,
+        index: usize,
+    ) -> bool {
+        if let Some(e) = self.state.as_ref().and_then(|s| {
+            s.music
+                .effects
+                .iter()
+                .filter(|e| !self.views.current.hidden(e.key) && accepts(e, text))
+                .nth(index)
+        }) {
+            self.send(Insert::new(e).action(route, post));
+            return true;
+        }
+        false
+    }
+    pub(super) fn insert_target(
+        &self,
+        cx: &Context<Self>,
+        id: &str,
+        target: &str,
+        body: Div,
+    ) -> Div {
+        let route = id.to_owned();
+        let target = target.to_owned();
+        // Keep a fixed-size marker. Changing the layout under the pointer
+        // during a drag would change the target of the drop itself.
+        body.relative().group("slot-drop").child(
+            div().absolute().top_0().left_0().right_0().h(px(2.)).bg(rgb(0x9ef794))
+                // GPUI only evaluates group_drag_over on children with
+                // a hitbox. The direct hover handles the line itself.
+                .opacity(0.)
+                .drag_over::<Insert>(|style,_,_,_|style.opacity(1.))
+                .group_drag_over::<Insert>("slot-drop",|b| b.opacity(1.))
+        ).on_drop(cx.listener(move |v,item:&Insert,w,cx| {
+            cx.stop_propagation();
+            let command=match &item.slot {
+                Some((source,slot)) if source == &route && !w.modifiers().control =>
+                    json!({"op":"console.place","route":route,"slot":slot,"target":target}),
+                Some((_,slot)) =>
+                    json!({"op":"console.clone_at","route":route,"slot":slot,"target":target}),
+                None => json!({"op":"console.insert_at","route":route,"uri":item.uri,"target":target}),
+            };
+            v.choose(&route);
+            v.send(Action::Console(command));
+            cx.notify()
+        }))
+    }
+    pub(super) fn transport_ports(&mut self, record: bool, pos: Point<Pixels>) {
+        if let Some(master) = self
+            .state
+            .as_ref()
+            .and_then(|s| s.music.console.iter().find(|r| r.master))
+        {
+            let multi = self.record_targets.first().and_then(|id| {
+                self.state.as_ref()?.music.console.iter().find(|r| {
+                    &r.id == id && !r.midi_track && (r.inputs > 1 || self.record_targets.len() > 1)
+                })
+            });
+            self.pick(
+                if record && let Some(track) = multi {
+                    Picker::Ports(track.id.clone(), Side::audio(true), 0)
+                } else if record {
+                    Picker::Record(master.id.clone())
+                } else {
+                    Picker::Ports(master.id.clone(), Side::audio(false), 0)
+                },
+                pos,
+            );
+            self.send(Action::Ports);
+        }
+    }
+    pub(super) fn port_button(
+        &self,
+        cx: &Context<Self>,
+        route: &str,
+        input: bool,
+        button: Div,
+    ) -> Div {
+        let id = route.to_owned();
+        let graph = id.clone();
+        button
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |v, e: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    v.choose(&graph);
+                    v.pick(
+                        Picker::Matrix(graph.clone(), Side::audio(input), 0),
+                        e.position,
+                    );
+                    v.send(Action::Ports);
+                    cx.notify()
+                }),
+            )
+            .cursor_pointer()
+            .hover(|b| b.bg(rgb(0x51637a)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |v, e: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    v.choose(&id);
+                    v.pick(Picker::Ports(id.clone(), Side::audio(input), 0), e.position);
+                    cx.notify()
+                }),
+            )
+    }
+    pub(super) fn patch_popup(
+        &self,
+        cx: &Context<Self>,
+        picker: &Picker,
+        at: Point<Pixels>,
+        query: &str,
+        browser: &Browser,
+    ) -> Div {
+        let Some(s) = self.state.as_ref() else {
+            return div();
+        };
+        let id = match picker {
+            Picker::Pan(id)
+            | Picker::Meter(id, ..)
+            | Picker::Record(id)
+            | Picker::Take(id)
+            | Picker::Matrix(id, ..)
+            | Picker::Apps(id, ..)
+            | Picker::Ports(id, ..)
+            | Picker::Sends(id)
+            | Picker::Plugins(id, ..)
+            | Picker::Curve(id, ..)
+            | Picker::Automation(id)
+            | Picker::KeySource(id, ..)
+            | Picker::Inline(id, ..)
+            | Picker::Slot(id, ..) => id,
+        };
+        let Some(route) = s.music.console.iter().find(|r| &r.id == id) else {
+            return div();
+        };
+        let mut entries = Vec::<Div>::new();
+        let mut tabs = pack().h(px(25.)).px_1();
+        let mut header = String::new();
+        let mut title = |name: &str| {
+            header = format!("{}    ·    {}", route.name, name);
+        };
+        let mut plugin_list = None;
+        let mut plugin_count = 0;
+        let plugins = matches!(picker, Picker::Plugins(..));
+        let parameters = matches!(picker, Picker::Automation(..) | Picker::Inline(..));
+        let patching = matches!(picker, Picker::Ports(..) | Picker::Apps(..));
+        let mut add = |name: String, active: bool, cmd: Action| {
+            // A new popup is built after every edit. Keep a single owner
+            // command per click, including when a long list is scrolled.
+            let cmd = std::cell::RefCell::new(Some(cmd));
+            entries.push(
+                pack()
+                    .h(px(25.))
+                    .px_1()
+                    .cursor_pointer()
+                    .hover(|b| b.bg(dialog_style::hover(0x51575f)))
+                    .child(
+                        label(if active { "✓" } else { "" }, GREEN)
+                            .w(px(18.))
+                            .flex_none(),
+                    )
+                    .child(label(name, INK).truncate().text_size(px(12.)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |v, e: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            if !patching || !e.modifiers.shift {
+                                v.floating = None;
+                            }
+                            if let Some(cmd) = cmd.take() {
+                                v.send(cmd)
+                            }
+                            cx.notify()
+                        }),
+                    ),
+            );
+        };
+        match picker {
+            Picker::Meter(_, all, expanded) => {
+                title(if *all {
+                    "Все индикаторы"
+                } else {
+                    "Точка измерения"
+                });
+                tabs = tabs.child(
+                    label(
+                        if *all {
+                            "Сразу на всех полосах"
+                        } else {
+                            "Ctrl+Shift · на всех полосах"
+                        },
+                        MUTED,
+                    )
+                    .text_size(px(11.)),
+                );
+                if !expanded {
+                    let pick = Picker::Meter(id.clone(), *all, true);
+                    tabs = tabs.child(
+                        tool(cx, "meter-mode", "Шкала…", false, move |v, _, _| {
+                            v.pick(pick.clone(), at)
+                        })
+                        .text_size(px(11.)),
+                    );
+                }
+                for (key, name) in [
+                    ("input", "Вход"),
+                    ("pre", "Предфейдер"),
+                    ("post", "Послефейдер"),
+                    ("output", "Выход"),
+                    ("custom", "На заказ · в цепочке"),
+                ] {
+                    add(
+                        name.into(),
+                        route.meter_point == key,
+                        Action::Console(
+                            json!({"op":"console.meter_point","route":id,"point":key,"all":all}),
+                        ),
+                    );
+                }
+                if *expanded {
+                    if !*all {
+                        title("Измеритель");
+                    }
+                    let mut current = "";
+                    for (tag, name) in meters::NAMES {
+                        if tag == route.meter_type {
+                            current = name;
+                        }
+                        add(
+                            name.into(),
+                            route.meter_type == tag,
+                            Action::Console(
+                                json!({"op":"console.meter_type","route":id,"type":tag,"scope":if *all{"all"}else{"strip"}}),
+                            ),
+                        );
+                    }
+                    if !current.is_empty() && !*all {
+                        for (scope, caption) in [
+                            ("group", "На группу"),
+                            ("all", "На все полосы"),
+                            ("kind", "На полосы того же типа"),
+                        ] {
+                            if scope == "group"
+                                && !s.music.groups.iter().any(|g| g.tracks.contains(id))
+                            {
+                                continue;
+                            }
+                            add(
+                                format!("{caption} · {current}"),
+                                false,
+                                Action::Console(
+                                    json!({"op":"console.meter_type","route":id,"scope":scope,"type":route.meter_type}),
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+            Picker::Pan(_) => {
+                title("Панорама");
+                for width in [false, true] {
+                    if width && route.width.is_none() {
+                        continue;
+                    }
+                    let target = id.clone();
+                    tabs = tabs.child(
+                        tool(
+                            cx,
+                            ("set-pan", width as usize),
+                            if width {
+                                "Ширина…"
+                            } else {
+                                "Положение…"
+                            },
+                            false,
+                            move |v, _, _| {
+                                v.floating = None;
+                                v.edit_pan(&target, width);
+                            },
+                        )
+                        .flex_1(),
+                    );
+                }
+                for (mode, caption) in [
+                    ("balance", "Баланс стерео"),
+                    ("stereo", "Панорама и ширина"),
+                ] {
+                    add(
+                        caption.into(),
+                        route.stereo_mode == mode,
+                        Action::Console(json!({"op":"console.panner","route":id,"mode":mode})),
+                    );
+                }
+            }
+            Picker::Take(_) => {
+                title("Режим записи");
+                let target = id.clone();
+                let can_arm = !route.master && !route.bus && route.recordable;
+                let arm = (self.record_targets.len() > 1 || !self.armed_for(id)) && can_arm;
+                tabs = tabs.child(
+                    tool(
+                        cx,
+                        "choose-take",
+                        if arm {
+                            "Дубль на эту дорожку"
+                        } else {
+                            "Новая дорожка"
+                        },
+                        false,
+                        move |v, _, _| {
+                            v.floating = None;
+                            if let Err(message) = v.set_take_target(if arm { &target } else { "" })
+                            {
+                                v.status = message;
+                            }
+                        },
+                    )
+                    .flex_1(),
+                );
+                if !route.master && !route.bus && (route.inputs > 0 || route.record_safe) {
+                    add(
+                        "Защита от записи".into(),
+                        route.record_safe,
+                        Action::Console(
+                            json!({"op":"console.record_safe","route":id,"enabled":!route.record_safe}),
+                        ),
+                    );
+                }
+                for (mode, caption) in [
+                    ("layered", "С наслоением"),
+                    ("sound_on_sound", "Звук на звук"),
+                ] {
+                    add(
+                        caption.into(),
+                        s.music.record_mode == mode,
+                        Action::Music(json!({"op":"transport.record_mode","mode":mode})),
+                    );
+                }
+            }
+            Picker::Record(_) => {
+                header = "Вход для нового дубля".into();
+                tabs = tabs.child(tool(
+                    cx,
+                    "refresh-inputs",
+                    "Обновить список",
+                    false,
+                    |v, _, _| v.send(Action::Ports),
+                ));
+                for source in &s.ports.inputs {
+                    let active = self.input.as_ref() == Some(source);
+                    let source = source.clone();
+                    entries.push(
+                        pack()
+                            .h(px(25.))
+                            .px_1()
+                            .cursor_pointer()
+                            .hover(|b| b.bg(dialog_style::hover(0x51575f)))
+                            .child(
+                                label(if active { "✓" } else { "" }, GREEN)
+                                    .w(px(18.))
+                                    .flex_none(),
+                            )
+                            .child(label(source.clone(), INK).truncate().text_size(px(12.)))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |v, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if v.state.as_ref().is_some_and(|s| {
+                                        s.punch.is_none() && s.ports.inputs.contains(&source)
+                                    }) {
+                                        v.input = Some(source.clone());
+                                        v.status = format!("Вход записи   ·   {source}");
+                                    }
+                                    v.floating = None;
+                                    cx.notify();
+                                }),
+                            ),
+                    );
+                }
+            }
+            Picker::Curve(_, key, at) => {
+                let Some((fx, param, lane)) = key.find(route) else {
+                    return div();
+                };
+                title(&format!("{}  ·  {}", fx.name, param.label));
+                if let Some(at) = *at {
+                    let span = self.curve_span(id, key).map(|p| p.0);
+                    let choice = curve_selection::Selection {
+                        route: id.clone(),
+                        key: key.clone(),
+                        span,
+                    };
+                    for (mode, caption) in [
+                        ("copy", "Копировать точки    Ctrl+C"),
+                        ("cut", "Вырезать точки    Ctrl+X"),
+                        ("paste", "Вставить здесь    Ctrl+V"),
+                        ("delete", "Удалить точки    Del"),
+                    ] {
+                        if let Some(cmd) = choice.edit(mode, at, 0.) {
+                            add(caption.into(), false, cmd);
+                        }
+                    }
+                }
+                let route = id.clone();
+                let target = key.clone();
+                tabs = tabs.child(
+                    tool(
+                        cx,
+                        "hide-curve",
+                        "Скрыть полосу",
+                        false,
+                        move |v, _, _| {
+                            v.floating = None;
+                            let _ = v.show_fx_lane(&route, target.clone(), false);
+                        },
+                    )
+                    .flex_1(),
+                );
+                if !lane.points.is_empty() {
+                    for (mode, caption, on) in [
+                        ("manual", "Вручную", !lane.play),
+                        ("play", "Чтение", lane.play),
+                        ("clear", "Очистить точки", false),
+                    ] {
+                        add(
+                            caption.into(),
+                            on,
+                            Action::Console(
+                                json!({"op":"console.curve_mode","route":id,"slot":key.slot,"index":key.index,"mode":mode}),
+                            ),
+                        );
+                    }
+                }
+            }
+            Picker::Automation(_) => {
+                title(if query.is_empty() {
+                    "Автоматизация · поиск"
+                } else {
+                    query
+                });
+                let gain = route
+                    .slots
+                    .iter()
+                    .find(|fx| {
+                        fx.kind == "fader"
+                            && fx
+                                .controls
+                                .iter()
+                                .any(|p| p.index == 0 && p.automation.is_some())
+                    })
+                    .map(|s| fx_lane::Endpoint {
+                        slot: s.id.clone(),
+                        index: 0,
+                    });
+                if gain.is_some() || s.shapes.lanes.contains_key(id) {
+                    let track = id.clone();
+                    tabs = tabs.child(
+                        tool(
+                            cx,
+                            "auto-gain",
+                            if gain.is_some() {
+                                "Фейдер"
+                            } else {
+                                "Фейдер   A"
+                            },
+                            self.has_gain_lane(id)
+                                || (gain.is_none() && self.edit.status()["track"] == *id),
+                            move |v, _, _| {
+                                v.floating = None;
+                                v.choose(&track);
+                                if let Some(key) = &gain {
+                                    let show = !v.has_gain_lane(&track);
+                                    if let Err(message) = v.show_fx_lane(&track, key.clone(), show)
+                                    {
+                                        v.status = message;
+                                    }
+                                } else {
+                                    v.toggle_lane();
+                                }
+                            },
+                        )
+                        .flex_1(),
+                    );
+                }
+                for (mode, label) in [
+                    ("all", "Все"),
+                    ("existing", "С точками"),
+                    ("hide", "Скрыть"),
+                ] {
+                    let track = id.clone();
+                    tabs = tabs.child(
+                        tool(cx, mode, label, false, move |v, _, _| {
+                            v.floating = None;
+                            if let Err(message) = v.automation_set(&track, mode) {
+                                v.status = message;
+                            }
+                        })
+                        .flex_1(),
+                    );
+                }
+                for (key, mut caption) in self.sorted_controls(route, query) {
+                    if query.is_empty()
+                        && key.index == 0
+                        && key.find(route).is_some_and(|(fx, _, _)| fx.kind == "fader")
+                        && !caption.starts_with('↺')
+                    {
+                        continue;
+                    }
+                    if self.temp_lane(id) == Some(&key) {
+                        caption.insert_str(0, "Закрепить · ");
+                    }
+                    let on = self.views.tracks.automation(id).contains(&key);
+                    let track = id.clone();
+                    let query = query.to_owned();
+                    entries.push(
+                        pack()
+                            .h(px(25.))
+                            .px_1()
+                            .cursor_pointer()
+                            .hover(|b| b.bg(dialog_style::hover(0x51575f)))
+                            .child(
+                                label(if on { "✓" } else { "" }, GREEN)
+                                    .w(px(18.))
+                                    .flex_none(),
+                            )
+                            .child(label(caption, INK).truncate().text_size(px(12.)))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |v, e: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    if let Err(message) = v.show_fx_lane(&track, key.clone(), !on) {
+                                        v.status = message;
+                                    }
+                                    if e.modifiers.shift {
+                                        v.repeat_automation(track.clone(), at, query.clone());
+                                    } else {
+                                        v.floating = None;
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                    );
+                }
+            }
+            Picker::Sends(_) => {
+                title("Добавить посыл на шину");
+                let rid = id.clone();
+                tabs = tabs.child(
+                    tool(
+                        cx,
+                        "aux-add",
+                        "＋ Дорожки и шины…",
+                        false,
+                        move |v, _, _| v.add_channels(Some(at)),
+                    )
+                    .flex_1(),
+                );
+                tabs = tabs.child(tool(
+                    cx,
+                    "aux-back",
+                    "Плагины…",
+                    false,
+                    move |v, _, _| v.pick(Picker::Plugins(rid.clone(), false), at),
+                ));
+                for bus in s.music.console.iter().filter(|b| {
+                    b.bus && !b.master && !b.foldback && b.inputs > 0 && b.id != route.id
+                }) {
+                    if route
+                        .slots
+                        .iter()
+                        .any(|slot| slot.aux.as_ref().is_some_and(|a| a.target == bus.id))
+                    {
+                        continue;
+                    }
+                    for post in [true, false] {
+                        add(
+                            format!(
+                                "{}    ·    {}",
+                                bus.name,
+                                if post {
+                                    "после фейдера"
+                                } else {
+                                    "до фейдера"
+                                }
+                            ),
+                            false,
+                            Action::Console(
+                                json!({"op":"console.send","route":id,"target":bus.id,"post":post}),
+                            ),
+                        );
+                    }
+                }
+            }
+            Picker::Plugins(_, post) => {
+                title(if query.is_empty() {
+                    "Поиск · начните печатать"
+                } else {
+                    query
+                });
+                for (i, name) in ["До фейдера", "После фейдера"].into_iter().enumerate()
+                {
+                    let route = id.clone();
+                    tabs = tabs.child(
+                        tool(
+                            cx,
+                            ("placement", i),
+                            name,
+                            *post == (i == 1),
+                            move |v, _, _| {
+                                v.plugin_placement(route.clone(), i == 1, at);
+                            },
+                        )
+                        .flex_1(),
+                    );
+                }
+                if !route.master && route.outputs > 0 {
+                    let rid = id.clone();
+                    tabs = tabs.child(tool(
+                        cx,
+                        "open-sends",
+                        "Посыл…",
+                        false,
+                        move |v, _, _| v.pick(Picker::Sends(rid.clone()), at),
+                    ));
+                }
+                let lower = query.to_lowercase();
+                let keys = s
+                    .music
+                    .effects
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| {
+                        !self.views.current.hidden(e.key) && browser.matches(e, &lower)
+                    })
+                    .map(|(i, _)| i)
+                    .collect::<Vec<_>>();
+                let selected = browser.index;
+                let route_id = id.clone();
+                let after = *post;
+                plugin_count = keys.len();
+                plugin_list = Some(
+                    uniform_list(
+                        "quick-plugin-list",
+                        plugin_count,
+                        cx.processor(move |v, range: std::ops::Range<usize>, _, cx| {
+                            range
+                                .filter_map(|i| {
+                                    let fx = v.state.as_ref()?.music.effects.get(*keys.get(i)?)?;
+                                    let on = v.views.current.favorite(fx.key);
+                                    let k = fx.key;
+                                    let cmd = Insert::new(fx).action(&route_id, after);
+                                    let cmd = std::cell::RefCell::new(Some(cmd));
+                                    Some(
+                                        pack()
+                                            .w_full()
+                                            .h(px(25.))
+                                            .flex_none()
+                                            .when(i == selected, |b| {
+                                                b.bg(dialog_style::selected(0x33465a))
+                                            })
+                                            .child(
+                                                tool(
+                                                    cx,
+                                                    ("star", k as usize),
+                                                    if on { "★" } else { "☆" },
+                                                    false,
+                                                    move |v, _, _| {
+                                                        let pick = v.floating.take();
+                                                        v.change(|p| {
+                                                            p.set_plugin_flag(k, false, !on)
+                                                        });
+                                                        v.floating = pick;
+                                                    },
+                                                )
+                                                .w(px(25.))
+                                                .text_color(if on {
+                                                    dialog_style::accent(GOLD)
+                                                } else {
+                                                    rgb(surface(MUTED))
+                                                }),
+                                            )
+                                            .child(
+                                                pack()
+                                                    .child(
+                                                        label(fx.name.clone(), INK)
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .truncate(),
+                                                    )
+                                                    .child(
+                                                        label(
+                                                            format!("{}→{}", fx.inputs, fx.outputs),
+                                                            MUTED,
+                                                        )
+                                                        .w(px(37.))
+                                                        .text_size(px(11.))
+                                                        .flex_none(),
+                                                    )
+                                                    .child(
+                                                        if native_ui::available()
+                                                            && (fx.format.starts_with("Windows ")
+                                                                || native_ui::has_module(&fx.uri))
+                                                        {
+                                                            label(
+                                                                if fx.format.starts_with("Windows ")
+                                                                {
+                                                                    "Win UI"
+                                                                } else if fx.format == "VST3" {
+                                                                    "VST3 UI"
+                                                                } else {
+                                                                    "Окно LV2"
+                                                                },
+                                                                GREEN,
+                                                            )
+                                                        } else {
+                                                            label("Панель", MUTED)
+                                                        }
+                                                        .text_size(px(11.))
+                                                        .w(px(58.))
+                                                        .flex_none(),
+                                                    )
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .cursor_pointer()
+                                                    .h(px(24.))
+                                                    .pt(px(3.))
+                                                    .when(i != selected, |b| {
+                                                        b.hover(|b| {
+                                                            b.bg(dialog_style::hover(0x51575f))
+                                                        })
+                                                    })
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        cx.listener(move |v, _, _, cx| {
+                                                            cx.stop_propagation();
+                                                            v.floating = None;
+                                                            if let Some(cmd) = cmd.take() {
+                                                                v.send(cmd)
+                                                            }
+                                                            cx.notify();
+                                                        }),
+                                                    ),
+                                            ),
+                                    )
+                                })
+                                .collect::<Vec<Div>>()
+                        }),
+                    )
+                    .track_scroll(&browser.scroll)
+                    .size_full(),
+                );
+            }
+            Picker::KeySource(_, key) => {
+                let Some(slot) = route.slots.iter().find(|x| &x.id == key) else {
+                    return div();
+                };
+                title("Боковая цепь");
+                tabs = tabs.child(label("Посыл до фейдера на каждый вход", GOLD).pl_1());
+                if Self::can_feed_key(slot) {
+                    for source in s
+                        .music
+                        .console
+                        .iter()
+                        .filter(|ch| &ch.id != id && !ch.master && ch.outputs > 0)
+                    {
+                        add(
+                            source.name.clone(),
+                            false,
+                            Action::Console(
+                                json!({"op":"console.pin_key","route":id,"slot":key,"source":source.id}),
+                            ),
+                        );
+                    }
+                }
+            }
+            Picker::Inline(_, key) => {
+                let Some(slot) = self.inline_slot(id, key) else {
+                    return div();
+                };
+                title(if query.is_empty() {
+                    "Управление внутри канала · поиск"
+                } else {
+                    query
+                });
+                let controls = self.views.tracks.inline(id, key);
+                let graph = controls.is_none_or(|c| c.display);
+                for (name, button, action) in [
+                    ("Все", "all", inline::Change::Show(true)),
+                    ("Скрыть все", "hide", inline::Change::Show(false)),
+                    ("Встроенный дисплей", "graph", inline::Change::Display),
+                ] {
+                    if button == "graph" && !slot.inline_display && !s.inline.contains_key(key) {
+                        continue;
+                    }
+                    let (r, s) = (id.clone(), key.clone());
+                    tabs = tabs.child(
+                        tool(
+                            cx,
+                            button,
+                            name,
+                            button == "graph" && graph,
+                            move |v, _, cx| {
+                                v.change_inline(&r, &s, action);
+                                cx.notify();
+                            },
+                        )
+                        .flex_1(),
+                    );
+                }
+                for p in slot
+                    .controls
+                    .iter()
+                    .filter(|p| inspector::matches(p, query))
+                {
+                    let (r, s) = (id.clone(), key.clone());
+                    let index = p.index;
+                    let on = controls.is_some_and(|c| c.ports.contains(&index));
+                    entries.push(
+                        pack()
+                            .h(px(25.))
+                            .px_1()
+                            .cursor_pointer()
+                            .hover(|b| b.bg(dialog_style::hover(0x51575f)))
+                            .child(
+                                label(if on { "✓" } else { "□" }, if on { GREEN } else { MUTED })
+                                    .w(px(18.))
+                                    .flex_none(),
+                            )
+                            .child(label(p.label.clone(), INK).truncate().flex_1().min_w_0())
+                            .child(
+                                label(p.display.trim().replace('.', ","), MUTED)
+                                    .truncate()
+                                    .max_w(px(130.)),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |v, _, _, cx| {
+                                    cx.stop_propagation();
+                                    v.change_inline(&r, &s, inline::Change::Toggle(index));
+                                    cx.notify();
+                                }),
+                            ),
+                    );
+                }
+            }
+            Picker::Slot(_, key) => {
+                let Some(slot) = route.slots.iter().find(|x| &x.id == key) else {
+                    return div();
+                };
+                title(&slot.name);
+                let pre = route
+                    .slots
+                    .iter()
+                    .take_while(|x| x.kind != "fader")
+                    .any(|x| &x.id == key);
+                let route = id.clone();
+                tabs = tabs.child(
+                    tool(
+                        cx,
+                        "more-inserts",
+                        "＋ Добавить плагин…",
+                        false,
+                        move |v, _, _| v.pick(Picker::Plugins(route.clone(), false), at),
+                    )
+                    .flex_1(),
+                );
+                if slot.kind == "meter" {
+                    add(
+                        "После фейдера".into(),
+                        false,
+                        Action::Console(
+                            json!({"op":"console.meter_point","route":id,"point":"post","all":false}),
+                        ),
+                    );
+                }
+                if slot.aux.is_some() {
+                    let route = id.clone();
+                    let sid = key.clone();
+                    tabs = tabs.child(tool(
+                        cx,
+                        "aux-lane",
+                        "Автоматизация",
+                        false,
+                        move |v, _, _| {
+                            v.floating = None;
+                            v.reveal_parameter(&route, &sid, 0, true);
+                        },
+                    ));
+                    add(
+                        "Включён".into(),
+                        slot.enabled,
+                        Action::Console(
+                            json!({"op":"console.send_enable","route":id,"slot":key,"enabled":!slot.enabled}),
+                        ),
+                    );
+                    for (name, value) in [("Уровень 0 дБ", 1.), ("Уровень −∞ дБ", 0.)]
+                    {
+                        add(
+                            name.into(),
+                            false,
+                            Action::Console(
+                                json!({"op":"console.send_gain","route":id,"slot":key,"value":value}),
+                            ),
+                        );
+                    }
+                    for post in [false, true] {
+                        add(
+                            if post {
+                                "После фейдера".into()
+                            } else {
+                                "До фейдера".into()
+                            },
+                            pre != post,
+                            Action::Console(
+                                json!({"op":"console.send_place","route":id,"slot":key,"post":post}),
+                            ),
+                        );
+                    }
+                    add(
+                        "Удалить посыл".into(),
+                        false,
+                        Action::Console(json!({"op":"console.send_remove","route":id,"slot":key})),
+                    );
+                }
+                if slot.kind == "fx" {
+                    let route = id.clone();
+                    let sid = key.clone();
+                    let name = if slot.alias.is_empty() {
+                        slot.name.clone()
+                    } else {
+                        slot.alias.clone()
+                    };
+                    tabs = tabs.child(tool(
+                        cx,
+                        "slot-caption",
+                        "Подпись…",
+                        !slot.alias.is_empty(),
+                        move |v, _, _| {
+                            v.alias_popup(&route, &sid, &name, at);
+                        },
+                    ));
+                    if slot.pins.is_some() {
+                        let route = id.clone();
+                        let sid = key.clone();
+                        tabs =
+                            tabs.child(tool(cx, "pinout", "Порты", false, move |v, _, _| {
+                                v.open_pins(&route, &sid)
+                            }));
+                    }
+                    add(
+                        "Включён".into(),
+                        slot.enabled,
+                        Action::Console(
+                            json!({"op":"console.enable","route":id,"slot":key,"enabled":!slot.enabled}),
+                        ),
+                    );
+                    for (before, label) in [(true, "Переместить выше"), (false, "Переместить ниже")]
+                    {
+                        add(
+                            label.into(),
+                            false,
+                            Action::Console(
+                                json!({"op":"console.move","route":id,"slot":key,"before":before}),
+                            ),
+                        );
+                    }
+                    add(
+                        "Дублировать до фейдера".into(),
+                        false,
+                        Action::Console(
+                            json!({"op":"console.clone","slot":key,"route":id,"post":false}),
+                        ),
+                    );
+                    add(
+                        "Убрать из цепочки".into(),
+                        false,
+                        Action::Console(json!({"op":"console.remove","route":id,"slot":key})),
+                    );
+                    let visible = self.editor_visible(id, key);
+                    for (external, name) in [
+                        (
+                            true,
+                            if visible {
+                                "Показать открытое окно плагина"
+                            } else {
+                                "Изменить в окне плагина…"
+                            },
+                        ),
+                        (false, "Изменить с интерфейсом хоста…"),
+                    ] {
+                        if external && !native_ui::supported(slot) {
+                            continue;
+                        }
+                        let rid = id.clone();
+                        let sid = key.clone();
+                        let preferred = external == self.preferred_window(slot);
+                        entries.push(
+                            pack()
+                                .h(px(25.))
+                                .px_1()
+                                .cursor_pointer()
+                                .hover(|b| b.bg(dialog_style::hover(0x51575f)))
+                                .child(
+                                    label(if preferred { "✓" } else { "" }, GREEN)
+                                        .w(px(18.))
+                                        .flex_none(),
+                                )
+                                .child(label(name, INK).truncate().text_size(px(12.)))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |v, _, _, cx| {
+                                        cx.stop_propagation();
+                                        let result = if external {
+                                            v.native_editor(&rid, &sid, true)
+                                        } else {
+                                            v.open_panel(&rid, &sid, "")
+                                        };
+                                        if let Err(message) = result {
+                                            v.status = message;
+                                        }
+                                        cx.notify();
+                                    }),
+                                ),
+                        );
+                    }
+                    if visible {
+                        let rid = id.clone();
+                        let sid = key.clone();
+                        entries.push(
+                            pack()
+                                .h(px(25.))
+                                .pl(px(22.))
+                                .flex_none()
+                                .cursor_pointer()
+                                .hover(|b| b.bg(dialog_style::hover(0x51575f)))
+                                .child(label("Закрыть окно плагина", INK).text_size(px(12.)))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |v, _, _, cx| {
+                                        cx.stop_propagation();
+                                        if let Err(message) = v.native_editor(&rid, &sid, false) {
+                                            v.status = message;
+                                        }
+                                        v.floating = None;
+                                        cx.notify();
+                                    }),
+                                ),
+                        );
+                    }
+                    if Self::can_feed_key(slot) {
+                        let pick = Picker::KeySource(id.clone(), key.clone());
+                        entries.push(
+                            pack()
+                                .h(px(25.))
+                                .pl(px(22.))
+                                .flex_none()
+                                .cursor_pointer()
+                                .hover(|b| b.bg(dialog_style::hover(0x51575f)))
+                                .child(label("Подать на боковую цепь из…", INK).text_size(px(12.)))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |v, _, _, cx| {
+                                        cx.stop_propagation();
+                                        v.pick(pick.clone(), at);
+                                        cx.notify();
+                                    }),
+                                ),
+                        );
+                    }
+                    if slot.windows || native_ui::has_module(&slot.uri) {
+                        entries.push(
+                            pack()
+                                .h(px(25.))
+                                .pl(px(22.))
+                                .cursor_pointer()
+                                .hover(|b| b.bg(dialog_style::hover(0x51575f)))
+                                .child(label("Параметры окон плагинов…", INK).text_size(px(12.)))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|v, _, _, cx| {
+                                        cx.stop_propagation();
+                                        v.show_preferences(5);
+                                        cx.notify();
+                                    }),
+                                ),
+                        );
+                    }
+                    if !slot.controls.is_empty()
+                        || slot.inline_display
+                        || s.inline.contains_key(key)
+                    {
+                        let pick = Picker::Inline(id.clone(), key.clone());
+                        entries.push(
+                            pack()
+                                .h(px(25.))
+                                .pl(px(22.))
+                                .flex_none()
+                                .cursor_pointer()
+                                .hover(|b| b.bg(dialog_style::hover(0x51575f)))
+                                .child(label("Управление внутри канала…", INK).text_size(px(12.)))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |v, _, _, cx| {
+                                        cx.stop_propagation();
+                                        v.pick(pick.clone(), at);
+                                        cx.notify();
+                                    }),
+                                ),
+                        );
+                    }
+                }
+            }
+            Picker::Matrix(_, input, page) => return self.matrix(cx, s, route, *input, *page, at),
+            Picker::Ports(_, side, _) if route.master && !side.input => {
+                title(if s.music.room.is_some() {
+                    "Выход монитора"
+                } else {
+                    "Выход мастера"
+                });
+                tabs = tabs.child(label("Стереопара JACK / PipeWire", MUTED));
+                for pair in &s.ports.pairs {
+                    add(
+                        format!("{}  /  {}", pair[0], pair[1]),
+                        pair == &s.ports.active_output,
+                        Action::Output(pair.clone()),
+                    );
+                }
+            }
+            Picker::Ports(_, side, ch) | Picker::Apps(_, side, ch) => {
+                let apps = matches!(picker, Picker::Apps(..));
+                let side = side.resolve(route);
+                let channels = side.count(route);
+                title(match (side.input, side.midi) {
+                    (true, true) => "Входы MIDI",
+                    (false, true) => "Выходы MIDI",
+                    (true, false) => "Входы",
+                    (false, false) => "Выходы",
+                });
+                let mut ports = pack().id("port-tabs").overflow_x_scroll().flex_1();
+                for n in 0..channels {
+                    let route = id.clone();
+                    let input = side.input;
+                    ports = ports.child(tool(
+                        cx,
+                        ("port", n as usize),
+                        format!("{} {}", if input { "Вх." } else { "Вых." }, n + 1),
+                        n == *ch,
+                        move |v, _, _| {
+                            v.pick(
+                                if apps {
+                                    Picker::Apps(route.clone(), side, n)
+                                } else {
+                                    Picker::Ports(route.clone(), side, n)
+                                },
+                                at,
+                            )
+                        },
+                    ));
+                }
+                tabs = tabs.child(ports);
+                if !route.master {
+                    let other = if apps {
+                        Picker::Ports(id.clone(), side, *ch)
+                    } else {
+                        Picker::Apps(id.clone(), side, *ch)
+                    };
+                    tabs = tabs
+                        .child(
+                            tool(
+                                cx,
+                                "client-ports",
+                                if apps {
+                                    "Каналы"
+                                } else {
+                                    "Приложения"
+                                },
+                                apps,
+                                move |v, _, _| {
+                                    v.pick(other.clone(), at);
+                                    v.send(Action::Ports);
+                                },
+                            )
+                            .flex_none(),
+                        )
+                        .child(
+                            tool(cx, "refresh-ports", "↻", false, |v, _, _| {
+                                v.send(Action::Ports)
+                            })
+                            .flex_none(),
+                        );
+                }
+                if !apps && side.input && !side.midi && !route.master && (2..=8).contains(&channels)
+                {
+                    let wired = mixer::take_ports(route);
+                    for bank in s
+                        .ports
+                        .inputs
+                        .chunk_by(|a, b| a.split(':').next() == b.split(':').next())
+                        .flat_map(|group| group.chunks_exact(channels as usize))
+                    {
+                        let on = wired
+                            .as_ref()
+                            .is_some_and(|p| p.iter().zip(bank).all(|(a, b)| *a == b));
+                        let first = mixer::audio_port_name(&bank[0]);
+                        let last = mixer::audio_port_name(&bank[bank.len() - 1]);
+                        let name = if channels == 2 {
+                            format!("Стерео   {first} + {last}")
+                        } else {
+                            format!("{channels} вх.   {first} … {last}")
+                        };
+                        let device = bank[0].split(':').next().unwrap_or_default();
+                        add(
+                            format!("{name}   ·   {device}"),
+                            on,
+                            Action::Console(
+                                json!({"op":"device.input_bank","route":route.id,"ports":bank,"enabled":!on}),
+                            ),
+                        );
+                    }
+                }
+                if *ch < channels {
+                    for &page in if apps { &[2][..] } else { &[1, 0][..] } {
+                        for row in matrix::endpoints(s, route, side, page, *ch..*ch + 1) {
+                            if let Some((on, action)) = row.cells.into_iter().next() {
+                                let label = if page == 0 {
+                                    row.label
+                                } else {
+                                    format!("JACK   ·   {}", row.label)
+                                };
+                                add(label, on, action);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let cap = if plugins {
+            275.
+        } else if matches!(picker, Picker::Meter(_, _, true)) {
+            475.
+        } else {
+            425.
+        };
+        let h = (entries.len().max(plugin_count).max(1) as f32 * 25.)
+            .min((self.dimensions.1 - 100.).clamp(50., cap));
+        let mut rows = stack()
+            .id("picker-list")
+            .h(px(h))
+            .when(!plugins, |b| b.overflow_y_scroll());
+        if let Some(list) = plugin_list
+            && plugin_count > 0
+        {
+            rows = rows.child(list);
+        }
+        if entries.is_empty() && plugin_count == 0 {
+            rows = rows.child(label(
+                if matches!(picker, Picker::Curve(..)) {
+                    "На полосе ещё нет точек"
+                } else if matches!(picker, Picker::KeySource(..)) {
+                    "Нет свободных входов или источников"
+                } else if matches!(picker, Picker::Sends(..)) {
+                    "Нет свободных шин"
+                } else if parameters {
+                    "Нет подходящих параметров"
+                } else if plugins {
+                    "Эффекты не найдены"
+                } else {
+                    "Нет доступных аудиопортов"
+                },
+                MUTED,
+            ));
+        }
+        stack()
+            .absolute()
+            .w(px(if parameters || plugins { 380. } else { 286. }))
+            .p_1()
+            .bg(dialog_style::raised(0x303031))
+            .when_some(dialog_style::current(), |b, _| b.rounded(px(7.)))
+            .shadow_lg()
+            .border_1()
+            .border_color(dialog_style::edge(BLACK))
+            .occlude()
+            .left(at.x.min(px(
+                (self.dimensions.0 - if parameters || plugins { 384. } else { 290. }).max(0.),
+            )))
+            .top(at.y.min(px((self.dimensions.1 - h - 65.).max(0.))))
+            .child(
+                pack()
+                    .h(px(23.))
+                    .child(label(header, GOLD).pl_1().truncate().flex_1())
+                    .when(plugins, |b| {
+                        let target = id.clone();
+                        let post = matches!(picker, Picker::Plugins(_, true));
+                        let query = query.to_owned();
+                        b.child(tool(
+                            cx,
+                            "open-chain",
+                            "Тип, автор, цепочка…",
+                            false,
+                            move |v, _, _| v.choose_chain(target.clone(), post, query.clone()),
+                        ))
+                    })
+                    .when(patching, |b| {
+                        let side = match picker {
+                            Picker::Ports(_, side, _) | Picker::Apps(_, side, _) => {
+                                side.resolve(route)
+                            }
+                            _ => return b,
+                        };
+                        let target = id.clone();
+                        let other = id.clone();
+                        b.when(side.other().count(route) > 0, |b| {
+                            b.child(
+                                tool(
+                                    cx,
+                                    "ports-kind",
+                                    side.other().label(),
+                                    false,
+                                    move |v, _, _| {
+                                        v.pick(Picker::Ports(other.clone(), side.other(), 0), at);
+                                        v.send(Action::Ports);
+                                    },
+                                )
+                                .text_size(px(11.)),
+                            )
+                        })
+                        .child(
+                            tool(cx, "matrix", "Матрица…", false, move |v, _, _| {
+                                v.pick(Picker::Matrix(target.clone(), side, 0), at);
+                                v.send(Action::Ports);
+                            })
+                            .text_size(px(11.)),
+                        )
+                    }),
+            )
+            .child(tabs)
+            .child(rows.children(entries))
+            .on_mouse_down_out(cx.listener(|v, _, _, cx| {
+                v.floating = None;
+                cx.notify();
+            }))
+    }
+}
+
+pub(super) fn automation_choices(route: &Strip, query: &str) -> Vec<(fx_lane::Endpoint, String)> {
+    let words = query.to_lowercase();
+    let mut res = Vec::new();
+    let mut ordered: Vec<_> = route.slots.iter().enumerate().collect();
+    ordered.sort_by_key(|(_, s)| match s.kind.as_str() {
+        "fader" => 0,
+        "send" => 1,
+        _ => 2,
+    });
+    for (i, fx) in ordered {
+        let name = if fx.kind == "fader" {
+            "Канал"
+        } else if fx.alias.is_empty() {
+            &fx.name
+        } else {
+            &fx.alias
+        };
+        for p in &fx.controls {
+            if p.automation.is_none() {
+                continue;
+            }
+            let synonyms = match (fx.kind.as_str(), p.index) {
+                ("fader", 0) => "громкость уровень фейдер gain volume fader",
+                ("fader", 1) => "вход усиление trim",
+                ("fader", 2) => "выключить mute",
+                ("fader", 3) => "азимут pan balance",
+                ("fader", 4) => "ширина width",
+                ("send", 0) => "send aux уровень",
+                _ => "",
+            };
+            let key = format!("{} {} {} {}", fx.name, name, p.label, synonyms).to_lowercase();
+            if !words.split_whitespace().all(|w| key.contains(w)) {
+                continue;
+            }
+            res.push((
+                fx_lane::Endpoint {
+                    slot: fx.id.clone(),
+                    index: p.index,
+                },
+                format!(
+                    "{} · {}     {}  {}",
+                    i + 1,
+                    name,
+                    p.label,
+                    if p.automation.as_ref().is_some_and(|a| a.play) {
+                        "▶"
+                    } else {
+                        ""
+                    }
+                ),
+            ));
+        }
+    }
+    res
+}

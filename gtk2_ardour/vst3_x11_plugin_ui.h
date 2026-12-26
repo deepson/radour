@@ -26,6 +26,10 @@
 
 #include "vst3_plugin_ui.h"
 
+#ifdef __linux__
+namespace DAWLab { class YabridgeGeometry; }
+#endif
+
 class VST3X11PluginUI : public VST3PluginUI
 {
 public:
@@ -43,6 +47,9 @@ private:
 	void resize_callback (int, int);
 
 	Gtk::Socket _gui_widget;
+#ifdef __linux__
+	std::unique_ptr<DAWLab::YabridgeGeometry> _bridge_geometry;
+#endif
 
 };
 

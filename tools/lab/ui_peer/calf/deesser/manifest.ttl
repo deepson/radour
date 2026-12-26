@@ -1,0 +1,10 @@
+@prefix lv2: <http://lv2plug.in/ns/lv2core#> .
+@prefix ui: <http://lv2plug.in/ns/extensions/ui#> .
+@prefix kx: <http://kxstudio.sf.net/ns/lv2ext/external-ui#> .
+
+<http://calf.sourceforge.net/plugins/Deesser> ui:ui <urn:dawlab:calf-deesser:external-v1> .
+<urn:dawlab:calf-deesser:external-v1>
+    a kx:Widget ;
+    lv2:binary <deesser-ui.so> ;
+    lv2:optionalFeature <http://lv2plug.in/ns/ext/options#options>, <http://lv2plug.in/ns/ext/urid#map> ;
+    lv2:extensionData ui:idleInterface .

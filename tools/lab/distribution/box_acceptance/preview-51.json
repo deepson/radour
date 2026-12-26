@@ -1,0 +1,290 @@
+{
+  "archive_sha256": "bba55f65ea78ca334e01233eca7e37d013644ea6bade7f7c9163aa8fa19feeb5",
+  "components": {
+    "lv2_blockers": [
+      "LSP: check source availability for every plugin against the installed licensing notice",
+      "lsp-plugins-lv2: corresponding source and build recipe for this exact binary not included",
+      "lsp-plugins-lv2: complete upstream copyright and third-party notices not verified",
+      "Calf: verify separate redistribution terms and notices for SoundFonts and artwork",
+      "calf: complete upstream copyright and third-party notices not verified",
+      "EQ10Q: reconcile GPL-2.0-or-later in README with the package license declaration",
+      "eq10q: corresponding source and build recipe for this exact binary not included",
+      "eq10q: complete upstream copyright and third-party notices not verified",
+      "calf: local DSP source supplied, upstream provenance and packaging completeness not verified"
+    ],
+    "lv2_files": 946,
+    "runtime_files": 1822,
+    "runtime_missing_materials": [
+      "dxvk:license",
+      "dxvk:source",
+      "wine:source",
+      "yabridge:source"
+    ]
+  },
+  "counts": {
+    "release": 16,
+    "warning": 3
+  },
+  "dependencies": {
+    "declared": 213,
+    "extra_transitive": [
+      "libdw.so.1",
+      "libelf.so.1",
+      "libexif.so.12",
+      "libgstallocators-1.0.so.0",
+      "libltdl.so.7",
+      "libnl-3.so.200",
+      "libnl-genl-3.so.200",
+      "liborc-0.4.so.0",
+      "libunwind.so.8"
+    ],
+    "host_elf": 222,
+    "interpreters": [
+      "/lib64/ld-linux-x86-64.so.2"
+    ],
+    "max_required": {
+      "studio": {
+        "CXXABI": "1.3.15",
+        "GCC": "4.2.0",
+        "GLIBC": "2.44",
+        "GLIBCXX": "3.4.32"
+      },
+      "wine": {
+        "GCC": "3.3.1",
+        "GLIBC": "2.38"
+      },
+      "yabridge": {
+        "CXXABI": "1.3.15",
+        "GCC": "4.2.0",
+        "GLIBC": "2.39",
+        "GLIBCXX": "3.4.35"
+      }
+    },
+    "max_version_examples": {
+      "studio": {
+        "CXXABI": [
+          "lib/ardour9/ardour-9.8.10",
+          "lib/ardour9/ardour-vst3-scanner",
+          "lib/ardour9/backends/libalsa_audiobackend.so"
+        ],
+        "GCC": [
+          "lib/ardour9/ardour-9.8.10",
+          "lib/ardour9/libardour.so.3.0.0",
+          "lib/ardour9/surfaces/libardour_mcp_http.so"
+        ],
+        "GLIBC": [
+          "lib/ardour9/libardour.so.3.0.0"
+        ],
+        "GLIBCXX": [
+          "lib/ardour9/LV2/calf.lv2/calf.so",
+          "lib/ardour9/ardour-9.8.10",
+          "lib/ardour9/ardour-vst-scanner"
+        ]
+      },
+      "wine": {
+        "GCC": [
+          "runtime/wine/lib/wine/x86_64-unix/winepulse.so"
+        ],
+        "GLIBC": [
+          "runtime/wine/bin/wineserver",
+          "runtime/wine/lib/wine/x86_64-unix/crypt32.so",
+          "runtime/wine/lib/wine/x86_64-unix/mountmgr.so"
+        ]
+      },
+      "yabridge": {
+        "CXXABI": [
+          "runtime/yabridge/libyabridge-clap.so",
+          "runtime/yabridge/libyabridge-vst2.so",
+          "runtime/yabridge/libyabridge-vst3.so"
+        ],
+        "GCC": [
+          "runtime/yabridge/yabridgectl"
+        ],
+        "GLIBC": [
+          "runtime/yabridge/yabridgectl"
+        ],
+        "GLIBCXX": [
+          "runtime/yabridge/libyabridge-clap.so",
+          "runtime/yabridge/libyabridge-vst2.so",
+          "runtime/yabridge/libyabridge-vst3.so"
+        ]
+      }
+    },
+    "missing": [],
+    "missing_versions": {},
+    "provider_version_pairs": 186,
+    "studio_elf": 150
+  },
+  "entries": {
+    "directory": 149,
+    "file": 4034,
+    "link": 48
+  },
+  "findings": [
+    {
+      "code": "home_reference",
+      "level": "release",
+      "location": "lib/ardour9/ardour-9.8.10"
+    },
+    {
+      "code": "home_reference",
+      "level": "release",
+      "location": "lib/ardour9/hardour-9.8.10"
+    },
+    {
+      "code": "home_reference",
+      "level": "release",
+      "location": "lib/ardour9/libardour.so.3.0.0"
+    },
+    {
+      "code": "home_reference",
+      "level": "release",
+      "location": "lib/ardour9/libytk.so.2.24.23"
+    },
+    {
+      "code": "home_reference",
+      "level": "release",
+      "location": "lib/ardour9/luasession"
+    },
+    {
+      "code": "home_reference",
+      "level": "release",
+      "location": "lib/ardour9/surfaces/libardour_mcp_http.so"
+    },
+    {
+      "code": "home_reference",
+      "level": "release",
+      "location": "lib/ardour9/utils/dawlab9-export"
+    },
+    {
+      "code": "home_reference",
+      "level": "release",
+      "location": "lib/ardour9/utils/dawlab9-new_empty_session"
+    },
+    {
+      "code": "home_reference",
+      "level": "release",
+      "location": "lib/ardour9/utils/dawlab9-new_session"
+    },
+    {
+      "code": "lv2_publication_blocked",
+      "level": "release",
+      "location": "share/dawlab/lv2.json"
+    },
+    {
+      "code": "manifest_authenticity_not_confirmed",
+      "level": "release",
+      "location": "SHA256SUMS"
+    },
+    {
+      "code": "runtime_publication_blocked",
+      "level": "release",
+      "location": "share/dawlab/runtime.json"
+    },
+    {
+      "code": "source_correspondence_not_confirmed",
+      "level": "release",
+      "location": "core"
+    },
+    {
+      "code": "unverified_plugin_source",
+      "level": "release",
+      "location": "calf.lv2"
+    },
+    {
+      "code": "unverified_plugin_source",
+      "level": "release",
+      "location": "lsp-plugins.lv2"
+    },
+    {
+      "code": "unverified_plugin_source",
+      "level": "release",
+      "location": "sapistaEQv2.lv2"
+    },
+    {
+      "code": "no_packaged_lv2_ui",
+      "level": "warning",
+      "location": "calf.lv2"
+    },
+    {
+      "code": "no_packaged_lv2_ui",
+      "level": "warning",
+      "location": "sapistaEQv2.lv2"
+    },
+    {
+      "code": "runtime_partial",
+      "level": "warning",
+      "location": "share/dawlab/runtime.json"
+    }
+  ],
+  "helpers": {
+    "audit.py": "a442fd49417c1f0f9cbc795331ed81582f542e15cb3199c59dd2807ad292d3ae",
+    "path_report.py": "355ea6ec690e0750f6b83ef788d816d3ed4c1bdf918e257d25cf5b2623fe1775"
+  },
+  "local": true,
+  "path_markers": {
+    "cause_counts": {
+      "config_flags": 2,
+      "config_prefix": 1,
+      "literal": 9,
+      "locale_dir": 4,
+      "module_dir": 1,
+      "rust_registry": 225
+    },
+    "rule_counts": {
+      "home_reference": 242
+    }
+  },
+  "redistributable": false,
+  "schema": 1,
+  "stats": {
+    "application": "ardour-9.8.10",
+    "audio_backends": [
+      "libalsa_audiobackend.so",
+      "libdummy_audiobackend.so",
+      "libjack_audiobackend.so",
+      "libpulseaudio_backend.so"
+    ],
+    "declared_external": 200,
+    "direct_external": 67,
+    "files": 4081,
+    "lv2_bundles": [
+      "calf.lv2",
+      "lsp-plugins.lv2",
+      "sapistaEQv2.lv2"
+    ],
+    "lv2_plugins": 267,
+    "lv2_publication_blockers": 9,
+    "manifest_sha256": "e7301d01aa431998ad4a76a2e756e839596f3d2b7b8ea8dc1b3526c410e33574",
+    "missing_runtime": [
+      "vkd3d-proton"
+    ],
+    "native_elf": 93,
+    "project_wizard": true,
+    "python_helpers": [
+      "dawlab-installer",
+      "dawlab-windows-vst",
+      "dawlab-rt-check",
+      "dawlab-groups",
+      "dawlab-scan-windows",
+      "dawlab-launch-windows",
+      "dawlab-remember-windows",
+      "dawlab-rt-compare",
+      "dawlab-rt-trace",
+      "dawlab-compat-check"
+    ],
+    "runtime_components": [
+      "dxvk",
+      "wine",
+      "yabridge"
+    ],
+    "runtime_missing_materials": 4,
+    "symlinks": 48
+  },
+  "unverified": [
+    "independent signature and provenance",
+    "complete corresponding sources, build instructions and third-party notices",
+    "absence of personal data beyond the static checks",
+    "loader resolution, ABI, dlopen, graphics, audio devices and plugin execution"
+  ]
+}

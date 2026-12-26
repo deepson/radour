@@ -119,6 +119,25 @@
       <menuitem action='set-punch-from-edit-range'/>
       <menuitem action='set-session-from-edit-range'/>
 
+      <menu action="DubMenu">
+        <menuitem action='dub-show'/>
+        <menuitem action='dub-monitor'/>
+        <separator/>
+        <menuitem action='dub-prev'/>
+        <menuitem action='dub-next'/>
+        <menuitem action='dub-repeat'/>
+        <menuitem action='dub-range'/>
+        <separator/>
+        <menuitem action='dub-prev-project'/>
+        <menuitem action='dub-next-project'/>
+        <menuitem action='dub-repeat-project'/>
+        <menuitem action='dub-range-project'/>
+        <separator/>
+        <menuitem action='dub-gain'/>
+        <menuitem action='dub-gain-up'/>
+        <menuitem action='dub-gain-down'/>
+      </menu>
+
       <menu action="MovePlayHeadMenu">
         <menuitem action='set-playhead'/>
         <menuitem action='playhead-to-edit'/>
@@ -201,6 +220,7 @@
       <menuitem action='ToggleClick'/>
       <menuitem action='EditorEditing/toggle-follow-playhead'/>
       <menuitem action='EditorEditing/toggle-stationary-playhead'/>
+      <menuitem action='toggle-smooth-follow'/>
       <menuitem action='ToggleFollowEdits'/>
       <menuitem action='ToggleExternalSync'/>
       <menuitem action='panic'/>
@@ -425,6 +445,9 @@
         <menuitem action='toggle-opaque-region'/>
         <menuitem action='toggle-region-mute'/>
         <menuitem action='normalize-region'/>
+        <menuitem action='dub-gain'/>
+        <menuitem action='dub-gain-up'/>
+        <menuitem action='dub-gain-down'/>
         <menuitem action='boost-region-gain'/>
         <menuitem action='cut-region-gain'/>
         <menuitem action='reset-region-gain'/>
@@ -748,6 +771,9 @@
 
       <separator/><!-- Plugin Related !-->
       <menuitem action='toggle-plugin-manager'/>
+#ifdef DAWLAB_HOSTS
+      <menuitem action='lab-plugin-hosts'/>
+#endif
 #ifndef MIXBUS
       <menuitem action='toggle-io-plugins'/>
 #endif

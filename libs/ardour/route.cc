@@ -4792,6 +4792,10 @@ Route::update_signal_latency (bool apply_to_delayline, bool* delayline_update_ne
 	 */
 	if (is_master() || is_monitor () || output_effectively_connected ()) {
 		_output_latency = _output->latency ();
+	} else if (apply_to_delayline && _delayline && _main_outs && _output->n_ports ().n_total () && !_output->connected ()) {
+		// Use the very same private latency just propagated from Master,
+		// even when its processor latency has not yet been cached.
+		_output_latency = play_lat_out;
 	} else if (_session.master_out ()) {
 		/* We cannot use `_session.master_out()->input()->latency()` because that would return capture latency.
 		 * Also in case of Mixbus, the master-bus does not have any inputs.
@@ -5435,7 +5439,7 @@ Route::unknown_processors () const
 
 
 samplecnt_t
-Route::update_port_latencies (PortSet& from, PortSet& to, bool playback, samplecnt_t our_latency) const
+Route::update_port_latencies (PortSet& from, PortSet& to, bool playback, samplecnt_t our_latency, PlaybackLatency* pass) const
 {
 	/* we assume that all our input ports feed all our output ports. its not
 	   universally true, but the alternative is way too corner-case to worry about.
@@ -5486,8 +5490,17 @@ Route::update_port_latencies (PortSet& from, PortSet& to, bool playback, samplec
 	 * actual connected latency.
 	 */
 	if (playback && _main_outs && !connected && _delayline) {
-		all_connections.min = _main_outs->playback_offset () - _main_outs->input_latency ();
-		all_connections.max = _main_outs->playback_offset () - _main_outs->input_latency ();
+		// During the first pass Delivery may still describe the previous
+		// graph. A fresh Master latency includes downstream routes (e.g.
+		// Monitor), hardware, and the Master's current processors.
+		samplecnt_t fallback = _main_outs->playback_offset () - _main_outs->input_latency ();
+		if (pass && pass->master >= 0) {
+			fallback = pass->master;
+		} else if (pass) {
+			pass->mixed |= pass->pending >= 0 && pass->pending != fallback;
+			pass->pending = fallback;
+		}
+		all_connections.min = all_connections.max = fallback;
 	}
 
 	/* set the "from" port latencies to the max/min range of all their connections */
@@ -5513,6 +5526,12 @@ Route::update_port_latencies (PortSet& from, PortSet& to, bool playback, samplec
 samplecnt_t
 Route::set_private_port_latencies (bool playback) const
 {
+	return propagate_port_latencies (playback, nullptr);
+}
+
+samplecnt_t
+Route::propagate_port_latencies (bool playback, PlaybackLatency* pass) const
+{
 	samplecnt_t own_latency = 0;
 
 	/* Processor list not protected by lock: MUST BE CALLED FROM PROCESS THREAD
@@ -5534,10 +5553,10 @@ Route::set_private_port_latencies (bool playback) const
 
 	if (playback) {
 		/* playback: propagate latency from "outside the route" to outputs to inputs */
-		return update_port_latencies (*_output->ports (), *_input->ports (), true, own_latency);
+		return update_port_latencies (*_output->ports (), *_input->ports (), true, own_latency, pass);
 	} else {
 		/* capture: propagate latency from "outside the route" to inputs to outputs */
-		return update_port_latencies (*_input->ports (), *_output->ports (), false, own_latency);
+		return update_port_latencies (*_input->ports (), *_output->ports (), false, own_latency, nullptr);
 	}
 }
 

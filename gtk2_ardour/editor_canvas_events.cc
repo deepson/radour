@@ -157,6 +157,10 @@ Editor::track_canvas_scroll (GdkEventScroll* ev)
 bool
 Editor::canvas_scroll_event (GdkEventScroll *event, bool from_canvas)
 {
+	if (!_session || _session->loading () || _session->deletion_in_progress ()) {
+		return false;
+	}
+
 	if (from_canvas) {
 		std::optional<ArdourCanvas::Rect> rulers = _time_markers_group->bounding_box();
 		if (rulers && rulers->contains (Duple (event->x, event->y))) {
@@ -1021,6 +1025,9 @@ Editor::canvas_ruler_event (GdkEvent *event, ArdourCanvas::Item* item, ItemType 
 	bool handled = false;
 
 	if (event->type == GDK_SCROLL) {
+		if (!_session || _session->loading () || _session->deletion_in_progress ()) {
+			return false;
+		}
 
 		/* scroll events in the rulers are handled a little differently from
 		   scrolling elsewhere in the canvas.
@@ -1273,6 +1280,9 @@ Editor::canvas_grid_zone_event (GdkEvent* event)
 	switch (event->type) {
 
 		case GDK_BUTTON_PRESS:
+			if (!_session || _session->loading () || _session->deletion_in_progress ()) {
+				return false;
+			}
 			if (event->button.button == 1) {
 				choose_mapping_drag (_canvas_grid_zone, event);
 			}

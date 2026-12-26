@@ -363,8 +363,10 @@ SlavableAutomationControl::remove_master (std::shared_ptr<AutomationControl> m)
 		double new_val = old_val * master_ratio;
 
 		if (old_val != new_val) {
-			timepos_t foo;
-			AutomationControl::set_double (new_val, foo, Controllable::NoGroup);
+			/* Evoral::Control::set_double's third argument is to_list.
+			 * NoGroup converts to true and writes an extra point at zero
+			 * which would be scaled a second time below. */
+			AutomationControl::set_double (new_val);
 		}
 
 		/* ..and update automation */
@@ -440,8 +442,8 @@ SlavableAutomationControl::clear_masters ()
 			double new_val = old_val * master_ratio;
 
 			if (old_val != new_val) {
-				timepos_t foo;
-				AutomationControl::set_double (new_val, foo, Controllable::NoGroup);
+				/* Only update the raw gain. Scale existing events once below. */
+				AutomationControl::set_double (new_val);
 			}
 
 			/* ..and update automation */
@@ -646,7 +648,7 @@ SlavableAutomationControl::use_saved_master_ratios ()
 		return;
 	}
 
-	PBD::RWLock::ReaderLock lm (master_lock);
+	PBD::RWLock::WriterLock lm (master_lock);
 
 	XMLNodeList nlist = _masters_node->children();
 	XMLNodeIterator niter;

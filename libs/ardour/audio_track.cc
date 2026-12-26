@@ -156,8 +156,8 @@ AudioTrack::set_state_part_two ()
 		} else if ((prop = fnode->property (X_("playlist"))) != 0) {
 			freeze_pl = _session.playlists()->by_name (prop->value());
 		}
-		if (freeze_pl) {
-			_freeze_record.playlist = std::dynamic_pointer_cast<AudioPlaylist> (freeze_pl);
+		_freeze_record.playlist = std::dynamic_pointer_cast<AudioPlaylist> (freeze_pl);
+		if (_freeze_record.playlist) {
 			_freeze_record.playlist->use();
 		} else {
 			_freeze_record.playlist.reset ();
@@ -175,7 +175,7 @@ AudioTrack::set_state_part_two ()
 				continue;
 			}
 
-			if ((prop = (*citer)->property (X_("id"))) == 0) {
+			if ((*citer)->children().empty() || (prop = (*citer)->property (X_("id"))) == 0) {
 				continue;
 			}
 
@@ -313,7 +313,8 @@ AudioTrack::freeze_me (InterThreadInfo& itt)
 	string dir;
 	string region_name;
 
-	if ((_freeze_record.playlist = std::dynamic_pointer_cast<AudioPlaylist>(playlist())) == 0) {
+	auto original = std::dynamic_pointer_cast<AudioPlaylist> (playlist ());
+	if (!original || _freeze_record.playlist || original->frozen ()) {
 		return;
 	}
 
@@ -323,7 +324,7 @@ AudioTrack::freeze_me (InterThreadInfo& itt)
 
 		string candidate;
 
-		candidate = string_compose ("<F%2>%1", _freeze_record.playlist->name(), n);
+		candidate = string_compose ("<F%2>%1", original->name(), n);
 
 		if (_session.playlists()->by_name (candidate) == 0) {
 			new_playlist_name = candidate;
@@ -336,7 +337,7 @@ AudioTrack::freeze_me (InterThreadInfo& itt)
 
 	if (n == (UINT_MAX-1)) {
 	  error << string_compose (X_("There are too many frozen versions of playlist \"%1\""
-			    " to create another one"), _freeze_record.playlist->name())
+			    " to create another one"), original->name())
 	       << endmsg;
 		return;
 	}
@@ -346,36 +347,6 @@ AudioTrack::freeze_me (InterThreadInfo& itt)
 	if ((res = _session.write_one_track (*this, _session.current_start_sample(), _session.current_end_sample(),
 					true, srcs, itt, main_outs(), false, false, true, "")) == 0) {
 		return;
-	}
-
-	_freeze_record.processor_info.clear ();
-
-	{
-		PBD::RWLock::ReaderLock lm (_processor_lock);
-
-		for (ProcessorList::iterator r = _processors.begin(); r != _processors.end(); ++r) {
-
-			if (std::dynamic_pointer_cast<PeakMeter>(*r)) {
-				continue;
-			}
-
-			if (!can_freeze_processor (*r)) {
-				break;
-			}
-
-			FreezeRecordProcessorInfo* frii  = new FreezeRecordProcessorInfo ((*r)->get_state(), (*r));
-
-			frii->id = (*r)->id();
-
-			_freeze_record.processor_info.push_back (frii);
-
-			/* now deactivate the processor, */
-			if (!std::dynamic_pointer_cast<Amp>(*r) && *r != _disk_reader && *r != main_outs()) {
-				(*r)->deactivate ();
-			}
-
-			_session.set_dirty ();
-		}
 	}
 
 	new_playlist = PlaylistFactory::create (DataType::AUDIO, _session, new_playlist_name, false);
@@ -409,20 +380,89 @@ AudioTrack::freeze_me (InterThreadInfo& itt)
 	new_playlist->set_frozen (true);
 	region->set_locked (true);
 
-	use_playlist (DataType::AUDIO, std::dynamic_pointer_cast<AudioPlaylist>(new_playlist));
+	apply_freeze (new_playlist);
+}
+
+bool
+AudioTrack::apply_freeze (std::shared_ptr<Playlist> const& rendered)
+{
+	auto original = std::dynamic_pointer_cast<AudioPlaylist> (playlist ());
+	if (!original || original->frozen () || _freeze_record.playlist || !rendered ||
+	    !rendered->frozen () || rendered->get_orig_track_id () != id () ||
+	    !std::dynamic_pointer_cast<AudioPlaylist> (rendered)) {
+		return false;
+	}
+
+	/* A failed render must never leave a reference that unfreeze or
+	 * destruction would release without a matching use(). */
+	original->use ();
+	if (use_playlist (DataType::AUDIO, rendered)) {
+		original->release ();
+		return false;
+	}
+	_freeze_record.playlist = original;
+	bool rendered_gain = false;
+	bool rendered_trim = false;
+
+	{
+		PBD::RWLock::ReaderLock lm (_processor_lock);
+
+		for (ProcessorList::iterator r = _processors.begin(); r != _processors.end(); ++r) {
+
+			if (std::dynamic_pointer_cast<PeakMeter>(*r)) {
+				continue;
+			}
+
+			if (!can_freeze_processor (*r)) {
+				break;
+			}
+
+			unique_ptr<XMLNode> state (&(*r)->get_state ());
+			FreezeRecordProcessorInfo* frii = new FreezeRecordProcessorInfo (*state, *r);
+			rendered_gain |= *r == amp ();
+			rendered_trim |= *r == trim ();
+
+			frii->id = (*r)->id();
+
+			_freeze_record.processor_info.push_back (frii);
+
+			/* now deactivate the processor, */
+			if (!std::dynamic_pointer_cast<Amp>(*r) && *r != _disk_reader && *r != main_outs()) {
+				(*r)->deactivate ();
+			}
+
+		}
+	}
+
 	_disk_writer->set_record_enabled (false);
 
-	_freeze_record.playlist->use(); // prevent deletion
-
-	/* reset stuff that has already been accounted for in the freeze process */
-
-	gain_control()->set_value (GAIN_COEFF_UNITY, Controllable::NoGroup);
-	gain_control()->set_automation_state (Off);
-
-	/* XXX need to use _main_outs _panner->set_automation_state (Off); */
+	/* Only the prefix up to the first routing processor was written.
+	 * In particular, keep the fader live after a pre-fader send, and
+	 * never apply the rendered input trim a second time. */
+	if (rendered_trim) {
+		trim_control ()->set_automation_state (Off);
+		trim_control ()->set_value (GAIN_COEFF_UNITY, Controllable::NoGroup);
+	}
+	if (rendered_gain) {
+		gain_control ()->set_automation_state (Off);
+		gain_control ()->set_value (GAIN_COEFF_UNITY, Controllable::NoGroup);
+	}
 
 	_freeze_record.state = Frozen;
-	FreezeChange(); /* EMIT SIGNAL */
+	_session.set_dirty ();
+	FreezeChange (); /* EMIT SIGNAL */
+	return true;
+}
+
+bool
+AudioTrack::freeze_includes (PBD::ID const& processor) const
+{
+	for (auto const* info : _freeze_record.processor_info) {
+		if (info->id == processor) {
+			return true;
+		}
+	}
+	return false;
 }
 
 void

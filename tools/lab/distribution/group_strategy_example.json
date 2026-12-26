@@ -1,0 +1,168 @@
+{
+  "schema_version": 1,
+  "profiles": [
+    {
+      "id": "studio",
+      "name": "Озвучка · монтаж и запись",
+      "environment_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "source_pin": "1111111111111111111111111111111111111111111111111111111111111111",
+      "host": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "runtime": "wine-dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "prefix": "/demo/studio",
+      "rate": 48000,
+      "block": 128,
+      "max_instances": 3,
+      "modules": {
+        "VoiceEQ.so": {
+          "id": "VoiceEQ",
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "target": "/demo/studio/drive_c/FX/VoiceEQ.dll",
+          "state": "ready",
+          "bitness": 64
+        },
+        "Ess.so": {
+          "id": "Ess",
+          "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "target": "/demo/studio/drive_c/FX/Ess.dll",
+          "state": "ready",
+          "bitness": 64
+        },
+        "Level.so": {
+          "id": "Level",
+          "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+          "target": "/demo/studio/drive_c/FX/Level.dll",
+          "state": "ready",
+          "bitness": 64
+        },
+        "Gain.so": {
+          "id": "Gain",
+          "sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+          "target": "/demo/studio/drive_c/FX/Gain.dll",
+          "state": "ready",
+          "bitness": 64
+        },
+        "Warm.so": {
+          "id": "Warm",
+          "sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+          "target": "/demo/studio/drive_c/FX/Warm.dll",
+          "state": "ready",
+          "bitness": 64
+        },
+        "Gate.so": {
+          "id": "Gate",
+          "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+          "target": "/demo/studio/drive_c/FX/Gate.dll",
+          "state": "ready",
+          "bitness": 64
+        }
+      },
+      "tracks": [
+        {
+          "id": "anna",
+          "name": "Анна · монтаж",
+          "usage": "playback",
+          "graph_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "slots": [
+            {
+              "id": "anna-eq",
+              "module": "VoiceEQ.so",
+              "name": "Эквалайзер"
+            },
+            {
+              "id": "anna-de",
+              "module": "Ess.so",
+              "name": "Деэссер"
+            },
+            {
+              "id": "anna-comp",
+              "module": "Level.so",
+              "name": "Компрессор"
+            },
+            {
+              "id": "anna-gain",
+              "module": "Gain.so",
+              "name": "Уровень"
+            },
+            {
+              "id": "anna-sat",
+              "module": "Warm.so",
+              "name": "Насыщение"
+            }
+          ],
+          "features": []
+        },
+        {
+          "id": "boris",
+          "name": "Борис · дубль",
+          "usage": "record",
+          "graph_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "slots": [
+            {
+              "id": "boris-eq",
+              "module": "VoiceEQ.so",
+              "name": "Эквалайзер"
+            },
+            {
+              "id": "boris-gate",
+              "module": "Gate.so",
+              "name": "Шумовой порог"
+            }
+          ],
+          "features": []
+        }
+      ]
+    },
+    {
+      "id": "control",
+      "name": "Контрольная раскладка · четыре Gain",
+      "environment_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "source_pin": "2222222222222222222222222222222222222222222222222222222222222222",
+      "host": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "runtime": "proton-dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "prefix": "/demo/control",
+      "rate": 48000,
+      "block": 128,
+      "max_instances": 4,
+      "modules": {
+        "Gain64.so": {
+          "id": "Gain64",
+          "sha256": "5fece8de32d45b6e9d0c58f19abb56220c0b3e3a407dee00f9b0d6973f9e5789",
+          "target": "/demo/control/drive_c/FX/Gain64.dll",
+          "state": "ready",
+          "bitness": 64
+        }
+      },
+      "tracks": [
+        {
+          "id": "test",
+          "name": "Контроль",
+          "usage": "playback",
+          "graph_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "slots": [
+            {
+              "id": "test-1",
+              "module": "Gain64.so",
+              "name": "Gain 1"
+            },
+            {
+              "id": "test-2",
+              "module": "Gain64.so",
+              "name": "Gain 2"
+            },
+            {
+              "id": "test-3",
+              "module": "Gain64.so",
+              "name": "Gain 3"
+            },
+            {
+              "id": "test-4",
+              "module": "Gain64.so",
+              "name": "Gain 4"
+            }
+          ],
+          "features": []
+        }
+      ]
+    }
+  ]
+}

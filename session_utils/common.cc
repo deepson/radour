@@ -30,6 +30,7 @@
 #include "pbd/transmitter.h"
 
 #include "ardour/audioengine.h"
+#include "ardour/lab_locale.h"
 #include "ardour/filename_extensions.h"
 #include "ardour/lua_api.h"
 #include "ardour/types.h"
@@ -39,8 +40,6 @@
 using namespace std;
 using namespace ARDOUR;
 using namespace PBD;
-
-static const char* localedir = LOCALEDIR;
 
 class LogReceiver : public Receiver
 {
@@ -116,7 +115,8 @@ static MyEventLoop *event_loop;
 void
 SessionUtils::init (bool print_log)
 {
-	if (!ARDOUR::init (true, localedir)) {
+	const std::string localedir = DAWLab::init_cli_locale (LOCALEDIR);
+	if (!ARDOUR::init (true, localedir.c_str ())) {
 		cerr << "Ardour failed to initialize\n" << endl;
 		::exit (EXIT_FAILURE);
 	}

@@ -91,6 +91,8 @@ private:
 	MidiFilter                  _shadow_midi_filter;
 	std::weak_ptr<MIDI::Parser> _trace_parser;
 	bool                        _data_fetched_for_cycle;
+	/* Outgoing prefix retained for the SMF writer until the end of the cycle. */
+	uint32_t                    _export_sent = 0;
 
 	void resolve_notes (void* buffer, samplepos_t when);
 	void pull_input (pframes_t nframes, bool adjust_speed);

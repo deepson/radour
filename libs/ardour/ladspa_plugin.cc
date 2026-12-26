@@ -56,6 +56,9 @@
 
 #include "ardour/session.h"
 #include "ardour/ladspa_plugin.h"
+#ifdef __linux__
+#include "lab_plugin_guard.h"
+#endif
 #include "ardour/buffer_set.h"
 #include "ardour/audio_buffer.h"
 #include "ardour/filesystem_paths.h"
@@ -705,6 +708,11 @@ LadspaPlugin::latency_compute_run ()
 PluginPtr
 LadspaPluginInfo::load (Session& session)
 {
+#ifdef __linux__
+	if (!DAWLab::PluginGuard::allow (*this)) {
+		return PluginPtr ();
+	}
+#endif
 	try {
 		PluginPtr plugin (new LadspaPlugin (path, session.engine(), session, index, session.sample_rate()));
 		plugin->set_info(PluginInfoPtr(new LadspaPluginInfo(*this)));

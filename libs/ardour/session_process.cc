@@ -33,6 +33,7 @@
 #include "temporal/tempo.h"
 
 #include "ardour/audioengine.h"
+#include "ardour/offline_clock.h"
 #include "ardour/auditioner.h"
 #include "ardour/butler.h"
 #include "ardour/debug.h"
@@ -211,6 +212,11 @@ Session::no_roll (pframes_t nframes)
 
 	_global_locate_pending = locate_pending ();
 
+	// Only skip the idle graph. Transport stop and the butler still
+	// need ordinary process cycles before the first offline callback.
+	if (cold_export_waiting ()) {
+		return 0;
+	}
 	std::shared_ptr<GraphChain> graph_chain = _graph_chain;
 	if (graph_chain) {
 		DEBUG_TRACE(DEBUG::ProcessThreads,"calling graph/no-roll\n");
@@ -361,6 +367,22 @@ Session::calc_preroll_subcycle (samplecnt_t ns) const
 	return ns;
 }
 
+/* An event postponed from the schedule still has a sample. Restore its
+ * node before dispatch: persistent events (punch, skip, ranges) must remain
+ * scheduled, and one-shot events must be removable in the usual way. */
+static SessionEvent*
+take_immediate_event (list<SessionEvent*>& immediate, list<SessionEvent*>& scheduled)
+{
+	SessionEvent* ev = immediate.front ();
+	if (ev->action_sample == SessionEvent::Immediate) {
+		immediate.pop_front ();
+	} else {
+		auto pos = std::upper_bound (scheduled.begin (), scheduled.end (), ev, SessionEvent::compare);
+		scheduled.splice (pos, immediate, immediate.begin ());
+	}
+	return ev;
+}
+
 /** Process callback used when the auditioner is not active */
 void
 Session::process_with_events (pframes_t nframes)
@@ -391,9 +413,31 @@ Session::process_with_events (pframes_t nframes)
 	*/
 
 	while (!non_realtime_work_pending() && !immediate_events.empty()) {
-		SessionEvent *ev = immediate_events.front ();
-		immediate_events.pop_front ();
+		SessionEvent* ev = take_immediate_event (immediate_events, events);
 		process_event (ev);
+	}
+
+	/* Playlist edits may arrive much faster than the event queue drains.
+	 * Take them only when we can hand the buffers to the butler. In
+	 * particular, keep edits made during capture until recording ends.
+	 * As with OverwriteAll, snapshot all offsets before waking the butler.
+	 */
+	if (!non_realtime_work_pending () && !actively_recording () && _butler->take_playlist_scan ()) {
+		/* Clear before the snapshot, never after it. An edit published
+		 * while scanning can request another pass. */
+		bool overwrite = false;
+		std::shared_ptr<RouteList const> r = routes.reader ();
+		for (auto const& route : *r) {
+			auto const& reader = route->_disk_reader;
+			if (reader && reader->take_playlist_edit ()) {
+				reader->set_pending_overwrite (PlaylistModified);
+				overwrite = true;
+			}
+		}
+		if (overwrite) {
+			add_post_transport_work (PostTransportOverWrite);
+			_butler->schedule_transport_work ();
+		}
 	}
 
 	/* only count-in when going to roll at speed 1.0 */
@@ -779,8 +823,7 @@ Session::process_audition (pframes_t nframes)
 	*/
 
 	while (!non_realtime_work_pending() && !immediate_events.empty()) {
-		SessionEvent *ev = immediate_events.front ();
-		immediate_events.pop_front ();
+		SessionEvent* ev = take_immediate_event (immediate_events, events);
 		process_event (ev);
 	}
 
@@ -853,14 +896,21 @@ Session::maybe_sync_start (pframes_t & nframes)
 void
 Session::queue_event (SessionEvent* ev)
 {
-	if (deletion_in_progress ()) {
-		return;
-	} else if (loading ()) {
-		merge_event (ev);
-	} else {
+	{
 		PBD::Mutex::Lock lm (rb_write_lock);
-		pending_events.write (&ev, 1);
+		if (!deletion_in_progress ()) {
+			if (loading ()) {
+				lm.release (); // merging may enqueue more work
+				merge_event (ev);
+				return;
+			}
+			if (pending_events.write (&ev, 1) == 1) {
+				return;
+			}
+		}
 	}
+	/* Queue full or closed. Release captured objects outside the lock. */
+	delete ev;
 }
 
 void
@@ -903,14 +953,30 @@ Session::process_event (SessionEvent* ev)
 	   event for a time when the change is complete.
 	*/
 
-	if (non_realtime_work_pending()) {
-
-		/* except locates, which we have the capability to handle */
-
-		if (ev->type != SessionEvent::Locate && ev->type != SessionEvent::AutoLoop) {
+	bool const postpone = non_realtime_work_pending () && ev->type != SessionEvent::Locate && ev->type != SessionEvent::AutoLoop;
+	if (postpone || ev->type == SessionEvent::RealTimeOperation) {
+		/* Transfer ownership before queuing a postponed event or invoking
+		 * an RT operation whose return can delete it synchronously.
+		 * _remove_event would delete the event itself. */
+		if (ev->action_sample != SessionEvent::Immediate) {
+			auto i = std::find (events.begin (), events.end (), ev);
+			assert (i != events.end ());
+			if (i == events.end ()) {
+				return;
+			}
+			if (next_event == i) {
+				++next_event;
+			}
+			if (postpone) {
+				immediate_events.splice (immediate_events.end (), events, i);
+			} else {
+				events.erase (i);
+			}
+		} else if (postpone) {
+			immediate_events.push_back (ev);
+		}
+		if (postpone) {
 			DEBUG_TRACE (DEBUG::SessionEvents, string_compose ("Postponing and moving event to immediate queue: %1 @ %2\n", enum_2_string (ev->type), _transport_sample));
-			immediate_events.insert (immediate_events.end(), ev);
-			_remove_event (ev);
 			return;
 		}
 	}
@@ -1057,8 +1123,7 @@ Session::process_event (SessionEvent* ev)
 
 	case SessionEvent::RealTimeOperation:
 		process_rtop (ev);
-		del = false; // other side of RT request needs to clean up
-		break;
+		return;
 
 	case SessionEvent::AdjustPlaybackBuffering:
 		schedule_playback_buffering_adjustment ();

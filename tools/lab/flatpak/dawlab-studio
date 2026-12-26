@@ -1,0 +1,24 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -eu
+export ARDOUR_DLL_PATH=/app/lib/ardour9
+export ARDOUR_DATA_PATH=/app/share/ardour9
+export ARDOUR_CONFIG_PATH=/app/etc/ardour9
+export ARDOUR_SELF=/app/bin/dawlab-studio
+export LD_LIBRARY_PATH="$ARDOUR_DLL_PATH:/app/lib"
+export GTK_PATH="$ARDOUR_CONFIG_PATH:$ARDOUR_DLL_PATH"
+export VAMP_PATH="$ARDOUR_DLL_PATH/vamp"
+export UBUNTU_MENUPROXY=
+
+# Lilv scans one level. Keep each provider's bundles in its own directory.
+LV2_PATH=/app/lib/lv2:/usr/lib/lv2
+for provider in /app/extensions/LV2/*; do
+    case "${provider##*/}" in
+        *[!A-Za-z0-9_]*) continue ;;
+    esac
+    if [ -d "$provider/lv2" ] && [ ! -L "$provider" ] && [ ! -L "$provider/lv2" ]; then
+        LV2_PATH="$LV2_PATH:$provider/lv2"
+    fi
+done
+export LV2_PATH
+exec "$ARDOUR_DLL_PATH/dawlab-main" "$@"

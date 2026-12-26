@@ -1,0 +1,2197 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! One owner for a working copy, JACK graph and disk writer. No PCM crosses
+//! the control pipe. Only the local button can send Action::Record.
+use super::{Session, take};
+use crate::ui::control::{self, Request};
+use daw_control::engine::{self, AudioRegion, Engine, LivePorts, Snapshot, copy_session};
+use daw_lab_audio::media::Result as DawResult;
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        mpsc::{self, RecvTimeoutError, SyncSender},
+    },
+    time::Duration,
+};
+mod clips;
+mod cues;
+mod film;
+mod fx_wave;
+pub(crate) use cues::CueOptions;
+pub(crate) use film::FilmOptions;
+mod export;
+mod import_audio;
+mod presets;
+mod recovery;
+mod startup;
+pub(crate) use startup::{Source, valid_name};
+mod versions;
+mod view;
+
+// At most one wakeup for all pending mouse motion. The worker takes the
+// last value before a release. This lock never reaches the audio thread.
+type Audition = Arc<std::sync::Mutex<Option<(u64, Value)>>>;
+#[derive(Clone)]
+enum Action {
+    FxWave(fx_wave::Request),
+    Import(import_audio::Batch),
+    Subtitles(cues::Change),
+    Branch(String, bool),
+    Sample(Audition),
+    Observe(Vec<(String, String, bool)>),
+    Displays(u64, Vec<(String, String, u64)>),
+    InputLevels(Option<bool>),
+    Load(Value),
+    Response(u64, Value),
+    Keyboard(Vec<[u8; 3]>),
+    Trace(u64, Value),
+    Spectrum(Value),
+    MeterOptions(Value),
+    Release(u64, Value),
+    Remote(Request),
+    Film(&'static str),
+    Frame(bool),
+    Seek(i64),
+    Transient(Value),
+    Cue(usize),
+    CueSegment(usize, cues::Segment, u32, Option<Arc<[usize]>>),
+    Step(i8),
+    Lead(u32),
+    Scope(String),
+    Visible(bool),
+    Play(bool),
+    Control(Value),
+    Stop,
+    AbortCapture,
+    Record(
+        String,
+        Option<String>,
+        bool,
+        Option<&'static str>,
+        Vec<(String, u32)>,
+    ),
+    Music(Value),
+    Console(Value),
+    Clip(Value),
+    Locate(i64),
+    Scene(i32),
+    Gain(String, f64),
+    Mute(String, bool),
+    AutoPlay(bool),
+    Export(Option<Value>),
+    Undo,
+    Redo,
+    Save,
+    Ports,
+    Output([String; 2]),
+    Restart,
+    Close,
+}
+enum Event {
+    FxWave(fx_wave::Reply),
+    Workspace(Request),
+    Copy(PathBuf),
+    State(Box<State>),
+    Displays(u64, Vec<(String, u64, Tile, usize)>),
+    Meter(engine::LiveMeter, std::time::Instant),
+    Offline(String),
+    Done(String),
+    Preset(Value),
+    Inputs(Value),
+    Load(Value),
+    Response(u64, Value),
+    KeyError,
+    Trace(u64, Value),
+    SpectrumError(u64),
+    MeterOptions(bool),
+    Failed(String),
+    Verified,
+}
+
+type Tile = (Arc<gpui::RenderImage>, f32);
+type Inline = std::collections::BTreeMap<String, Tile>;
+fn previews(engine: &mut Engine, snap: &Snapshot) -> DawResult<Arc<Inline>> {
+    Ok(Arc::new(
+        engine
+            .console_displays(&snap.version)?
+            .into_iter()
+            .filter_map(|(id, encoded)| Some((id, decode_tile(&encoded)?)))
+            .collect(),
+    ))
+}
+fn tile_pixels(encoded: &str) -> Option<Vec<u8>> {
+    use base64::prelude::{BASE64_STANDARD, Engine as _};
+    use flate2::{Decompress, FlushDecompress, Status};
+    const ROW: usize = 208 * 4;
+    const MAX: usize = 208 * ROW;
+    if encoded.len() > MAX.div_ceil(3) * 4 + 2 {
+        return None;
+    }
+    let raw = if let Some(packed) = encoded.strip_prefix("z:") {
+        let data = BASE64_STANDARD.decode(packed).ok()?;
+        let mut pixels = Vec::with_capacity(MAX + 1);
+        let mut codec = Decompress::new(true);
+        if codec
+            .decompress_vec(&data, &mut pixels, FlushDecompress::Finish)
+            .ok()?
+            != Status::StreamEnd
+            || codec.total_in() != data.len() as u64
+        {
+            return None;
+        }
+        pixels
+    } else {
+        BASE64_STANDARD.decode(encoded).ok()?
+    };
+    (!raw.is_empty() && raw.len() <= MAX && raw.len().is_multiple_of(ROW)).then_some(raw)
+}
+#[test]
+fn displays_require_complete_capped_bgra_rows() {
+    use base64::prelude::{BASE64_STANDARD, Engine as _};
+    use flate2::{Compression, write::ZlibEncoder};
+    use std::io::Write;
+    for n in [0, 1, 208 * 4, 208 * 208 * 4, 209 * 208 * 4] {
+        let pixels = vec![173; n];
+        let mut z = ZlibEncoder::new(vec![], Compression::fast());
+        z.write_all(&pixels).unwrap();
+        let data = z.finish().unwrap();
+        let want = (n == 208 * 4 || n == 208 * 208 * 4).then_some(&pixels);
+        assert_eq!(tile_pixels(&BASE64_STANDARD.encode(&pixels)).as_ref(), want);
+        let compressed = |d: &[u8]| format!("z:{}", BASE64_STANDARD.encode(d));
+        assert_eq!(tile_pixels(&compressed(&data)).as_ref(), want);
+        assert!(tile_pixels(&compressed(&data[..data.len() - 1])).is_none());
+        assert!(tile_pixels(&compressed(&[&*data, &[0]].concat())).is_none());
+    }
+}
+fn decode_tile(encoded: &str) -> Option<Tile> {
+    let mut raw = tile_pixels(encoded)?;
+    let row = 208 * 4;
+    // Cairo native ARGB32, GPUI's cache expects BGRA on every platform.
+    if cfg!(target_endian = "big") {
+        for px in raw.as_chunks_mut::<4>().0 {
+            px.reverse();
+        }
+    }
+    let h = (raw.len() / row) as u32;
+    let bitmap = image::RgbaImage::from_raw(208, h, raw)?;
+    let frame = gpui::RenderImage::new([image::Frame::new(bitmap)]);
+    Some((Arc::new(frame), h as f32 / 208.))
+}
+#[derive(Clone, serde::Serialize)]
+struct PreparedFader {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    mixer: bool,
+    track: String,
+    mode: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    slot: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    index: Option<u32>,
+}
+impl PreparedFader {
+    fn valid_slot(&self, music: &engine::Music) -> bool {
+        let Some(slot) = self.slot.as_deref() else {
+            return false;
+        };
+        let Some(fx) = music
+            .console
+            .iter()
+            .find(|r| r.id == self.track && r.active)
+            .and_then(|r| {
+                r.slots.iter().find(|p| {
+                    p.id == slot
+                        && if self.mixer {
+                            matches!(
+                                (p.kind.as_str(), self.index),
+                                ("fader", Some(1..=4)) | ("send", Some(0))
+                            )
+                        } else {
+                            p.kind == "fx" && p.enabled
+                        }
+                })
+            })
+        else {
+            return false;
+        };
+        let mut eligible = fx
+            .controls
+            .iter()
+            .filter(|p| self.index.is_none_or(|i| i == p.index))
+            .filter_map(|p| p.automation.as_ref())
+            .peekable();
+        eligible.peek().is_some()
+            && eligible.all(|l| (l.play || l.points.is_empty()) && l.points.len() < 4096)
+    }
+    fn valid(&self, s: &State) -> bool {
+        self.valid_slot(&s.music)
+            || self.slot.is_none()
+                && self.index.is_none()
+                && s.shapes
+                    .lanes
+                    .get(&self.track)
+                    .is_some_and(|l| l.editable && (l.enabled || l.curve.points.is_empty()))
+    }
+    fn start(&self) -> Value {
+        let mut a = json!(self);
+        a["op"] = json!("automation.pass_start");
+        a
+    }
+}
+struct State {
+    pending_fader: Option<PreparedFader>,
+    presets: Arc<presets::Bank>,
+    versions: Arc<[String]>,
+    film: Option<Arc<Value>>,
+    inline: Arc<Inline>,
+    music: Arc<engine::Music>,
+    snap: Snapshot,
+    ports: LivePorts,
+    regions: Arc<[AudioRegion]>,
+    shapes: Arc<clips::Map>,
+    model: Arc<Session>,
+    punch: Option<i64>,
+    midi_take: Option<String>,
+    // Channel count zero denotes the optional MIDI lane in an armed batch.
+    group_take: Vec<(String, u32)>,
+    cues: Option<cues::Sheet>,
+}
+
+fn readback(
+    file: &Path,
+    engine: &mut Engine,
+    snap: &Snapshot,
+) -> DawResult<(Arc<Session>, Arc<[AudioRegion]>)> {
+    let s = Session::read_session(file, true)?;
+    let rows = engine.regions(&snap.version)?;
+    take::check(&s, &rows)?;
+    if s.recovery || s.rate != snap.session.rate || snap.session.transport.record_enabled {
+        return Err(
+            "Не подтверждены частота, остановка записи или очистка данных восстановления".into(),
+        );
+    }
+    Ok((Arc::new(s), rows.into()))
+}
+
+struct Desk {
+    host: PathBuf,
+    render: Option<export::Render>,
+    report: Option<engine::ExportReport>,
+    movie: Option<crate::video::Pipe>,
+    options: CueOptions,
+    cue_versions: std::collections::BTreeMap<u64, Option<cues::Sheet>>,
+    engine: Engine,
+    state: State,
+    residual: u32,
+    loop_capture: bool,
+    lead_capture: Option<i64>,
+    changed: bool,
+    xruns: u32,
+}
+impl Desk {
+    fn open(host: &Path, file: &Path, residual: u32, options: &CueOptions) -> DawResult<Self> {
+        let mut engine = Engine::open_live(host, file)?;
+        let ports = engine.live_ports()?;
+        let snap = engine.snapshot()?;
+        let music = Arc::new(engine.music(&snap.version)?);
+        let inline = previews(&mut engine, &snap)?;
+        let (model, regions) = readback(file, &mut engine, &snap)?;
+        let shapes = clips::load(&mut engine, &snap.version)?;
+        if residual > snap.session.rate / 2 {
+            return Err("Поправка задержки больше половины секунды".into());
+        }
+        Ok(Self {
+            host: host.to_path_buf(),
+            render: None,
+            report: None,
+            movie: None,
+            options: options.clone(),
+            cue_versions: Default::default(),
+            engine,
+            state: State {
+                pending_fader: None,
+                versions: versions::scan(file)?,
+                presets: Arc::new(presets::Bank::load()),
+                film: None,
+                inline,
+                music,
+                snap,
+                ports,
+                cues: cues::Sheet::load(&model.xml, model.rate, options)?,
+                model,
+                regions,
+                shapes,
+                punch: None,
+                midi_take: None,
+                group_take: Vec::new(),
+            },
+            residual,
+            loop_capture: false,
+            lead_capture: None,
+            changed: false,
+            xruns: 0,
+        })
+    }
+    fn publish(&mut self, tx: &SyncSender<Event>) -> DawResult<()> {
+        let mut snap = self.engine.snapshot()?;
+        if let Some(a) = snap.session.transport.analysis.as_mut() {
+            a.export = self.report.clone();
+        }
+        tx.send(Event::State(Box::new(State {
+            pending_fader: self.state.pending_fader.clone(),
+            versions: self.state.versions.clone(),
+            presets: self.state.presets.clone(),
+            film: self.state.film.clone(),
+            inline: self.state.inline.clone(),
+            music: self.state.music.clone(),
+            snap,
+            ports: self.state.ports.clone(),
+            regions: self.state.regions.clone(),
+            shapes: self.state.shapes.clone(),
+            model: self.state.model.clone(),
+            punch: self.state.punch,
+            midi_take: self.state.midi_take.clone(),
+            group_take: self.state.group_take.clone(),
+            cues: self.state.cues.clone(),
+        })))
+        .map_err(|_| "Окно закрыто")?;
+        Ok(())
+    }
+    fn update_disk(&mut self) -> DawResult<()> {
+        let state = &mut self.state;
+        let (model, regions) = readback(&state.model.file, &mut self.engine, &state.snap)?;
+        state.model = model;
+        state.shapes = clips::load(&mut self.engine, &state.snap.version)?;
+        state.regions = regions;
+        self.changed = false;
+        Ok(())
+    }
+    fn finish(&mut self) -> DawResult<String> {
+        self.finish_capture(false)
+    }
+    fn finish_capture(&mut self, discard: bool) -> DawResult<String> {
+        let at = self.state.punch.ok_or("Запись не запущена")?;
+        let before = self.state.regions.clone();
+        let before_music = self.state.music.clone();
+        let music = &self.state.music;
+        let expected = music
+            .punch_range
+            .as_ref()
+            .filter(|_| music.punch_in)
+            .map_or(at, |m| m.frame);
+        let snap = if discard {
+            self.engine.abort_record()?
+        } else {
+            self.engine.finish_record()?
+        };
+        self.state.snap = snap;
+        self.state.punch = None;
+        self.update_disk()?;
+        self.state.music = Arc::new(self.engine.music(&self.state.snap.version)?);
+        let lead = self.lead_capture.take();
+        let after = &self.state.regions;
+        let group = std::mem::take(&mut self.state.group_take);
+        let mut midi_notes = 0;
+        if let Some(target) = self.state.midi_take.take() {
+            let mut old: std::collections::HashMap<_, _> =
+                before_music.clips.iter().map(|c| (&c.id, c)).collect();
+            let now = &self.state.music.clips;
+            let mut new = Vec::new();
+            for clip in now {
+                if let Some(previous) = old.remove(&clip.id) {
+                    if previous != clip {
+                        return Err("Исходная MIDI-область изменилась во время записи".into());
+                    }
+                } else {
+                    new.push(clip);
+                }
+            }
+            if (group.is_empty() && before.as_ref() != after.as_ref())
+                || !old.is_empty()
+                || (discard && !new.is_empty())
+                || new.iter().any(|c| c.track != target || c.length <= 0)
+            {
+                return Err("Проверьте MIDI-дубль и исходные области в рабочей копии".into());
+            }
+            midi_notes = new.iter().map(|c| c.notes.len()).sum::<usize>();
+            if group.is_empty() {
+                self.loop_capture = false;
+                self.state.ports = self.engine.live_ports()?;
+                self.state.snap.session.transport =
+                    self.engine.seek(&self.state.snap.version, at)?;
+                return Ok(if new.is_empty() {
+                    if discard {
+                        "Дубль MIDI отменён".into()
+                    } else {
+                        "Нет новых событий MIDI".into()
+                    }
+                } else {
+                    format!(
+                        "Записано MIDI   ·   областей {}   ·   нот {midi_notes}",
+                        new.len()
+                    )
+                });
+            }
+        }
+        let old: std::collections::HashMap<_, _> = before.iter().map(|r| (&r.id, r)).collect();
+        if (discard || self.state.music.punch_in || lead.is_some())
+            && after.len() == old.len()
+            && after.iter().all(|r| old.get(&r.id).copied() == Some(r))
+        {
+            self.state.ports = self.engine.live_ports()?;
+            self.state.snap.session.transport = self.engine.seek(&self.state.snap.version, at)?;
+            self.loop_capture = false;
+            return Ok(if discard {
+                "Текущая запись отменена"
+            } else if lead.is_some() {
+                "Остановлено до входа. Новый дубль не создан"
+            } else {
+                "Остановлено до врезки. Новый дубль не создан"
+            }
+            .into());
+        }
+        let loops = std::mem::take(&mut self.loop_capture);
+        if after.len() <= old.len()
+            || (!loops && group.is_empty() && after.len() != old.len() + 1)
+            || after.iter().filter(|r| old.get(&r.id) == Some(r)).count() != old.len()
+        {
+            return Err("После записи изменились исходные регионы. Проверьте копию".into());
+        }
+        if !group.is_empty() {
+            let mut rows: std::collections::HashMap<_, Vec<_>> = group
+                .iter()
+                .filter(|p| p.1 > 0)
+                .map(|p| (p.0.as_str(), Vec::new()))
+                .collect();
+            for region in after.iter().filter(|r| !old.contains_key(&r.id)) {
+                rows.get_mut(region.track_id.as_str())
+                    .ok_or("Неожиданная дорожка в групповом дубле")?
+                    .push(region);
+            }
+            if discard
+                || rows
+                    .values()
+                    .any(|lane| lane.is_empty() || (!loops && lane.len() != 1))
+            {
+                return Err("Проверьте число дублей на каждой дорожке".into());
+            }
+            let mut warnings = 0;
+            let mut regions = 0;
+            for lane in rows.values_mut() {
+                lane.sort_by_key(|r| r.offset);
+                let mut offset = i64::from(self.residual) + lead.unwrap_or(0);
+                for r in lane {
+                    if r.start != expected
+                        || r.offset != offset
+                        || r.length <= 0
+                        || r.start + r.length > self.state.snap.session.end
+                    {
+                        warnings += 1;
+                    }
+                    regions += 1;
+                    offset += r.length;
+                }
+            }
+            self.state.ports = self.engine.live_ports()?;
+            self.state.snap.session.transport = self.engine.seek(&self.state.snap.version, at)?;
+            return Ok(if warnings > 0 {
+                format!(
+                    "Групповой дубль сохранён. Проверьте границы {warnings} из {regions} аудиорегионов"
+                )
+            } else {
+                format!(
+                    "Дорожек {}   ·   аудиорегионов {regions}   ·   нот MIDI {midi_notes}",
+                    group.len()
+                )
+            });
+        }
+        if loops {
+            let marker = self
+                .state
+                .music
+                .cycle
+                .as_ref()
+                .ok_or("Пропали границы петли")?;
+            let span = marker.end - marker.frame;
+            let mut rows: Vec<_> = after.iter().filter(|r| !old.contains_key(&r.id)).collect();
+            rows.sort_by_key(|r| r.offset);
+            let aligned = rows.iter().enumerate().all(|(i, r)| {
+                r.track_id == rows[0].track_id
+                    && r.start == marker.frame
+                    && r.offset == span * i as i64 + i64::from(self.residual)
+                    && r.length > 0
+                    && r.length <= span
+                    && (i + 1 == rows.len() || r.length == span)
+            });
+            self.state.ports = self.engine.live_ports()?;
+            self.state.snap.session.transport = self.engine.seek(&self.state.snap.version, at)?;
+            return Ok(if aligned {
+                format!(
+                    "Сохранено проходов {}   ·   последний {} отсч.",
+                    rows.len(),
+                    rows.last().unwrap().length
+                )
+            } else {
+                format!(
+                    "Сохранено проходов {}. Проверьте границы и компенсацию задержки",
+                    rows.len()
+                )
+            });
+        }
+        let r = after
+            .iter()
+            .find(|r| !old.contains_key(&r.id))
+            .ok_or("Нет нового региона")?;
+        if r.length <= 0
+            || r.start + r.length > self.state.snap.session.end
+            || r.offset != i64::from(self.residual) + lead.unwrap_or(0)
+        {
+            return Err("Проверьте границы дубля в рабочей копии".into());
+        }
+        let msg = if r.start != expected {
+            format!(
+                "Проверьте дубль. Начало записи сместилось на {:+} отсч. Сохранена фактическая позиция {}",
+                r.start - expected,
+                r.start
+            )
+        } else {
+            format!(
+                "Дубль сохранён   ·   {} отсчётов   ·   начало {}",
+                r.length, r.start
+            )
+        };
+        self.state.ports = self.engine.live_ports()?;
+        self.state.snap.session.transport = self.engine.seek(&self.state.snap.version, at)?;
+        Ok(msg)
+    }
+    fn finish_fader(&mut self, cancel: bool) -> DawResult<String> {
+        let prior = &self.state.snap.version;
+        let over_limit = match self
+            .engine
+            .control(prior, json!({"op":"automation.pass_end","cancel":cancel}))
+        {
+            Ok(_) => false,
+            Err(engine::Error::Rejected { code, .. }) if code == "curve_limit" => true,
+            Err(e) => return Err(e.into()),
+        };
+        let snap = self.engine.snapshot()?;
+        let changed = snap.version.revision != prior.revision;
+        self.state.shapes = clips::load(&mut self.engine, &snap.version)?;
+        self.state.music = Arc::new(self.engine.music(&snap.version)?);
+        self.state.snap = snap;
+        self.changed |= changed;
+        Ok(if over_limit {
+            "Не удалось сохранить все точки. Восстановлена исходная автоматизация"
+        } else if changed {
+            "Автоматизация записана  ·  Ctrl+Z отменяет проход"
+        } else if cancel {
+            "Запись автоматизации отменена"
+        } else {
+            "Автоматизация не изменилась"
+        }
+        .into())
+    }
+    fn prepare_fader(&mut self, a: &Value) -> DawResult<String> {
+        let track = a["track"].as_str().ok_or("track")?;
+        let mode = a["mode"].as_str().ok_or("mode")?;
+        let slot = a["slot"].as_str().map(str::to_owned);
+        let index = a["index"].as_u64().map(u32::try_from).transpose()?;
+        let plan = PreparedFader {
+            mixer: a["mixer"] == true,
+            track: track.to_owned(),
+            mode: mode.to_owned(),
+            slot,
+            index,
+        };
+        if mode == "none" {
+            if self
+                .state
+                .pending_fader
+                .as_ref()
+                .is_some_and(|p| p.track == track && p.slot == plan.slot && p.index == plan.index)
+            {
+                self.state.pending_fader = None;
+            }
+            return Ok("Подготовка автоматизации снята".into());
+        }
+        let t = &self.state.snap.session.transport;
+        if !matches!(mode, "touch" | "latch" | "write")
+            || !t.stopped
+            || t.adjusting
+            || t.record_enabled
+            || t.exporting()
+            || !t
+                .analysis
+                .as_ref()
+                .is_some_and(|a| !a.loop_play && !a.range_play && a.row < 0)
+            || !plan.valid(&self.state)
+        {
+            return Err(
+                "Остановите транспорт и выберите доступный параметр. Для существующей кривой включите чтение".into(),
+            );
+        }
+        self.state.pending_fader = Some(plan);
+        Ok(format!(
+            "Подготовлен {mode}  ·  пробел начинает проход, Esc отменяет"
+        ))
+    }
+    fn execute(&mut self, cmd: Action) -> DawResult<String> {
+        if self.state.snap.session.transport.fader_pass().is_some() {
+            match &cmd {
+                Action::Play(false) | Action::Stop => return self.finish_fader(false),
+                Action::Control(a) if a["op"] == "automation.pass_end" => {
+                    return self.finish_fader(a["cancel"].as_bool().ok_or("cancel")?);
+                }
+                Action::Control(a) if a["op"] == "automation.touch" => {}
+                _ => return Err("Сначала завершите проход автоматизации".into()),
+            }
+        }
+        if self.state.punch.is_some() {
+            return if matches!(cmd, Action::Stop | Action::AbortCapture) {
+                self.finish_capture(matches!(cmd, Action::AbortCapture))
+            } else {
+                Err("Идёт запись".into())
+            };
+        }
+        if let Action::Subtitles(change) = cmd {
+            return self.change_cues(change);
+        }
+        if let Action::CueSegment(i, action, tail, expected) = cmd {
+            let sheet = self.state.cues.as_ref().ok_or("Нет субтитров")?;
+            if expected.is_some_and(|ids| !Arc::ptr_eq(&ids, &sheet.ids)) {
+                return Err("Список реплик изменился".into());
+            }
+            use cues::Segment::*;
+            let range = matches!(action, Loop | Punch);
+            let (a, b) = sheet.span(
+                i,
+                self.state.snap.session.end,
+                (action == Context).then_some(tail),
+            )?;
+            if range && !self.state.snap.session.transport.stopped {
+                return Err("Остановите транспорт для изменения границ".into());
+            }
+            let op = match action {
+                Loop => "transport.set_loop",
+                Punch => "transport.set_punch",
+                Listen | Context => "transport.play_range",
+            };
+            let args = json!({"op":op,"start":a,"end":b});
+            self.execute(if range {
+                Action::Music(args)
+            } else {
+                Action::Control(args)
+            })?;
+            if let Some(sheet) = self.state.cues.as_mut() {
+                sheet.anchor(i, (!range).then_some(b));
+            }
+            let text = match action {
+                Loop => "Границы петли",
+                Punch => "Границы врезки",
+                _ => "Прослушивание",
+            };
+            return Ok(format!("{text}   ·   реплика {}   ·   {a}…{b}", i + 1));
+        }
+        if let Action::Control(ref a) = cmd
+            && a["op"] == "automation.prepare"
+        {
+            return self.prepare_fader(a);
+        }
+        // Only a deliberate Play starts a prepared pass. Cue jumps, range
+        // auditions, record, shuttle and loop never implicitly write gains.
+        if let Some(p) = &self.state.pending_fader
+            && matches!(cmd, Action::Play(true))
+        {
+            return self.execute(Action::Control(p.start()));
+        }
+        if matches!(
+            cmd,
+            Action::Branch(..) | Action::Record(..) | Action::Import(_) | Action::Scene(_)
+        ) {
+            self.state.pending_fader = None;
+        }
+        if let Action::Import(batch) = cmd {
+            return self.import_audio(batch);
+        }
+        if let Action::Branch(name, activate) = cmd {
+            return self.branch(&name, activate);
+        }
+        if let Action::Console(ref edit) = cmd
+            && edit["op"] == "console.preset"
+        {
+            return self.preset_command(edit);
+        }
+        if let Action::Export(plan) = cmd {
+            return self.export_audio(plan);
+        }
+        if let Action::Film(edit) = cmd {
+            self.cut(edit)?;
+            return Ok("Монтаж и микс сохранены в рабочей копии".into());
+        }
+        let snap = &mut self.state.snap;
+        let ver = &snap.version;
+        let mut msg = String::new();
+        match cmd {
+            Action::Console(edit) if edit["op"] == "console.windows_refresh" => {
+                *snap = self.engine.console_edit(ver, edit)?;
+                self.state.music = Arc::new(self.engine.music(&snap.version)?);
+                msg = "Windows VST доступны в микшере".into();
+            }
+            Action::Console(edit) if edit["op"] == "console.meter_reset" => {
+                *snap = self.engine.console_edit(ver, edit)?;
+                msg = "Максимумы сброшены".into();
+            }
+            Action::Record(input, target, loops, lead, group) => {
+                if loops && snap.session.transport.rolling {
+                    snap.session.transport = self.engine.stop()?;
+                } else if snap.session.transport.rolling
+                    && let Some(sheet) = &self.state.cues
+                    && let Some(index) = sheet.selected
+                {
+                    let (_, _, locate) = sheet.bounds(index);
+                    self.engine.stop()?;
+                    snap.session.transport = self.engine.seek(ver, locate)?;
+                } else if snap.session.transport.rolling {
+                    let at = snap.session.transport.sample;
+                    self.engine.stop()?;
+                    snap.session.transport = self.engine.seek(ver, at)?;
+                }
+                let at = if loops {
+                    self.state
+                        .music
+                        .cycle
+                        .as_ref()
+                        .ok_or("Задайте границы петли")?
+                        .frame
+                } else {
+                    snap.session.transport.sample
+                };
+                let midi = input == "@MIDI";
+                let residual = if midi { 0 } else { self.residual };
+                let midi_target = target.clone().filter(|_| midi).or_else(|| {
+                    group
+                        .iter()
+                        .find(|(_, width)| *width == 0)
+                        .map(|p| p.0.clone())
+                });
+                *snap = if let Some(tag) = lead {
+                    self.engine
+                        .record_with_lead(ver, &input, target.as_deref(), tag, residual)?
+                } else if loops {
+                    self.engine
+                        .record_cycles(ver, &input, target.as_deref(), residual)?
+                } else if let Some(track) = target {
+                    self.engine.record_on(ver, &input, &track, residual)?
+                } else {
+                    self.engine.record(ver, &input, residual)?
+                };
+                self.state.midi_take = midi_target;
+                self.state.group_take = group;
+                self.lead_capture = lead.map(|_| {
+                    snap.session
+                        .transport
+                        .analysis
+                        .as_ref()
+                        .map_or(0, |a| a.record_lead)
+                });
+                self.loop_capture = loops;
+                self.state.punch = Some(at);
+                msg = format!(
+                    "Запись с {}   ·   Стоп и сохранение пробелом",
+                    if midi {
+                        "MIDI-входа"
+                    } else if !self.state.group_take.is_empty() {
+                        "нескольких дорожек"
+                    } else if input.starts_with("@CHANNELS:") {
+                        "подключённых входов дорожки"
+                    } else {
+                        &input
+                    }
+                );
+            }
+            Action::Scene(slot) => {
+                *snap = self.engine.scene(ver, slot)?;
+                msg = if slot < 0 {
+                    "Сцены остановлены".into()
+                } else {
+                    format!("Сцена {}   ·   запуск по сетке Ardour", slot + 1)
+                };
+            }
+            Action::Control(cmd) => {
+                if cmd["op"] == "automation.pass_start" {
+                    msg = "Автоматизация  ·  пробел завершает проход, Esc отменяет".into();
+                }
+                let clear_punch = cmd["op"] == "transport.loop"
+                    && cmd["enabled"] == true
+                    && (self.state.music.punch_in || self.state.music.punch_out);
+                let disarm = matches!(
+                    cmd["op"].as_str(),
+                    Some(
+                        "automation.pass_start"
+                            | "transport.loop"
+                            | "transport.shuttle"
+                            | "transport.preroll"
+                            | "transport.play_from"
+                            | "transport.play_range"
+                    )
+                );
+                snap.session.transport = self.engine.control(ver, cmd)?;
+                if disarm {
+                    self.state.pending_fader = None;
+                }
+                if clear_punch {
+                    // Enabling a loop unsets both punch flags inside libardour.
+                    self.state.music = Arc::new(self.engine.music(ver)?);
+                    self.changed = true;
+                }
+            }
+            Action::AbortCapture => return Ok("Запись уже остановлена".into()),
+            Action::Play(true) => snap.session.transport = self.engine.play(ver)?,
+            Action::Play(false) | Action::Stop => snap.session.transport = self.engine.stop()?,
+            Action::Frame(next) => {
+                if snap.session.transport.rolling {
+                    return Err("Сначала остановите транспорт".into());
+                }
+                let film = self.state.film.as_ref().ok_or("Нет связанного монтажа")?;
+                let pos = film::step(film, snap.session.transport.sample, next)?;
+                return self.execute(Action::Seek(pos));
+            }
+            Action::Locate(tick) => {
+                let frame = self.engine.frame_at_tick(ver, tick)?;
+                return self.execute(Action::Seek(frame));
+            }
+            Action::Transient(query) => {
+                let report = self
+                    .engine
+                    .analyze_regions(ver, "clip.next_transient", query)?;
+                let frame = report["frame"].as_i64().ok_or("Дальше атак нет")?;
+                return self.execute(Action::Seek(frame));
+            }
+            Action::Seek(pos) => {
+                if !(0..=snap.session.end).contains(&pos) {
+                    return Err("Позиция вне сессии".into());
+                }
+                let rolling = snap.session.transport.rolling;
+                if !snap.session.transport.stopped {
+                    snap.session.transport = self.engine.stop()?;
+                }
+                snap.session.transport = self.engine.seek(ver, pos)?;
+                if rolling && pos < snap.session.end {
+                    snap.session.transport = self.engine.play(ver)?;
+                }
+                if let Some(cues) = &mut self.state.cues {
+                    cues.selected = None;
+                }
+            }
+            Action::Cue(_)
+            | Action::Lead(_)
+            | Action::Scope(_)
+            | Action::Step(_)
+            | Action::Visible(_) => {
+                let sheet = self.state.cues.as_mut().ok_or("Нет субтитров")?;
+                match cmd {
+                    Action::Scope(id) => {
+                        let name = if id.is_empty() {
+                            ""
+                        } else {
+                            &snap
+                                .session
+                                .tracks
+                                .iter()
+                                .find(|t| t.id == id)
+                                .ok_or("Нет такой дорожки")?
+                                .name
+                        };
+                        sheet.scope(&id, name)?;
+                        return Ok(format!("Реплик в выборке   ·   {}", sheet.ids.len()));
+                    }
+                    Action::Visible(v) => {
+                        sheet.visible = v;
+                        return Ok(String::new());
+                    }
+                    Action::Lead(ms) => {
+                        sheet.lead = ms.min(30000);
+                        return Ok(String::new());
+                    }
+                    _ => (),
+                }
+                let k = match cmd {
+                    Action::Cue(i) if i < sheet.ids.len() => i,
+                    Action::Step(dir) => sheet
+                        .choose(snap.session.transport.sample, dir)
+                        .ok_or("Нет реплики в этом направлении")?,
+                    _ => return Err("Нет такой реплики".into()),
+                };
+                let (from, to, locate) = sheet.bounds(k);
+                if locate > snap.session.end {
+                    return Err("Реплика за пределами сессии".into());
+                }
+                // After a bounded audition the speed can be zero while JACK still
+                // finishes its locate. Wait for the same barrier required by seek.
+                if !snap.session.transport.stopped {
+                    snap.session.transport = self.engine.stop()?;
+                }
+                snap.session.transport = self.engine.seek(ver, locate)?;
+                sheet.anchor(k, None);
+                if snap.session.transport.auto_play && locate < snap.session.end {
+                    snap.session.transport = self.engine.play(ver)?;
+                }
+                msg = format!(
+                    "Реплика {} из {}   ·   {}…{} отсч.   ·   {}",
+                    k + 1,
+                    sheet.ids.len(),
+                    from,
+                    to,
+                    sheet.row(k).text.replace('\n', " ")
+                );
+            }
+            Action::Save => {
+                *snap = self.engine.save(ver)?;
+                self.state.music = Arc::new(self.engine.music(&snap.version)?);
+                self.update_disk()?;
+                msg = "Рабочая копия сохранена".into();
+            }
+            Action::Ports => {
+                self.state.ports = self.engine.live_ports()?;
+                // JACK clients can change wiring or disappear outside this window.
+                // Refresh both axes and cells, even when the revision did not move.
+                self.state.music = Arc::new(self.engine.music(ver)?);
+                let p = &self.state.ports;
+                msg = format!(
+                    "Аудиовходов {}   ·   Стереопар {}   ·   MIDI {} → {}",
+                    p.inputs.len(),
+                    p.pairs.len(),
+                    p.midi_sources.len() + p.midi_inputs.len(),
+                    p.midi_sinks.len() + p.midi_outputs.len()
+                );
+                if !p.pairs.contains(&p.active_output) {
+                    msg += "   ·   Выберите доступный выход";
+                }
+            }
+            Action::Output(pair) => {
+                self.state.ports = self.engine.live_output(&pair)?;
+                msg = format!("Выход мастера   ·   {}   /   {}", pair[0], pair[1]);
+            }
+            Action::Console(edit)
+                if edit["op"] == "console.curve_splice" && edit["mode"] == "copy" =>
+            {
+                *snap = self.engine.console_edit(ver, edit)?;
+                msg = "Автоматизация скопирована   ·   Ctrl+V на совместимой полосе".into();
+            }
+            Action::Clip(edit)
+                if matches!(
+                    edit["op"].as_str(),
+                    Some("clip.splice" | "automation.splice")
+                ) && edit["mode"] == "copy" =>
+            {
+                *snap = self.engine.clip_edit(ver, edit)?;
+                msg = "Огибающая скопирована   ·   Ctrl+V на совместимой полосе".into();
+            }
+            Action::Clip(edit) if edit["op"] == "automation.follow" => {
+                *snap = self.engine.clip_edit(ver, edit)?;
+                msg = if snap.session.follow_regions {
+                    "Автоматизация следует за регионами"
+                } else {
+                    "Автоматизация остаётся на месте"
+                }
+                .into();
+            }
+            Action::Clip(edit)
+                if matches!(edit["op"].as_str(), Some("clip.collect" | "clip.stash"))
+                    && edit["cut"] == false
+                    || ((edit["op"] == "clip.selection" || edit["op"] == "clip.objects")
+                        && edit["mode"] == "copy") =>
+            {
+                // Copy has no effect on the session or undo history.
+                *snap = self.engine.clip_edit(ver, edit)?;
+                msg = "Аудио скопировано   ·   Ctrl+V вставит у головки".into();
+            }
+            Action::Restart | Action::Close => return Err("Закрытие выполняется локально".into()),
+            _ => {
+                let clock = matches!(&cmd,Action::Music(a) if a["op"]=="music.clock");
+                let topology = matches!(&cmd,Action::Console(a) if a["op"]=="console.room" || a["op"]=="console.create" || a["op"]=="console.create_at" || a["op"]=="console.duplicate" || a["op"]=="console.remove_tracks" || a["op"]=="console.playlist" || a["op"]=="console.playlists" || a["op"]=="console.freeze")
+                    || matches!(&cmd,Action::Clip(a) if a["op"]=="clip.import_batch" && a["track"]=="new");
+                // The processor list and the clip overlay expose the same GainControl.
+                // Match by processor ID. Plugin port 0 and send gain are unrelated.
+                let fader_curve = matches!(&cmd,Action::Console(a)
+                    if a["op"].as_str().is_some_and(|op|op.starts_with("console.curve_"))
+                    && a["index"]==0
+                    && self.state.music.console.iter().any(|r|a["route"]==r.id && r.slots.iter().any(|p|p.kind=="fader" && a["slot"]==p.id)));
+                let audio = topology
+                    || fader_curve
+                    || matches!(&cmd,Action::Console(a) if matches!(a["op"].as_str(),Some("console.vca_assign"|"console.insert_mode"|"console.curve_mode")))
+                    || matches!(&cmd,Action::Music(a) if a["op"]=="arrangement.edit" || (a["op"]=="session.option" && matches!(a["key"].as_str(),Some("show_fades"|"region_fades"))))
+                    || matches!(&cmd, Action::Clip(_) | Action::Undo | Action::Redo);
+                let refresh = topology
+                    || matches!(&cmd, Action::Undo | Action::Redo)
+                    || matches!(&cmd,Action::Console(a) if matches!(a["op"].as_str(),Some("console.mix_recall"|"console.parameter"|"console.value"|"console.values"|"console.enable"|"console.insert"|"console.insert_chain"|"console.clone"|"console.insert_at"|"console.clone_at"|"console.remove")));
+                let previous_cues = snap.session.cue_version;
+                *snap = match cmd {
+                    Action::Clip(edit) => self.engine.clip_edit(ver, edit)?,
+                    Action::Console(edit) => self.engine.console_edit(ver, edit)?,
+                    Action::Music(edit) => self.engine.music_edit(ver, edit)?,
+                    Action::Mute(id, muted) => self.engine.set_mute(ver, &id, muted)?,
+                    Action::AutoPlay(value) => self.engine.set_auto_play(ver, value)?,
+                    Action::Gain(id, linear) => self.engine.set_gain(ver, &id, linear)?,
+                    Action::Undo => self.engine.undo_gain(ver)?,
+                    Action::Redo => self.engine.redo_gain(ver)?,
+                    _ => unreachable!(),
+                };
+                if snap.session.cue_version != previous_cues {
+                    self.state.cues = self
+                        .cue_versions
+                        .get(&snap.session.cue_version)
+                        .ok_or("Нет версии реплик")?
+                        .clone();
+                }
+                if clock {
+                    return Ok("MIDI Clock   ·   выход JACK только в этом окне".into());
+                }
+                self.changed = true;
+                let music = Arc::new(self.engine.music(&snap.version)?);
+                if let Some(sheet) = &mut self.state.cues
+                    && !sheet.scope.is_empty()
+                    && let Some(route) = music.console.iter().find(|r| r.id == sheet.scope)
+                    && self
+                        .state
+                        .music
+                        .console
+                        .iter()
+                        .any(|r| r.id == route.id && r.name != route.name)
+                {
+                    let (lead, visible) = (sheet.lead, sheet.visible);
+                    sheet.scope(&route.id, &route.name)?;
+                    sheet.lead = lead;
+                    sheet.visible = visible;
+                }
+                self.state.music = music;
+                if self
+                    .state
+                    .pending_fader
+                    .as_ref()
+                    .is_some_and(|p| p.slot.is_some() && !p.valid_slot(&self.state.music))
+                {
+                    self.state.pending_fader = None;
+                }
+                if audio {
+                    self.state.pending_fader = None;
+                    let rows = self.engine.regions(&snap.version)?;
+                    let shapes = clips::load(&mut self.engine, &snap.version)?;
+                    let changed_tracks = topology
+                        || self.state.model.tracks.len()
+                            != snap.session.tracks.iter().filter(|t| t.audio).count();
+                    if changed_tracks
+                        || self.state.regions.as_ref() != rows.as_slice()
+                        || self.state.shapes != shapes
+                    {
+                        let model = Arc::make_mut(&mut self.state.model);
+                        if changed_tracks {
+                            model.project_tracks(&snap.session.tracks, &self.state.music.console);
+                        }
+                        model.rendered_sources(&shapes.rendered)?;
+                        model.reflect(&rows, |id| {
+                            shapes
+                                .get(id)
+                                .map(|s| (s.name.as_str(), s.sources.as_slice(), s.locked))
+                        })?;
+                        take::check(model, &rows)?;
+                        self.state.regions = rows.into();
+                        self.state.shapes = shapes;
+                    }
+                }
+                if refresh {
+                    self.state.inline = previews(&mut self.engine, snap)?;
+                    self.state.ports = self.engine.live_ports()?;
+                }
+                msg = "Изменения в рабочей копии   ·   Ctrl+S для сохранения".into();
+            }
+        }
+        Ok(msg)
+    }
+    fn remote(&mut self, id: &str, a: Value) -> DawResult<Value> {
+        if self.state.snap.session.transport.fader_pass().is_some()
+            && !matches!(
+                id,
+                "session.status"
+                    | "automation.snapshot"
+                    | "automation.touch"
+                    | "automation.strip_touch"
+                    | "automation.plugin_touch"
+                    | "automation.insert_touch"
+                    | "automation.pass_end"
+                    | "transport.play"
+                    | "session.regions"
+                    | "clip.snapshot"
+            )
+        {
+            return Err("Сначала завершите проход автоматизации".into());
+        }
+        if self.state.snap.session.transport.exporting()
+            && !matches!(
+                id,
+                "session.status"
+                    | "export.cancel"
+                    | "console.snapshot"
+                    | "music.snapshot"
+                    | "session.regions"
+            )
+        {
+            return Err("Идёт экспорт аудио".into());
+        }
+        if id == "video.edit" {
+            self.cut(a["edit"].as_str().ok_or("edit")?)?;
+        }
+        if matches!(id, "video.snapshot" | "video.edit") {
+            return self
+                .state
+                .film
+                .as_deref()
+                .cloned()
+                .ok_or_else(|| "Нет связанного монтажа".into());
+        }
+        if id == "clip.inbox" {
+            return self.imports();
+        }
+        if id == "session.recent" {
+            let rows = startup::recent(startup::output(&self.state.model.file)?)?;
+            return Ok(json!({"sessions":rows.iter().map(|r|r.status()).collect::<Vec<_>>() }));
+        }
+        if id == "session.create" {
+            let t = &self.state.snap.session.transport;
+            if !t.stopped || t.adjusting || t.exporting() || self.state.punch.is_some() {
+                return Err("Остановите транспорт".into());
+            }
+            let name = a["name"].as_str().ok_or("name")?;
+            let file = startup::create(&self.host, startup::output(&self.state.model.file)?, name)?;
+            let id = file
+                .ancestors()
+                .nth(2)
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str());
+            return Ok(json!({"name":name,"id":id,"rate":48000}));
+        }
+        if id == "session.versions" {
+            return Ok(
+                json!({"active":self.state.active_version(),"names":self.state.versions.as_ref(),"dirty":self.state.snap.session.dirty}),
+            );
+        }
+        if id == "console.presets" {
+            return self.preset_list(&a);
+        }
+        if id == "export.analysis" {
+            let report = self
+                .report
+                .as_ref()
+                .filter(|j| j.state == "finished" && j.measurement.is_some())
+                .ok_or("Сначала выполните анализ громкости")?;
+            let current = report.measured_revision == Some(self.state.snap.version.revision);
+            return Ok(
+                json!({"current":current,"report":report,"graph":report.measurement.as_ref().unwrap().graph}),
+            );
+        }
+        if id == "console.snapshot" {
+            if self.state.snap.session.transport.adjusting {
+                let current = self.engine.music(&self.state.snap.version)?;
+                return Ok(
+                    json!({"strips":current.console,"room":current.room,"output_db":current.output_db,"output_post":current.output_post,"vcas":current.vcas,"groups":current.groups,"mixes":current.mixes,"markers":current.markers,"effects":self.state.music.effects}),
+                );
+            }
+            return Ok(
+                json!({"strips":self.state.music.console,"room":self.state.music.room,"output_db":self.state.music.output_db,"output_post":self.state.music.output_post,"vcas":self.state.music.vcas,"groups":self.state.music.groups,"mixes":self.state.music.mixes,"markers":self.state.music.markers,"effects":self.state.music.effects}),
+            );
+        }
+        if id == "music.snapshot" {
+            return Ok(serde_json::to_value(self.state.music.as_ref())?);
+        }
+        if id == "cue.inbox" {
+            return Ok(
+                json!({"files":cues::inbox(&self.state.model.file)?.iter().filter_map(|p|p.file_name()?.to_str()).collect::<Vec<_>>()}),
+            );
+        }
+        if id == "cue.list" {
+            return Ok(self
+                .state
+                .cues
+                .as_ref()
+                .ok_or("Нет субтитров")?
+                .page(a["first"].as_u64().ok_or("first")? as usize));
+        }
+        if id == "automation.snapshot" {
+            let track = a["track"].as_str().ok_or("track")?;
+            let lane = self
+                .state
+                .shapes
+                .lanes
+                .get(track)
+                .ok_or("Нет автоматизации")?;
+            return Ok(
+                json!({"track":track,"curve":lane.curve.as_ref(),"enabled":lane.enabled,"editable":lane.editable}),
+            );
+        }
+        if id == "clip.sources" {
+            let first = a["first"].as_u64().ok_or("first")? as usize;
+            let all = &self.state.shapes.parents;
+            let rows = all.get(first..).unwrap_or_default();
+            return Ok(
+                json!({"first":first,"total":all.len(),"rows":&rows[..rows.len().min(256)]}),
+            );
+        }
+        if matches!(
+            id,
+            "clip.fx_list"
+                | "clip.inspect"
+                | "clip.spectrum"
+                | "clip.loudness"
+                | "clip.find_silence"
+                | "clip.find_onsets"
+                | "clip.next_transient"
+        ) {
+            return Ok(self
+                .engine
+                .analyze_regions(&self.state.snap.version, id, a)?);
+        }
+        if id == "clip.snapshot" {
+            let id = a["region"].as_str().ok_or("region")?;
+            let row = self
+                .state
+                .regions
+                .iter()
+                .find(|r| r.id == id)
+                .ok_or("Нет региона")?;
+            return Ok(self.state.shapes.get(id).ok_or("Нет кривой")?.snapshot(row));
+        }
+        if id == "session.regions" {
+            return Ok(Value::Array(self.state.regions.iter().map(|r|json!({"id":r.id,"track":r.track_id,"start":r.start,"length":r.length,"offset":r.offset,"gain":r.gain,"muted":r.muted})).collect()));
+        }
+        if id != "session.status" {
+            if self.state.punch.is_some() {
+                return Err("Идёт локальная запись".into());
+            }
+            let cmd = match id {
+                name if name.starts_with("console.") => {
+                    let mut edit = a;
+                    edit["op"] = json!(name);
+                    Action::Console(edit)
+                }
+                "video.step" => Action::Frame(a["forward"].as_bool().ok_or("forward")?),
+                "music.locate" => Action::Locate(a["tick"].as_i64().ok_or("tick")?),
+                "music.scene" => Action::Scene(a["row"].as_i64().ok_or("row")? as i32),
+                "session.set_end"
+                | "session.fit_end"
+                | "session.key"
+                | "session.timecode"
+                | "session.timecode_offset"
+                | "session.option"
+                | "session.media"
+                | "session.take_name"
+                | "music.region"
+                | "music.transfer"
+                | "music.trim"
+                | "music.rename"
+                | "music.delete"
+                | "music.flag"
+                | "music.split"
+                | "music.add"
+                | "music.quantize"
+                | "music.notes"
+                | "music.change"
+                | "music.remove"
+                | "music.bus"
+                | "music.tempo"
+                | "music.meter"
+                | "music.cc"
+                | "music.clock"
+                | "transport.record_mode"
+                | "transport.auto_input"
+                | "transport.monitor"
+                | "transport.auto_return"
+                | "transport.set_loop"
+                | "transport.set_punch"
+                | "transport.punch"
+                | "arrangement.edit"
+                | "location.section"
+                | "location.cd"
+                | "location.cue"
+                | "location.add"
+                | "location.cd_text"
+                | "location.flag"
+                | "location.rename"
+                | "location.move"
+                | "location.remove" => {
+                    let mut edit = a;
+                    edit["op"] = json!(id);
+                    Action::Music(edit)
+                }
+                "export.start" => Action::Export(Some(a)),
+                "export.loudness" => Action::Export(Some(
+                    json!({"format":"analysis","start":a["start"],"end":a["end"]}),
+                )),
+                "export.midi" => {
+                    let mut plan = a;
+                    plan["format"] = json!("midi");
+                    Action::Export(Some(plan))
+                }
+                "export.cancel" => Action::Export(None),
+                "automation.strip_prepare" | "automation.strip_pass" | "automation.strip_touch" => {
+                    let mut cmd = a;
+                    let mixer = id != "automation.strip_touch";
+                    if mixer {
+                        cmd["mixer"] = json!(true);
+                    }
+                    cmd["op"] = json!(match id {
+                        "automation.strip_prepare" => "automation.prepare",
+                        "automation.strip_pass" => "automation.pass_start",
+                        _ => "automation.touch",
+                    });
+                    Action::Control(cmd)
+                }
+                "automation.insert_prepare"
+                | "automation.insert_pass"
+                | "automation.insert_touch"
+                | "automation.plugin_prepare"
+                | "automation.plugin_pass"
+                | "automation.plugin_touch" => {
+                    let mut cmd = a;
+                    cmd["op"] = json!(match id {
+                        "automation.plugin_prepare" | "automation.insert_prepare" =>
+                            "automation.prepare",
+                        "automation.plugin_pass" | "automation.insert_pass" =>
+                            "automation.pass_start",
+                        _ => "automation.touch",
+                    });
+                    Action::Control(cmd)
+                }
+                "automation.prepare"
+                | "automation.pass_start"
+                | "automation.pass_end"
+                | "automation.touch"
+                | "transport.shuttle"
+                | "transport.preroll"
+                | "transport.play_range"
+                | "transport.play_from"
+                | "transport.loop"
+                | "transport.metronome"
+                | "transport.panic" => {
+                    let mut cmd = a;
+                    cmd["op"] = json!(id);
+                    Action::Control(cmd)
+                }
+                "transport.play" => Action::Play(a["playing"].as_bool().ok_or("playing")?),
+                "transport.seek" => Action::Seek(a["frame"].as_i64().ok_or("frame")?),
+                "clip.import" | "clip.import_midi" => {
+                    Action::Import(self.incoming(&a, id == "clip.import_midi")?)
+                }
+                name if name.starts_with("clip.") || name.starts_with("automation.") => {
+                    let mut edit = a;
+                    edit["op"] = json!(name);
+                    Action::Clip(edit)
+                }
+                "edit.undo" => Action::Undo,
+                "edit.redo" => Action::Redo,
+                "transport.auto_play" => Action::AutoPlay(a["enabled"].as_bool().ok_or("enabled")?),
+                "mixer.mute" => Action::Mute(
+                    a["track"].as_str().ok_or("track")?.into(),
+                    a["muted"].as_bool().ok_or("muted")?,
+                ),
+                "mixer.gain" => Action::Gain(
+                    a["track"].as_str().ok_or("track")?.into(),
+                    a["gain"].as_f64().ok_or("gain")?,
+                ),
+                "session.branch" => Action::Branch(
+                    a["name"].as_str().ok_or("name")?.into(),
+                    a["activate"].as_bool().ok_or("activate")?,
+                ),
+                "session.save" => Action::Save,
+                "cue.segment" => Action::CueSegment(
+                    a["index"].as_u64().ok_or("index")? as usize,
+                    serde_json::from_value(a["action"].clone())?,
+                    a["tail_ms"].as_u64().ok_or("tail_ms")? as u32,
+                    None,
+                ),
+                "cue.configure" | "cue.import" => {
+                    Action::Subtitles(cues::Change::read(&self.state.model.file, id, &a)?)
+                }
+                "cue.go" => Action::Cue(a["index"].as_u64().ok_or("index")? as usize),
+                "cue.lead" => Action::Lead(a["ms"].as_u64().ok_or("ms")? as u32),
+                "cue.scope" => Action::Scope(
+                    a["track"]
+                        .as_str()
+                        .filter(|s| *s != "project")
+                        .unwrap_or("")
+                        .into(),
+                ),
+                "cue.visible" => Action::Visible(a["visible"].as_bool().ok_or("visible")?),
+                _ => return Err("Нет такой команды".into()),
+            };
+            self.execute(cmd)?;
+        }
+        let s = &self.state.snap.session;
+        Ok(
+            json!({"revision":self.state.snap.version.revision,"name":s.name,"snapshot":self.state.active_version(),"rate":s.rate,"frame":s.transport.sample,"end":s.end,"tick":s.transport.tick,"analysis":s.transport.analysis,"export":s.transport.export(),"playing":s.transport.rolling,"stopped":s.transport.stopped,"speed":s.transport.analysis.as_ref().map(|a|a.speed),
+            "pending_fader":self.state.pending_fader,"follow_regions":s.follow_regions,"adjusting":s.transport.adjusting,"auto_play":s.transport.auto_play,"auto_input":self.state.music.auto_input,"session_monitor":self.state.music.session_monitor,"selected_cue":self.state.cues.as_ref().and_then(|sheet|sheet.selected),"recording":self.state.punch.is_some(),"capturing":s.transport.recording && !s.transport.analysis.as_ref().is_some_and(|a|a.count_in_remaining>0),"xruns":self.xruns,"backend":"JACK","block_size":s.block_size,"plugins":self.state.ports.plugins,
+            "tracks":s.tracks.iter().map(|t|json!({"name":t.name,"id":t.id,"gain":t.gain,"max_gain":t.max_gain,"writable":t.writable,"muted":t.muted,"mute_writable":t.mute_writable})).collect::<Vec<_>>()}),
+        )
+    }
+    fn close(mut self, host: &Path) -> DawResult<()> {
+        if self.state.snap.session.transport.fader_pass().is_some() {
+            self.finish_fader(false)?;
+        }
+        if self.state.snap.session.transport.exporting() {
+            self.execute(Action::Export(None))?;
+        }
+        if self.state.punch.is_some() {
+            self.finish()?;
+        }
+        if self.state.snap.session.transport.rolling {
+            self.engine.stop()?;
+        }
+        if self.changed
+            || self
+                .state
+                .music
+                .console
+                .iter()
+                .flat_map(|r| &r.slots)
+                .any(|p| p.editor_open)
+        {
+            self.execute(Action::Save)?;
+        }
+        self.engine.close()?;
+        // From here on only the independent Dummy verifier runs. A
+        // timeout must not re-enter the JACK reconnect loop after Close.
+        Self::verify_saved(&self.state, &self.options, host).map_err(|e| {
+            format!(
+                "Не удалось проверить сохранённую копию {} · {e}",
+                self.state.model.file.display()
+            )
+            .into()
+        })
+    }
+    fn verify_saved(state: &State, options: &CueOptions, host: &Path) -> DawResult<()> {
+        let file = &state.model.file;
+        let mut checker =
+            Engine::verify_with_prefix(host, file, state.music.windows_prefix.as_deref())?;
+        let reopened = checker.snapshot()?;
+        let (model, rows) = readback(file, &mut checker, &reopened)?;
+        if state.snap.session.cue_version != 0 {
+            let loaded = cues::Sheet::load(&model.xml, model.rate, &CueOptions::default())?;
+            if !state
+                .cues
+                .as_ref()
+                .zip(loaded.as_ref())
+                .is_some_and(|(current, other)| current.same_saved(other, options))
+            {
+                return Err(
+                    "Не совпадают реплики или параметры ролей после повторного открытия".into(),
+                );
+            }
+        }
+        drop(model);
+        let s = &state.snap.session;
+        let mut after = checker.music(&reopened.version)?;
+        let curves = clips::load(&mut checker, &reopened.version)?;
+        state.shapes.verify(&curves)?;
+        // A playing fader reads a different value at the initial playhead.
+        // Its entire absolute curve and Play state have just been compared.
+        let automated = |id: &str| {
+            curves
+                .lanes
+                .get(id)
+                .is_some_and(|l| l.enabled && !l.curve.points.is_empty())
+        };
+        for track in &mut after.console {
+            if automated(&track.id)
+                && let Some(previous) = state.music.console.iter().find(|r| r.id == track.id)
+            {
+                track.gain = previous.gain;
+            }
+        }
+        if !state.music.same_console(&after) {
+            return Err("Не совпадают каналы или порядок вставок после повторного открытия".into());
+        }
+        if !state.music.same_content(&after) {
+            return Err("Не совпадают MIDI, сцены, темп или шины после повторного открытия".into());
+        }
+        if s.uuid != reopened.session.uuid
+            || s.end != reopened.session.end
+            || s.transport.auto_play != reopened.session.transport.auto_play
+            || s.tracks.len() != reopened.session.tracks.len()
+            || rows.len() != state.regions.len()
+            || {
+                let original: std::collections::HashMap<_, _> =
+                    state.regions.iter().map(|r| (&r.id, r)).collect();
+                rows.iter().any(|r| original.get(&r.id) != Some(&r))
+            }
+            || s.tracks.iter().any(|a| {
+                !reopened.session.tracks.iter().any(|b| {
+                    a.id == b.id
+                        && (a.muted == b.muted
+                            || after
+                                .console
+                                .iter()
+                                .any(|r| r.id == a.id && r.lane_driven(2)))
+                        && (automated(&a.id) || (a.gain - b.gain).abs() < 1e-6)
+                })
+            })
+        {
+            return Err("Проверка сохранённой копии не пройдена".into());
+        }
+        checker.close()?;
+        eprintln!(
+            "Копия проверена в отдельном процессе libardour · {}",
+            file.display()
+        );
+        Ok(())
+    }
+}
+
+struct Job {
+    film: FilmOptions,
+    host: PathBuf,
+    source: Source,
+    output: PathBuf,
+    residual: u32,
+    options: CueOptions,
+    tx: SyncSender<Event>,
+    rx: mpsc::Receiver<Action>,
+}
+// Keep protocol codes unchanged for scripts. The editor footer should
+// explain what prevented an edit and how the user can proceed.
+fn edit_hint(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "windows_display" => {
+            "Проверьте встроенный экран хоста или запустите X11 для системных окон"
+        }
+        "windows_no_editor" => "Плагин не открыл окно. Alt + двойной щелчок откроет регуляторы",
+        "windows_index" => "Проверьте профиль в меню «Сессия → Плагины и Windows VST»",
+        "media_depth" => "Для FLAC доступны только 16 или 24 бита",
+        "invalid_timecode" => "Проверьте частоту и смещение тайм-кода",
+        "count_conflict" => "Для записи с отступом отключите постоянный отсчёт в свойствах сессии",
+        "solo_active" => "Сначала отключите солирование и прослушивание каналов",
+        "custom_monitor" => "У монитора или мастера есть дополнительные соединения или обработчики",
+        "stereo_monitor_required" => "Нужна стереосекция мониторинга",
+        "monitor_ports" | "monitor_creation_failed" => {
+            "Не удалось создать порт мониторинга. Проверьте подключения JACK"
+        }
+        "import_format" => "Для дорожки выберите моно или стерео до 4 часов. Проверьте формат",
+        "import_failed" => "Не удалось скопировать аудио в папку сессии",
+        "invalid_stage" => "Проверьте имя и доступность файла",
+        "punch_enabled" => "Перед циклической записью отключите врезку клавишей 8",
+        "punch_position" => "Для врезки поставьте головку до включённой границы записи",
+        "punch_required" => "Выделите фрагмент и нажмите [ для задания врезки",
+        "no_fader_pass" => "Сначала начните проход автоматизации",
+        "wrong_fader" => "Проход привязан к другому фейдеру",
+        "fader_pass_active" => "Сначала завершите проход автоматизации",
+        "linear_playback_required" => "Перед перемоткой остановите петлю, диапазон или сцену",
+        "invalid_speed" => "Выберите скорость от 1/16 до 2 в любом направлении или 0 для остановки",
+        "loop_required" => "Задайте петлю клавишей ]. Минимальная длина равна блоку аудио",
+        "connected_route" => "Перед отменой добавления отключите внешние соединения канала",
+        "name_in_use" => "Имя дорожки уже занято",
+        "strip_limit" => "Достигнут предел числа каналов",
+        "route_devices" => "Отключите внешние входы и выходы дорожек перед удалением",
+        "route_solo" => "Перед удалением отключите соло и изоляцию соло на выбранных дорожках",
+        "active_tap" => "Перед удалением закройте анализатор RTA для этой дорожки",
+        "duplicate_sidechain" => {
+            "Выберите дорожки без боковых цепей и внешних посылов. Внутренние посылы на шины поддерживаются"
+        }
+        "duplicate_unavailable" => "Выберите отдельные дорожки или шины вне групп и VCA",
+        "nonempty_track" => "На дорожке остались регионы",
+        "overlap" => "Выберите свободное место на MIDI-дорожке",
+        "destination_count" => {
+            "Для вставки выберите первую из достаточного числа видимых аудиодорожек"
+        }
+        "empty_clipboard" => "Сначала скопируйте аудио в этом окне через Ctrl+C",
+        "empty_mix" => "Сцена микшера пуста. Сначала сохраните баланс",
+        "empty_interval" => "В выделенном диапазоне нет аудио",
+        "protected_section" => {
+            "Остановите транспорт и снимите готовность к записи. Монтаж связанных видеосессий отключён"
+        }
+        "section_tempo" => {
+            "Смена темпа или размера внутри проекта пока не поддерживается при перестановке секций"
+        }
+        "section_target" => "Проверьте позицию вставки и конец сессии",
+        "section_locked" => {
+            "В зоне монтажа есть защищённый регион, замороженная дорожка, маркер или эффект региона"
+        }
+        "section_missing" | "section_open" => {
+            "Для секции нужны две последовательные границы без блокировки"
+        }
+        "section_history_changed" => {
+            "Некоторые объекты изменены, транзакцию нельзя воспроизвести полностью"
+        }
+        "section_scene" => "Секцию с переключением сцены микшера скопировать нельзя",
+        "duplicate_marker" => "В этой позиции уже есть метка такого типа",
+        "frozen_track" => "Сначала разморозьте дорожку через меню области или дорожки",
+        "protected_track" => {
+            "Дорожка недоступна для записи. Проверьте защиту, входы и режим наложения"
+        }
+        "session_range_required" | "locked_range" => {
+            "Снимите блокировку границ сессии и проверьте положение головки"
+        }
+        "input_conflict" => {
+            "На дорожку подан другой сигнал. Проверьте подключения в матрице входов"
+        }
+        "invalid_track" | "invalid_playlist" => "Выберите совместимую аудиодорожку",
+        "empty_curve_buffer" => "Скопируйте участок автоматизации",
+        "incompatible_curve" => "Выберите такой же параметр с той же привязкой времени",
+        "curve_time" => "Проверьте границы автоматизации и конец сессии",
+        "curve_resolution" => "Выберите больший интервал между точками",
+        "curve_full" => "Слишком много точек автоматизации",
+        "incompatible_bounce" => {
+            "Для сведения нужна совместимая цепочка. Проверьте число каналов и задержку вставок"
+        }
+        "invalid_session_end" => {
+            "Конец должен быть правее начала. Для подгонки нужен хотя бы один регион"
+        }
+        "clip_bounds" => "Проверьте конец сессии и длину фрагментов. Минимум 64 сэмпла",
+        "locked_region" => "Правка недоступна для защищённого региона или замороженной дорожки",
+        "shared_playlist" => "Один плейлист назначен нескольким дорожкам. Сделайте отдельную копию",
+        "normalization_gain" => "Требуется усиление выше предела ×16. Уменьшите цель нормализации",
+        "protected_group" => "Защищённая группа или идёт запись",
+        "protected_group_gain" | "protected_group_control" => {
+            "Один из участников группы защищён или читает автоматизацию"
+        }
+        "invalid_group_name" => "Задайте уникальное имя группы длиной до 128 байт",
+        "group_conflict" => "Дорожка занята другой группой или закреплена",
+        "unknown_group" => "Группа не найдена",
+        "export_busy" => "Сначала завершите экспорт",
+        "export_destination" => "Не удалось создать папку экспорта в рабочей копии",
+        "export_space" => "Недостаточно места для экспорта",
+        "export_routes" => "Выберите до 32 разных полос с аудиовыходом",
+        "export_range" => "Отрезок должен находиться в границах записи",
+        "export_format" => "Проверьте формат, разрядность и дизеринг",
+        "export_name" => "Введите имя без разделителей пути, не более 96 байт",
+        "export_too_long" => "Слишком большой файл. Выберите W64 или CAF",
+        "analysis_timeout" => "Анализ остановлен без изменений. Попробуйте уменьшить выделение",
+        "analysis_limit" => "Сократите выделение до восьми результатов и 300 канало-секунд",
+        "analysis_channels" => "Анализ громкости доступен для моно и стерео",
+        "analysis_failed" => {
+            "Не удалось измерить уровень. Проверьте исходники или отключите дополнительные ограничения"
+        }
+        "region_limit" => "Достигнут лимит регионов в редакторе",
+        "stale_properties" => "Сессия изменена. Откройте свойства области снова",
+        "stale_onsets" => "Сессия изменилась. Выполните поиск атак ещё раз",
+        "stale_silence" => "Сессия изменилась. Выполните поиск тишины ещё раз",
+        "no_edge" => "Выделите участок с краем хотя бы одной области",
+        "stretch_bounds" => "Задайте длительность от 25 до 400% и проверьте суммарное растяжение",
+        "pitch_bounds" => "Высоту можно менять в пределах двух октав",
+        "render_failed" | "short_render" | "render_duration" => {
+            "Не удалось создать полный аудиофайл. Исходные регионы сохранены"
+        }
+        "storage" => "Недостаточно места для обработанного звука",
+        "source_bounds" => "Не хватает звука в исходном файле для продления области",
+        "fade_bounds" => "Проверьте длину фейда и границы области",
+        "fades_disabled" => "В сессии отключены фейды регионов",
+        "curve_anchor" => "Крайние точки можно перемещать только по уровню",
+        "inactive_curve" => "Включите воспроизведение автоматизации",
+        "duplicate_send" => "На эту шину уже есть посыл",
+        "invalid_bus" => "Для посыла нужна отдельная аудиошина",
+        "occupied_sidechain" => "Для посыла выберите свободный вход боковой цепи",
+        "feedback_loop" => "Это соединение создаст петлю обратной связи",
+        "invalid_port" | "patch_failed" => "Проверьте канал и обновите список портов",
+        "incompatible_pins" => "Несовместимые входы или выходы. Выберите другое место в цепочке",
+        "plugin_channels" => "Для этой области нужен эффект с другим числом каналов",
+        "unsupported_plugin" | "missing_plugin" => "Эффект отсутствует в проверенном каталоге",
+        "protected_sidechain" => {
+            "Отсоедините источники и отключите боковую цепь. Для нестандартных портов нужен полный редактор"
+        }
+        "unknown_target" | "unknown_effect" => "Цепочка изменилась. Выберите вставку заново",
+        "snapshot_exists" => "Снимок с таким именем уже существует или имя занято другим файлом",
+        "invalid_name" | "protected_name" => "Проверьте имя и доступность переименования",
+        _ => return None,
+    })
+}
+
+impl Job {
+    fn work(&self) -> DawResult<()> {
+        let mut file = match &self.source {
+            Source::Existing(source) => {
+                if source.with_file_name(recovery::JOURNAL).exists() {
+                    return Err("Есть незавершённая запись. Сначала проверьте журнал .dawlab-recording.json и файлы восстановления в копии".into());
+                }
+                copy_session(source, &self.output)?
+            }
+            Source::Empty(name) => startup::create(&self.host, &self.output, name)?,
+        };
+        eprintln!("Рабочая копия · {}", file.display());
+        self.tx
+            .send(Event::Copy(file.clone()))
+            .map_err(|_| "Окно закрыто")?;
+        loop {
+            let problem = match self.connected(&mut file) {
+                Ok(()) => return Ok(()),
+                Err(err) => err,
+            };
+            let lost = matches!(
+                problem.downcast_ref::<engine::Error>(),
+                Some(engine::Error::Closed | engine::Error::Timeout)
+            ) || matches!(problem.downcast_ref::<engine::Error>(),Some(engine::Error::Rejected{code,..}) if matches!(code.as_str(),"device_lost"|"no_output"|"jack"|"output_connect"));
+            if !lost {
+                return Err(problem);
+            }
+            let message=match recovery::salvage(&file)?{
+                Some(path)=>format!("JACK отключён. Проверьте незавершённый дубль в {}",path.display()),
+                None=>"Нет соединения с JACK. При повторном подключении откроется последняя сохранённая копия".into(),
+            };
+            eprintln!("{message}");
+            self.tx
+                .send(Event::Offline(message))
+                .map_err(|_| "Окно закрыто")?;
+            loop {
+                match self.rx.recv_timeout(Duration::from_millis(100)) {
+                    Ok(Action::Restart) => break,
+                    Ok(Action::Close) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
+                    Ok(Action::Remote((_, _, reply))) => {
+                        let _ = reply.send(Err("Нет соединения с JACK".into()));
+                    }
+                    _ => (),
+                }
+            }
+        }
+    }
+    fn connected(&self, file: &mut PathBuf) -> DawResult<()> {
+        let mut d = Desk::open(&self.host, file, self.residual, &self.options)?;
+        d.bind(&self.film)?;
+        d.publish(&self.tx)?;
+        let hint = if d.state.film.is_some() {
+            "F7 — монитор   ·   Shift + ← → — кадр   ·   Alt + Shift + S — разрез   ·   Монтаж сохраняется в копии"
+        } else if d.state.music.clips.is_empty() {
+            "Вход подключается только во время записи. Используйте наушники"
+        } else {
+            "Пробел — пуск и стоп    ·    Home — начало    ·    Связанные повторы редактируются вместе"
+        };
+        self.tx.send(Event::Done(hint.into())).ok();
+        let mut observer: Vec<(String, String, bool)> = Vec::new();
+        let mut momentary = false;
+        let mut last_meter = std::time::Instant::now();
+        loop {
+            if d.state.model.file != *file {
+                file.clone_from(&d.state.model.file);
+            }
+            let exporting = d.state.snap.session.transport.exporting();
+            let time = if exporting {
+                75
+            } else if d.state.punch.is_some()
+                || d.state.snap.session.transport.rolling
+                || observer.iter().any(|(_, _, graphs)| *graphs)
+            {
+                33
+            } else {
+                150
+            };
+            let mut remote = None;
+            let interval = Duration::from_millis(time);
+            match self
+                .rx
+                .recv_timeout(interval.saturating_sub(last_meter.elapsed()))
+            {
+                Ok(Action::Observe(target)) => observer = target,
+                Ok(Action::Displays(revision, visible)) => {
+                    let v = &d.state.snap.version;
+                    let pictures = if v.revision == revision
+                        && !exporting
+                        && d.state.punch.is_none()
+                        && d.state.midi_take.is_none()
+                    {
+                        d.engine
+                            .console_inline(v, &visible)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter_map(|(id, (seq, bytes))| {
+                                Some((id, seq, decode_tile(&bytes)?, bytes.len()))
+                            })
+                            .collect()
+                    } else {
+                        vec![]
+                    };
+                    self.tx.send(Event::Displays(revision, pictures)).ok();
+                    if last_meter.elapsed() < interval {
+                        continue;
+                    }
+                }
+                Ok(Action::MeterOptions(policy)) => {
+                    let applied = matches!(d.engine.meter_preferences(policy), Ok(true));
+                    self.tx.send(Event::MeterOptions(applied)).ok();
+                }
+                Ok(Action::Keyboard(events)) => {
+                    if !matches!(d.engine.musical_keys(json!(events)), Ok(true)) {
+                        self.tx.send(Event::KeyError).ok();
+                    }
+                }
+                Ok(Action::Trace(token, plan)) => {
+                    let response = d
+                        .engine
+                        .midi_journal(plan)
+                        .unwrap_or_else(|_| json!({"lost":true}));
+                    self.tx.send(Event::Trace(token, response)).ok();
+                }
+                Ok(Action::InputLevels(reset)) => {
+                    let levels = d.engine.recorder_levels(reset).unwrap_or_default();
+                    self.tx.send(Event::Inputs(levels)).ok();
+                }
+                Ok(Action::Response(token, plan)) => {
+                    let result = d.engine.plugin_response(plan).unwrap_or(Value::Null);
+                    self.tx.send(Event::Response(token, result)).ok();
+                }
+                Ok(Action::Load(plan)) => {
+                    let response = d
+                        .engine
+                        .plugin_load(plan)
+                        .unwrap_or_else(|_| json!({"error":true}));
+                    self.tx.send(Event::Load(response)).ok();
+                }
+                Ok(Action::FxWave(task)) => {
+                    let reply = task.run(&mut d.engine, &d.state);
+                    self.tx.send(Event::FxWave(reply)).ok();
+                }
+                Ok(Action::Spectrum(plan)) => {
+                    let token = plan["token"].as_u64().unwrap_or_default();
+                    if !matches!(d.engine.spectrum(plan), Ok(true)) {
+                        let _ = d.engine.spectrum(Value::Null);
+                        self.tx.send(Event::SpectrumError(token)).ok();
+                    }
+                }
+                Ok(Action::Remote(mut request)) if request.0.starts_with("workspace.") => {
+                    // Resolve Region FX on the owner, never block GPUI on an engine call.
+                    if request.0 == "workspace.region_line" && request.1["slot"] != "" {
+                        match d.remote("clip.fx_list", json!({"region":request.1["region"]})) {
+                            Ok(data) => request.1["_live_chain"] = data,
+                            Err(e) => {
+                                let _ = request.2.send(Err(e.to_string()));
+                                continue;
+                            }
+                        }
+                    }
+                    self.tx
+                        .send(Event::Workspace(request))
+                        .map_err(|_| "Окно закрыто")?;
+                    if last_meter.elapsed() < interval {
+                        continue;
+                    }
+                }
+                Ok(Action::Remote(request)) => remote = Some(request),
+                Ok(Action::Close) if exporting => break,
+                Ok(cmd) if exporting && !matches!(cmd, Action::Export(None)) => {
+                    self.tx.send(Event::Done("Идёт экспорт аудио".into())).ok();
+                }
+                Ok(Action::Sample(pending)) => {
+                    let sample = pending.lock().unwrap().take();
+                    let version = &d.state.snap.version;
+                    if let Some((revision, edit)) = sample
+                        && revision == version.revision
+                        && d.state.punch.is_none()
+                    {
+                        if edit["op"] == "automation.touch" {
+                            if d.state.snap.session.transport.fader_pass().is_some() {
+                                match d.engine.control(version, edit) {
+                                    Ok(_) | Err(engine::Error::Rejected { .. }) => (),
+                                    Err(e) => return Err(e.into()),
+                                }
+                            }
+                            if last_meter.elapsed() < interval {
+                                continue;
+                            }
+                        } else if d.state.snap.session.transport.fader_pass().is_none() {
+                            let pressing = edit["op"] == "console.switch";
+                            let refresh = pressing || momentary;
+                            momentary = pressing;
+                            match d.engine.console_preview(version, edit) {
+                                Ok(_) if refresh => {
+                                    // Only publish temporary lights to the window. Keep
+                                    // the committed mixer for cancellation and saving.
+                                    let original = d.state.music.clone();
+                                    d.state.music = Arc::new(d.engine.music(version)?);
+                                    d.publish(&self.tx)?;
+                                    d.state.music = original;
+                                }
+                                Ok(_) | Err(engine::Error::Rejected { .. }) => (),
+                                Err(e) => return Err(e.into()),
+                            }
+                        }
+                    }
+                }
+                Ok(Action::Close) | Err(RecvTimeoutError::Disconnected) => break,
+                Ok(ref cmd)
+                    if d.state.snap.session.transport.fader_pass().is_some()
+                        && !matches!(cmd, Action::Stop | Action::Play(false))
+                        && !matches!(cmd,Action::Control(a) if a["op"]=="automation.touch" || a["op"]=="automation.pass_end") =>
+                {
+                    self.tx
+                        .send(Event::Done(
+                            "Завершите запись автоматизации пробелом".into(),
+                        ))
+                        .ok();
+                }
+                Ok(cmd)
+                    if d.state.punch.is_some()
+                        && !matches!(cmd, Action::Stop | Action::AbortCapture) =>
+                {
+                    self.tx.send(Event::Done("Идёт запись".into())).ok();
+                }
+                Ok(cmd) => {
+                    let recording = d.state.punch.is_some();
+                    let cmd = if let Action::Release(revision, edit) = cmd {
+                        if d.state.snap.version.revision != revision {
+                            self.tx
+                                .send(Event::Done("Микшер изменился во время жеста".into()))
+                                .ok();
+                            continue;
+                        }
+                        Action::Console(edit)
+                    } else {
+                        cmd
+                    };
+                    let preset = match &cmd {
+                        Action::Console(a) if a["op"] == "console.preset" => Some(a.clone()),
+                        _ => None,
+                    };
+                    let cue = matches!(
+                        cmd,
+                        Action::Import(_)
+                            | Action::Control(_)
+                            | Action::Branch(_, _)
+                            | Action::Export(_)
+                            | Action::Film(_)
+                            | Action::Frame(_)
+                            | Action::Locate(_)
+                            | Action::Seek(_)
+                            | Action::Transient(_)
+                            | Action::Cue(_)
+                            | Action::Subtitles(_)
+                            | Action::CueSegment(..)
+                            | Action::Lead(_)
+                            | Action::Scope(_)
+                            | Action::Step(_)
+                            | Action::Visible(_)
+                    );
+                    let msg = match d.execute(cmd) {
+                        Ok(msg) => {
+                            if let Some(edit)=preset {self.tx.send(Event::Preset(edit)).map_err(|_|"Окно закрыто")?;}
+                            msg
+                        },
+                        Err(engine_error) if engine_error.downcast_ref::<engine::Error>().is_some_and(|e|
+                            matches!(e,engine::Error::Rejected{code,..} if code == "stop_first")) && !recording => {
+                            "Сначала остановите воспроизведение пробелом".into()
+                        }
+                        Err(e) if !recording && matches!(e.downcast_ref::<engine::Error>(),
+                            Some(engine::Error::Rejected{code,..}) if matches!(code.as_str(),"no_output"|"no_input"|"output_connect")) => {
+                            d.state.ports = d.engine.live_ports()?;
+                            "Проверьте соединения JACK и выберите доступные вход и выход".into()
+                        }
+                        Err(e) if (cue || preset.is_some()) && e.downcast_ref::<engine::Error>().is_none() => {
+                            e.to_string()
+                        }
+                        Err(err) if !recording && d.state.punch.is_none() => {
+                            match err.downcast_ref::<engine::Error>() {
+                                Some(engine::Error::Rejected { code, .. }) => edit_hint(code)
+                                    .map(str::to_owned)
+                                    .unwrap_or_else(|| err.to_string()),
+                                _ => return Err(err),
+                            }
+                        }
+                        Err(err) => return Err(err),
+                    };
+                    d.publish(&self.tx)?;
+                    self.tx.send(Event::Done(msg)).map_err(|_| "Окно закрыто")?;
+                }
+                Err(RecvTimeoutError::Timeout) => (),
+            }
+            let status = if !exporting && d.state.punch.is_none() {
+                d.engine.editor_streams(&observer)
+            } else {
+                d.engine.live_status()
+            };
+            let mut levels = match status {
+                Ok(pair) => pair,
+                Err(engine::Error::Rejected { code, .. })
+                    if code == "input_lost" && d.state.punch.is_some() =>
+                {
+                    let saved = d.finish()?;
+                    d.publish(&self.tx)?;
+                    self.tx
+                        .send(Event::Done(format!(
+                            "Вход отключён. {saved}. Проверьте конец записи"
+                        )))
+                        .ok();
+                    continue;
+                }
+                Err(e) => return Err(e.into()),
+            };
+            if levels.windows_changed {
+                d.state.music = Arc::new(d.engine.music(&d.state.snap.version)?);
+                d.changed = true;
+                d.state.snap.session.dirty = true;
+                d.publish(&self.tx)?;
+            }
+            // A plugin can report latency asynchronously, after our edit
+            // was acknowledged. Preserve the cached parameters and history.
+            let delay = &levels.insert_latency;
+            if !delay.is_empty()
+                && d.state
+                    .music
+                    .console
+                    .iter()
+                    .flat_map(|r| &r.slots)
+                    .any(|s| delay.get(&s.id).is_some_and(|&n| n != s.latency))
+            {
+                for r in &mut Arc::make_mut(&mut d.state.music).console {
+                    for s in &mut r.slots {
+                        if let Some(&n) = delay.get(&s.id) {
+                            s.latency = n;
+                        }
+                    }
+                }
+                d.publish(&self.tx)?;
+            }
+            let meter = &mut levels.transport;
+            d.xruns = levels.xruns;
+            let punching = d.state.music.punch_in || d.state.music.punch_out;
+            if meter.fader_pass().is_some() && meter.stopped && !meter.rolling {
+                let saved = d.finish_fader(false)?;
+                d.publish(&self.tx)?;
+                self.tx.send(Event::Done(saved)).ok();
+                if let Some((id, a, reply)) = remote {
+                    let result = if matches!(id.as_str(), "session.status" | "automation.snapshot")
+                    {
+                        d.remote(&id, a).map_err(|e| e.to_string())
+                    } else {
+                        Err("Транспорт уже завершил проход".to_owned())
+                    };
+                    let _ = reply.send(result);
+                }
+                continue;
+            }
+            if d.state.punch.is_some() && !meter.recording && !(punching && meter.rolling) {
+                let saved = d.finish()?;
+                d.publish(&self.tx)?;
+                self.tx
+                    .send(Event::Done(format!("Запись прервана. {saved}")))
+                    .ok();
+                continue;
+            }
+            d.advance_export(false);
+            if let Some(a) = meter.analysis.as_mut() {
+                a.export = d.report.clone();
+            }
+            if exporting && !meter.exporting() {
+                let msg = match meter.export() {
+                    Some(job) if job.format == "analysis" => match job.state.as_str() {
+                        "finished" => "Громкость мастера измерена".into(),
+                        "cancelled" => "Анализ отменён".into(),
+                        _ => "Не удалось измерить громкость".into(),
+                    },
+                    Some(job) if job.state == "finished" => format!(
+                        "Экспорт завершён   ·   export/{}   ·   файлов {}",
+                        job.folder.as_deref().unwrap_or(""),
+                        job.files.len()
+                    ),
+                    Some(job) if job.state == "cancelled" => "Экспорт отменён".into(),
+                    _ => "Не удалось завершить экспорт. Проверьте формат и свободное место".into(),
+                };
+                self.tx.send(Event::Done(msg)).ok();
+            }
+            d.state.snap.session.transport = meter.clone();
+            last_meter = std::time::Instant::now();
+            let _ = self.tx.try_send(Event::Meter(levels, last_meter));
+            if let Some((id, a, reply)) = remote {
+                let preset = (id == "console.preset").then(|| a.clone());
+                let result = d.remote(&id, a).map_err(|e| e.to_string());
+                if result.is_ok()
+                    && let Some(edit) = preset
+                {
+                    self.tx
+                        .send(Event::Preset(edit))
+                        .map_err(|_| "Окно закрыто")?;
+                }
+                let changed = result.is_ok()
+                    && id != "session.status"
+                    && !matches!(
+                        id.as_str(),
+                        "session.recent" | "session.create" | "session.versions"
+                    )
+                    && id != "session.regions"
+                    && id != "clip.snapshot"
+                    && id != "clip.inbox"
+                    && id != "clip.sources"
+                    && !matches!(
+                        id.as_str(),
+                        "clip.fx_list"
+                            | "clip.inspect"
+                            | "clip.spectrum"
+                            | "clip.loudness"
+                            | "clip.find_silence"
+                            | "clip.find_onsets"
+                            | "clip.next_transient"
+                    )
+                    && id != "automation.snapshot"
+                    && id != "cue.inbox"
+                    && id != "cue.list"
+                    && id != "video.snapshot"
+                    && id != "console.presets"
+                    && id != "export.analysis"
+                    && id != "console.snapshot"
+                    && id != "music.snapshot";
+                let _ = reply.send(result);
+                if changed {
+                    d.publish(&self.tx)?;
+                }
+            }
+        }
+        d.close(&self.host)
+    }
+}
+pub(crate) fn run(
+    source: Source,
+    output: PathBuf,
+    residual: u32,
+    ctrl: Option<Option<String>>,
+    options: CueOptions,
+    film: FilmOptions,
+) -> DawResult<()> {
+    let host = take::host()?;
+    if !output.is_dir() {
+        return Err("Нет каталога для копий".into());
+    }
+    let (tx, events) = mpsc::sync_channel(8);
+    // A single outstanding request from each producer. Lua/MCP wakes the
+    // owner just like a click, independently of the meter refresh interval.
+    // One slot each for local actions, the coalesced preview and Lua/MCP.
+    let (commands, rx) = mpsc::sync_channel(3);
+    let commands = Arc::new(commands);
+    if let Some(mode) = ctrl {
+        // A blocked stdin reader must not keep the session alive after window exit.
+        let weak = Arc::downgrade(&commands);
+        control::start_dispatch(daw_control::Surface::Live, mode, move |request| {
+            weak.upgrade()
+                .is_some_and(|tx| tx.send(Action::Remote(request)).is_ok())
+        });
+    }
+    let studio = view::host::prepare();
+    let montage = film.link;
+    let movie = if montage { None } else { film.movie.clone() };
+    let job = Job {
+        film,
+        host,
+        options,
+        source,
+        output,
+        residual,
+        tx,
+        rx,
+    };
+    let owner = std::thread::Builder::new()
+        .name("live-owner".into())
+        .spawn(move || {
+            let event = match job.work() {
+                Ok(()) => Event::Verified,
+                Err(e) => {
+                    eprintln!("Граф JACK · {e}");
+                    Event::Failed(e.to_string())
+                }
+            };
+            let _ = job.tx.send(event);
+        })?;
+    view::run(commands, events, residual, movie, montage, studio);
+    owner.join().map_err(|_| "Сбой потока управления")?;
+    Ok(())
+}

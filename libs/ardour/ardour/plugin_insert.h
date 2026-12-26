@@ -28,6 +28,7 @@
 #include <string>
 #include <vector>
 
+#include <atomic>
 #include "pbd/stack_allocator.h"
 #include "pbd/timing.h"
 
@@ -294,7 +295,10 @@ private:
 	std::weak_ptr<Plugin> _impulseAnalysisPlugin;
 
 	samplecnt_t _signal_analysis_collect_nsamples;
-	samplecnt_t _signal_analysis_collect_nsamples_max;
+	// Single control-thread request, consumed by the process thread. A
+	// non-zero size publishes already allocated buffers. Only the process
+	// thread accesses the cursor once the insert is configured.
+	std::atomic<samplecnt_t> _signal_analysis_collect_nsamples_max;
 
 	BufferSet _signal_analysis_inputs;
 	BufferSet _signal_analysis_outputs;

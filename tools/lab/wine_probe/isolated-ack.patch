@@ -1,0 +1,22 @@
+--- a/src/common/communication/vst2.h
++++ b/src/common/communication/vst2.h
+@@ -364,5 +364,5 @@
+               listen),
+           host_plugin_process_replacing_(
+-              io_context,
++              lab_process_context_,
+               (base_dir_ / "host_plugin_process_replacing.sock").string(),
+               listen),
+@@ -412,4 +412,12 @@
+      */
+     SocketHandler host_plugin_parameters_;
++
++   private:
++    // The blocking VST2 process socket needs no asynchronous executor.
++    // Keep ACK readiness out of the logger's reactor. This context must
++    // outlive both the socket and its listening endpoint.
++    asio::io_context lab_process_context_;
++
++   public:
+     /**
+      * Used for processing audio usign the `process()`, `processReplacing()` and

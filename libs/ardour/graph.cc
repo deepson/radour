@@ -201,6 +201,25 @@ void
 Graph::prep ()
 {
 	if (!_graph_chain) {
+		/* Do not publish resampling jobs from the process callback. While
+		 * the previous terminal worker waits for its peers to become idle,
+		 * a late wakeup could steal the new jobs, reach a second terminal
+		 * node and leave both workers waiting forever for each other.
+		 * This thread has passed the idle barrier and consumed start.
+		 */
+		assert (_pending_tasklist);
+		auto const& tasks = _pending_tasklist->tasks ();
+		_pending_tasklist = nullptr;
+		size_t const count = tasks.size ();
+		assert (count > 0);
+		_graph_empty = false;
+		_trigger_queue_size.store (count);
+		_terminal_refcnt.store (count);
+		/* The caller can reuse the list as soon as the last job finishes. */
+		auto const* first = tasks.data ();
+		for (size_t i = 0; i < count; ++i) {
+			_trigger_queue.push_back (const_cast<RTTask*> (first + i));
+		}
 		return;
 	}
 	_graph_empty = true;
@@ -532,7 +551,7 @@ void
 Graph::process_one_route (Route* route)
 {
 	bool need_butler = false;
-	int  retval;
+	int  retval = 0;
 
 	assert (route);
 
@@ -579,20 +598,12 @@ Graph::process_tasklist (RTTaskList const& rt)
 {
 	assert (_trigger_queue_size.load() == 0);
 
-	std::vector<RTTask> const& tasks = rt.tasks ();
-	if (tasks.empty ()) {
+	if (rt.tasks ().empty () || _terminate.load ()) {
 		return;
 	}
 
-	_trigger_queue_size.store (tasks.size ());
-	_terminal_refcnt.store (tasks.size ());
-	_graph_empty = false;
-
-	for (auto const& t : tasks) {
-		_trigger_queue.push_back (const_cast<RTTask*>(&t));
-	}
-
-	_graph_chain = 0;
+	_pending_tasklist = &rt;
+	_graph_chain      = nullptr;
 	DEBUG_TRACE (DEBUG::ProcessThreads, "wake graph for RTTask processing\n");
 	_callback_start_sem.signal ();
 	_callback_done_sem.wait ();

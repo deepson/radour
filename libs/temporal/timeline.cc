@@ -19,6 +19,7 @@
 #include <cstdlib>
 
 #include <exception>
+#include <locale>
 #include <sstream>
 
 #include "pbd/enumwriter.h"
@@ -875,6 +876,15 @@ std::operator>> (std::istream & o, timepos_t & tp)
 std::string
 timepos_t::str () const
 {
+	/* A session can contain hundreds of thousands of automation points.
+	 * With classic numeric formatting their wire format is just a domain
+	 * byte and a signed decimal integer. Avoid parsing a format template
+	 * and constructing a stream for each point. Preserve the stream path
+	 * when a host or plug-in has installed a custom C++ locale. */
+	if (std::locale () == std::locale::classic ()) {
+		return (is_beats () ? 'b' : 'a') + std::to_string (val ());
+	}
+
 	if (is_beats()) {
 		return string_compose ("b%1", val());
 	}

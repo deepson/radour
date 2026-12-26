@@ -1,0 +1,117 @@
+--- a/libs/ardour/ardour/port_engine_shared.h
++++ b/libs/ardour/ardour/port_engine_shared.h
+@@ -186,6 +186,7 @@
+ 		std::string a;
+ 		std::string b;
+ 		bool c;
++		bool superseded = false;
+ 
+ 		PortConnectData (const std::string& a, const std::string& b, bool c)
+ 			: a (a) , b (b) , c (c) {}
+@@ -198,6 +199,17 @@
+ 
+ 	void port_connect_callback (const std::string& a, const std::string& b, bool conn) {
+ 		pthread_mutex_lock (&_port_callback_mutex);
++		/* Port::connect/disconnect already remember both ends synchronously.
++		 * Preserve every notification, but do not replay an older edit into
++		 * those caches. disconnect_all can report the pair in reverse order.
++		 */
++		for (auto i = _port_connection_queue.rbegin (); i != _port_connection_queue.rend (); ++i) {
++			PortConnectData& prev = **i;
++			if ((prev.a == a && prev.b == b) || (prev.a == b && prev.b == a)) {
++				prev.superseded = true;
++				break;
++			}
++		}
+ 		_port_connection_queue.push_back(new PortConnectData(a, b, conn));
+ 		pthread_mutex_unlock (&_port_callback_mutex);
+ 	}
+--- a/libs/ardour/ardour/port_manager.h
++++ b/libs/ardour/ardour/port_manager.h
+@@ -229,6 +229,10 @@
+ 	void registration_callback ();
+ 	int  graph_order_callback ();
+ 	void connect_callback (const std::string&, const std::string&, bool connection);
++	void queued_connect_callback (const std::string&, const std::string&, bool connection, bool superseded);
++
++	/* For same-thread Port slots only. JACK never sets this flag. */
++	bool connection_superseded () const { return _connection_superseded; }
+ 
+ 	bool port_remove_in_progress () const
+ 	{
+@@ -280,6 +284,7 @@
+ 	SerializedRCUManager<Ports> _ports;
+ 
+ 	bool                   _port_remove_in_progress;
++	bool                   _connection_superseded = false;
+ 	PBD::RingBuffer<Port*> _port_deletions_pending;
+ 
+ 	std::shared_ptr<Port> register_port (DataType type, const std::string& portname, bool input, bool async = false, PortFlags extra_flags = PortFlags (0));
+--- a/libs/ardour/port_manager.cc
++++ b/libs/ardour/port_manager.cc
+@@ -972,6 +972,16 @@
+ 	}
+ 
+ 	return 0;
++}
++
++void
++PortManager::queued_connect_callback (const string& a, const string& b, bool conn, bool superseded)
++{
++	/* Serialized by the shared backend's existing callback mutex. Keep
++	 * counters, public signals and per-port notifications in FIFO order.
++	 */
++	PBD::Unwinder<bool> scope (_connection_superseded, superseded);
++	connect_callback (a, b, conn);
+ }
+ 
+ void
+--- a/libs/ardour/port_engine_shared.cc
++++ b/libs/ardour/port_engine_shared.cc
+@@ -547,7 +547,11 @@
+ 
+ 	_port_change_flag.store (0);
+ 	pthread_mutex_lock (&_port_callback_mutex);
+-	_port_connection_queue.clear();
++	/* Stopping before delivery drops the pending edits with their batch. */
++	for (auto* c : _port_connection_queue) {
++		delete c;
++	}
++	_port_connection_queue.clear ();
+ 	pthread_mutex_unlock (&_port_callback_mutex);
+ }
+ 
+@@ -854,7 +858,7 @@
+ PortEngineSharedImpl::process_connection_queue_locked (PortManager& mgr)
+ {
+ 	for (auto& c : _port_connection_queue) {
+-		mgr.connect_callback (c->a, c->b, c->c);
++		mgr.queued_connect_callback (c->a, c->b, c->c, c->superseded);
+ 		delete c;
+ 	}
+ 	_port_connection_queue.clear ();
+--- a/libs/ardour/port.cc
++++ b/libs/ardour/port.cc
+@@ -169,18 +169,14 @@
+ 	 * the actual endpoints of this event should remember the connection.
+ 	 */
+ 	if (p0.get () == this) {
+-		if (con) {
+-			insert_connection (n2);
+-		} else {
+-			erase_connection (n2);
++		if (!p1 || !port_manager->connection_superseded ()) {
++			con ? insert_connection (n2) : erase_connection (n2);
+ 		}
+ 		ConnectedOrDisconnected (p0, p1, con); // emit signal
+ 	}
+ 	if (p1.get () == this) {
+-		if (con) {
+-			insert_connection (n1);
+-		} else {
+-			erase_connection (n1);
++		if (!p0 || !port_manager->connection_superseded ()) {
++			con ? insert_connection (n1) : erase_connection (n1);
+ 		}
+ 		ConnectedOrDisconnected (p1, p0, con); // emit signal
+ 	}

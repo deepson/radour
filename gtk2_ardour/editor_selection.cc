@@ -1267,6 +1267,7 @@ Editor::update_section_box ()
 void
 Editor::track_selection_changed ()
 {
+	dub_selection_changed ();
 	/* reset paste count, so the plaste location doesn't get incremented
 	 * if we want to paste in the same place, but different track. */
 	paste_count = 0;

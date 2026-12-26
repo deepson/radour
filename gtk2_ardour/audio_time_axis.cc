@@ -34,6 +34,7 @@
 #include <vector>
 
 #include <sigc++/bind.h>
+#include <ytkmm/checkbutton.h>
 
 #include "pbd/error.h"
 #include "pbd/stl_delete.h"
@@ -44,13 +45,18 @@
 #include "gtkmm2ext/utils.h"
 
 #include "widgets/ardour_button.h"
+#include "widgets/tooltips.h"
 
 #include "ardour/event_type_map.h"
+#include "ardour/mute_control.h"
 #include "ardour/pannable.h"
 #include "ardour/panner.h"
 #include "ardour/panner_shell.h"
 
 #include "audio_time_axis.h"
+#include "dub_cues.h"
+#include "dub_canvas.h"
+#include "dub_canvas_playlist.h"
 #include "editor_automation_line.h"
 #include "enums.h"
 #include "gui_thread.h"
@@ -70,6 +76,85 @@ using namespace ArdourWidgets;
 using namespace PBD;
 using namespace Gtk;
 using namespace Editing;
+
+namespace Dubbing {
+
+/* A display-only child axis. It deliberately has no stripable, controllable,
+ * playlist or stream, so hiding it cannot deselect or edit the audio track.
+ * The ordinary axis layout handles scrolling, resizing and track reordering.
+ */
+class CueLane final : public TimeAxisView
+{
+public:
+	CueLane (AudioTimeAxisView& track, ArdourCanvas::Canvas& canvas)
+		: SessionHandlePtr (track.session ())
+		, TimeAxisView (track.session (), track.editor (), &track, canvas)
+		, _id ("dub-lane-" + track.state_id ())
+	{
+		controls_base_unselected_name = "AutomationTrackControlsBase";
+		controls_base_selected_name = "AutomationTrackControlsBaseSelected";
+		controls_ebox.set_name (controls_base_unselected_name);
+		time_axis_frame.set_name (controls_base_unselected_name);
+		name_label.set_text (_("Реплики"));
+		name_label.set_name ("TrackParameterName");
+		name_label.set_alignment (Gtk::ALIGN_START, Gtk::ALIGN_CENTER);
+		ArdourWidgets::set_tooltip (name_label, _("Реплики и время на шкале сессии"));
+		name_label.set_width_chars (7);
+		name_label.set_size_request (-1, -1);
+
+		_takes.set_label (_("Дубли"));
+		_takes.set_can_focus (false);
+		ArdourWidgets::set_tooltip (_takes, _("Число регионов текущего плейлиста, пересекающих реплику. "
+		                                      "Учитываются все слои, заглушённые регионы и отдельные фрагменты после разреза. "
+		                                      "Точка означает наличие записи. Это не отметка утверждения."));
+		bool enabled = false;
+		_takes.set_active (get_gui_property ("show-takes", enabled) && enabled);
+		_takes.signal_toggled ().connect ([this] {
+			set_gui_property ("show-takes", _takes.get_active ());
+			TakesChanged ();
+		});
+		controls_table.attach (_takes, 5, 6, 0, 1, Gtk::FILL, Gtk::SHRINK);
+		_takes.show ();
+
+		uint32_t h;
+		set_height (get_gui_property ("height", h) ? h : preset_height (HeightNormal));
+	}
+
+	~CueLane () override { CatchDeletion (this); }
+	std::string state_id () const override { return _id; }
+	std::shared_ptr<Stripable> stripable () const override { return nullptr; }
+	Gdk::Color color () const override { return parent->color (); }
+	bool selectable () const override { return false; }
+	bool can_edit_name () const override { return false; }
+	bool marked_for_display () const override { return _enabled; }
+	bool set_marked_for_display (bool enabled) override
+	{
+		if (_enabled == enabled) {
+			return false;
+		}
+		_enabled = enabled;
+		_editor.queue_redisplay_track_views ();
+		return true;
+	}
+
+	void set_height (uint32_t h, TrackHeightMode mode = OnlySelf, bool from_idle = false) override
+	{
+		TimeAxisView::set_height (h, mode, from_idle);
+		HeightChanged ();
+	}
+
+	bool show_takes () const { return _enabled && _takes.get_active (); }
+
+	sigc::signal<void> HeightChanged;
+	sigc::signal<void> TakesChanged;
+
+private:
+	const std::string _id;
+	Gtk::CheckButton _takes;
+	bool _enabled = false;
+};
+
+} // namespace Dubbing
 
 AudioTimeAxisView::AudioTimeAxisView (PublicEditor& ed, Session* sess, ArdourCanvas::Canvas& canvas)
 	: SessionHandlePtr (sess)
@@ -134,6 +219,9 @@ AudioTimeAxisView::set_route (std::shared_ptr<Route> rt)
 
 		/* ask for notifications of any new RegionViews */
 		_view->RegionViewAdded.connect (sigc::mem_fun(*this, &AudioTimeAxisView::region_view_added));
+		_view->ContentsHeightChanged.connect (sigc::mem_fun (*this, &AudioTimeAxisView::update_dub_canvas));
+		_route->mute_control ()->Changed.connect (route_connections, invalidator (*this),
+		                                         std::bind (&AudioTimeAxisView::update_dub_canvas, this), gui_context ());
 
 		if (!_editor.have_idled()) {
 			/* first idle will do what we need */
@@ -148,8 +236,97 @@ AudioTimeAxisView::set_route (std::shared_ptr<Route> rt)
 
 AudioTimeAxisView::~AudioTimeAxisView ()
 {
+	_dub_takes.reset ();
+	_dub_canvas.reset ();
 	delete _view;
 	_view = nullptr;
+}
+
+void
+AudioTimeAxisView::set_dub_cues (const std::vector<Dubbing::Cue>& cues, const std::vector<size_t>& indices, int64_t offset_ms, bool lane)
+{
+	if (!_session || !_route || !is_audio_track ()) {
+		return;
+	}
+
+	if (lane && !indices.empty () && !_dub_lane) {
+		_dub_lane = std::make_shared<Dubbing::CueLane> (*this, parent_canvas);
+		_dub_lane->HeightChanged.connect (sigc::mem_fun (*this, &AudioTimeAxisView::update_dub_canvas));
+		_dub_lane->TakesChanged.connect (sigc::mem_fun (*this, &AudioTimeAxisView::update_dub_takes));
+		/* Keep the cue lane immediately below the audio, above automation. */
+		children.insert (children.begin (), _dub_lane);
+	}
+	if (_dub_lane) {
+		_dub_lane->set_marked_for_display (lane && !indices.empty ());
+	}
+	if (indices.empty ()) {
+		_dub_takes.reset ();
+		_dub_canvas.reset ();
+		return;
+	}
+	ArdourCanvas::Container* group = lane ? _dub_lane->canvas_display () : canvas_display ();
+	if (!_dub_canvas || _dub_canvas->parent () != group) {
+		_dub_canvas.reset (new Dubbing::CueCanvas (group, lane));
+	}
+	_dub_canvas->set_cues (cues, indices, offset_ms, _session->sample_rate ());
+	update_dub_canvas ();
+	update_dub_takes ();
+}
+
+void
+AudioTimeAxisView::update_dub_takes ()
+{
+	if (!_session || !_route || !_dub_canvas || !_dub_lane || !_dub_lane->show_takes ()) {
+		if (_dub_takes && _dub_canvas) {
+			_dub_canvas->set_takes (Dubbing::TakeIndex ());
+		}
+		_dub_takes.reset ();
+		return;
+	}
+	if (_dub_takes) {
+		_dub_takes->queue ();
+	} else if (auto tr = track ()) {
+		_dub_takes = std::make_unique<Dubbing::TakeWatch> (tr, gui_context (), [this] (const Dubbing::TakeIndex& index) {
+			_dub_canvas->set_takes (index);
+		});
+	}
+}
+
+void
+AudioTimeAxisView::set_active_dub_cue (size_t index)
+{
+	if (_dub_canvas) {
+		_dub_canvas->set_active (index);
+	}
+}
+
+void
+AudioTimeAxisView::update_dub_canvas ()
+{
+	if (!_dub_canvas || !_route) {
+		return;
+	}
+	UIConfiguration& ui = UIConfiguration::instance ();
+	const bool lane = _dub_lane && _dub_lane->marked_for_display ();
+	const double h = lane ? _dub_lane->current_height () : current_height () - ceil (ui.get_vertical_region_gap () * ui.get_ui_scale ());
+	_dub_canvas->set_view (_editor.get_current_zoom (), h, selected (), !_route->active () || _route->muted (), ui.get_ArdourSmallFont ());
+}
+
+void
+AudioTimeAxisView::set_selected (bool yn)
+{
+	const bool changed = yn != selected ();
+	RouteTimeAxisView::set_selected (yn);
+	if (changed) {
+		update_dub_canvas ();
+	}
+}
+
+void
+AudioTimeAxisView::set_samples_per_pixel (double spp)
+{
+	RouteTimeAxisView::set_samples_per_pixel (spp);
+	update_dub_canvas ();
 }
 
 void
@@ -270,6 +447,7 @@ AudioTimeAxisView::route_active_changed ()
 {
 	RouteTimeAxisView::route_active_changed();
 	update_control_names ();
+	update_dub_canvas ();
 
 	if (!_route->active()) {
 		controls_table.hide();
@@ -286,6 +464,8 @@ AudioTimeAxisView::parameter_changed (string const & p)
 {
 	if (p == "vertical-region-gap") {
 		_view->update_contents_height ();
+	} else if (p == "font-scale" || p == "ui-font-family") {
+		update_dub_canvas ();
 	}
 }
 

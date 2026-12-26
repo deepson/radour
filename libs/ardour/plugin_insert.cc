@@ -44,6 +44,9 @@
 #include "ardour/plugin.h"
 #include "ardour/plugin_insert.h"
 #include "ardour/port.h"
+#ifdef VST3_SUPPORT
+#include "vst3_automation.h"
+#endif
 #include "ardour/session.h"
 #include "ardour/types.h"
 
@@ -939,6 +942,9 @@ PluginInsert::connect_and_run (BufferSet& bufs, samplepos_t start, samplepos_t e
 	bufs.set_count(ChanCount::max(bufs.count(), _configured_internal));
 	bufs.set_count(ChanCount::max(bufs.count(), _configured_out));
 
+#ifdef VST3_SUPPORT
+	VST3AutomationBlock vst3_block (with_auto && _plugins.front ()->get_info ()->type == ARDOUR::VST3 ? &_plugins : nullptr);
+#endif
 	if (with_auto) {
 		std::shared_ptr<AutomationControlList const> cl = _automated_controls.reader ();
 		for (AutomationControlList::const_iterator ci = cl->begin(); ci != cl->end(); ++ci) {
@@ -958,49 +964,47 @@ PluginInsert::connect_and_run (BufferSet& bufs, samplepos_t start, samplepos_t e
 					continue;
 				}
 
-#if 1
-				/* 2. VST3: events between now and end. */
-				timepos_t start_time (start);
-				timepos_t now (start_time);
-				while (true) {
-					timepos_t end_time (end);
+				/* Offsets are relative to this buffer. A point at end belongs
+				 * to the next block and must never leak into this one. */
+				if (end <= start || nframes < 2) {
+					continue;
+				}
+				const samplepos_t last = start + std::min<samplecnt_t> (end - start, nframes) - 1;
+				if (last == start) {
+					continue;
+				}
+				const timepos_t end_time (last);
+				timepos_t now (start);
+				while (now < end_time) {
 					Evoral::ControlEvent next_event (end_time, 0.0f);
 					find_next_ac_event (*ci, now, end_time, next_event);
-					if (next_event.when >= end_time) {
+					if (next_event.when <= now) {
 						break;
 					}
+					/* Also sample the ramp at the last valid frame exactly once. */
 					now = next_event.when;
-					const float val = c.list()->rt_safe_eval (now, valid);
+					val = c.list ()->rt_safe_eval (now, valid);
 					if (valid) {
-						for (Plugins::iterator i = _plugins.begin(); i != _plugins.end(); ++i) {
-							(*i)->set_parameter (clist->parameter().id(), val, now.samples() - start);
+						for (auto const& plugin : _plugins) {
+							plugin->set_parameter (clist->parameter ().id (), val, now.samples () - start);
 						}
 					}
 				}
-#endif
-#if 1
-				/* 3. VST3: set value at cycle-end */
-				val = c.list()->rt_safe_eval (timepos_t (end), valid);
-				if (valid) {
-					for (Plugins::iterator i = _plugins.begin(); i != _plugins.end(); ++i) {
-						(*i)->set_parameter (clist->parameter().id(), val, end - start);
-					}
-				}
-#endif
 			}
 		}
 	}
 
-	if (_signal_analysis_collect_nsamples_max > 0) {
-		if (_signal_analysis_collect_nsamples < _signal_analysis_collect_nsamples_max) {
-			samplecnt_t ns = std::min ((samplecnt_t) nframes, _signal_analysis_collect_nsamples_max - _signal_analysis_collect_nsamples);
+	const samplecnt_t analysis_frames = _signal_analysis_collect_nsamples_max.load (std::memory_order_acquire);
+	if (analysis_frames > 0) {
+		if (_signal_analysis_collect_nsamples < analysis_frames) {
+			samplecnt_t ns = std::min ((samplecnt_t) nframes, analysis_frames - _signal_analysis_collect_nsamples);
 			_signal_analysis_inputs.set_count (ChanCount (DataType::AUDIO, input_streams().n_audio()));
 
 			for (uint32_t i = 0; i < input_streams().n_audio(); ++i) {
 				_signal_analysis_inputs.get_audio(i).read_from (
 						bufs.get_audio(i),
 						ns,
-						_signal_analysis_collect_nsamples);
+						_signal_analysis_collect_nsamples, offset);
 			}
 		}
 		_signal_analysis_collect_nsamples += nframes;
@@ -1143,27 +1147,27 @@ PluginInsert::connect_and_run (BufferSet& bufs, samplepos_t start, samplepos_t e
 	}
 
 	if (_signal_analysis_collect_nsamples > l) {
-		assert (_signal_analysis_collect_nsamples_max > 0);
+		assert (analysis_frames > 0);
 		assert (_signal_analysis_collect_nsamples >= nframes);
 		samplecnt_t sample_pos = _signal_analysis_collect_nsamples - nframes;
 
 		samplecnt_t dst_off = sample_pos >= l ? sample_pos - l : 0;
 		samplecnt_t src_off = sample_pos >= l ? 0 : l - sample_pos;
 		samplecnt_t n_copy = std::min ((samplecnt_t)nframes, _signal_analysis_collect_nsamples - l);
-		n_copy = std::min (n_copy, _signal_analysis_collect_nsamples_max - dst_off);
+		n_copy = std::min (n_copy, analysis_frames - dst_off);
 
 		_signal_analysis_outputs.set_count (ChanCount (DataType::AUDIO, output_streams().n_audio()));
 
 		for (uint32_t i = 0; i < output_streams().n_audio(); ++i) {
 			_signal_analysis_outputs.get_audio(i).read_from(
-				bufs.get_audio(i), n_copy, dst_off, src_off);
+				bufs.get_audio(i), n_copy, dst_off, offset + src_off);
 		}
 
-		if (dst_off + n_copy == _signal_analysis_collect_nsamples_max) {
-			_signal_analysis_collect_nsamples_max = 0;
-			_signal_analysis_collect_nsamples     = 0;
+		if (dst_off + n_copy == analysis_frames) {
+			_signal_analysis_collect_nsamples = 0;
 
 			AnalysisDataGathered (&_signal_analysis_inputs, &_signal_analysis_outputs); /* EMIT SIGNAL */
+			_signal_analysis_collect_nsamples_max.store (0, std::memory_order_release);
 		}
 	}
 }
@@ -2250,10 +2254,14 @@ PluginInsert::configure_io (ChanCount in, ChanCount out)
 	ChanCount cc_analysis_in (DataType::AUDIO, in.n_audio());
 	ChanCount cc_analysis_out (DataType::AUDIO, out.n_audio());
 
-	_signal_analysis_inputs.ensure_buffers (cc_analysis_in, 8192);
+	// A pin change may replace the whole buffer set mid-measurement.
+	// Keep the full requested capacity and discard the partial window.
+	_signal_analysis_collect_nsamples = 0;
+	uint32_t analysis_size = std::max<uint32_t> (8192, _signal_analysis_collect_nsamples_max.load (std::memory_order_acquire));
+	_signal_analysis_inputs.ensure_buffers (cc_analysis_in, analysis_size);
 	_signal_analysis_inputs.set_count (cc_analysis_in);
 
-	_signal_analysis_outputs.ensure_buffers (cc_analysis_out, 8192);
+	_signal_analysis_outputs.ensure_buffers (cc_analysis_out, analysis_size);
 	_signal_analysis_outputs.set_count (cc_analysis_out);
 
 	// std::cerr << "set counts to i" << in.n_audio() << "/o" << out.n_audio() << std::endl;
@@ -3057,8 +3065,7 @@ PluginInsert::get_impulse_analysis_plugin()
 void
 PluginInsert::collect_signal_for_analysis (samplecnt_t nframes)
 {
-	if (_signal_analysis_collect_nsamples_max != 0
-			|| _signal_analysis_collect_nsamples  != 0) {
+	if (nframes <= 0 || nframes > UINT32_MAX || _signal_analysis_collect_nsamples_max.load (std::memory_order_acquire) != 0) {
 		return;
 	}
 
@@ -3067,11 +3074,7 @@ PluginInsert::collect_signal_for_analysis (samplecnt_t nframes)
 	_signal_analysis_inputs.ensure_buffers (DataType::AUDIO, input_streams().n_audio(),  nframes);
 	_signal_analysis_outputs.ensure_buffers (DataType::AUDIO, output_streams().n_audio(), nframes);
 
-	/* these however should not be set while processing,
-	 * however in the given order, this should be fine.
-	 */
-	_signal_analysis_collect_nsamples     = 0;
-	_signal_analysis_collect_nsamples_max = nframes;
+	_signal_analysis_collect_nsamples_max.store (static_cast<uint32_t> (nframes), std::memory_order_release);
 }
 
 void

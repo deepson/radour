@@ -1,0 +1,9 @@
+@prefix lv2: <http://lv2plug.in/ns/lv2core#> .
+@prefix ui: <http://lv2plug.in/ns/extensions/ui#> .
+@prefix kx: <http://kxstudio.sf.net/ns/lv2ext/external-ui#> .
+
+<http://calf.sourceforge.net/plugins/Compressor> ui:ui <urn:dawlab:calf-compressor:external-v1> .
+<urn:dawlab:calf-compressor:external-v1>
+    a kx:Widget ;
+    lv2:binary <compressor-ui.so> ;
+    lv2:extensionData ui:idleInterface .

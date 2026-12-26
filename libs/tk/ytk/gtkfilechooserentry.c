@@ -18,6 +18,8 @@
  * Boston, MA 02111-1307, USA.
  */
 
+/* Modified by DAW Lab (Radour), 2026-12-17. Request hidden and backup
+ * attributes for filename completion. */
 #include "config.h"
 
 #include "gtkfilechooserentry.h"
@@ -525,7 +527,8 @@ populate_completion_store (GtkFileChooserEntry *chooser_entry)
 {
   chooser_entry->completion_store = GTK_TREE_MODEL (
       _gtk_file_system_model_new_for_directory (chooser_entry->current_folder_file,
-                                                "standard::name,standard::display-name,standard::type",
+                                                "standard::name,standard::display-name,standard::type,"
+                                                "standard::is-hidden,standard::is-backup",
                                                 completion_store_set,
                                                 chooser_entry,
                                                 N_COLUMNS,

@@ -1,0 +1,388 @@
+use gpui::TaskExt;
+mod ardour;
+mod music_import;
+mod ui;
+mod video;
+use daw_lab_audio::{Cache, Pcm, media};
+use daw_lab_core::{Cue, Edit, Project, pcm_id, subtitles};
+use gpui::{App, AppContext, Bounds, WindowBounds, WindowDecorations, WindowOptions, px, size};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+struct Setup {
+    pcm: Pcm,
+    project: Project,
+    initial_frame: u64,
+    name: String,
+    backend: String,
+    output: PathBuf,
+    samples: Vec<PathBuf>,
+    video: Option<video::Video>,
+    control: Option<Option<String>>,
+}
+const VERSION: &str = include_str!("../../../../VERSION");
+const USAGE: &str = "Radour · Rust / GPUI
+  daw-lab --version
+  daw-lab --new NAME [--out DIR] [--mcp | --lua SCRIPT.lua]
+  daw-lab --ardour FILE.ardour --live [--video VIDEO [--montage] [--append-video VIDEO [--append-subs FILE]]...] [--subs FILE.ass|FILE.srt] [--speaker REGEX] [--lead-ms N] [--latency-frames N] [--out DIR] [--mcp | --lua SCRIPT.lua]
+  daw-lab --ardour FILE.ardour [--out DIR] [--backend NAME] [--render DRY.wav | --take MONO_OR_STEREO.wav | --mic [--bwf] | --overdub [--bwf] [--latency-frames N]]
+  daw-lab [--wav PATH] [--srt PATH | --state PATH]
+            [--backend pipewire|jack|alsa|default|silent] [--out DIR]
+            [--video VIDEO|SESSION.fcproj] [--samples DIR] [--mcp | --lua SCRIPT.lua]
+            [--render TARGET.wav]
+--bwf сохраняет отдельный WAV с позицией курсора без создания сессии и запуска libardour.
+--overdub включает фонограмму при записи через PipeWire. Поправка в отсчётах, плюс сдвигает звук раньше.
+Без WAV играет демонстрация с басом и MIDI-паттерном.
+--state требует тот же источник. --render не открывает окно и устройство.
+--out задаёт папку для кнопок «Сохранить» и «WAV». Новые файлы не перезаписываются.";
+fn next(args: &mut impl Iterator<Item = OsString>) -> media::Result<PathBuf> {
+    Ok(PathBuf::from(
+        args.next().ok_or("Пропущено значение аргумента")?,
+    ))
+}
+fn text(p: &Path) -> media::Result<String> {
+    if p.metadata()?.len() > 8 * 1024 * 1024 {
+        return Err("Текстовый вход больше 8 МиБ".into());
+    }
+    Ok(std::fs::read_to_string(p)?)
+}
+fn run() -> media::Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    let (mut wav, mut srt, mut state, mut render) = (None, None, None, None);
+    let mut backend = if cfg!(target_os = "linux") {
+        "pipewire"
+    } else {
+        "default"
+    }
+    .to_string();
+    let mut output = std::env::current_dir()?;
+    let mut session = None;
+    let mut blank = None;
+    let mut input = None;
+    let mut correction = None;
+    let mut live = false;
+    let mut cues = ardour::live::CueOptions::default();
+    let mut backend_given = false;
+    let mut bwf = false;
+    let mut movie = None;
+    let mut film = ardour::live::FilmOptions::default();
+    let mut library = None;
+    let mut control = None;
+    while let Some(k) = args.next() {
+        match k.to_str().ok_or("Недопустимый ключ")? {
+            "--version" | "-V" => {
+                println!("Radour {}", VERSION.trim());
+                return Ok(());
+            }
+            "--help" | "-h" => {
+                println!("{USAGE}");
+                return Ok(());
+            }
+            "--music-smf" => {
+                let input = next(&mut args)?;
+                if args.next().is_some() {
+                    return Err("Укажите один файл MIDI".into());
+                }
+                return music_import::dump(&input);
+            }
+            "--live" if !live => live = true,
+            "--new" if blank.is_none() && session.is_none() => {
+                let name = next(&mut args)?;
+                blank = Some(
+                    name.to_str()
+                        .filter(|s| ardour::live::valid_name(s))
+                        .ok_or("Недопустимое имя сессии")?
+                        .to_owned(),
+                );
+                live = true;
+            }
+            "--take" if input.is_none() => {
+                input = Some(ardour::take::Input::File(next(&mut args)?))
+            }
+            "--mic" | "--overdub" if input.is_none() => {
+                input = Some(ardour::take::Input::Mic {
+                    guide: (k == "--overdub").then_some(0),
+                    bwf: false,
+                })
+            }
+            "--bwf" if !bwf => bwf = true,
+            "--latency-frames" if correction.is_none() => {
+                correction = Some(
+                    next(&mut args)?
+                        .to_str()
+                        .ok_or("Нужно целое число отсчётов")?
+                        .parse::<i32>()?,
+                );
+            }
+            "--ardour" if session.is_none() && blank.is_none() => session = Some(next(&mut args)?),
+            "--video" => movie = Some(next(&mut args)?),
+            "--montage" => film.link = true,
+            "--append-video" if film.append.len() < 31 => {
+                film.link = true;
+                film.append.push((next(&mut args)?, None));
+            }
+            "--append-subs" => {
+                let last = film.append.last_mut().ok_or("Сначала --append-video")?;
+                last.1 = Some(next(&mut args)?);
+            }
+            "--samples" => library = Some(next(&mut args)?),
+            "--mcp" if control.is_none() => control = Some(None),
+            "--lua" if control.is_none() => control = Some(Some(text(&next(&mut args)?)?)),
+            "--wav" => wav = Some(next(&mut args)?),
+            "--subs" if cues.path.is_none() => cues.path = Some(next(&mut args)?),
+            "--speaker" if cues.pattern.is_none() => {
+                cues.pattern = Some(
+                    args.next()
+                        .and_then(|s| s.into_string().ok())
+                        .ok_or("Укажите фильтр роли")?,
+                )
+            }
+            "--lead-ms" if cues.lead.is_none() => {
+                cues.lead = Some(
+                    next(&mut args)?
+                        .to_str()
+                        .ok_or("Укажите отступ в мс")?
+                        .parse::<u32>()?,
+                )
+            }
+            "--srt" => srt = Some(next(&mut args)?),
+            "--state" => state = Some(next(&mut args)?),
+            "--out" => output = next(&mut args)?,
+            "--render" => render = Some(next(&mut args)?),
+            "--backend" => {
+                backend_given = true;
+                backend = next(&mut args)?.to_string_lossy().to_string()
+            }
+            _ => return Err(format!("Неизвестный параметр {k:?}\n{USAGE}").into()),
+        }
+    }
+    if film.link && (!live || movie.is_none()) {
+        return Err("Для монтажа нужны --live и --video".into());
+    }
+    if !live && cues != Default::default() {
+        return Err("Параметры --subs, --speaker и --lead-ms требуют --live".into());
+    }
+    if live {
+        if cues.path.is_none() {
+            cues.path = srt.take();
+        }
+        if cues.lead.is_some_and(|ms| ms > 30000) {
+            return Err("Отступ должен быть от 0 до 30 000 мс".into());
+        }
+        if input.is_some()
+            || render.is_some()
+            || state.is_some()
+            || srt.is_some()
+            || wav.is_some()
+            || bwf
+            || (backend_given && backend != "jack")
+        {
+            return Err("Для --live нужен отдельный запуск с --ardour и JACK".into());
+        }
+        return ardour::live::run(
+            match blank {
+                Some(name) => ardour::live::Source::Empty(name),
+                None => {
+                    ardour::live::Source::Existing(session.ok_or("Для --live выберите --ardour")?)
+                }
+            },
+            output,
+            correction.unwrap_or(0).try_into().map_err(
+                |_| "Для --live укажите дополнительную задержку от 0 до 0,5 с в отсчётах",
+            )?,
+            control,
+            cues,
+            {
+                film.movie = movie;
+                film
+            },
+        );
+    }
+    if bwf {
+        let Some(ardour::take::Input::Mic { bwf, .. }) = &mut input else {
+            return Err("Для --bwf укажите --mic или --overdub".into());
+        };
+        *bwf = true;
+    }
+    if let Some(value) = correction {
+        let Some(ardour::take::Input::Mic {
+            guide: Some(frames),
+            ..
+        }) = &mut input
+        else {
+            return Err("Для --latency-frames укажите --overdub".into());
+        };
+        *frames = value;
+    }
+    if state.is_some() && srt.is_some() {
+        return Err("Укажите SRT или состояние с уже сохранёнными репликами".into());
+    }
+    if !matches!(
+        backend.as_str(),
+        "jack" | "pipewire" | "alsa" | "default" | "silent"
+    ) {
+        return Err("Неизвестный бэкенд".into());
+    }
+    if render.is_some() && control.is_some() {
+        return Err("MCP и Lua запускаются вместе с редактором".into());
+    }
+    if input.is_some() && (session.is_none() || render.is_some()) {
+        return Err("Для дубля нужен режим --ardour с окном".into());
+    }
+    if let Some(path) = session {
+        if wav.is_some() || srt.is_some() || state.is_some() || movie.is_some() {
+            return Err("Для --ardour выберите один сохранённый снимок".into());
+        }
+        return ardour::run(&path, output, backend, render, control, input);
+    }
+    let mut samples = vec![];
+    if let Some(dir) = library.or_else(|| {
+        std::env::current_exe()
+            .ok()?
+            .parent()?
+            .parent()
+            .map(|p| p.join("examples"))
+            .filter(|p| p.is_dir())
+    }) {
+        for entry in std::fs::read_dir(dir)?.take(10000) {
+            let item = entry?;
+            let path = item.path();
+            if item.file_type()?.is_file()
+                && path
+                    .extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case("wav"))
+            {
+                samples.push(path)
+            }
+        }
+        samples.sort();
+    }
+    let demo = wav.is_none() && movie.is_none();
+    let (video, sound) = match &movie {
+        Some(path) => {
+            let (v, a) = video::Video::open(path, wav.is_none())?;
+            (Some(v), a)
+        }
+        None => (None, None),
+    };
+    let (rate, pcm, mut cues, name) = if let Some((rate, pcm)) = sound {
+        let cue = Cue {
+            start: 0,
+            end: pcm.len() as u64,
+            text: "Видеоряд · исходный звук / тишина".into(),
+        };
+        (
+            rate,
+            pcm,
+            vec![cue],
+            movie
+                .unwrap()
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string(),
+        )
+    } else if let Some(path) = wav {
+        let (rate, pcm) = media::read(&path)?;
+        let cue = Cue {
+            start: 0,
+            end: pcm.len() as u64,
+            text: "Вся дорожка".into(),
+        };
+        (
+            rate,
+            pcm,
+            vec![cue],
+            path.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+        )
+    } else {
+        let (rate, pcm, cues) = media::demo();
+        (
+            rate,
+            pcm,
+            cues,
+            "Этюд в до миноре    ·    8 тактов".to_string(),
+        )
+    };
+    let frames = pcm.len() as u64;
+    let id = pcm_id(&pcm);
+    if let Some(path) = srt {
+        cues = subtitles::parse(&text(&path)?, rate, frames)?
+    }
+    let project = if let Some(path) = state {
+        Project::from_json(&text(&path)?, &id, rate, frames)?
+    } else {
+        Project {
+            version: 1,
+            rate,
+            frames,
+            pcm: id,
+            cues,
+            edit: Edit {
+                pattern: if demo {
+                    daw_lab_core::midi::Pattern::demo()
+                } else {
+                    Default::default()
+                },
+                ..Default::default()
+            },
+        }
+    };
+    if let Some(path) = render {
+        let r = Cache::default().render(&pcm, &project.pcm, rate, &project.edit);
+        let clipped = media::write(&path, &r.samples, rate, project.edit.output_db)?;
+        println!(
+            "{} · {} Hz · {} frames · clipped {}",
+            path.display(),
+            rate,
+            frames,
+            clipped
+        );
+        return Ok(());
+    }
+    if !output.is_dir() {
+        return Err("Папка для сохранения не существует".into());
+    }
+    let initial_frame = ui::session::initial_frame(&project, pcm.len())?;
+    let setup = Setup {
+        initial_frame,
+        pcm,
+        project,
+        name,
+        backend,
+        output,
+        samples,
+        video,
+        control,
+    };
+    gpui_platform::application().run(move |cx: &mut App| {
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit()
+            }
+        })
+        .detach();
+        let bounds = Bounds::centered(None, size(px(1260.), px(776.)), cx);
+        cx.open_window(
+            WindowOptions {
+                titlebar: None,
+                window_decorations: Some(WindowDecorations::Client),
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(ui::layout::MIN_WIDTH), px(ui::layout::MIN_HEIGHT))),
+                ..Default::default()
+            },
+            move |window, cx| cx.new(|cx| ui::Editor::new(setup, window, cx)),
+        )
+        .detach_and_log_err(cx);
+        cx.activate(true);
+    });
+    Ok(())
+}
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("Radour: {e}");
+        std::process::exit(1)
+    }
+}

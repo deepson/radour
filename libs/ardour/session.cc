@@ -82,6 +82,7 @@
 #include "ardour/filename_extensions.h"
 #include "ardour/gain_control.h"
 #include "ardour/graph.h"
+#include "graph_connections.h"
 #include "ardour/io_plug.h"
 #include "ardour/io_tasklist.h"
 #include "ardour/luabindings.h"
@@ -681,7 +682,12 @@ Session::destroy ()
 
 	Analyser::flush ();
 
-	_state_of_the_state = StateOfTheState (CannotSave | Deletion);
+	/* Close the event queue in the same critical section used by writers.
+	 * Do not hold this lock while waiting for the engine or the butler. */
+	{
+		PBD::Mutex::Lock lm (rb_write_lock);
+		_state_of_the_state = StateOfTheState (CannotSave | Deletion);
+	}
 
 	{
 		PBD::Mutex::Lock lm (AudioEngine::instance()->process_lock ());
@@ -705,6 +711,25 @@ Session::destroy ()
 	ControlProtocolManager::instance().drop_protocols ();
 
 	_engine.remove_session ();
+	_butler->terminate_thread ();
+
+	/* No process callback or butler can now consume events. Cancel work
+	 * before releasing the objects it references and before disconnecting
+	 * the pool collector. These queues own unexecuted events only. Never
+	 * invoke their RT/return callbacks or touch a departed event loop. */
+	SessionEvent* ev;
+	while (pending_events.read (&ev, 1) == 1) {
+		delete ev;
+	}
+	for (auto* e : immediate_events) {
+		delete e;
+	}
+	immediate_events.clear ();
+	for (auto* e : events) {
+		delete e;
+	}
+	events.clear ();
+	next_event = events.end ();
 
 	/* deregister all ports - there will be no process or any other
 	 * callbacks from the engine any more.
@@ -881,38 +906,6 @@ Session::destroy ()
 
 	delete midi_clock;
 
-	/* clear event queue, the session is gone, nobody is interested in
-	 * those anymore, but they do leak memory if not removed
-	 */
-	while (!immediate_events.empty ()) {
-		PBD::Mutex::Lock lm (AudioEngine::instance()->process_lock ());
-		SessionEvent *ev = immediate_events.front ();
-		DEBUG_TRACE (DEBUG::SessionEvents, string_compose ("Drop event: %1\n", enum_2_string (ev->type)));
-		immediate_events.pop_front ();
-		bool remove = true;
-		bool del = true;
-		switch (ev->type) {
-		case SessionEvent::AutoLoop:
-		case SessionEvent::Skip:
-		case SessionEvent::PunchIn:
-		case SessionEvent::PunchOut:
-		case SessionEvent::RangeStop:
-		case SessionEvent::RangeLocate:
-		case SessionEvent::RealTimeOperation:
-			process_rtop (ev);
-			del = false;
-			break;
-		default:
-			break;
-		}
-		if (remove) {
-			del = del && !_remove_event (ev);
-		}
-		if (del) {
-			delete ev;
-		}
-	}
-
 	{
 		/* unregister all dropped ports, process pending port deletion. */
 		// this may call ARDOUR::Port::drop ... jack_port_unregister ()
@@ -934,6 +927,12 @@ Session::destroy ()
 	}
 	Steinberg::HostApplication::theHostContext ()->set_session (0);
 #endif // VST3_SUPPORT
+
+	/* Stateful leaves Extra alive for historic users of add_child_nocopy.
+	 * The embedded script is private to this session and saved by copy. */
+	if (_extra_xml) {
+		_extra_xml->remove_nodes_and_delete ("DAWLabSubtitles");
+	}
 
 	DEBUG_TRACE (DEBUG::Destruction, "Session::destroy() done\n");
 
@@ -7344,6 +7343,9 @@ Session::update_route_latency (bool playback, bool apply_to_delayline, bool* del
 
 	bool changed = false;
 	int bailout = 0;
+	// Each route checks the downstream wiring in output_effectively_connected().
+	// Only cache the connections, never the changing latency or delay values.
+	GraphConnections connections;
 restart:
 	_send_latency_changes = 0;
 	_worst_route_latency = 0;
@@ -7464,11 +7466,15 @@ Session::update_latency (bool playback)
 		/* reverse the list so that we work backwards from the last route to run to the first */
 		reverse (r.begin(), r.end());
 	}
+	Route::PlaybackLatency pass;
 	for (auto const& i : r) {
 		/* private port latency includes plugin and I/O delay,
 		 * but no latency compensation delaylines.
 		 */
-		samplecnt_t latency = i->set_private_port_latencies (playback);
+		samplecnt_t latency = i->propagate_port_latencies (playback, playback && _master_out ? &pass : nullptr);
+		if (playback && i == _master_out) {
+			pass.master = latency;
+		}
 		/* However we also need to reset the latency of connected external
 		 * ports, since those includes latency compensation delaylines.
 		 */
@@ -7488,6 +7494,23 @@ Session::update_latency (bool playback)
 
 		/* prevent any concurrent latency updates */
 		PBD::Mutex::Lock lx (_update_latency_lock);
+		// A disconnected parallel bus may precede Master in this walk.
+		// Refresh private ranges only if its old fallback was stale.
+		// Do not publish, advance sends or resize delaylines twice.
+		if (pass.needs_refresh ()) {
+			bool downstream = true;
+			for (auto const& i : r) {
+				if (i == _master_out) {
+					downstream = false;
+					continue;
+				}
+				// Feeding a Master descendant back to Master would create
+				// a virtual latency cycle. Keep its original range.
+				if (!downstream || !_master_out->feeds (i)) {
+					i->propagate_port_latencies (true, &pass);
+				}
+			}
+		}
 		update_route_latency (true, /*apply_to_delayline*/ true, NULL);
 
 		/* release before emitting signals */
@@ -7731,6 +7754,15 @@ Session::clear_object_selection ()
 void
 Session::cut_copy_section (timepos_t const& start_, timepos_t const& end_, timepos_t const& to_, SectionOperation const op)
 {
+	edit_section (start_, end_, to_, op, false);
+}
+
+std::unique_ptr<PBD::UndoTransaction>
+Session::edit_section (timepos_t const& start_, timepos_t const& end_, timepos_t const& to_, SectionOperation op, bool external_history)
+{
+	if (external_history && current_reversible_command ()) {
+		return {};
+	}
 	timepos_t start = timepos_t::from_superclock (start_.superclocks());
 	timepos_t end   = timepos_t::from_superclock (end_.superclocks());
 	timepos_t to    = timepos_t::from_superclock (to_.superclocks());
@@ -7857,10 +7889,20 @@ Session::cut_copy_section (timepos_t const& start_, timepos_t const& end_, timep
 	}
 
 	if (abort_empty_reversible_command ()) {
-		return;
+		return {};
+	}
+
+	if (external_history) {
+		assert (_current_trans_quarks.size () == 1);
+		std::unique_ptr<PBD::UndoTransaction> applied (_current_trans);
+		_current_trans = nullptr;
+		_current_trans_quarks.clear ();
+		applied->set_timestamp (Glib::DateTime::create_now_local ());
+		return applied;
 	}
 
 	commit_reversible_command ();
+	return {};
 }
 
 void
@@ -7883,6 +7925,7 @@ Session::auto_connect_route (std::shared_ptr<Route> route,
 				connect_inputs, connect_outputs,
 				input_start, output_start,
 				input_offset, output_offset));
+	_auto_connect_pending.store (true, std::memory_order_release);
 
 	lx.release (); // XXX check try-lock + pthread_cond_wait
 	auto_connect_thread_wakeup ();
@@ -7895,6 +7938,48 @@ Session::auto_connect_thread_wakeup ()
 		pthread_cond_signal (&_auto_connect_cond);
 		pthread_mutex_unlock (&_auto_connect_mutex);
 	}
+}
+
+bool
+Session::wait_for_auto_connect (int32_t timeout_ms)
+{
+	if (timeout_ms < 0 || !_ac_thread_active.load () || _engine.in_process_thread () ||
+	    pthread_equal (pthread_self (), _auto_connect_thread)) {
+		return false;
+	}
+	if (!_auto_connect_pending.load (std::memory_order_acquire)) {
+		return true;
+	}
+
+	if (timeout_ms == 0) {
+		return false;
+	}
+	const gint64 deadline = g_get_monotonic_time () + gint64 (timeout_ms) * 1000;
+	while (g_get_monotonic_time () < deadline) {
+		/* Enqueue can race the worker's transition to pthread_cond_wait.
+		 * Reissue its non-blocking wakeup. Only the worker's release
+		 * store establishes completion, never elapsed time or a wakeup. */
+		auto_connect_thread_wakeup ();
+		Glib::usleep (1000);
+		if (!_ac_thread_active.load ()) {
+			return false;
+		}
+		if (!_auto_connect_pending.load (std::memory_order_acquire)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+int
+Session::save_state_after_auto_connect (std::string name, bool pending, bool switch_to_snapshot,
+                                        bool template_only, bool for_archive, bool only_used_assets)
+{
+	if (!wait_for_auto_connect ()) {
+		error << _("Cannot save session: automatic port connections are not ready") << endmsg;
+		return 1;
+	}
+	return save_state (name, pending, switch_to_snapshot, template_only, for_archive, only_used_assets);
 }
 
 void
@@ -8019,6 +8104,7 @@ Session::auto_connect_thread_start ()
 	while (!_auto_connect_queue.empty ()) {
 		_auto_connect_queue.pop ();
 	}
+	_auto_connect_pending.store (false, std::memory_order_release);
 	lx.release ();
 
 	_ac_thread_active.store (1);
@@ -8091,6 +8177,9 @@ Session::auto_connect_thread_run ()
 				auto_connect (ar);
 				lx.acquire ();
 			}
+			/* The queue can be empty during auto_connect(). Publish only
+			 * after the last operation, still excluding new enqueues. */
+			_auto_connect_pending.store (false, std::memory_order_release);
 		}
 		lx.release ();
 

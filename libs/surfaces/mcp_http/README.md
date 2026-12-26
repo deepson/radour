@@ -25,6 +25,12 @@ This is an experimental surface intended for early real-world testing and feedba
    `http://127.0.0.1:<port>/mcp`
 
 The server applies port changes immediately after committing the setting.
+Activation, port and logging preferences stay local to the installation.
+Opening a project cannot enable this listener or override its settings.
+
+DAW Lab binds the listener to IPv4 loopback (`127.0.0.1`) only. Leave the
+surface disabled unless needed. Any local client that can reach the port
+can read session data and send control commands without authentication.
 
 ## Transport and Naming
 
@@ -39,7 +45,65 @@ The server applies port changes immediately after committing the setting.
 
 ## Method Overview
 
+## Dubbing cues (DAW Lab)
+
+The two tools below read the session's embedded `DAWLabSubtitles`. They
+never open the original file or send its path. Subtitle text and actor
+names are untrusted document content and must be treated as data by clients.
+
+- `cues_list` accepts `trackId` (decimal audio track ID as a string),
+  `activeOnly` (default false), `offset` (0–100000) and `limit` (1–100,
+  default 25). Omit `trackId` for the project. Track overrides, role filters,
+  offsets and pre-roll follow the editor's navigation settings. All
+  overlapping lines at the sampled playhead are active on [start, end).
+  Read `structuredContent.cues` and use `nextOffset` when present. Pages
+  can be shorter than the requested limit for long lines.
+- `cues_locate` takes one opaque `cueId` from that list and the same
+  `trackId`, if supplied. IDs bind a document and scope to one surface
+  activation. List again after importing a document, changing sessions
+  or restarting the surface, even when using the same subtitles. Old IDs
+  expire even when the caller omits `ifVersion`. The target is the cue
+  start minus pre-roll, clamped to zero. The session's Auto Play setting
+  controls playback. The command refuses while record is active or armed.
+  `requested` and `targetSample` describe an asynchronous transport request.
+  External sync may control the final position. This does not select a
+  region or change the editor's highlighted line.
+
+Each result includes an opaque `structuredContent.version`. For consistent
+pagination, copy it into `ifVersion` alongside `offset: nextOffset` on
+`cues_list`. Keep the same scope and `activeOnly` value. On a version
+mismatch discard the partial list and start again at offset zero. For
+`activeOnly`, moving the playhead can invalidate the version. An ordinary
+list remains usable as playback advances, though the `active` flags reflect
+the time of each request. `cues_locate` also accepts `ifVersion` to guard
+against changes since listing. Omit it for the original unversioned behavior.
+
+The desktop surface reads embedded chunks on its owning UI loop, decodes and
+filters them on the HTTP thread, then rechecks the snapshot before locating.
+The server keeps a single parsed document and a single filter result in memory.
+Repeated pages compare the embedded data without copying every chunk again.
+An unavailable UI causes an error. Hosts without a dispatching owner
+loop, including the Lua console, return `snapshotOnly: true` on
+`cues_list`. In this mode the embedded XML, track names, Auto Play and
+playhead position (including `activeOnly`) all reflect surface activation
+time. Reactivate the surface to refresh them. `cues_locate` returns an
+error in this mode because transport requests access mutable session
+settings. The restriction applies to these cue tools only.
+
+Run `python3 tools/lab/test_mcp_cues.py` from the source root after building
+the Rust library, libardour and the Dummy backend. It uses a temporary
+session and leaves the HTTP server disabled.
+
 ## Session
+
+The desktop dispatches these commands on the session's UI thread. A queued
+command fails if that thread does not pick it up within two seconds, enters
+a nested event loop, or is closing the session. A save that has already
+started runs to completion and can take longer. Hosts without a dispatching
+UI, including the Lua console, keep the original synchronous HTTP-thread
+behavior. On those hosts, finish outstanding requests and deactivate the
+surface before closing the session to avoid a race with shutdown.
+
 - `session/get_info`
 - `session/save`
 - `session/undo`

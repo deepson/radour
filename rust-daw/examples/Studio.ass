@@ -1,0 +1,15 @@
+[Script Info]
+ScriptType: v4.00+
+PlayResX: 640
+PlayResY: 360
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,DejaVu Sans,26,&H00FFFFFF,&H000000FF,&H00000000,&H70000000,0,0,0,0,100,100,0,0,1,1,1,2,20,20,18,1
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:02.30,0:00:03.40,Default,Vocal,0,0,0,,Мы готовы?
+Dialogue: 0,0:00:03.50,0:00:04.25,Default,Bass,0,0,0,,Ещё секунду!
+Dialogue: 0,0:00:03.50,0:00:06.20,Default,Vocal,0,0,0,,{\i1}Три, два, один…
+Dialogue: 0,0:00:07.00,0:00:08.50,Default,Bass,0,0,0,,Мотор!
+Dialogue: 0,0:00:09.10,0:00:11.80,Default,Vocal,0,0,0,,Первая сцена.\NПервый дубль.
+Dialogue: 0,0:00:13.21,0:00:15.10,Default,Анна,0,0,0,,Снято.

@@ -1,0 +1,38 @@
+{
+    "id": "org.dawlab.Studio",
+    "branch": "26.08",
+    "runtime": "org.freedesktop.Platform",
+    "runtime-version": "26.08",
+    "sdk": "org.freedesktop.Sdk",
+    "command": "dawlab-studio",
+    "separate-locales": false,
+    "finish-args": [
+        "--no-inherit-permissions",
+        "--socket=x11",
+        "--socket=pulseaudio"
+    ],
+    "add-extensions": {
+        "org.dawlab.Studio.LV2": {
+            "directory": "extensions/LV2",
+            "version": "lv2-1-26.08",
+            "subdirectories": true,
+            "no-autodownload": true,
+            "autodelete": true
+        }
+    },
+    "modules": [
+        {
+            "name": "studio",
+            "buildsystem": "simple",
+            "build-commands": [
+                "cp -a studio/lib studio/share studio/etc \"$FLATPAK_DEST/\"",
+                "install -Dm755 dawlab-studio \"$FLATPAK_DEST/bin/dawlab-studio\"",
+                "install -d \"$FLATPAK_DEST/extensions/LV2\""
+            ],
+            "sources": [
+                { "type": "dir", "path": "studio", "dest": "studio" },
+                { "type": "file", "path": "dawlab-studio" }
+            ]
+        }
+    ]
+}

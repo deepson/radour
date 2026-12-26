@@ -1,0 +1,324 @@
+--- /dev/null
++++ b/libs/ardour/port_event_scope.h
+@@ -0,0 +1,32 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++
++#include "ardour/libardour_visibility.h"
++
++namespace ARDOUR {
++
++/* All Port slots run synchronously. An independent or nested notification
++ * (including JACK) must never inherit the enclosing event's disposition. */
++class LIBARDOUR_LOCAL PortEventScope
++{
++public:
++	explicit PortEventScope (bool stale) : previous (slot ()) { slot () = stale; }
++	~PortEventScope () { slot () = previous; }
++	PortEventScope (PortEventScope const&) = delete;
++	PortEventScope& operator= (PortEventScope const&) = delete;
++	static bool superseded () { return slot (); }
++
++private:
++	bool const previous;
++	static bool& slot () {
++#if defined(__linux__) && defined(__GNUC__)
++		/* libardour is linked at startup. No lazy TLS allocation on first dispatch. */
++		static thread_local bool value __attribute__ ((tls_model ("initial-exec"))) = false;
++#else
++		static thread_local bool value = false;
++#endif
++		return value;
++	}
++};
++
++} // namespace ARDOUR
+--- /dev/null
++++ b/libs/ardour/port_connection_batch.h
+@@ -0,0 +1,94 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++
++#include <algorithm>
++#include <memory>
++#include <string>
++#include <vector>
++#include <boost/intrusive/set.hpp>
++#include "ardour/libardour_visibility.h"
++
++namespace ARDOUR {
++namespace PortEvents {
++
++namespace bi = boost::intrusive;
++
++/* The FIFO owns the nodes. The red-black tree only links the newest
++ * event for each unordered pair. No key copies or index allocations. */
++struct LIBARDOUR_LOCAL Event : bi::set_base_hook<bi::link_mode<bi::normal_link>> {
++	std::string const a;
++	std::string const b;
++	bool const connected;
++	bool superseded = false;
++
++	Event (std::string const& a, std::string const& b, bool c)
++		: a (a), b (b), connected (c) {}
++};
++
++struct LIBARDOUR_LOCAL Less {
++	bool operator() (Event const& x, Event const& y) const noexcept {
++		return std::minmax (x.a, x.b) < std::minmax (y.a, y.b);
++	}
++};
++
++template<class Compare = Less, class Node = Event>
++class LIBARDOUR_LOCAL Batch
++{
++	/* Only the first event owns the tree header. Its address is stable
++	 * even when the FIFO grows or the first key is replaced. */
++	struct Head final : Node {
++		using Node::Node;
++		bi::set<Node, bi::compare<Compare>, bi::constant_time_size<false>> latest;
++	};
++
++public:
++	using Queue = std::vector<Node*>;
++
++	static void push (Queue& q, std::string const& a, std::string const& b, bool connected)
++	{
++		if (q.empty ()) {
++			std::unique_ptr<Head> first (new Head (a, b, connected));
++			q.push_back (first.get ());
++			first->latest.insert (*first);
++			first.release ();
++			return;
++		}
++
++		std::unique_ptr<Node> next (new Node (a, b, connected));
++		q.push_back (next.get ());
++		auto& latest = static_cast<Head*> (q.front ())->latest;
++		auto result = latest.insert (*next);
++		if (!result.second) {
++			result.first->superseded = true;
++			latest.replace_node (result.first, *next);
++		}
++		next.release ();
++	}
++
++	static void discard (Queue& q) noexcept
++	{
++		if (q.empty ()) {
++			return;
++		}
++		/* normal_link permits constant-time detachment before disposal. */
++		auto* head = static_cast<Head*> (q.front ());
++		head->latest.clear ();
++		delete head;
++		for (size_t i = 1; i < q.size (); ++i) {
++			delete q[i];
++		}
++		q.clear ();
++	}
++
++	template<class Notify>
++	static void deliver (Queue& q, Notify notify)
++	{
++		for (auto const* event : q) {
++			notify (*event);
++		}
++		discard (q);
++	}
++};
++
++} // namespace PortEvents
++} // namespace ARDOUR
+--- a/libs/ardour/ardour/port_engine_shared.h
++++ b/libs/ardour/ardour/port_engine_shared.h
+@@ -182,25 +182,14 @@
+ 	std::vector<BackendPortPtr> _system_midi_in;
+ 	std::vector<BackendPortPtr> _system_midi_out;
+ 
+-	struct PortConnectData {
+-		std::string a;
+-		std::string b;
+-		bool c;
+-
+-		PortConnectData (const std::string& a, const std::string& b, bool c)
+-			: a (a) , b (b) , c (c) {}
+-	};
+-
++	struct PortConnectData;
+ 	std::vector<PortConnectData *> _port_connection_queue;
+ 	pthread_mutex_t _port_callback_mutex;
+ 
+ 	std::atomic<int> _port_change_flag; /* atomic */
+ 
+-	void port_connect_callback (const std::string& a, const std::string& b, bool conn) {
+-		pthread_mutex_lock (&_port_callback_mutex);
+-		_port_connection_queue.push_back(new PortConnectData(a, b, conn));
+-		pthread_mutex_unlock (&_port_callback_mutex);
+-	}
++	LIBARDOUR_LOCAL void port_connect_callback (const std::string& a, const std::string& b, bool conn);
++	LIBARDOUR_LOCAL void discard_connection_queue ();
+ 
+ 	void process_connection_queue_locked (PortManager& mgr);
+ 
+--- a/libs/ardour/ardour/port_manager.h
++++ b/libs/ardour/ardour/port_manager.h
+@@ -314,6 +314,9 @@
+ 	void set_port_buffer_sizes (pframes_t);
+ 
+ private:
++	friend class PortEngineSharedImpl;
++	LIBARDOUR_LOCAL void dispatch_connection (const std::string&, const std::string&, bool, bool superseded);
++
+ 	void run_input_meters (pframes_t, samplecnt_t);
+ 	void set_pretty_names (std::vector<std::string> const&, DataType, bool);
+ 	void fill_midi_port_info_locked ();
+--- a/libs/ardour/port_manager.cc
++++ b/libs/ardour/port_manager.cc
+@@ -35,6 +35,7 @@
+ #include "pbd/strsplit.h"
+ #include "pbd/unwind.h"
+ 
++#include "port_event_scope.h"
+ #include "ardour/async_midi_port.h"
+ #include "ardour/audio_backend.h"
+ #include "ardour/audio_port.h"
+@@ -977,6 +978,13 @@
+ void
+ PortManager::connect_callback (const string& a, const string& b, bool conn)
+ {
++	dispatch_connection (a, b, conn, false);
++}
++
++void
++PortManager::dispatch_connection (const string& a, const string& b, bool conn, bool superseded)
++{
++	PortEventScope scope (superseded);
+ 	DEBUG_TRACE (DEBUG::BackendCallbacks, string_compose (X_("connect callback %1 + %2 connected ? %3\n"), a, b, conn));
+ 
+ 	std::shared_ptr<Port>        port_a;
+--- a/libs/ardour/port_engine_shared.cc
++++ b/libs/ardour/port_engine_shared.cc
+@@ -23,6 +23,7 @@
+ #include "glibmm/threads.h"
+ #include "pbd/error.h"
+ 
++#include "port_connection_batch.h"
+ #include "ardour/audioengine.h"
+ #include "ardour/port_engine_shared.h"
+ #include "ardour/port_manager.h"
+@@ -30,6 +31,11 @@
+ #include "pbd/i18n.h"
+ 
+ using namespace ARDOUR;
++
++struct LIBARDOUR_LOCAL PortEngineSharedImpl::PortConnectData : PortEvents::Event {
++	using Event::Event;
++	using Batch = PortEvents::Batch<PortEvents::Less, PortConnectData>;
++};
+ 
+ BackendPort::BackendPort (PortEngineSharedImpl &b, const std::string& name, PortFlags flags)
+ 	: _backend (b)
+@@ -300,6 +306,7 @@
+ 
+ PortEngineSharedImpl::~PortEngineSharedImpl ()
+ {
++	PortConnectData::Batch::discard (_port_connection_queue);
+ 	pthread_mutex_destroy (&_port_callback_mutex);
+ }
+ 
+@@ -515,6 +522,12 @@
+ 	_ports.flush ();
+ 	_portmap.flush ();
+ 	_portregistry.flush ();
++
++	/* Full stop has joined the process thread. disconnect_all above may
++	 * itself have queued the last notifications. */
++	if (!system_only) {
++		discard_connection_queue ();
++	}
+ }
+ 
+ void
+@@ -546,9 +559,7 @@
+ 	_portregistry.flush ();
+ 
+ 	_port_change_flag.store (0);
+-	pthread_mutex_lock (&_port_callback_mutex);
+-	_port_connection_queue.clear();
+-	pthread_mutex_unlock (&_port_callback_mutex);
++	discard_connection_queue ();
+ }
+ 
+ uint32_t
+@@ -851,13 +862,32 @@
+ }
+ 
+ void
++PortEngineSharedImpl::port_connect_callback (const std::string& a, const std::string& b, bool conn)
++{
++	pthread_mutex_lock (&_port_callback_mutex);
++	try {
++		PortConnectData::Batch::push (_port_connection_queue, a, b, conn);
++	} catch (...) {
++		pthread_mutex_unlock (&_port_callback_mutex);
++		throw;
++	}
++	pthread_mutex_unlock (&_port_callback_mutex);
++}
++
++void
++PortEngineSharedImpl::discard_connection_queue ()
++{
++	pthread_mutex_lock (&_port_callback_mutex);
++	PortConnectData::Batch::discard (_port_connection_queue);
++	pthread_mutex_unlock (&_port_callback_mutex);
++}
++
++void
+ PortEngineSharedImpl::process_connection_queue_locked (PortManager& mgr)
+ {
+-	for (auto& c : _port_connection_queue) {
+-		mgr.connect_callback (c->a, c->b, c->c);
+-		delete c;
+-	}
+-	_port_connection_queue.clear ();
++	PortConnectData::Batch::deliver (_port_connection_queue, [&mgr] (PortEvents::Event const& event) {
++		mgr.dispatch_connection (event.a, event.b, event.connected, event.superseded);
++	});
+ }
+ 
+ XMLNode*
+--- a/libs/ardour/port.cc
++++ b/libs/ardour/port.cc
+@@ -27,6 +27,7 @@
+ #include "pbd/error.h"
+ #include "pbd/failed_constructor.h"
+ 
++#include "port_event_scope.h"
+ #include "ardour/audioengine.h"
+ #include "ardour/debug.h"
+ #include "ardour/port.h"
+@@ -169,18 +170,14 @@
+ 	 * the actual endpoints of this event should remember the connection.
+ 	 */
+ 	if (p0.get () == this) {
+-		if (con) {
+-			insert_connection (n2);
+-		} else {
+-			erase_connection (n2);
++		if (!p1 || !PortEventScope::superseded ()) {
++			con ? insert_connection (n2) : erase_connection (n2);
+ 		}
+ 		ConnectedOrDisconnected (p0, p1, con); // emit signal
+ 	}
+ 	if (p1.get () == this) {
+-		if (con) {
+-			insert_connection (n1);
+-		} else {
+-			erase_connection (n1);
++		if (!p0 || !PortEventScope::superseded ()) {
++			con ? insert_connection (n1) : erase_connection (n1);
+ 		}
+ 		ConnectedOrDisconnected (p1, p0, con); // emit signal
+ 	}

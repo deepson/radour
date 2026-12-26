@@ -1,0 +1,3 @@
+# A unified diff has a leading space on tab-indented and empty context lines.
+port-save.patch whitespace=-blank-at-eol,-space-before-tab
+port-save-v2.patch whitespace=-blank-at-eol,-space-before-tab

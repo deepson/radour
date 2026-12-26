@@ -37,6 +37,7 @@
 #include "pbd/unwind.h"
 
 #include "ardour/profile.h"
+#include "ardour/session.h"
 
 #include "gtkmm2ext/colors.h"
 #include "gtkmm2ext/doi.h"
@@ -1162,14 +1163,38 @@ TimeAxisView::remove_ghost (RegionView* rv)
 void
 TimeAxisView::erase_ghost (GhostRegion* gr)
 {
-	if (in_destructor) {
+	if (in_destructor || ghosts.empty ()) {
 		return;
 	}
 
-	for (list<GhostRegion*>::iterator i = ghosts.begin(); i != ghosts.end(); ++i) {
-		if ((*i) == gr) {
+	/* On session teardown, detach a whole audio track's ghost groups once.
+	 * The first GhostRegion destructor calls us before deleting its canvas
+	 * items. Each ghost still owns and deletes its own detached group.
+	 * A view's session pointer may already be reset, but the region is live.
+	 * Deletion alone is also set temporarily when clearing processors. */
+	if (_ghost_group && !_ghost_group->items ().empty () && parent == &gr->source_trackview
+	    && ghosts.size () > 1 && ghosts.size () == _ghost_group->items ().size ()) {
+		auto const region = gr->parent_rv.region ();
+		if (region && region->session ().deletion_in_progress () && region->session ().cannot_save ()
+		    && dynamic_cast<AudioTimeAxisView*> (parent)
+		    && std::all_of (ghosts.begin (), ghosts.end (), [this] (GhostRegion const* ghost) {
+			       return &ghost->trackview == this && &ghost->source_trackview == parent
+			              && ghost->group->parent () == _ghost_group;
+		       })) {
+			_ghost_group->clear (false);
+		}
+	}
+
+	/* Loading a playlist and creating an automation lane populate the
+	 * ghost list in opposite orders relative to the stream's region list. */
+	if (ghosts.back () == gr) {
+		ghosts.pop_back ();
+	} else if (ghosts.front () == gr) {
+		ghosts.pop_front ();
+	} else {
+		auto const i = std::find (ghosts.begin (), ghosts.end (), gr);
+		if (i != ghosts.end ()) {
 			ghosts.erase (i);
-			break;
 		}
 	}
 }

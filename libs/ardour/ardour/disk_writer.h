@@ -30,6 +30,7 @@
 
 namespace ARDOUR
 {
+class CapturePreview;
 class AudioFileSource;
 class SMFSource;
 class MidiSource;
@@ -124,6 +125,29 @@ public:
 	void transport_looped (samplepos_t transport_sample);
 	void transport_stopped_wallclock (struct tm&, time_t, bool abort);
 
+	/* Non-RT caller holds the engine process lock. Each disk channel already
+	 * has a private preview slot. Publish a whole set or none of it. The
+	 * writer continues to push without allocating, locking or interleaving. */
+	bool set_capture_previews (std::vector<std::shared_ptr<CapturePreview>> const& previews) {
+		auto c = channels.reader ();
+		if (!previews.empty () && previews.size () != c->size ()) return false;
+		size_t i = 0;
+		for (auto* item : *c) {
+			auto* w = static_cast<WriterChannelInfo*> (item);
+			if (previews.empty ()) w->preview.reset ();
+			else w->preview = previews[i++];
+		}
+		return true;
+	}
+
+	/* Legacy mono-only entry point. */
+	bool set_capture_preview (std::shared_ptr<CapturePreview> const& preview) {
+		auto c = channels.reader ();
+		if (c->size () != 1) return false;
+		static_cast<WriterChannelInfo*> (c->front ())->preview = preview;
+		return true;
+	}
+
 	void adjust_buffering ();
 
 	std::shared_ptr<MidiBuffer> get_gui_feed_buffer () const;
@@ -137,6 +161,7 @@ protected:
 		{
 			resize (buffer_size);
 		}
+		std::shared_ptr<CapturePreview> preview;
 		void resize (samplecnt_t);
 	};
 

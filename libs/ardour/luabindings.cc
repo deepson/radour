@@ -74,6 +74,7 @@
 #include "ardour/ltc_file_reader.h"
 #include "ardour/lua_api.h"
 #include "ardour/luabindings.h"
+#include "dawlab_lua_cues.h"
 #include "ardour/luaproc.h"
 #include "ardour/meter.h"
 #include "ardour/midi_model.h"
@@ -3611,6 +3612,7 @@ LuaBindings::dsp (lua_State* L)
 void
 LuaBindings::non_rt (lua_State* L)
 {
+	DawlabLua::bind (L);
 	/* non-realtime session functions
 	 * must be called after ::common()
 	 */
@@ -3714,6 +3716,7 @@ LuaBindings::set_session (lua_State* L, Session *s)
 	 *
 	 *
 	 */
+	DawlabLua::set_session (L, s);
 	luabridge::push <Session *> (L, s);
 	lua_setglobal (L, "Session");
 

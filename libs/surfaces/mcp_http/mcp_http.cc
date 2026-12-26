@@ -21,6 +21,7 @@
 #include "pbd/i18n.h"
 #include "pbd/xml++.h"
 
+#include "ardour/control_protocol_manager_local.h"
 #include "ardour/rc_configuration.h"
 #include "ardour/session.h"
 
@@ -67,7 +68,7 @@ read_global_protocol_property (const char* key, T& value)
 
 } // namespace
 
-const char* const ArdourSurface::mcp_http_surface_name = "MCP HTTP Server (Experimental)";
+const char* const ArdourSurface::mcp_http_surface_name = ARDOUR::local_mcp_http_name;
 const char* const ArdourSurface::mcp_http_surface_id   = "uri://ardour.org/surfaces/mcp_http:0";
 
 MCPHttp::MCPHttp (Session& s)

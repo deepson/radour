@@ -1,0 +1,135 @@
+diff --git a/libs/ardour/ardour/disk_writer.h b/libs/ardour/ardour/disk_writer.h
+--- a/libs/ardour/ardour/disk_writer.h
++++ b/libs/ardour/ardour/disk_writer.h
+@@ -46,3 +46,16 @@
+
+-	bool recordable () const { return _flags & Recordable; }
++	bool recordable () const { return _flags & Recordable; }
++
++	/* Process thread only, between route runs. Use the same frozen
++	 * exclusive end and timeline as run(), not a new input latency. */
++	bool pending_punch_audio (samplepos_t pos) const {
++		if (!_was_recording || !record_enabled () || _loop_location || _midi_write_source ||
++		    _alignment_style != ExistingMaterial || !_capture_start_sample ||
++		    _last_recordable_sample == max_samplepos || _last_recordable_sample <= _first_recordable_sample) {
++			return false;
++		}
++		samplecnt_t const duration = _last_recordable_sample - _first_recordable_sample;
++		return pos - *_capture_start_sample >= duration && _capture_captured < duration &&
++		       pos < _last_recordable_sample - _playback_offset;
++	}
+
+diff --git a/libs/ardour/ardour/session.h b/libs/ardour/ardour/session.h
+--- a/libs/ardour/ardour/session.h
++++ b/libs/ardour/ardour/session.h
+@@ -1500,4 +1500,8 @@
+-	bool                    _silent;
+-	samplecnt_t             _remaining_latency_preroll;
+-	size_t                  _last_touched_mixer_scene_idx;
++	bool                    _silent;
++	/* Owned by the process thread. Do not retain a pooled EndRoll event. */
++	enum class PunchStop : uint8_t { Idle, KeepState, ClearState };
++	PunchStop               _punch_stop { PunchStop::Idle };
++	bool punch_tail_pending () const;
++	samplecnt_t             _remaining_latency_preroll;
++	size_t                  _last_touched_mixer_scene_idx;
+
+diff --git a/libs/ardour/session_process.cc b/libs/ardour/session_process.cc
+--- a/libs/ardour/session_process.cc
++++ b/libs/ardour/session_process.cc
+@@ -39,2 +39,3 @@
+ #include "ardour/disk_reader.h"
++#include "ardour/disk_writer.h"
+ #include "ardour/graph.h"
+@@ -379,2 +380,24 @@
+
++/* Only an ordinary, local stop after punch-out may wait for delayed
++ * audio. Recheck at cycle boundaries, after all route workers have
++ * returned. There is no route scan on the normal process path. */
++bool
++Session::punch_tail_pending () const
++{
++	if (!config.get_punch_in () || !config.get_punch_out () || record_status () != Enabled ||
++	    get_play_loop () || get_play_range () || _exporting || config.get_external_sync () ||
++	    !_transport_fsm->rolling () || _transport_fsm->transport_speed () != 1.0) {
++		return false;
++	}
++
++	auto const rl = routes.reader ();
++	for (auto const& route : *rl) {
++		auto const& writer = route->_disk_writer;
++		if (writer && writer->pending_punch_audio (_transport_sample)) {
++			return true;
++		}
++	}
++	return false;
++}
++
+ /** Process callback used when the auditioner is not active */
+@@ -397,3 +420,6 @@
+
+-	/* handle any pending events */
++	/* Check once per cycle, and only for a stop deferred earlier. */
++	bool const tail_done = _punch_stop != PunchStop::Idle && !non_realtime_work_pending () && !punch_tail_pending ();
++
++	/* handle any pending events */
+
+@@ -408,6 +434,15 @@
+
+-	while (!non_realtime_work_pending() && !immediate_events.empty()) {
+-		SessionEvent* ev = take_immediate_event (immediate_events, events);
+-		process_event (ev);
+-	}
++	while (!non_realtime_work_pending() && !immediate_events.empty()) {
++		SessionEvent* ev = take_immediate_event (immediate_events, events);
++		process_event (ev);
++	}
++
++	/* Let queued requests (including abort) take precedence. */
++	if (tail_done && _punch_stop != PunchStop::Idle && !non_realtime_work_pending ()) {
++		bool const clear = _punch_stop == PunchStop::ClearState;
++		_punch_stop = PunchStop::Idle;
++		if (_transport_fsm->rolling ()) {
++			TFSM_STOP (false, clear);
++		}
++	}
+
+@@ -1044,5 +1079,13 @@
+
+-	case SessionEvent::EndRoll:
+-		TFSM_STOP (ev->yes_or_no, ev->second_yes_or_no);
+-		break;
++	case SessionEvent::EndRoll:
++		if (ev->action_sample == SessionEvent::Immediate && !ev->yes_or_no &&
++		    (_punch_stop != PunchStop::Idle || punch_tail_pending ())) {
++			if (_punch_stop != PunchStop::ClearState) {
++				_punch_stop = ev->second_yes_or_no ? PunchStop::ClearState : PunchStop::KeepState;
++			}
++			break;
++		}
++		_punch_stop = PunchStop::Idle;
++		TFSM_STOP (ev->yes_or_no, ev->second_yes_or_no);
++		break;
+
+diff --git a/libs/ardour/session_transport.cc b/libs/ardour/session_transport.cc
+--- a/libs/ardour/session_transport.cc
++++ b/libs/ardour/session_transport.cc
+@@ -88,4 +88,5 @@
+ Session::realtime_stop (bool abort, bool clear_state)
+-{
+-	ENSURE_PROCESS_THREAD;
++{
++	ENSURE_PROCESS_THREAD;
++	_punch_stop = PunchStop::Idle;
+
+@@ -193,5 +194,6 @@
+
+-	// Update Timecode time
+-	_transport_sample = target_sample;
+-	_nominal_jack_transport_sample = std::nullopt;
++	_punch_stop = PunchStop::Idle;
++	// Update Timecode time
++	_transport_sample = target_sample;
++	_nominal_jack_transport_sample = std::nullopt;
+
+--

@@ -1,0 +1,600 @@
+diff --git a/libs/ardour/ardour/export_graph_builder.h b/libs/ardour/ardour/export_graph_builder.h
+--- a/libs/ardour/ardour/export_graph_builder.h
++++ b/libs/ardour/ardour/export_graph_builder.h
+@@ -21,6 +21,7 @@
+ 
+ #pragma once
+ 
++#include <atomic>
+ #include "pbd/thread_pool.h"
+ 
+ #include "ardour/export_handler.h"
+@@ -97,6 +98,7 @@
+ 	unsigned get_postprocessing_cycle_count() const;
+ 
+ 	void reset ();
++	void publish ();
+ 	void cleanup (bool remove_out_files = false);
+ 	void set_current_timespan (std::shared_ptr<ExportTimespan> span);
+ 	void add_config (FileSpec const & config, bool rt);
+@@ -117,11 +119,16 @@
+ 	}
+ 
+ 	std::vector<std::string> _exported_files;
++	std::vector<std::pair<std::string, std::string>> _pending;
++	std::atomic<bool> _copy_failed {false};
++	std::string stage (std::string const&);
++	void discard ();
+ 
+ 	void add_split_config (FileSpec const & config);
+ 
+ 	class Encoder {
+ 	public:
++		explicit Encoder (ExportGraphBuilder& graph) : parent (graph) {}
+ 		~Encoder ();
+ 		template <typename T> std::shared_ptr<AudioGrapher::Sink<T> > init (FileSpec const & new_config);
+ 		void add_child (FileSpec const & new_config);
+@@ -144,9 +151,10 @@
+ 		void copy_files (std::string orig_path);
+ 
+ 		FileSpec               config;
+-		std::list<ExportFilenamePtr> filenames;
++		std::list<std::string> filenames;
+ 		PBD::ScopedConnection  copy_files_connection;
+ 
++		ExportGraphBuilder& parent;
+ 		std::string writer_filename;
+ 
+ 		// Only one of these should be available at a time
+@@ -180,6 +188,7 @@
+ 		typedef std::shared_ptr<AudioGrapher::SampleFormatConverter<short> > ShortConverterPtr;
+ 
+ 		FileSpec           config;
++		ExportGraphBuilder& parent;
+ 		int                data_width;
+ 		std::list<Encoder> children;
+ 
+diff --git a/libs/ardour/ardour/session.h b/libs/ardour/ardour/session.h
+--- a/libs/ardour/ardour/session.h
++++ b/libs/ardour/ardour/session.h
+@@ -1267,6 +1267,10 @@
+ 		return _realtime_export;
+ 	}
+ 
++	/* Offline route workers only report failure. The graph owner aborts
++	 * after joining them, outside the ExportStatus lock. */
++	uint32_t offline_pass () const;
++	bool offline_plugin_error (std::string const&, int, uint64_t block = 0, uint64_t frame = 0);
+ 	bool bounce_processing() const {
+ 		return _bounce_processing_active;
+ 	}
+@@ -1490,6 +1494,12 @@
+ 	process_function_type    last_process_function;
+ 	bool                    _bounce_processing_active;
+ 	bool                     waiting_for_sync_offset;
++	std::atomic<bool>       _offline_failed {false};
++	uint32_t                _offline_pass {0};
++	void begin_offline_pass () {
++		_offline_failed.store (false);
++		if (!++_offline_pass) { ++_offline_pass; }
++	}
+ 	samplecnt_t             _base_sample_rate;     // sample-rate of the session at creation time, "native" SR
+ 	samplecnt_t             _current_sample_rate;  // this includes video pullup offset
+ 	samplepos_t             _transport_sample;
+diff --git a/libs/ardour/export_graph_builder.cc b/libs/ardour/export_graph_builder.cc
+--- a/libs/ardour/export_graph_builder.cc
++++ b/libs/ardour/export_graph_builder.cc
+@@ -22,6 +22,7 @@
+  * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+  */
+ 
++#include <stdexcept>
+ #include <vector>
+ 
+ #include <glib.h>
+@@ -164,6 +165,53 @@
+ 
+ ExportGraphBuilder::~ExportGraphBuilder ()
+ {
++	discard ();
++}
++
++/* Preserve the target and its extension while the offline graph is
++ * running, including latency drain and normalisation. Only remove paths
++ * we created. Place each private directory on the target filesystem. */
++std::string
++ExportGraphBuilder::stage (std::string const& target)
++{
++	if (_realtime) {
++		return target;
++	}
++	std::string dir = Glib::build_filename (Glib::path_get_dirname (target), ".ardour-export-XXXXXX");
++	if (!g_mkdtemp (&dir[0])) {
++		throw std::runtime_error ("Cannot stage export in destination folder");
++	}
++	std::string path = Glib::build_filename (dir, Glib::path_get_basename (target));
++	_pending.emplace_back (path, target);
++	return path;
++}
++
++void
++ExportGraphBuilder::discard ()
++{
++	for (auto const& file : _pending) {
++		g_unlink (file.first.c_str ());
++		g_rmdir (Glib::path_get_dirname (file.first).c_str ());
++	}
++	_pending.clear ();
++}
++
++void
++ExportGraphBuilder::publish ()
++{
++	if (_pending.empty ()) {
++		return;
++	}
++	reset (); /* close writers before publishing */
++	if (_copy_failed.load ()) {
++		throw std::runtime_error ("Cannot copy encoded file");
++	}
++	for (auto const& file : _pending) {
++		if (g_rename (file.first.c_str (), file.second.c_str ())) {
++			throw std::runtime_error ("Cannot publish completed export");
++		}
++	}
++	discard ();
+ }
+ 
+ samplecnt_t
+@@ -377,7 +425,7 @@
+ void
+ ExportGraphBuilder::Encoder::add_child (FileSpec const & new_config)
+ {
+-	filenames.push_back (new_config.filename);
++	filenames.push_back (parent.stage (new_config.filename->get_path (config.format)));
+ }
+ 
+ ExportGraphBuilder::Encoder::~Encoder ()
+@@ -441,7 +489,7 @@
+ 	unsigned channels = config.channel_config->get_n_chans();
+ 	int format = get_real_format (config);
+ 	config.filename->set_channel_config(config.channel_config);
+-	writer_filename = config.filename->get_path (config.format);
++	writer_filename = parent.stage (config.filename->get_path (config.format));
+ 
+ 	writer.reset (new AudioGrapher::SndfileWriter<T> (writer_filename, format, channels, config.format->sample_rate(), config.broadcast_info));
+ 	writer->FileWritten.connect_same_thread (copy_files_connection, std::bind (&ExportGraphBuilder::Encoder::copy_files, this, _1));
+@@ -465,7 +513,7 @@
+ {
+ 	unsigned channels = config.channel_config->get_n_chans();
+ 	config.filename->set_channel_config(config.channel_config);
+-	writer_filename = config.filename->get_path (config.format);
++	writer_filename = parent.stage (config.filename->get_path (config.format));
+ 
+ 	std::string ffmpeg_exe;
+ 	std::string unused;
+@@ -571,8 +619,11 @@
+ ExportGraphBuilder::Encoder::copy_files (std::string orig_path)
+ {
+ 	while (filenames.size()) {
+-		ExportFilenamePtr & filename = filenames.front();
+-		PBD::copy_file (orig_path, filename->get_path (config.format).c_str());
++		auto const& filename = filenames.front ();
++		if (!PBD::copy_file (orig_path, filename)) {
++			/* A post-processing worker may be executing this callback. */
++			parent._copy_failed.store (true);
++		}
+ 		filenames.pop_front();
+ 	}
+ }
+@@ -580,7 +631,7 @@
+ /* SFC */
+ 
+ ExportGraphBuilder::SFC::SFC (ExportGraphBuilder &parent, FileSpec const & new_config, samplecnt_t max_samples)
+-	: data_width(0)
++	: parent (parent), data_width(0)
+ {
+ 	config = new_config;
+ 	data_width = sndfile_data_width (Encoder::get_real_format (config));
+@@ -714,7 +765,7 @@
+ 		}
+ 	}
+ 
+-	children.push_back (Encoder());
++	children.emplace_back (parent);
+ 	Encoder & encoder = children.back();
+ 
+ 	if (data_width == 8 || data_width == 16) {
+@@ -1106,7 +1157,7 @@
+ 		if ((*it)->midi ()) {
+ 			config.filename->set_channel_config(config.channel_config);
+ 			std::string writer_filename = config.filename->get_path (ExportFormatSpecPtr ()) + ".mid";
+-			map_it->second->midi.init (writer_filename, parent.timespan->get_start ());
++			map_it->second->midi.init (parent.stage (writer_filename), parent.timespan->get_start ());
+ 			parent.add_export_fn (writer_filename);
+ 		}
+ 		if ((*it)->audio ()) {
+diff --git a/libs/ardour/export_handler.cc b/libs/ardour/export_handler.cc
+--- a/libs/ardour/export_handler.cc
++++ b/libs/ardour/export_handler.cc
+@@ -23,6 +23,7 @@
+  */
+ 
+ #include "pbd/gstdio_compat.h"
++#include <stdexcept>
+ #include <glibmm.h>
+ #include <glibmm/convert.h>
+ 
+@@ -134,7 +135,7 @@
+ 
+ ExportHandler::~ExportHandler ()
+ {
+-	if (export_status->aborted () && !current_timespan->vapor ().empty () && session.surround_master ()) {
++	if (export_status->aborted () && current_timespan && !current_timespan->vapor ().empty () && session.surround_master ()) {
+ 		PBD::Mutex::Lock l (export_status->lock());
+ 		session.surround_master ()->surround_return ()->finalize_export ();
+ 	}
+@@ -167,9 +168,14 @@
+ 		} else {
+ 			Temporal::TempoMap::fetch ();
+ 			self->process_connection.disconnect ();
+-			PBD::Mutex::Lock l (self->export_status->lock());
+ 			DiskReader::allocate_working_buffers ();
+-			self->start_timespan ();
++			try {
++				PBD::Mutex::Lock l (self->export_status->lock ());
++				self->start_timespan ();
++			} catch (std::runtime_error const& e) {
++				error << e.what () << endmsg;
++				self->export_status->abort (true);
++			}
+ 			DiskReader::free_working_buffers ();
+ 		}
+ 	}
+@@ -223,8 +229,14 @@
+ 
+ 	/* Start export */
+ 
+-	PBD::Mutex::Lock l (export_status->lock());
+-	return start_timespan ();
++	try {
++		PBD::Mutex::Lock l (export_status->lock ());
++		return start_timespan ();
++	} catch (std::runtime_error const& e) {
++		error << e.what () << endmsg;
++		export_status->abort (true);
++		return -1;
++	}
+ }
+ 
+ int
+@@ -439,7 +451,9 @@
+ 	 * for a single config, config_map iterator below does not yet
+ 	 * take that into account.
+ 	 */
+-	for (auto const& f : graph_builder->exported_files ()) {
++	const auto files = graph_builder->exported_files ();
++	graph_builder->publish ();
++	for (auto const& f : files) {
+ 		Session::Exported (current_timespan->name(), f, config_map.begin()->second.format->reimport(), current_timespan->get_start ()); /* EMIT SIGNAL */
+ 	}
+ 
+diff --git a/libs/ardour/lv2_plugin.cc b/libs/ardour/lv2_plugin.cc
+--- a/libs/ardour/lv2_plugin.cc
++++ b/libs/ardour/lv2_plugin.cc
+@@ -73,6 +73,7 @@
+ #include "ardour/types.h"
+ #include "ardour/utils.h"
+ #include "ardour/worker.h"
++#include "tools/lab/bridge/lv2/offline.h"
+ #include "ardour/search_paths.h"
+ 
+ #include "pbd/i18n.h"
+@@ -445,6 +446,10 @@
+ 	LilvNode*                    name;
+ 	LilvNode*                    author;
+ 	LilvInstance*                instance;
++	bool                         offline_required = false;
++	const D6_OfflineInterface*   offline = nullptr;
++	uint32_t                     offline_pass = 0;
++	uint64_t                     offline_frames = 0;
+ 	const LV2_Worker_Interface*  work_iface;
+ 	const LV2_Options_Interface* opts_iface;
+ 	LilvState*                   state;
+@@ -730,6 +735,14 @@
+ 	_data_access_extension_data.extension_data = _impl->instance->lv2_descriptor->extension_data;
+ 	_data_access_feature.data                  = &_data_access_extension_data;
+ 
++	LilvNode* report_uri = lilv_new_uri (_world.world, D6_ACE_OFFLINE_URI);
++	_impl->offline_required = unique_id () == "urn:dawlab:ace-isolated-stereo" ||
++	                          lilv_plugin_has_extension_data (plugin, report_uri);
++	if (_impl->offline_required) {
++		_impl->offline = static_cast<const D6_OfflineInterface*> (extension_data (D6_ACE_OFFLINE_URI));
++	}
++	lilv_node_free (report_uri);
++
+ 	LilvNode* worker_iface_uri = lilv_new_uri(_world.world, LV2_WORKER__interface);
+ 	if (lilv_plugin_has_extension_data(plugin, worker_iface_uri)) {
+ 		_impl->work_iface = (const LV2_Worker_Interface*)extension_data(
+@@ -2902,7 +2915,7 @@
+ 	TempoMetric metric (tmap->metric_at (timepos_t (start0)));
+ 
+ 	if (_freewheel_control_port) {
+-		*_freewheel_control_port = _non_realtime || _session.engine().freewheeling() ? 1.f : 0.f;
++		*_freewheel_control_port = _non_realtime || (_impl->offline_required && _session.bounce_processing ()) || _session.engine().freewheeling() ? 1.f : 0.f;
+ 	}
+ 
+ 	if (_bpm_control_port) {
+@@ -3173,7 +3186,28 @@
+ 		}
+ 	}
+ 
++	const auto* api = _impl->offline;
++	const auto pass = _impl->offline_required ? _session.offline_pass () : 0;
++	if (pass && (!api || !api->read || !api->reset)) {
++		return -1;
++	}
++	if (pass && pass != _impl->offline_pass) {
++		api->reset (_impl->instance->lv2_handle);
++		_impl->offline_pass = pass;
++		_impl->offline_frames = 0;
++	}
+ 	run(nframes);
++	if (pass) {
++		D6_OfflineReport report {};
++		api->read (_impl->instance->lv2_handle, &report);
++		_impl->offline_frames += nframes;
++		if (report.reason || report.confirmed != report.blocks ||
++		    report.confirmed_frames != _impl->offline_frames || report.frames != report.confirmed_frames) {
++			int rc = report.reason ? -int (report.reason) : -1;
++			_session.offline_plugin_error (name (), rc, report.first_block, report.first_frame);
++			return rc;
++		}
++	}
+ 
+ 	midi_out_index = 0;
+ 	for (uint32_t port_index = 0; port_index < num_ports; ++port_index) {
+diff --git a/libs/ardour/plugin_insert.cc b/libs/ardour/plugin_insert.cc
+--- a/libs/ardour/plugin_insert.cc
++++ b/libs/ardour/plugin_insert.cc
+@@ -1023,7 +1023,9 @@
+ 			ChanMapping mb_in_map (ChanCount::min (_configured_in, ChanCount (DataType::AUDIO, 2)));
+ 			ChanMapping mb_out_map (ChanCount::min (_configured_out, ChanCount (DataType::AUDIO, 2)));
+ 
+-			_plugins.front()->connect_and_run (bufs, start, end, speed, mb_in_map, mb_out_map, nframes, offset);
++			if (int rc = _plugins.front()->connect_and_run (bufs, start, end, speed, mb_in_map, mb_out_map, nframes, offset)) {
++				_session.offline_plugin_error (name (), rc);
++			}
+ 
+ 			for (uint32_t out = _configured_in.n_audio (); out < bufs.count().get (DataType::AUDIO); ++out) {
+ 				bufs.get_available (DataType::AUDIO, out).silence (nframes, offset);
+@@ -1100,7 +1102,7 @@
+ 				i_out_map.offset_to (*t, natural_input_streams ().get (*t));
+ 			}
+ 
+-			if ((*i)->connect_and_run (inplace_bufs, start, end, speed, i_in_map, i_out_map, nframes, offset)) {
++			if (int rc = (*i)->connect_and_run (inplace_bufs, start, end, speed, i_in_map, i_out_map, nframes, offset); rc && !_session.offline_plugin_error (name (), rc)) {
+ 				deactivate ();
+ 			}
+ 		}
+@@ -1130,7 +1132,7 @@
+ 		/* in-place processing */
+ 		uint32_t pc = 0;
+ 		for (Plugins::iterator i = _plugins.begin(); i != _plugins.end(); ++i, ++pc) {
+-			if ((*i)->connect_and_run(bufs, start, end, speed, in_map.p(pc), out_map.p(pc), nframes, offset)) {
++			if (int rc = (*i)->connect_and_run(bufs, start, end, speed, in_map.p(pc), out_map.p(pc), nframes, offset); rc && !_session.offline_plugin_error (name (), rc)) {
+ 				deactivate ();
+ 			}
+ 		}
+@@ -1308,14 +1310,18 @@
+ #ifdef MIXBUS
+ 	if (is_channelstrip ()) {
+ 		if (_configured_in.n_audio() > 0) {
+-			_plugins.front()->connect_and_run (_session.get_scratch_buffers (maxbuf, true), start_sample, start_sample + nframes, 1.0, in_map, out_map, nframes, 0);
++			if (int rc = _plugins.front()->connect_and_run (_session.get_scratch_buffers (maxbuf, true), start_sample, start_sample + nframes, 1.0, in_map, out_map, nframes, 0)) {
++				_session.offline_plugin_error (name (), rc);
++			}
+ 		}
+ 		return;
+ 	}
+ #endif
+ 	_timing_stats.start ();
+ 	for (Plugins::iterator i = _plugins.begin(); i != _plugins.end(); ++i) {
+-		(*i)->connect_and_run (_session.get_scratch_buffers (maxbuf, true), start_sample, start_sample + nframes, 1.0, in_map, out_map, nframes, 0);
++		if (int rc = (*i)->connect_and_run (_session.get_scratch_buffers (maxbuf, true), start_sample, start_sample + nframes, 1.0, in_map, out_map, nframes, 0)) {
++			_session.offline_plugin_error (name (), rc);
++		}
+ 	}
+ 	_timing_stats.update ();
+ }
+diff --git a/libs/ardour/session.cc b/libs/ardour/session.cc
+--- a/libs/ardour/session.cc
++++ b/libs/ardour/session.cc
+@@ -6370,6 +6370,9 @@
+ 	MidiNoteTracker tracker;
+ 	DataType data_type = track.data_type();
+ 	std::vector<MidiSourceLockMap*> midi_source_locks;
++	if (!srcs.empty ()) { /* write_one_track owns only newly created sources */
++		return result;
++	}
+ 
+ 	if (end <= start) {
+ 		error << string_compose (_("Cannot write a range where end <= start (e.g. %1 <= %2)"),
+@@ -6394,6 +6397,7 @@
+ 	 */
+ 	block_processing ();
+ 
++	begin_offline_pass ();
+ 	_bounce_processing_active = true;
+ 
+ 	/* call tree *MUST* hold route_lock */
+@@ -6485,7 +6489,7 @@
+ 
+ 		this_chunk = min (to_do, bounce_chunk_size);
+ 
+-		if (track.export_stuff (buffers, start, this_chunk, endpoint, include_endpoint, for_export, for_freeze, tracker)) {
++		if (track.export_stuff (buffers, start, this_chunk, endpoint, include_endpoint, for_export, for_freeze, tracker) || _offline_failed.load ()) {
+ 			goto out;
+ 		}
+ 
+@@ -6567,6 +6571,9 @@
+ 
+ 		buffers.silence (this_chunk, 0);
+ 		track.bounce_process (buffers, start, this_chunk, endpoint, include_endpoint, for_export, for_freeze);
++		if (_offline_failed.load ()) {
++			goto out;
++		}
+ 
+ 		start += this_chunk;
+ 
+@@ -6670,11 +6677,14 @@
+ 
+ 	out:
+ 	if (!result) {
++		for (auto* lock : midi_source_locks) {
++			delete lock;
++		}
+ 		for (vector<std::shared_ptr<Source> >::iterator src = srcs.begin(); src != srcs.end(); ++src) {
+ 			(*src)->mark_for_remove ();
+ 			(*src)->drop_references ();
+ 		}
+-
++		srcs.clear ();
+ 	} else {
+ 		for (vector<std::shared_ptr<Source> >::iterator src = srcs.begin(); src != srcs.end(); ++src) {
+ 			std::shared_ptr<AudioFileSource> afs = std::dynamic_pointer_cast<AudioFileSource>(*src);
+diff --git a/libs/ardour/session_export.cc b/libs/ardour/session_export.cc
+--- a/libs/ardour/session_export.cc
++++ b/libs/ardour/session_export.cc
+@@ -44,6 +44,28 @@
+ #define TFSM_ROLL() { _transport_fsm->enqueue (new TransportFSM::Event (TransportFSM::StartTransport)); }
+ #define TFSM_SPEED(speed) { _transport_fsm->enqueue (new TransportFSM::Event (speed)); }
+ 
++uint32_t
++Session::offline_pass () const
++{
++	return (bounce_processing () || (exporting () && !realtime_export () && _engine.freewheeling ())) ? _offline_pass : 0;
++}
++
++bool
++Session::offline_plugin_error (std::string const& plugin, int code, uint64_t block, uint64_t frame)
++{
++	if (!offline_pass ()) {
++		return false;
++	}
++	if (!_offline_failed.exchange (true)) {
++		if (block) {
++			error << string_compose (_("Offline processing failed in %1 (code %2, block %3, frame %4)"), plugin, code, block, frame) << endmsg;
++		} else {
++			error << string_compose (_("Offline processing failed in %1 (code %2)"), plugin, code) << endmsg;
++		}
++	}
++	return true;
++}
++
+ std::shared_ptr<ExportHandler>
+ Session::get_export_handler ()
+ {
+@@ -230,6 +252,7 @@
+ 			PBD::Mutex::Lock lm (AudioEngine::instance()->process_lock ());
+ 			process_function = &Session::process_with_events;
+ 		}
++		begin_offline_pass ();
+ 		_realtime_export = false;
+ 		_export_rolling = true;
+ 		export_status->stop = false;
+@@ -262,6 +285,10 @@
+ 			/* do the usual stuff */
+ 
+ 			process_without_events (nframes);
++			if (!_realtime_export && _offline_failed.load ()) {
++				export_status->abort (true);
++				return;
++			}
+ 
+ 		} else if (_realtime_export) {
+ 			fail_roll (nframes); // somehow we need to silence _ALL_ output buffers
+@@ -271,7 +298,13 @@
+ 	try {
+ 		/* handle export - XXX what about error handling? */
+ 
+-		if (ProcessExport (nframes).value_or (0) > 0) {
++		const auto completed = ProcessExport (nframes).value_or (0);
++		/* Region processing can invoke plugins inside ProcessExport. */
++		if (!_realtime_export && _offline_failed.load ()) {
++			export_status->abort (true);
++			return;
++		}
++		if (completed > 0) {
+ 			/* last cycle completed */
+ 			assert (_export_rolling);
+ 			if (!_realtime_export) {
+@@ -289,15 +322,17 @@
+ void
+ Session::process_export_fw (pframes_t nframes)
+ {
++	if (!_realtime_export && (!export_status || !export_status->running ())) {
++		return;
++	}
+ 	if (!_export_rolling) {
+ 		if (_realtime_export) {
+ 			fail_roll (nframes);
+ 		}
+ 		try {
+ 			ProcessExport (0);
+-		} catch (std::exception & e) {
+-			/* pre-roll export must not throw */
+-			assert (0);
++		} catch (std::exception const&) {
++			error << _("Export post-processing failed") << endmsg;
+ 			export_status->abort (true);
+ 		}
+ 		return;
+@@ -314,6 +349,10 @@
+ 			_engine.main_thread()->drop_buffers ();
+ 		}
+ 
++		if (!_realtime_export && _offline_failed.load ()) {
++			export_status->abort (true);
++			return;
++		}
+ 		_export_preroll -= std::min ((samplepos_t)nframes, _export_preroll);
+ 
+ 		if (_export_preroll > 0) {
+@@ -374,6 +413,13 @@
+ 				fail_roll (ns);
+ 			}
+ 
++			if (!_realtime_export && _offline_failed.load ()) {
++				if (need_buffers) {
++					_engine.main_thread()->drop_buffers ();
++				}
++				export_status->abort (true);
++				return;
++			}
+ 			try {
+ 				ProcessExport (ns);
+ 			} catch (std::exception & e) {
+diff --git a/session_utils/export.cc b/session_utils/export.cc
+--- a/session_utils/export.cc
++++ b/session_utils/export.cc
+@@ -211,6 +211,10 @@
+ 	printf("\n");
+ 
+ 	status->finish (TRS_UI);
++	if (status->aborted () || status->errors ()) {
++		std::cerr << _("Export failed or cancelled") << std::endl;
++		return -1;
++	}
+ 
+ 	printf ("* Done.\n");
+ 	return 0;
+@@ -333,7 +337,7 @@
+ 		::exit (EXIT_FAILURE);
+ 	}
+ 
+-	SessionUtils::init(false);
++	SessionUtils::init (true);
+ 	Session* s = 0;
+ 
+ 	s = SessionUtils::load_session (argv[optind], argv[optind+1]);

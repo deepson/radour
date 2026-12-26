@@ -18,6 +18,7 @@
  * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
  */
 
+#include <memory>
 #include <glibmm/fileutils.h>
 #include <glibmm/miscutils.h>
 
@@ -25,6 +26,9 @@
 #include "ardour/linux_vst_support.h"
 #include "ardour/session.h"
 #include "ardour/lxvst_plugin.h"
+#ifdef __linux__
+#include "lab_plugin_guard.h"
+#endif
 
 #include "pbd/i18n.h"
 
@@ -75,6 +79,11 @@ LXVSTPlugin::~LXVSTPlugin ()
 PluginPtr
 LXVSTPluginInfo::load (Session& session)
 {
+#ifdef __linux__
+	if (!DAWLab::PluginGuard::allow (*this)) {
+		return PluginPtr ();
+	}
+#endif
 	try {
 		PluginPtr plugin;
 
@@ -112,13 +121,25 @@ LXVSTPluginInfo::get_presets (bool user_only) const
 		return p;
 	}
 
-	if (!user_only) {
-		// TODO - cache, instantiating the plugin can be heavy
-		/* Built-in presets */
-		VSTHandle* handle = vstfx_load(path.c_str());
+#ifdef __linux__
+	// Factory enumeration instantiates a plugin outside load(). Apply
+	// the same policy, keeping the on-disk user preset list available.
+	if (!user_only && !DAWLab::PluginGuard::allow (*this)) {
+		user_only = true;
+	}
+#endif
+	auto factory_presets = [&] {
+		std::unique_ptr<VSTHandle, decltype (&vstfx_unload)> handle (vstfx_load (path.c_str ()), &vstfx_unload);
+		if (!handle || !handle->main_entry) {
+			return;
+		}
+		int const previous = Session::vst_current_loading_id;
 		Session::vst_current_loading_id = atoi (unique_id);
 		AEffect* plugin = handle->main_entry (Session::vst_callback);
-		Session::vst_current_loading_id = 0;
+		Session::vst_current_loading_id = previous;
+		if (!plugin || plugin->magic != kEffectMagic || !plugin->dispatcher) {
+			return;
+		}
 		plugin->ptr1 = NULL;
 
 		plugin->dispatcher (plugin, effOpen, 0, 0, 0, 0); // :(
@@ -127,8 +148,9 @@ LXVSTPluginInfo::get_presets (bool user_only) const
 		for (int i = 0; i < plugin->numPrograms; ++i) {
 			Plugin::PresetRecord r (string_compose (X_("VST:%1:%2"), unique_id, std::setw(4), std::setfill('0'), i), "", false);
 			if (vst_version >= 2) {
-				char buf[256];
+				char buf[256] = {};
 				if (plugin->dispatcher (plugin, 29, i, 0, buf, 0) == 1) {
+					buf[sizeof (buf) - 1] = 0;
 					r.label = string_compose (_("%1 - %2"), i, buf);
 				} else {
 					r.label = string_compose (_("Preset %1"), i);
@@ -141,11 +163,9 @@ LXVSTPluginInfo::get_presets (bool user_only) const
 
 		plugin->dispatcher (plugin, effMainsChanged, 0, 0, 0, 0);
 		plugin->dispatcher (plugin, effClose, 0, 0, 0, 0); // :(
-
-		if (handle->plugincnt) {
-			handle->plugincnt--;
-		}
-		vstfx_unload (handle);
+	};
+	if (!user_only) {
+		factory_presets ();
 	}
 
 	/* user presets */
@@ -158,7 +178,9 @@ LXVSTPluginInfo::get_presets (bool user_only) const
 			for (XMLNodeList::const_iterator i = root->children().begin(); i != root->children().end(); ++i) {
 				XMLProperty const * uri = (*i)->property (X_("uri"));
 				XMLProperty const * label = (*i)->property (X_("label"));
-				p.push_back (Plugin::PresetRecord (uri->value(), label->value(), true));
+				if (uri && label) {
+					p.push_back (Plugin::PresetRecord (uri->value(), label->value(), true));
+				}
 			}
 		}
 	}

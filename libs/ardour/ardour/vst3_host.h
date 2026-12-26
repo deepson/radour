@@ -189,6 +189,9 @@ public:
 	tresult PLUGIN_API setBinary (AttrID aid, const void* data, uint32 size) SMTG_OVERRIDE;
 	tresult PLUGIN_API getBinary (AttrID aid, const void*& data, uint32& size) SMTG_OVERRIDE;
 
+	// Borrowed only for the duration of a host-side display notification.
+	std::map<std::string, HostAttribute*> const& items () const { return list; }
+
 protected:
 	void removeAttrID (AttrID aid);
 
@@ -216,6 +219,7 @@ public:
 	const char* PLUGIN_API          getMessageID () SMTG_OVERRIDE;
 	void PLUGIN_API                 setMessageID (const char* messageID) SMTG_OVERRIDE;
 	Vst::IAttributeList* PLUGIN_API getAttributes () SMTG_OVERRIDE;
+	HostAttributeList const* attributes_if_present () const { return _attribute_list.get (); }
 
 protected:
 	char*                                _messageId;
@@ -247,7 +251,21 @@ public:
 
 	bool disconnect ();
 
+	// Optional one-way display tap. The owner installs and removes it
+	// on the control thread, with the plugin alive. A consumer may
+	// suppress local display updates only in an isolated editor.
+	struct DisplayTap {
+		virtual bool forward (HostMessage const&, const char*) noexcept = 0;
+	protected:
+		~DisplayTap () = default;
+	};
+	void set_display_tap (DisplayTap*);
+	bool display_to_source (HostMessage&);
+	bool display_to_destination (HostMessage&);
+
 protected:
+	std::atomic<DisplayTap*> _display {nullptr};
+	std::atomic<unsigned> _readers {0};
 	IConnectionPoint* _src;
 	IConnectionPoint* _dst;
 };

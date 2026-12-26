@@ -1,0 +1,97 @@
+--- a/tools/lab/distribution/windows_vst.py
++++ b/tools/lab/distribution/windows_vst.py
+@@ -468,6 +468,27 @@
+     return [lib / name for name in LIBS] + [host, host.with_suffix(".exe.so")]
+
+
++def runtime_pins(root, selected, lib, host):
++    # Derive paths from the validated runtime. Never open a path from
++    # a digest map in profile.json. Leave Windows plugin identity to DAW.
++    files = {"wine": selected.loader, "wineserver": selected.server}
++    files.update({"yabridge/" + path.name: path for path in bridge_sources(lib, host)})
++    # A release may also replace supporting libraries. Pin the packaged
++    # inventory when present, without treating it as proof of file integrity.
++    manifest = root / "share/dawlab/runtime.json"
++    if os.path.lexists(manifest):
++        files["inventory"] = plain(manifest)
++    bundle = root / "runtime/wine"
++    if selected.loader.is_relative_to(bundle):
++        # Account for the three lib layouts supported by bundle_wine.py.
++        for base in ("lib/wine", "lib64/wine", "lib/x86_64-linux-gnu/wine"):
++            for name in ("x86_64-unix/ntdll.so", "x86_64-unix/wine", "x86_64-windows/ntdll.dll"):
++                path = bundle / base / name
++                if os.path.lexists(path):
++                    files[base + "/" + name] = plain(path)
++    return {key: digest(path) for key, path in files.items()}
++
++
+ def inspect_profile(args, selected):
+     require(selected, "Сначала устраните ошибку проверки загрузчика")
+     require(args.prefix, "Для проверки профиля укажите --prefix")
+@@ -505,6 +526,9 @@
+         link = bridge / source.name
+         require(link.is_symlink() and link.resolve(strict=True) == source,
+                 f"Изменилась ссылка yabridge в профиле: {link}")
++    require(info.get("runtime_files_sha256") == runtime_pins(args.root, selected, lib, host),
++            "Комплект Wine или yabridge изменился либо ревизия создана без контрольных сумм. "
++            "Проверьте выбранный Wine, повторите синхронизацию и подтвердите новую ревизию.")
+     scan = verify_outputs(folder / "home", lib, targets)
+     require(info.get("scan") == scan and len(targets) == info.get("plugins"),
+             "Список обёрток не соответствует профилю")
+@@ -516,7 +540,9 @@
+     ctl, lib, host = bridge_files(args.root)
+     meta = prefix_check(args.prefix)
+     if meta:
+-        require(meta.get("wine") == str(loader), f"Для префикса нужен --wine {meta.get('wine')}")
++        require(meta.get("wine") == str(loader),
++                f"Для префикса нужен --wine {meta.get('wine')}. После переноса укажите прежний "
++                "доступный Wine или подготовьте другой префикс. Не переносите старую ревизию.")
+     if selected.proton:
+         require(args.profile, "Proton: задайте новый --profile вне compatdata и установки Proton")
+         require(args.profile.parent.is_dir(), f"Нет родительского каталога профиля: {args.profile.parent}")
+@@ -544,6 +570,7 @@
+     if args.dry_run:
+         return {**plan, "dry_run": True, "profile": str(args.profile) if args.profile else None,
+                 "limits": "Проверены только входные файлы. Обёртки не создавались."}
++    plan["runtime_files_sha256"] = runtime_pins(args.root, selected, lib, host)
+     if args.profile:
+         directory.mkdir(mode=0o700, parents=not selected.proton)
+     else:
+@@ -582,8 +609,9 @@
+         log = run([ctl, "sync", "--no-verify"], env, directory)
+         targets = set(candidates.values())
+         scan = verify_outputs(Path(env["HOME"]), lib, targets)
+-        if selected.proton:
+-            require(runtime(args) == selected, "Proton изменился во время синхронизации")
++        require(runtime(args) == selected and bridge_files(args.root) == (ctl, lib, host)
++                and runtime_pins(args.root, selected, lib, host) == plan["runtime_files_sha256"],
++                "Комплект Wine, Proton или yabridge изменился во время синхронизации")
+         result = {
+             **plan, "profile": str(directory), "scan": scan, "plugins": len(targets),
+             "XDG_DATA_HOME": env["XDG_DATA_HOME"], "XDG_CONFIG_HOME": env["XDG_CONFIG_HOME"],
+--- a/tools/lab/distribution/scan_windows.py
++++ b/tools/lab/distribution/scan_windows.py
+@@ -272,6 +272,12 @@
+         report.update(sources=sources, candidates=len(targets))
+         if not args.sync:
+             report.update(current(pointer, root, prefix, wine, targets))
++            if report["profile"]:
++                report["warning"] = ("Проверены пути обёрток. Комплект Wine и yabridge проверяется "
++                                     "при запуске. Если комплект изменился, повторите синхронизацию.")
++            elif targets:
++                report["warning"] = ("Нет активной ревизии для этой установки, префикса и Wine. "
++                                     "После переноса синхронизируйте заново и подтвердите автозапуск.")
+         else:
+             try:
+                 result, warning = sync(pointer, root, prefix, args.wine, wine, sources, targets)
+--- a/tools/lab/distribution/group_stage.py
++++ b/tools/lab/distribution/group_stage.py
+@@ -203,7 +203,7 @@
+     add_rules(result, bundle["toml"])
+     # Do not import the source's home, caches, controller config, logs or reports.
+     meta = {k: data[k] for k in ("root", "sources", "targets", "plugins", "environment",
+-                                 "prepend_path", "proton") if k in data}
++                                 "prepend_path", "proton", "runtime_files_sha256") if k in data}
+     meta.update(profile=str(dest), XDG_CONFIG_HOME=str(dest / "config"),
+                 XDG_DATA_HOME=str(dest / "data"),
+                 scan={k: str(dest / SCAN[k]) for k in data["scan"]},

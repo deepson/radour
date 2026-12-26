@@ -23,6 +23,7 @@ libardour_sources = [
         'audio_playlist_source.cc',
         'audio_port.cc',
         'audio_track.cc',
+        'audio_track_freeze.cc',
         'audioanalyser.cc',
         'audioengine.cc',
         'audiofile_tagger.cc',
@@ -117,6 +118,7 @@ libardour_sources = [
         'location.cc',
         'ltc_file_reader.cc',
         'ltc_slave.cc',
+        'dawlab_lua_cues.cc',
         'lua_api.cc',
         'luaproc.cc',
         'luascripting.cc',
@@ -218,6 +220,7 @@ libardour_sources = [
         'session_butler.cc',
         'session_click.cc',
         'session_command.cc',
+        'subtitle_command.cc',
         'session_configuration.cc',
         'session_directory.cc',
         'session_events.cc',
@@ -387,6 +390,8 @@ def build(bld):
 
     # operate on copy to avoid adding sources twice
     sources = list(libardour_sources)
+    if bld.env['DEST_OS'] == 'linux':
+        sources += ['lab_plugin_policy.cc', 'lab_plugin_guard.cc']
 
     # Library
     if bld.is_defined ('INTERNAL_SHARED_LIBS'):
@@ -493,7 +498,7 @@ def build(bld):
         uselib   = obj.uselib,
         target   = 'luabindings')
 
-    obj.use += ['luabindings' ]
+    obj.use += ['luabindings', 'daw_cues']
 
     avx_sources = []
     fma_sources = []

@@ -24,6 +24,10 @@
 
 #ifdef LXVST_SUPPORT
 
+#ifdef __linux__
+namespace DAWLab { class YabridgeGeometry; }
+#endif
+
 namespace ARDOUR {
 	class PlugInsertBase;
 	class LXVSTPlugin;
@@ -49,6 +53,9 @@ private:
 	int get_XID ();
 
 	PBD::ScopedConnection _resize_connection;
+#ifdef __linux__
+	std::unique_ptr<DAWLab::YabridgeGeometry> _bridge_geometry;
+#endif
 };
 
 #endif //LXVST_SUPPORT

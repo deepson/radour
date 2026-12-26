@@ -1,0 +1,12 @@
+[package]
+name = "daw-control"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+[dependencies]
+serde = { version = "1", features = ["derive", "rc"] }
+tempfile = "3"
+# Native automation values can travel through JSON repeatedly during an edit.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+mlua = { version = "0.11", features = ["lua54", "serialize", "vendored"] }

@@ -31,10 +31,30 @@
 
 #include "vst3_x11_plugin_ui.h"
 
+#ifdef __linux__
+#include <dlfcn.h>
+#include "ardour/vst3_module.h"
+#include "lab_yabridge_geometry.h"
+#include "lab_vst3_resize_target.h"
+#endif
+
 #include <ydk/gdkx.h> /* must come later than glibmm/object.h */
 
 using namespace ARDOUR;
 using namespace Steinberg;
+
+#ifdef __linux__
+namespace {
+// The bridge can pump GUI work while getSize is waiting on Winelib.
+// Only capture during the query, never on a host-initiated onSize echo.
+struct SizeQuery {
+	VST3X11PluginUI* owner;
+	int width = 0;
+	int height = 0;
+};
+thread_local SizeQuery* current_query = nullptr;
+}
+#endif
 
 VST3X11PluginUI::VST3X11PluginUI (std::shared_ptr<PlugInsertBase> pib, std::shared_ptr<VST3Plugin> vst3)
 	: VST3PluginUI (pib, vst3)
@@ -55,6 +75,9 @@ VST3X11PluginUI::VST3X11PluginUI (std::shared_ptr<PlugInsertBase> pib, std::shar
 
 VST3X11PluginUI::~VST3X11PluginUI ()
 {
+#ifdef __linux__
+	_bridge_geometry.reset ();
+#endif
 	assert (_view_realized);
 	_vst3->close_view ();
 }
@@ -69,6 +92,17 @@ VST3X11PluginUI::view_realized ()
 	Window window = _gui_widget.get_id ();
 	if (kResultOk != view->attached (reinterpret_cast<void*> (window), Steinberg::kPlatformTypeX11EmbedWindowID)) {
 		assert (0);
+#ifdef __linux__
+	} else {
+		auto info = std::dynamic_pointer_cast<VST3PluginInfo> (_vst3->get_info ());
+		if (info && info->m) {
+			if (info->m->has_symbol ("yabridge_version")) {
+				_bridge_geometry.reset (new DAWLab::YabridgeGeometry (_gui_widget, DAWLab::YabridgeGeometry::VST3Socket));
+			} else {
+				dlerror ();
+			}
+		}
+#endif
 	}
 	_view_realized = true;
 #if 0
@@ -102,7 +136,36 @@ VST3X11PluginUI::view_size_allocate (Gtk::Allocation& allocation)
 	PBD::Unwinder<bool> uw (_resize_in_progress, true);
 
 	ViewRect rect;
-	if (view->getSize (&rect) == kResultOk
+	tresult result;
+#ifdef __linux__
+	if (_bridge_geometry && _gui_widget.get_mapped ()) {
+		SizeQuery query {this};
+		{
+			PBD::Unwinder<SizeQuery*> capture (current_query, &query);
+			result = view->getSize (&rect);
+		}
+		if (query.width > 0 && query.height > 0 &&
+		    (query.width != allocation.get_width () || query.height != allocation.get_height ())) {
+			// GTK is still allocating. Consume the last request once, after unwinding.
+			// Never write the stale allocation back to the plug-in first.
+			auto apply = [this, query] {
+				if (_bridge_geometry && _gui_widget.get_mapped ()) {
+					resize_callback (query.width, query.height);
+				}
+			};
+#ifdef HAVE_SIGCPP2_12_1
+			Glib::signal_idle ().connect_once (sigc::track_object (apply, *this));
+#else
+			Glib::signal_idle ().connect_once (sigc::track_obj (apply, *this));
+#endif
+			return;
+		}
+	} else
+#endif
+	{
+		result = view->getSize (&rect);
+	}
+	if (result == kResultOk
 	    && ! (rect.right - rect.left == allocation.get_width () && rect.bottom - rect.top ==  allocation.get_height ()))
 	{
 		rect.right = rect.left + allocation.get_width ();
@@ -123,12 +186,37 @@ VST3X11PluginUI::view_size_allocate (Gtk::Allocation& allocation)
 void
 VST3X11PluginUI::resize_callback (int width, int height)
 {
-	// printf ("VST3X11PluginUI::resize_callback %d x %d\n", width, height);
+#ifdef __linux__
+	if (_resize_in_progress && current_query && current_query->owner == this) {
+		current_query->width = width;
+		current_query->height = height;
+		return;
+	}
+#endif
 	IPlugView* view = _vst3->view ();
 	if (!view || _resize_in_progress) {
 		return;
 	}
 	if (view->canResize() == kResultTrue) {
+#ifdef __linux__
+		if (_bridge_geometry && _view_realized && _gui_widget.get_mapped ()) {
+			Gtk::Widget* top = _gui_widget.get_toplevel ();
+			if (top && top->get_mapped () && GTK_IS_WINDOW (top->gobj ())) {
+				Gtk::Allocation const child = _gui_widget.get_allocation ();
+				Gtk::Allocation const outer = top->get_allocation ();
+				int w, h;
+				if (!DAWLab::vst3_resize_target (width, child.get_width (), outer.get_width (), w) ||
+				    !DAWLab::vst3_resize_target (height, child.get_height (), outer.get_height (), h)) {
+					return;
+				}
+				// Let GTK track its own configure request. Never adjust the socket minimum
+				// or call onSize here: allocation already handles host-initiated changes.
+				PBD::Unwinder<bool> uw (_resize_in_progress, true);
+				gtk_window_resize (GTK_WINDOW (top->gobj ()), w, h);
+				return;
+			}
+		}
+#endif
 		gint xx, yy;
 		if (gtk_widget_translate_coordinates (
 		    GTK_WIDGET(_gui_widget.gobj()),

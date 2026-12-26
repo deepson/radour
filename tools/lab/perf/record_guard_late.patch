@@ -1,0 +1,27 @@
+diff --git a/libs/ardour/disk_writer.cc b/libs/ardour/disk_writer.cc
+--- a/libs/ardour/disk_writer.cc
++++ b/libs/ardour/disk_writer.cc
+@@ -159,5 +159,19 @@ DiskWriter::check_record_status (samplepos_t transport_sample, double speed, bool can_record)
+
+-	if (possibly_recording == _last_possibly_recording) {
+-		return;
+-	}
++	if (possibly_recording == _last_possibly_recording) {
++		/* Input latency can settle after a seek has already prepared the
++		 * punch. Retain the frozen punch length and timeline origin. Only
++		 * move it if both old and new starts are still reachable. */
++		if (possibly_recording == fully_rec_enabled && !_was_recording && !_loop_location &&
++		    _alignment_style == ExistingMaterial && _capture_start_sample &&
++		    _session.config.get_punch_in () && transport_sample <= _first_recordable_sample) {
++			samplepos_t const first = *_capture_start_sample + _capture_offset + _playback_offset;
++			if (first != _first_recordable_sample && transport_sample <= first) {
++				if (_last_recordable_sample != max_samplepos) {
++					_last_recordable_sample += first - _first_recordable_sample;
++				}
++				_first_recordable_sample = first;
++			}
++		}
++		return;
++	}
+
+--

@@ -1,0 +1,5 @@
+initial,takes,quit_config_us,quit_exit_us,observed_us,status,returncode
+10,4,612,762935,762935,ok,0
+100,4,678,676399,676399,ok,0
+1000,4,912,749378,749378,ok,0
+10000,4,1243,2549225,2549225,ok,0

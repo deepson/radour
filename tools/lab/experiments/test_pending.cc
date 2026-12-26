@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "session_pending.h"
+#include <cerrno>
+#include <cstdio>
+#include <fstream>
+#include <iostream>
+#include <random>
+#include <stdexcept>
+#include <string>
+
+using namespace ARDOUR::PendingXML;
+using namespace std;
+
+static void
+require (bool ok, const char* message)
+{
+	if (!ok) {
+		throw runtime_error (message);
+	}
+}
+
+static void
+same_state (XMLTree& tree, string const& dest)
+{
+	const string original = dest + "/original.xml";
+	const string streamed = dest + "/дубль & №1.tmp";
+	require (tree.write (original), "DOM write failed");
+	require (write_pending (tree, streamed), "Compact write failed");
+	XMLTree a, b;
+	require (a.read (original), "Unreadable DOM output");
+	require (b.read (streamed), "Unreadable compact output");
+	require (*a.root () == *b.root (), "Round-trip mismatch");
+}
+
+static void
+test_values (string const& dest)
+{
+	XMLTree tree;
+	auto root = tree.set_root (new XMLNode ("Session"));
+	auto m = root->add_child ("Любимый-плагин");
+	m->set_property ("parameters", "Üñïçódé &quot; \n \t \r \r\n / < > \" ' 🙃");
+	m->set_property ("роль", "Тихий диктор");
+	m->set_property ("empty", "");
+	m->set_property ("xml:lang", "ru");
+	m->set_property ("xml:space", "preserve");
+	m->add_content ("  \r\n &amp; &lt;&gt; \t 😀 Кино ‘ ’ \r ]]>\n  ");
+	m->add_child ("Automation");
+	m->add_content ("   tail  ");
+	auto lv2 = root->add_child ("Processor");
+	lv2->set_property ("type", "lv2");
+	lv2->set_property ("uri", "http://example.test/панорама?one=1&two=2");
+	lv2->add_child ("state")->add_content ("<chunk values=\"&lt; &amp; &gt;\"/>\n");
+	auto vst = root->add_child ("VST3");
+	vst->add_child ("chunk")->add_content (string (500000, 'A') + "==");
+	auto dub = root->add_child ("Extra")->add_child ("DAWLabSubtitles");
+	dub->set_property ("pattern", "^(Ирина|Денис)\\s+<.*>$");
+	dub->add_child ("Chunk")->add_content ("QXJkb3Vy");
+	dub->add_child ("Chunk")->add_content ("0KLQtdGB0YI=");
+	root->add_child ("Blank")->add_content ("  \t\r\n   ");
+	root->add_child ("Empty")->add_content ("");
+	root->add_child ("Adjacent")->add_content ("\n");
+	root->child ("Adjacent")->add_content (" б ");
+	same_state (tree, dest);
+
+	// PBD imports comments and CDATA through its content-node abstraction.
+	XMLTree parsed;
+	require (parsed.read_buffer ("<Session><!-- Hello &amp; --><Text>a<![CDATA[<whatever>]]>b</Text>after <Plugin id='0x0000'/><Plugin>  </Plugin></Session>"), "Invalid comment fixture");
+	same_state (parsed, dest);
+
+	mt19937 rng (42);
+	const string symbols[] = {" ", "&", "\t", "\r", "\n", ">", "<", "a", "Щ", "🌿", "é", "漢", "'", "\"", "&#10;", "]]>", "&amp;"};
+	for (int i = 0; i < 500; ++i) {
+		string s;
+		for (int j = 0; j < 80; ++j) {
+			s += symbols[rng () % 17];
+		}
+		auto* item = root->add_child ("Plugin");
+		item->set_property ("blob", s);
+		item->add_content (s);
+	}
+	same_state (tree, dest);
+	for (int n : {32760, 32767, 32768, 32769, 65535, 65536, 65537}) {
+		auto* node = root->add_child ("Long");
+		node->set_property ("long", string (n, 'a') + "&😀<>");
+		node->add_content (string (n, 'b') + "\r\n<&>");
+	}
+	same_state (tree, dest);
+}
+
+static void
+test_rejection (string const& dest)
+{
+	XMLTree tree;
+	const string out = dest + "/invalid.tmp";
+	require (!write_pending (tree, out), "Missing root accepted");
+	auto* root = tree.set_root (new XMLNode ("Session"));
+	require (!write_pending (tree, dest), "Directory accepted as output");
+	require (!write_pending (tree, dest + "/absent/out"), "Nonexistent parent accepted");
+	auto* node = root->add_child ("Plugin");
+	auto* text = node->add_content ("ok");
+	const string invalid[] = {string ("a\0b", 3), "\x01", "\x0b", "\x1f", "\xe2\x82", "\xc0\xaf",
+	                          "\xed\xa0\x80", "\xef\xbf\xbe", "\xef\xbf\xbf", "\xf4\x90\x80\x80"};
+	for (auto const& s : invalid) {
+		text->set_content (s);
+		require (!write_pending (tree, out), "Invalid XML content accepted");
+	}
+	text->set_content ("valid");
+	node->set_property ("test", "ok");
+	for (auto const& s : invalid) {
+		node->property ("test")->set_value (s);
+		require (!write_pending (tree, out), "Invalid XML attribute accepted");
+	}
+	node->property ("test")->set_value ("ok");
+	node->add_child ("bad name");
+	require (!write_pending (tree, out), "Invalid XML element accepted");
+}
+
+#ifdef __GLIBC__
+struct Sink {
+	int fault;
+	int closed = 0;
+	size_t written = 0;
+};
+
+static ssize_t
+store (void* ptr, const char*, size_t n)
+{
+	auto* s = static_cast<Sink*> (ptr);
+	if (s->fault == 1 || (s->fault == 2 && s->written >= 32768)) {
+		errno = ENOSPC;
+		return 0;
+	}
+	if (s->fault == 3) {
+		errno = EIO;
+		return n / 2;
+	}
+	s->written += n;
+	return n;
+}
+
+static int
+close_file (void* ptr)
+{
+	auto* s = static_cast<Sink*> (ptr);
+	++s->closed;
+	if (s->fault == 4) {
+		errno = EIO;
+		return -1;
+	}
+	return 0;
+}
+
+static void
+test_failures ()
+{
+	for (int fault : {0, 1, 2, 3, 4}) {
+		Sink sink {fault};
+		XMLNode root ("Session");
+		root.add_content (string (fault == 1 ? 12 : 80000, 'A'));
+		cookie_io_functions_t callbacks {};
+		callbacks.write = &store;
+		callbacks.close = &close_file;
+		auto* stream = fopencookie (&sink, "wb", callbacks);
+		require (stream, "Failed to create test sink");
+		require (write_and_close (root, stream) == (fault == 0), "Incorrect write result");
+		require (sink.closed == 1, "Stream not closed exactly once");
+	}
+}
+#endif
+
+int
+main (int argc, char** argv)
+{
+	if (argc != 2 && argc != 3) {
+		return 2;
+	}
+	string dest = argv[1];
+	test_values (dest);
+	test_rejection (dest);
+#ifdef __GLIBC__
+	test_failures ();
+#endif
+	if (argc == 3) {
+		XMLTree tree;
+		require (tree.read (argv[2]), "Invalid large fixture");
+		same_state (tree, dest);
+	}
+	cout << "PASS  XML comparison, invalid data and stream failures" << endl;
+}

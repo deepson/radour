@@ -1,0 +1,28 @@
+{
+    "id": "org.dawlab.Studio.LV2.Gain",
+    "branch": "lv2-1-26.08",
+    "runtime": "org.dawlab.Studio",
+    "runtime-version": "26.08",
+    "sdk": "org.freedesktop.Sdk",
+    "build-extension": true,
+    "separate-locales": false,
+    "build-options": {
+        "no-debuginfo": true,
+        "prefix": "/app/extensions/LV2/Gain"
+    },
+    "modules": [
+        {
+            "name": "gain",
+            "buildsystem": "simple",
+            "build-commands": [
+                "cc -std=c99 -O2 -fPIC -shared -Wl,-z,defs -o gain.so gain.c",
+                "install -Dm644 -t \"$FLATPAK_DEST/lv2/org.dawlab.Studio.Gain.lv2\" gain.so manifest.ttl"
+            ],
+            "sources": [
+                { "type": "file", "path": "gain.c" },
+                { "type": "file", "path": "lv2.h" },
+                { "type": "file", "path": "manifest.ttl" }
+            ]
+        }
+    ]
+}

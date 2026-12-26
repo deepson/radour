@@ -1415,15 +1415,18 @@ Region::state () const
 	char buf2[64];
 
 	/* custom version of 'add_properties (*node);'
-	 * skip values that have have dedicated save functions
+	 * skip values that have dedicated save functions
 	 * in AudioRegion::state()
 	 */
 	for (OwnedPropertyList::iterator i = _properties->begin(); i != _properties->end(); ++i) {
-		if (!strcmp(i->second->property_name(), (const char*)"Envelope")) continue;
-		if (!strcmp(i->second->property_name(), (const char*)"FadeIn")) continue;
-		if (!strcmp(i->second->property_name(), (const char*)"FadeOut")) continue;
-		if (!strcmp(i->second->property_name(), (const char*)"InverseFadeIn")) continue;
-		if (!strcmp(i->second->property_name(), (const char*)"InverseFadeOut")) continue;
+		const PBD::PropertyID key = i->first;
+		if (key == Properties::envelope.property_id
+		    || key == Properties::fade_in.property_id
+		    || key == Properties::fade_out.property_id
+		    || key == Properties::inverse_fade_in.property_id
+		    || key == Properties::inverse_fade_out.property_id) {
+			continue;
+		}
 		i->second->get_value (*node);
 	}
 

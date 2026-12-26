@@ -31,6 +31,7 @@
 #include "ardour/debug.h"
 #include "ardour/port.h"
 #include "ardour/port_engine.h"
+#include "graph_connections.h"
 #include "ardour/rc_configuration.h"
 
 #include "pbd/i18n.h"
@@ -164,10 +165,11 @@ Port::port_connected_or_disconnected (std::weak_ptr<Port> w0, std::string n1, st
 {
 	std::shared_ptr<Port> p0 = w0.lock ();
 	std::shared_ptr<Port> p1 = w1.lock ();
-	/* a cheaper, less hacky way to do boost::shared_from_this() ...  */
-	std::shared_ptr<Port> pself = AudioEngine::instance()->get_port_by_name (name());
-
-	if (p0 == pself) {
+	/* We subscribe before PortManager publishes this port. A lookup by
+	 * name can then return null, just like an external endpoint. Only
+	 * the actual endpoints of this event should remember the connection.
+	 */
+	if (p0.get () == this) {
 		if (con) {
 			insert_connection (n2);
 		} else {
@@ -175,7 +177,7 @@ Port::port_connected_or_disconnected (std::weak_ptr<Port> w0, std::string n1, st
 		}
 		ConnectedOrDisconnected (p0, p1, con); // emit signal
 	}
-	if (p1 == pself) {
+	if (p1.get () == this) {
 		if (con) {
 			insert_connection (n1);
 		} else {
@@ -313,6 +315,34 @@ Port::disconnect_all ()
 	return 0;
 }
 
+thread_local GraphConnections* GraphConnections::current = nullptr;
+
+GraphConnections::GraphConnections () : previous (current)
+{
+	current = AudioEngine::instance ()->is_jack () ? this : nullptr;
+}
+
+bool
+GraphConnections::connected (PortEngine& backend, PortEngine::PortHandle port, std::string const& name)
+{
+	if (!current) {
+		return backend.connected_to (port, name, true);
+	}
+	/* JACK's connected_to and get_connections both use
+	 * jack_port_get_connections for our own ports. Do not query
+	 * jack_port_get_all_connections from a graph callback. */
+	auto& ports = current->ports;
+	auto it = ports.find (port);
+	if (it == ports.end ()) {
+		std::vector<std::string> peers;
+		if (backend.get_connections (port, peers, true) < 0) {
+			return backend.connected_to (port, name, true);
+		}
+		it = ports.emplace (port, std::move (peers)).first;
+	}
+	return std::find (it->second.begin (), it->second.end (), name) != it->second.end ();
+}
+
 /** @param o Port name
  * @return true if this port is connected to o, otherwise false.
  */
@@ -327,7 +357,7 @@ Port::connected_to (std::string const & o) const
 		return false;
 	}
 
-	return port_engine.connected_to (_port_handle, AudioEngine::instance()->make_port_name_non_relative (o), true);
+	return GraphConnections::connected (port_engine, _port_handle, AudioEngine::instance()->make_port_name_non_relative (o));
 }
 
 int

@@ -121,7 +121,7 @@ AutomationTimeAxisView::AutomationTimeAxisView (
 		tipname += ": ";
 	}
 	tipname += nom;
-	set_tooltip(controls_ebox, tipname);
+	set_tooltip (controls_ebox, Gtkmm2ext::markup_escape_text (tipname));
 
 	//plugin name and param name appear on 2 separate lines in the track header
 	tipname = nomparent;
@@ -586,6 +586,14 @@ AutomationTimeAxisView::set_height (uint32_t h, TrackHeightMode m, bool from_idl
 			_stripable->gui_changed ("visible_tracks", (void *) 0); /* EMIT_SIGNAL */
 		}
 	}
+}
+
+void
+AutomationTimeAxisView::update_processor_name (std::string const& processor, std::string const& parameter)
+{
+	_name = processor + "\n" + parameter;
+	name_label.set_text (_name);
+	set_tooltip (controls_ebox, Gtkmm2ext::markup_escape_text (_name));
 }
 
 void

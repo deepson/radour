@@ -249,18 +249,9 @@ ScaleBox::get() const
 MusicalKey*
 ScaleBox::twelvetone_get() const
 {
-	std::string mode = mode_dropdown.get_active ();
-
-	if (mode.empty()) {
-		return nullptr;
-	}
-
-	int root_index = root_dropdown.get_active_row_number ();
-	std::vector<int> notes_in_alpha_order ({ 9, 10, 11, 0, 1, 2, 3, 4, 5, 6, 7, 8});
-	int root_midi_note = notes_in_alpha_order[root_index];
-
-	/* XXX this leaks. Probably need a "None" value for a MusicalKey */
-	return new MusicalKey (root_midi_note, mode);
+	/* Both menus update _key. Keep the actual pitches even when a
+	 * session from another locale has no matching translated label. */
+	return _key ? new MusicalKey (*_key) : nullptr;
 }
 
 void
@@ -277,7 +268,19 @@ ScaleBox::fill_dropdowns (TuningSystem tuning)
 	switch (tuning) {
 	case TwelveTone:
 		for (auto n : notes_in_alpha_order) {
-			root_dropdown.add_menu_elem (MenuElem (ParameterDescriptor::midi_note_name (n, true, false, true), [this,n]() { MusicalMode mode (_key ? *_key : MusicalMode (_("Major")));  MusicalKey k (n, mode); set (&k); }));
+			root_dropdown.add_menu_elem (MenuElem (ParameterDescriptor::midi_note_name (n, true, false, true), [this, n]() {
+				/* The initial root is activated before the mode menu. Use the
+				 * same first registered mode as that menu. The UI and libardour
+				 * have different gettext domains, so a translated UI label
+				 * cannot be passed to MusicalMode's throwing name lookup. */
+				auto const first = MusicalMode::modes_by_tuning.find (TwelveTone);
+				if (!_key && first == MusicalMode::modes_by_tuning.end ()) {
+					return;
+				}
+				MusicalMode const& mode = _key ? static_cast<MusicalMode const&> (*_key) : first->second;
+				MusicalKey k (n, mode);
+				set (&k);
+			}));
 		}
 		break;
 	}

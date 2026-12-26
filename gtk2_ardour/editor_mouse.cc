@@ -1254,6 +1254,7 @@ Editor::button_press_handler (ArdourCanvas::Item* item, GdkEvent* event, ItemTyp
 		return false;
 	}
 
+	cancel_smooth_follow ();
 	_track_canvas->grab_focus();
 
 	if (_session && _session->actively_recording()) {
@@ -1794,13 +1795,21 @@ Editor::motion_handler (ArdourCanvas::Item* item, GdkEvent* event, bool from_aut
 		_track_canvas->get_pointer (x, y);
 	}
 
+	/* The drop and grid zones deliver motion directly, bypassing
+	 * EditingContext::typed_event. During startup GTK can dispatch it
+	 * before the session has initialized the timeline clock. Acknowledge
+	 * motion hints above, but don't convert positions until it's ready. */
+	if (!_session || _session->loading () || _session->deletion_in_progress ()) {
+		return false;
+	}
+
 	if (current_stepping_trackview) {
 		/* don't keep the persistent stepped trackview if the mouse moves */
 		current_stepping_trackview = 0;
 		step_timeout.disconnect ();
 	}
 
-	if (_session && _session->actively_recording()) {
+	if (_session->actively_recording()) {
 		/* Sorry. no dragging stuff around while we record */
 		return true;
 	}

@@ -1,0 +1,15 @@
+[package]
+name = "daw-video"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+[dependencies]
+daw-cues = { path = "../cues" }
+filmcraft-project = { git = "https://github.com/storytold/filmcraft", rev = "290cbd5a9b9369947cff1d260be6a20613bfca13" }
+filmcraft-engine = { git = "https://github.com/storytold/filmcraft", rev = "290cbd5a9b9369947cff1d260be6a20613bfca13" }
+filmcraft-time = { git = "https://github.com/storytold/filmcraft", rev = "290cbd5a9b9369947cff1d260be6a20613bfca13" }
+filmcraft-codecs = { git = "https://github.com/storytold/filmcraft", rev = "290cbd5a9b9369947cff1d260be6a20613bfca13" }
+filmcraft-platform = { git = "https://github.com/storytold/filmcraft", rev = "290cbd5a9b9369947cff1d260be6a20613bfca13" }
+serde_json = "1"
+tempfile = "3"

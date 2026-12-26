@@ -39,6 +39,7 @@
 
 #include "ardour/ardour.h"
 #include "ardour/audioengine.h"
+#include "ardour/lab_locale.h"
 #include "ardour/revision.h"
 #include "ardour/session.h"
 
@@ -49,8 +50,6 @@
 using namespace std;
 using namespace ARDOUR;
 using namespace PBD;
-
-static const char* localedir = LOCALEDIR;
 
 static string             backend_client_name;
 static CrossThreadChannel xthread (true);
@@ -231,7 +230,8 @@ main (int argc, char* argv[])
 		exit (EXIT_FAILURE);
 	}
 
-	if (!ARDOUR::init (try_hw_optimization, localedir)) {
+	const std::string localedir = DAWLab::init_cli_locale (LOCALEDIR);
+	if (!ARDOUR::init (try_hw_optimization, localedir.c_str ())) {
 		cerr << "Ardour failed to initialize\n"
 		     << endl;
 		exit (EXIT_FAILURE);

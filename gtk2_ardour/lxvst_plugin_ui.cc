@@ -24,6 +24,11 @@
 #include "ardour/linux_vst_support.h"
 #include "lxvst_plugin_ui.h"
 
+#ifdef __linux__
+#include <dlfcn.h>
+#include "lab_yabridge_geometry.h"
+#endif
+
 #include <ydk/gdkx.h> /* must come later than glibmm/object.h */
 
 #define LXVST_H_FIDDLE 40
@@ -41,6 +46,9 @@ LXVSTPluginUI::LXVSTPluginUI (std::shared_ptr<PlugInsertBase> pib, std::shared_p
 
 LXVSTPluginUI::~LXVSTPluginUI ()
 {
+#ifdef __linux__
+	_bridge_geometry.reset ();
+#endif
 	_resize_connection.disconnect();
 	vstfx_destroy_editor (_vst->state ());
 
@@ -89,6 +97,17 @@ LXVSTPluginUI::package (Gtk::Window& win)
 {
 	VSTPluginUI::package (win);
 	_vst->state()->gtk_window_parent = (void*) (&win);
+
+#ifdef __linux__
+	VSTHandle* handle = _vst->state ()->handle;
+	if (handle && handle->dll) {
+		if (dlsym (handle->dll, "yabridge_version")) {
+			_bridge_geometry.reset (new DAWLab::YabridgeGeometry (_socket, DAWLab::YabridgeGeometry::VST2Plug));
+		} else {
+			dlerror (); // consume the expected lookup error for native plugins
+		}
+	}
+#endif
 
 	/* Map the UI start and stop updating events to 'Map' events on the Window */
 

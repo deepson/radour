@@ -1,0 +1,11 @@
+build-essential binutils clang cmake git gettext libclang-dev ninja-build pkg-config python3 python-is-python3
+ffmpeg libarchive-dev libboost-dev nlohmann-json3-dev libcurl4-openssl-dev libdbus-1-dev libglib2.0-dev libglibmm-2.4-dev
+libasound2-dev libaubio-dev libfftw3-dev libflac-dev libjack-jackd2-dev liblilv-dev liblo-dev liblrdf0-dev
+libogg-dev libpipewire-0.3-dev libpulse-dev librubberband-dev libsamplerate0-dev libserd-dev libsndfile1-dev
+libsord-dev libsratom-dev libtag1-dev libusb-1.0-0-dev lv2-dev vamp-plugin-sdk
+libcairo2-dev libcairomm-1.0-dev libfontconfig1-dev libfreetype-dev libgtk2.0-dev libjpeg-dev
+libpango1.0-dev libpangomm-1.4-dev libpng-dev libreadline-dev libsigc++-2.0-dev libudev-dev
+libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
+libxcomposite-dev libxcursor-dev libxdamage-dev libxext-dev libxfixes-dev libxi-dev libxinerama-dev
+libxkbcommon-dev libxkbcommon-x11-dev libxml2-dev libxrandr-dev libxrender-dev libxtst-dev
+libssl-dev libzstd-dev libvulkan-dev mesa-vulkan-drivers uuid-dev xvfb zlib1g-dev

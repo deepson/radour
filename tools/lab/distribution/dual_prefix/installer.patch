@@ -1,0 +1,153 @@
+diff --git a/tools/lab/distribution/installer.py b/tools/lab/distribution/installer.py
+--- a/tools/lab/distribution/installer.py
++++ b/tools/lab/distribution/installer.py
+@@ -3,6 +3,7 @@
+ """Run the installer chosen in the local UI, outside the DAW environment."""
+ import argparse
+ import json
++import runpy
+ import subprocess
+ import os
+ from pathlib import Path
+@@ -92,7 +93,7 @@
+
+
+ def plan(root, installer, wine, prefix, environ, *, prepare_default=False, prepare_named=None,
+-         dxvk=False, vkd3d=False):
++         dxvk=False, vkd3d=False, preflight=None):
+     root = absolute(root, "установке DAW Lab")
+     selected = absolute(installer, "установщику")
+     if selected.suffix.lower() != ".exe" or not selected.is_file():
+@@ -111,6 +112,16 @@
+         raise ConfigurationError("Подготовить автоматически можно только новый префикс Wine для DAW Lab.")
+     if loader.name == "proton" and (target / ".dawlab-wine.json").exists():
+         raise ConfigurationError("Выберите отдельный префикс Proton.")
++    # The editor's separate diagnostics button is optional. Recheck the selected
++    # pair after confirmation, before preparation, inside the EXE stat guard.
++    if preflight is not None:
++        try:
++            preflight(root, wine, prefix, environ, installer=selected, prepare_default=prepare_default,
++                      prepare_named=prepare_named, dxvk=dxvk, vkd3d=vkd3d)
++        except ValueError as exc:
++            if getattr(exc, "code", None) == "prefix_missing":
++                raise ConfigurationError(f"Сначала подготовьте префикс {target}. Установщик не запущен.") from exc
++            raise
+     named = prepare_named is not None
+     if named:
+         if prepare_default or not prefix:
+@@ -164,12 +175,18 @@
+     try:
+         # Installed under Studio/lib/ardour9/dawlab-installer.
+         root = Path(__file__).resolve().parents[2]
++        checker = Path(__file__).resolve().with_name("dawlab-compat-check")
++        info = checker.lstat()
++        if (not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, os.getuid())
++                or info.st_mode & 0o022):
++            raise ConfigurationError("Проверьте права на помощник диагностики DAW Lab.")
++        preflight = runpy.run_path(str(executable(checker)))["require_compatible"]
+         command, env, cwd = plan(root, opts.exe, opts.wine, opts.prefix, os.environ,
+                                  prepare_default=opts.prepare_default, prepare_named=opts.prepare_named,
+-                                 dxvk=opts.dxvk, vkd3d=opts.vkd3d)
++                                 dxvk=opts.dxvk, vkd3d=opts.vkd3d, preflight=preflight)
+         os.chdir(cwd)
+         os.execve(command[0], command, env)
+-    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
++    except (OSError, ImportError, SyntaxError, RuntimeError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
+         print(str(error), file=sys.stderr)
+         return 2
+
+diff --git a/tools/lab/wine_probe/installer_probe.py b/tools/lab/wine_probe/installer_probe.py
+--- a/tools/lab/wine_probe/installer_probe.py
++++ b/tools/lab/wine_probe/installer_probe.py
+@@ -23,7 +23,8 @@
+
+ HELPER = "lib/ardour9/dawlab-installer"
+ PREVIOUS = "086b20eda57821a9e279a45b173daf6cd08e6ef991ca9042f275bf11f29b879d"
+-HELPER_SHA = "07aa911a70e368f2560b50c9ab4fddd6bce76de9725d303da60423a09c835fc1"
++HELPER_SHA = "070af9497c02908c68fc0e01be3a781f57be176e4ccba17ef708094df79193d7"
++LEGACY = "07aa911a70e368f2560b50c9ab4fddd6bce76de9725d303da60423a09c835fc1"
+ NAMED = {"dawlab-compat-check": "75f12dbd0d94ebe7f4a0fb9b944158aee6363ab4c2b6d3c661bb118c8e69e620",
+          "dawlab-windows-vst": "fd8a9a24fa0d77d30ae513dff60720f197be34c1733a6f8b28b7690f3434d1b3"}
+ PE_SHA = "ecb90ef51c918d0137f108766a567da1d174e8f038fa3013bcf2a8ccca6046af"
+@@ -209,7 +210,7 @@
+     return "".join(f"{key} = {value!r}\n" for key, value in values.items()) + DRIVER
+
+
+-def sandbox(temp, named=False):
++def sandbox(temp, named=False, checked=False):
+     # Reuse the runner's private system mounts through Xvfb. No bridge,
+     # plugin, arbitrary host path, or writable host mount is needed here.
+     base = runner.sandbox(temp, "isolated", 128, 128)
+@@ -224,6 +225,8 @@
+         for name in NAMED:
+             cmd += ["--ro-bind", str(temp / name), "/studio/lib/ardour9/" + name]
+         cmd += ["--ro-bind", str(temp / "runtime/yabridge"), "/studio/runtime/yabridge"]
++    elif checked:
++        cmd += ["--ro-bind", str(temp / "dawlab-compat-check"), "/studio/lib/ardour9/dawlab-compat-check"]
+     cmd += ["--chdir", "/probe"]
+     env = {**ENV, "HOME": "/profile", "XDG_DATA_HOME": "/profile/share",
+            "XDG_RUNTIME_DIR": "/profile/run", "XDG_CACHE_HOME": "/profile/cache",
+@@ -267,18 +270,22 @@
+         temp = Path(directory)
+         installer = studio / HELPER
+         require(stat.S_IMODE(runner.regular(installer).st_mode) == 0o755, "wrong installer mode")
+-        pin = PREVIOUS if not named and runner.sha(installer) == PREVIOUS else HELPER_SHA
++        actual = runner.sha(installer)
++        pin = actual if actual == LEGACY or (not named and actual == PREVIOUS) else HELPER_SHA
+         runner.stage(installer, temp / "installer", pin, 0o755)
+         if named:
+             for name, digest in NAMED.items():
+                 runner.stage(installer.parent / name, temp / name, digest, 0o755)
++        elif pin == HELPER_SHA:
++            name = "dawlab-compat-check"
++            runner.stage(installer.parent / name, temp / name, NAMED[name], 0o755)
+         runner.stage(xvfb, temp / "Xvfb", runner.XVFB_SHA, 0o755)
+         files = studio_runtime.runtime(studio, temp)
+         compile_fixture(temp)
+         (temp / "passwd").write_text(f"probe:x:{os.getuid()}:{os.getgid()}:Probe:/profile:/bin/false\n")
+         (temp / "group").write_text(f"probe:x:{os.getgid()}:\n")
+         (temp / "driver.py").write_text(driver_source(named), encoding="utf-8")
+-        cmd = sandbox(temp, named)
++        cmd = sandbox(temp, named, checked=pin == HELPER_SHA)
+         result = {"schema": 1, "executed": False, "cases": [], "runtime_files": files,
+                   "runtime_sha256": runner.sha(studio / "share/dawlab/runtime.json"), "packages": studio_runtime.packages(studio),
+                   "installer_sha256": pin, "named_helpers": NAMED if named else {}, "xvfb_sha256": runner.XVFB_SHA,
+diff --git a/tools/lab/wine_probe/test_installer_probe.py b/tools/lab/wine_probe/test_installer_probe.py
+--- a/tools/lab/wine_probe/test_installer_probe.py
++++ b/tools/lab/wine_probe/test_installer_probe.py
+@@ -67,6 +67,13 @@
+         self.assertIn("-nolisten tcp", cmd[-2])
+         self.assertIn('test ! -e "$WINEPREFIX"', cmd[-2])
+         self.assertNotIn(str(temp), cmd[-2])
++
++    def test_checked_installer_adds_only_diagnostics(self):
++        temp = self.work()
++        cmd = probe.sandbox(temp, checked=True)
++        index = cmd.index("/studio/lib/ardour9/dawlab-compat-check")
++        self.assertEqual(cmd[index-2:index], ["--ro-bind", str(temp / "dawlab-compat-check")])
++        self.assertEqual(cmd[:index-2] + cmd[index+1:], probe.sandbox(temp))
+
+     def test_named_probe_keeps_only_fixed_helpers(self):
+         cmd = probe.sandbox(self.work(), named=True)
+diff --git a/tools/lab/distribution/test_installer.py b/tools/lab/distribution/test_installer.py
+--- a/tools/lab/distribution/test_installer.py
++++ b/tools/lab/distribution/test_installer.py
+@@ -48,6 +48,18 @@
+         self.assertNotIn("WINELOADER", env)
+
+     @patch("installer.subprocess.run")
++    def test_preflight_failure_stops_before_prepare(self, run):
++        def reject(root, wine, prefix, environ, **kwargs):
++            self.assertEqual((root, wine, prefix), (self.root, None, None))
++            self.assertTrue(kwargs["prepare_default"])
++            self.assertEqual(kwargs["installer"], self.exe)
++            raise ValueError("incompatible")
++
++        with self.assertRaisesRegex(ValueError, "incompatible"):
++            plan(self.root, self.exe, None, None, self.env, prepare_default=True, preflight=reject)
++        run.assert_not_called()
++
++    @patch("installer.subprocess.run")
+     def test_first_use_and_verified_overrides(self, run):
+         helper = self.root / "lib/ardour9/dawlab-windows-vst"
+         helper.parent.mkdir(parents=True)

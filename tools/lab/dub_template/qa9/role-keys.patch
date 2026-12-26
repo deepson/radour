@@ -1,0 +1,36 @@
+--- a/tools/lab/dub_template/cue_reader.py
++++ b/tools/lab/dub_template/cue_reader.py
+@@ -70,4 +70,4 @@
+
+-        # Keep the CLI report bounded even for 100k rows. The synthetic tests
+-        # verify exact timing, actor extraction and multiline text on these rows.
++        # Only the dialogue excerpt can be shortened. The wizard reuses each
++        # actor as a literal filter key (four rows, at most 4096 bytes per actor).
+         head = []
+@@ -75,3 +75,3 @@
+             row = parsed.cues[i]
+-            head.append([row.start, row.end, row.actor.text()[:80], row.text.text()[:160]])
++            head.append([row.start, row.end, row.actor.text(), row.text.text()[:160]])
+         return {"total": parsed.count, "counts": counts, "indices": indices, "head": head}
+--- a/tools/lab/dub_template/generate.py
++++ b/tools/lab/dub_template/generate.py
+@@ -163,4 +163,11 @@
+
++def valid_role(name):
++    # ASS may contain internal non-breaking spaces. Keep the actual character
++    # for literal matching, without admitting control or format characters.
++    return bool(name and name.strip() == name and
++                all(ch.isprintable() or ch in "\u00a0\u202f" for ch in name))
++
++
+ def literal(name):
+-    require(name and name.strip() == name and name.isprintable(), "invalid role name")
++    require(valid_role(name), "invalid role name")
+     return r"(?i)\A" + "".join(("\\" if ch in r"\.^$*+?{}[]()|" else "") + ch for ch in name) + r"\z"
+--- a/tools/lab/dub_template/new_project.py
++++ b/tools/lab/dub_template/new_project.py
+@@ -32,3 +32,3 @@
+     checked(path.name.isprintable(), "Переименуйте файл субтитров, убрав непечатаемые символы.")
+-    checked(roles is None or (len(roles) == 2 and all(r.isprintable() and r and r == r.strip() for r in roles)),
++    checked(roles is None or (len(roles) == 2 and all(gen.valid_role(r) for r in roles)),
+             "Укажите обе роли так, как они записаны в субтитрах.")

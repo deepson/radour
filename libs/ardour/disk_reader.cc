@@ -276,7 +276,23 @@ DiskReader::adjust_buffering ()
 void
 DiskReader::playlist_modified ()
 {
-	_session.request_overwrite_buffer (_track.shared_ptr (), PlaylistModified);
+	/* Only coalesce ordinary audio track edits. The auditioner lives
+	 * outside the route list, MIDI has note tracking and session load
+	 * merges events synchronously. */
+	if (_track.data_type () != DataType::AUDIO || _track.is_auditioner () || _session.loading ()) {
+		_session.request_overwrite_buffer (_track.shared_ptr (), PlaylistModified);
+		return;
+	}
+
+	/* One refill reads the latest playlist. Publish each edit (even
+	 * when already queued) without consuming a pooled SessionEvent.
+	 * The separate _pending_overwrite belongs to work in progress. */
+	_playlist_edit.publish ();
+	/* Publish the reader before the session hint. The butler is removed
+	 * before routes are released during session destruction. */
+	if (Butler* butler = _session.butler ()) {
+		butler->request_playlist_scan ();
+	}
 }
 
 int

@@ -162,7 +162,7 @@ public:
 		PostFader
 	};
 
-	void set_position (ProcessorPosition, uint32_t);
+	void set_position (ProcessorPosition, uint32_t, unsigned plugin_number = 0);
 	bool unknown_processor () const { return _unknown_processor; } ;
 	std::shared_ptr<ARDOUR::Processor> processor () const;
 	void set_enum_width (Width);
@@ -185,6 +185,8 @@ protected:
 	Gtk::VBox _vbox;
 	ProcessorPosition _position;
 	uint32_t _position_num;
+	unsigned _plugin_number = 0;
+	std::string _plugin_title;
 	ProcessorBox* _parent;
 
 	virtual void setup_visuals ();
@@ -216,6 +218,7 @@ private:
 		void add_state (XMLNode *) const;
 		void set_state (XMLNode const *);
 		void hide_things ();
+		void set_tooltip ();
 
 		bool visible () const {
 			return _visible;
@@ -235,7 +238,6 @@ private:
 		void control_changed ();
 		void control_automation_state_changed ();
 		std::string state_id () const;
-		void set_tooltip ();
 
 		void start_touch (int);
 		void end_touch (int);
@@ -459,6 +461,7 @@ public:
 	Gtk::Window* get_editor_window (std::shared_ptr<ARDOUR::Processor>, bool);
 	Gtk::Window* get_generic_editor_window (std::shared_ptr<ARDOUR::Processor>);
 
+	static std::string generate_processor_title (std::shared_ptr<ARDOUR::PluginInsert>);
 	void manage_pins (std::shared_ptr<ARDOUR::Processor>);
 	void edit_processor (std::shared_ptr<ARDOUR::Processor>);
 	void generic_edit_processor (std::shared_ptr<ARDOUR::Processor>);
@@ -636,7 +639,6 @@ private:
 	static void rb_edit_generic ();
 
 	void route_property_changed (const PBD::PropertyChange&);
-	std::string generate_processor_title (std::shared_ptr<ARDOUR::PluginInsert> pi);
 
 	//typedef std::list<ProcessorWindowProxy*> ProcessorWindowProxies;
 	//ProcessorWindowProxies _processor_window_info;

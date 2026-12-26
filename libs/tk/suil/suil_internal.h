@@ -104,12 +104,16 @@ suil_host_init(void);
 static inline void*
 suil_open_module(const char* module_name)
 {
-	const char* const env_dir  = getenv("SUIL_MODULE_DIR");
-	const char* const mod_dir  = env_dir ? env_dir : SUIL_MODULE_DIR;
-	const size_t      path_len = strlen(mod_dir)
-		+ strlen(SUIL_DIR_SEP SUIL_MODULE_PREFIX SUIL_MODULE_EXT)
-		+ strlen(module_name)
-		+ 2;
+	const char* const env_dir = getenv("SUIL_MODULE_DIR");
+#if defined(DAWLAB_SUIL_ORIGIN) && defined(__linux__) && defined(__GLIBC__) && !defined(__UCLIBC__)
+	/* glibc resolves $ORIGIN against the calling DSO. An empty override
+	   must not turn the module path into a file in the filesystem root. */
+	const char* const mod_dir = (env_dir && *env_dir) ? env_dir : "$ORIGIN";
+#else
+	const char* const mod_dir = env_dir ? env_dir : SUIL_MODULE_DIR;
+#endif
+	const size_t path_len = strlen(mod_dir) + strlen(module_name)
+		+ strlen(SUIL_DIR_SEP SUIL_MODULE_PREFIX SUIL_MODULE_EXT) + 2;
 
 	char* const path = (char*)calloc(path_len, 1);
 	snprintf(path, path_len, "%s%s%s%s%s",

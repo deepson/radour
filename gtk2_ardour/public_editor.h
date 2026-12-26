@@ -50,6 +50,7 @@
 #include "evoral/Note.h"
 
 #include "ardour/session_handle.h"
+#include "ardour/types.h"
 
 #include "canvas/fwd.h"
 
@@ -131,6 +132,13 @@ public:
 
 	/** @return Singleton PublicEditor instance */
 	static PublicEditor& instance () { assert (_instance); return *_instance; }
+
+	// Only explicit playhead moves from GTK. Session restore, Auto Play,
+	// cue navigation itself and Undo do not discard duplicate cue anchors.
+	static void request_manual_locate (ARDOUR::Session*, ARDOUR::samplepos_t,
+	                                   bool force = false,
+	                                   ARDOUR::LocateTransportDisposition = ARDOUR::RollIfAppropriate,
+	                                   ARDOUR::TransportRequestSource = ARDOUR::TRS_UI);
 
 	virtual bool have_idled() const = 0;
 	virtual void first_idle() = 0;
@@ -449,6 +457,7 @@ public:
 
 protected:
 	friend class DisplaySuspender;
+	virtual void dub_manual_locate () = 0;
 	virtual void suspend_route_redisplay () = 0;
 	virtual void resume_route_redisplay () = 0;
 	virtual void _commit_tempo_map_edit (Temporal::TempoMap::WritableSharedPtr&, bool with_update) = 0;

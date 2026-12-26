@@ -1417,15 +1417,15 @@ Editor::marker_menu_play_from ()
 	if ((l = find_location_from_marker (marker, is_start)) != 0) {
 
 		if (l->is_mark()) {
-			_session->request_locate (l->start_sample(), false, MustRoll);
+			PublicEditor::request_manual_locate (_session, l->start_sample(), false, MustRoll);
 		}
 		else {
 			//_session->request_bounded_roll (l->start_sample(), l->end());
 
 			if (is_start) {
-				_session->request_locate (l->start_sample(), false, MustRoll);
+				PublicEditor::request_manual_locate (_session, l->start_sample(), false, MustRoll);
 			} else {
-				_session->request_locate (l->end_sample(), false, MustRoll);
+				PublicEditor::request_manual_locate (_session, l->end_sample(), false, MustRoll);
 			}
 		}
 	}
@@ -1447,13 +1447,13 @@ Editor::marker_menu_set_playhead ()
 	if ((l = find_location_from_marker (marker, is_start)) != 0) {
 
 		if (l->is_mark()) {
-			_session->request_locate (l->start_sample(), false, MustStop);
+			PublicEditor::request_manual_locate (_session, l->start_sample(), false, MustStop);
 		}
 		else {
 			if (is_start) {
-				_session->request_locate (l->start_sample(), false, MustStop);
+				PublicEditor::request_manual_locate (_session, l->start_sample(), false, MustStop);
 			} else {
-				_session->request_locate (l->end_sample(), false, MustStop);
+				PublicEditor::request_manual_locate (_session, l->end_sample(), false, MustStop);
 			}
 		}
 	}
@@ -1598,7 +1598,7 @@ Editor::marker_menu_play_range ()
 	if ((l = find_location_from_marker (marker, is_start)) != 0) {
 
 		if (l->is_mark()) {
-			_session->request_locate (l->start().samples(), false, MustRoll);
+			PublicEditor::request_manual_locate (_session, l->start().samples(), false, MustRoll);
 		}
 		else {
 			_session->request_bounded_roll (l->start().samples(), l->end().samples());
@@ -2137,7 +2137,7 @@ Editor::goto_nth_marker (int n)
 	for (Locations::LocationList::iterator i = ordered.begin(); n >= 0 && i != ordered.end(); ++i) {
 		if ((*i)->is_mark() && !(*i)->is_hidden() && !(*i)->is_session_range()) {
 			if (n == 0) {
-				_session->request_locate ((*i)->start_sample());
+				PublicEditor::request_manual_locate (_session, (*i)->start_sample());
 				break;
 			}
 			--n;
@@ -2157,9 +2157,9 @@ Editor::jump_to_loop_marker (bool start)
 	}
 
 	if (start) {
-		_session->request_locate (l->start_sample());
+		PublicEditor::request_manual_locate (_session, l->start_sample());
 	} else {
-		_session->request_locate (l->end_sample());
+		PublicEditor::request_manual_locate (_session, l->end_sample());
 	}
 }
 

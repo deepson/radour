@@ -1,0 +1,24 @@
+[workspace]
+members = ["crates/octet", "crates/core", "crates/audio", "crates/desktop", "crates/film", "crates/control", "crates/cues", "crates/collab", "crates/browser"]
+exclude = ["vendor/gpui_platform_linux"]
+resolver = "3"
+default-members = ["crates/desktop", "crates/film", "crates/control"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+daw-lab-core = {path="crates/core"}
+daw-lab-audio = {path="crates/audio"}
+
+[profile.dev]
+debug = 0
+
+[profile.test]
+debug = 0
+
+[patch.crates-io]
+gpui_platform_linux = { path = "vendor/gpui_platform_linux" }
