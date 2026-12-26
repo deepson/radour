@@ -65,6 +65,7 @@ def exercise(call, invoke, wait_for, click, control, launch, app, children, widt
     assert slot["instances"] == 1 and slot["midi_in"] == slot["midi_out"] == 1
     assert initial["outgoing"] == [identity] and initial["incoming"] == [[]]
     assert initial["midi"]["incoming"] == [[0]] and initial["midi"]["bypass"]
+    assert initial["memory"]==["empty"]*3
     assert len(track["patch"]) == 16 and len({p[1] for p in track["patch"]}) == 8
     print("PASS Octet live MIDI input, implicit bypass and eight stereo destinations", flush=True)
 
@@ -101,9 +102,35 @@ def exercise(call, invoke, wait_for, click, control, launch, app, children, widt
     assert strip("Keys")["slots"]==before["slots"] and strip("Keys")["outputs"]==2
     call("edit.redo")
     assert strip("Keys")["slots"]==changed["slots"]
+    # A manual map on an effect after an instrument is not portable to
+    # a narrower insert. Keep it until the owner restores the old width.
+    comp=dict(route=original["id"],slot=compressor["id"])
+    call("console.pin_count",**comp,count=8)
+    call("console.pin_map",**comp,type="audio",instances=8,
+         incoming=[ch for n in range(8) for ch in (n,-1)],outgoing=list(range(7,-1,-1)),
+         thru=[-1]*8+list(range(8,16)))
+    call("console.pin_memory",**comp,bank=2,mode="store")
+    wide=strip("Keys")["slots"][1]["pins"]
+    assert wide["manual"] and wide["memory"][2]=="matching"
+    call("console.pin_count",**comp,count=0)
+    call("console.pin_default",**comp)
     call("console.instrument", route=original["id"],slot=replacement["id"],instrument="reasonable",outputs=2)
     assert strip("Keys")["patch"]==original["patch"] and strip("Keys")["outputs"]==2
-    for _ in range(3):
+    call("console.pin_default",**comp)
+    narrow=strip("Keys")["slots"][1]["pins"]
+    assert narrow["outgoing"]==[[0],[1]] and narrow["memory"][2]=="incompatible"
+    rev=revision()
+    assert invoke("console.pin_memory",**comp,bank=2,mode="recall")["isError"]
+    assert revision()==rev and strip("Keys")["slots"][1]["pins"]==narrow
+    call("edit.undo")
+    call("edit.undo")
+    assert strip("Keys")["outputs"]==16
+    call("console.pin_memory",**comp,bank=2,mode="recall")
+    assert strip("Keys")["slots"][1]["pins"]==wide
+    print("PASS 8-copy map survived upstream 16 → 2 → reset → 16, blocked incompatible recall",flush=True)
+    for _ in range(10):
+        if strip("Keys")["slots"]==original["slots"]:
+            break
         call("edit.undo")
     assert strip("Keys")["slots"]==original["slots"]
     print("PASS replace synth with Octet and back, adapt ACE, retain stereo pair and protect wired stems",flush=True)
@@ -148,7 +175,16 @@ def exercise(call, invoke, wait_for, click, control, launch, app, children, widt
     click(547,65)
     click(547,110)
     assert pins()["midi"]["incoming"] == [[None]], pins()
+    # Store an intentionally disconnected MIDI input from GPUI.
+    click(480,237)
+    assert pins()["memory"]==["matching","empty","empty"], pins()
+    call("console.pin_wire", **midi, enabled=True)
+    assert pins()["memory"][0]=="ready"
+    click(588,237)
+    assert pins()["midi"]["incoming"] == [[None]],pins()
     call("edit.undo")
+    assert pins()["midi"]["incoming"] == [[0]]
+    call("console.pin_memory", **target,bank=0,mode="erase")
     assert pins() == initial
     click(40,140)
     print("PASS GPUI swap and MIDI disconnect match MCP, one Undo each", flush=True)
@@ -291,6 +327,37 @@ def exercise(call, invoke, wait_for, click, control, launch, app, children, widt
     call("edit.undo")
     call("edit.undo")
     assert effect()["pins"] == wired
+    memory=dict(**fx,bank=1)
+    call("console.pin_memory", **memory,mode="store")
+    saved_pins=effect()["pins"]
+    assert saved_pins==dict(wired,memory=["empty","matching","empty"])
+    rev=revision()
+    assert invoke("console.pin_memory", **memory,mode="store")["isError"]
+    assert invoke("console.pin_memory", **fx,bank=0,mode="recall")["isError"]
+    assert revision()==rev and effect()["pins"]==saved_pins
+    call("console.pin_count", **fx,count=1)
+    call("console.pin_default", **fx)
+    reset=effect()["pins"]
+    assert reset["memory"][1]=="ready"
+    call("console.pin_memory", **memory,mode="replace")
+    assert effect()["pins"]["memory"][1]=="matching"
+    call("edit.undo")
+    assert effect()["pins"]==reset
+    call("console.pin_memory", **memory,mode="recall")
+    assert effect()["pins"]==saved_pins
+    call("edit.undo")
+    assert effect()["pins"]==reset
+    call("edit.redo")
+    assert effect()["pins"]==saved_pins
+    call("console.pin_sidechain", **fx,enabled=True)
+    incompatible=effect()["pins"]
+    assert incompatible["memory"][1]=="incompatible"
+    rev=revision()
+    assert invoke("console.pin_memory", **memory,mode="recall")["isError"]
+    assert effect()["pins"]==incompatible and rev==revision()
+    call("edit.undo")
+    assert effect()["pins"]==saved_pins
+    print("PASS typed pin memory, protected overwrite, incompatible topology, restoration and redo",flush=True)
     for label, value in [("ratio",1.),("makeup",6.)]:
         port = next(p for p in effect()["controls"] if label in p["label"].lower())
         call("console.value", **fx, index=port["index"], value=value)
@@ -332,7 +399,9 @@ def exercise(call, invoke, wait_for, click, control, launch, app, children, widt
             if r.id==a.route then
                 for _,p in ipairs(r.slots) do
                     if p.uri=="urn:ardour:a-comp" then
-                        assert(p.instances==2 and p.pins.midi.bypass)
+                        assert(p.instances==2 and p.pins.midi.bypass and p.pins.memory[2]=="matching")
+                        daw.console.pin_default({route=r.id,slot=p.id})
+                        daw.console.pin_memory({route=r.id,slot=p.id,bank=1,mode="recall"})
                         assert(p.pins.thru[1]==0 and p.pins.thru[16]==15)
                         assert(p.pins.outgoing[1][1]==6 and p.pins.outgoing[2][1]==7)
                         found=true

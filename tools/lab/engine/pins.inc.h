@@ -88,6 +88,8 @@ Json pin_snapshot (Insert const& fx) const {
     }
     auto result=pin_plane (fx,DataType::AUDIO);
     result.update (external_keys (fx));
+    result["memory"]=memory_status (fx);
+    result["port_controls"]=true;
     auto midi=pin_plane (fx,DataType::MIDI);
     midi["bypass"]=fx->has_midi_bypass ();
     midi["sidechains"]=fx->sidechain_input_ports ().n_midi ();
@@ -165,7 +167,7 @@ void patch_sc (Json const& a, Strip const& r, Insert const& fx, uint64_t& revisi
 // Replace one data type as a single transaction. Validate the entire request
 // against the current insert before writing a single live ChanMapping.
 static void replace_pin_plane (Json const& a, Insert const& fx, PinState& next, DataType type) {
-    auto count=fx->get_count ();
+    auto count=next.in.size ();
     auto ni=fx->natural_input_streams ().get (type), no=fx->natural_output_streams ().get (type);
     auto inputs=fx->internal_streams ().get (type), outputs=fx->output_streams ().get (type);
     require (a.contains ("instances") && a["instances"].is_number_unsigned () && a["instances"]==count,"incompatible_pins");
@@ -194,11 +196,16 @@ static void replace_pin_plane (Json const& a, Insert const& fx, PinState& next, 
     for (uint32_t i=0;i<outputs;++i) assign (next.thru,i,thru[i],false,true);
 }
 
+#include "pin_memory.inc.h"
+#include "key_count.inc.h"
+
 void pin_edit (Json const& a, Strip const& r, Insert const& fx, uint64_t& revision) {
     bool audio_wire=a["op"]=="console.pin" || a["op"]=="console.pin_patch" ||
         ((a["op"]=="console.pin_wire" || a["op"]=="console.pin_map") && a.contains ("type") && a["type"]=="audio");
     require (graph_editable () && (audio_wire || stopped ()),"stop_first");
     require (pin_capable (fx),"incompatible_pins");
+    if (a["op"]=="console.pin_ports") return resize_keys (a,r,fx,revision);
+    if (a["op"]=="console.pin_memory") return pin_memory (a,r,fx,revision);
     if (a["op"]=="console.pin_key") {
         require (a.contains ("source") && a["source"].is_string (),"invalid_sender");
         auto routes=session.get_routes ();

@@ -460,6 +460,10 @@ pub struct PinLayout {
     pub sc: Vec<Vec<(String, u32)>>,
     pub keys: Vec<Vec<(String, String)>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub memory: Vec<String>,
+    #[serde(default, skip_serializing)]
+    pub port_controls: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub external_count: Vec<u32>,
     // Port names are for the local picker. Scripts can only see counts.
     #[serde(default, skip_serializing)]
@@ -1552,7 +1556,8 @@ impl Engine {
         let required = match edit["op"].as_str() {
             Some(
                 op @ ("console.pin_wire" | "console.pin_map" | "console.instrument"
-                | "console.patch_bank" | "console.pin_mix" | "device.pin_patch"),
+                | "console.patch_bank" | "console.pin_memory" | "console.pin_ports"
+                | "console.pin_mix" | "device.pin_patch"),
             ) => Some(op),
             Some("console.create_at") if edit["instrument"] == "octet" => {
                 Some("console.create_octet")
@@ -1956,6 +1961,8 @@ fi
                     json!({"op":"console.instrument"}),
                     json!({"op":"console.patch_bank"}),
                     json!({"op":"console.pin_mix"}),
+                    json!({"op":"console.pin_ports"}),
+                    json!({"op":"console.pin_memory"}),
                     json!({"op":"device.pin_patch"}),
                     json!({"op":"console.create_at","instrument":"octet"}),
                 ] {

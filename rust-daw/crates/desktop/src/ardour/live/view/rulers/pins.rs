@@ -49,6 +49,7 @@ pub(super) struct Panel {
     midi: bool,
     sc: Option<usize>,
     external: bool,
+    bank: usize,
 }
 impl Panel {
     fn target<'a>(&self, s: &'a State) -> Option<(&'a Strip, &'a Slot, &'a PinLayout)> {
@@ -301,6 +302,57 @@ impl Panel {
             ),
         }
     }
+    fn memory(&self, m: &PinLayout, cx: &Context<Live>) -> Div {
+        let bank = self.bank;
+        let mut row = pack().absolute().left(px(6.)).top(px(198.)).h(px(21.));
+        for (i, key) in ["A", "B", "C"].into_iter().enumerate() {
+            let mark = match m.memory[i].as_str() {
+                "empty" => "",
+                "matching" => "✓",
+                "ready" => "•",
+                _ => "!",
+            };
+            row = row.child(
+                tool(
+                    cx,
+                    ("pin-memory", i),
+                    format!("{key}{mark}"),
+                    i == bank,
+                    move |v, _, _| {
+                        if let Some(p) = v.pins_mut() {
+                            p.bank = i;
+                            p.chosen = None;
+                            p.sc = None;
+                        }
+                    },
+                )
+                .w(px(32.)),
+            );
+        }
+        let status = m.memory[bank].as_str();
+        let empty = status == "empty";
+        let info = match status {
+            "empty" => "Свободно",
+            "matching" => "Совпадает",
+            "ready" => "Сохранено",
+            _ => "Проверьте входы",
+        };
+        row.child(tool(cx,"pins-store",if empty {"Сохранить"}else{"Shift · заменить"},false,move |v,w,_|{
+            if empty || w.modifiers().shift {
+                v.pin_command(json!({"op":"console.pin_memory","bank":bank,"mode":if empty {"store"}else{"replace"}}))
+            } else {
+                v.status="Сохранённая схема защищена. Для замены удерживайте Shift".into();
+            }
+        }).w(px(111.)))
+        .child(tool(cx,"pins-recall","Вернуть",false,move |v,_,_|{
+            v.pin_command(json!({"op":"console.pin_memory","bank":bank,"mode":"recall"}))
+        }).w(px(78.)))
+        .child(tool(cx,"pins-erase","Shift · стереть",false,move |v,w,_|{
+            if w.modifiers().shift {v.pin_command(json!({"op":"console.pin_memory","bank":bank,"mode":"erase"}));}
+            else {v.status="Для очистки ячейки удерживайте Shift".into();}
+        }).w(px(95.)))
+        .child(label(info,if status=="incompatible" {GOLD}else{MUTED}).truncate().text_size(px(10.)))
+    }
     fn jack_sources(s: &State, m: &PinLayout, i: usize, cx: &Context<Live>) -> Div {
         let linked = m.external_sc.get(i).map_or(&[][..], Vec::as_slice);
         let saved = m.sc_hints.get(i).map_or(&[][..], Vec::as_slice);
@@ -395,14 +447,17 @@ impl Panel {
         let x = frame + 173.;
         let manual = m.manual;
         let sc = m.sidechain;
+        let slots = m.memory.len() == 3;
+        let height = if slots { 224. } else { 201. };
         let open = self.sc.filter(|&i| i < m.sc.len());
-        let bounds = gpui::Bounds::new(point(px(left), px(28.)), gpui::size(px(width), px(201.)));
+        let bounds = gpui::Bounds::new(point(px(left), px(28.)), gpui::size(px(width), px(height)));
         let mut d = div()
             .absolute()
             .left(px(left))
             .top(px(28.))
             .w(px(width))
-            .h(px(201.))
+            .h(px(height))
+            .when(slots, |d| d.child(self.memory(m, cx)))
             .bg(dialog_style::raised(BAR))
             .when_some(dialog_style::current(), |b, _| b.rounded(px(7.)))
             .shadow_lg()
@@ -634,6 +689,33 @@ impl Panel {
                 ports = ports.child(v.aux_level(cx, src, delivery));
             }
         }
+        if sc && m.port_controls {
+            let count = m.sc.len();
+            let mut line = pack().h(px(23.)).flex_none();
+            if count < 64 {
+                line = line.child(
+                    tool(cx, "pins-more", "+ Вход", false, move |v, _, _| {
+                        v.pin_command(json!({"op":"console.pin_ports","count":count+1}))
+                    })
+                    .flex_1(),
+                );
+            }
+            if count > 1 {
+                line = line.child(
+                    tool(
+                        cx,
+                        "pins-less",
+                        format!("− Вход {count}"),
+                        false,
+                        move |v, _, _| {
+                            v.pin_command(json!({"op":"console.pin_ports","count":count-1}))
+                        },
+                    )
+                    .flex_1(),
+                );
+            }
+            ports = ports.child(line);
+        }
         if Live::can_feed_key(slot) {
             let pick = patchbay::Picker::KeySource(r.id.clone(), slot.id.clone());
             ports = ports.child(
@@ -816,6 +898,7 @@ impl Live {
                 midi: false,
                 sc: None,
                 external: false,
+                bank: 0,
             })),
             point(px(0.), px(0.)),
             String::new(),
