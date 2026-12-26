@@ -987,6 +987,8 @@ void place_effect (Strip const& r, std::string const& id, size_t from, size_t to
 #include "control_room.inc.h"
 #include "routes.inc.h"
 #include "patch_bank.inc.h"
+#include "bundle_ports.inc.h"
+#include "forget.inc.h"
 #include "duplicate.inc.h"
 #include "vca.inc.h"
 #include "groups.inc.h"
@@ -1040,7 +1042,7 @@ void console_edit (Json const& a, uint64_t& revision) {
             "console.mute","console.solo","console.switch","console.safe","console.isolate","console.mute_point",
             "console.monitor","console.pan","console.width","console.patch","console.midi_patch","console.patch_bank","console.gain",
             "console.meter_type","console.meter_reset","console.comment","console.color",
-            "device.patch","device.midi_patch","device.input_bank"
+            "device.patch","device.midi_patch","device.input_bank","device.bundle"
         };
         // A send or a sidechain can split the chain. Live controls after
         // that boundary stay editable. Changing routing or switching the
@@ -1131,6 +1133,10 @@ void console_edit (Json const& a, uint64_t& revision) {
                    a["channel"].get<uint32_t> (),name,enable);
         session.set_dirty ();
         ++revision;
+    } else if (a["op"]=="device.forget") {
+        forget_device (a,r,revision);
+    } else if (a["op"]=="device.bundle") {
+        device_bundle (r,a,revision);
     } else if (a["op"]=="console.patch_bank") {
         patch_bank (r,a,revision);
     } else if (a["op"] == "console.patch" || a["op"] == "console.midi_patch") {

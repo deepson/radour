@@ -297,6 +297,30 @@ impl Grid {
             ..Self::default()
         }
     }
+    fn bundle_target(
+        self,
+        rows: &[End<'_>],
+        cols: &[End<'_>],
+    ) -> Option<(String, patchbay::Side, u32)> {
+        let (input, strip) = match (self.sources.internal(), self.targets.internal()) {
+            (true, false) => (false, rows.get(self.row)?),
+            (false, true) => (true, cols.get(self.column)?),
+            _ => return None,
+        };
+        let End::Strip(r, ch) = strip else {
+            return None;
+        };
+        (!r.master).then(|| {
+            (
+                r.id.clone(),
+                patchbay::Side {
+                    input,
+                    midi: self.midi,
+                },
+                *ch,
+            )
+        })
+    }
     fn size(self, v: &Live) -> (usize, usize) {
         (
             ((v.dimensions.1 - 224.) / 24.).clamp(2., 24.) as usize,
@@ -447,6 +471,13 @@ impl Grid {
                     .and_then(|(a, b)| connection(*a, *b, self.midi))
                     .map(|(_, a)| a)
             }
+            "g" | "п" if !ctrl && !k.modifiers.alt => {
+                if let Some((id, side, ch)) = self.bundle_target(&rows, &cols) {
+                    v.open_bundles(id, side, ch);
+                    return;
+                }
+                None
+            }
             "f5" => Some(Action::Ports),
             "z" | "я" if ctrl => Some(if k.modifiers.shift {
                 Action::Redo
@@ -522,6 +553,15 @@ impl Grid {
                 format!("Каналов × {}", 1 << self.group),
                 self.group != 0,
                 move |v, _, _| v.connections(Some(next)),
+            ));
+        }
+        if let Some((id, side, ch)) = self.bundle_target(&rows, &cols) {
+            bar = bar.child(tool(
+                cx,
+                "grid-bundles",
+                "Группы… G",
+                false,
+                move |v, _, _| v.open_bundles(id.clone(), side, ch),
             ));
         }
         bar = bar

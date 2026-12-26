@@ -403,15 +403,44 @@ impl Panel {
                 );
             }
         }
-        for name in saved.iter().chain(linked).filter(|n| !offered.contains(*n)) {
-            list = list.child(
-                label(format!("Недоступен · {name}"), MUTED)
+        for (index, name) in saved
+            .iter()
+            .chain(linked)
+            .filter(|n| !offered.contains(*n))
+            .enumerate()
+        {
+            let full = name.clone();
+            let command =
+                json!({"op":"device.forget","input":true,"type":"audio","channel":i,"port":name});
+            let mut row = pack().h(px(21.)).flex_none().child(
+                label(format!("Нет · {name}"), MUTED)
+                    .id(("missing-key", index))
+                    .tooltip(move |_, app| app.new(|_| icons::Hint(full.clone().into())).into())
                     .truncate()
                     .px_1()
-                    .h(px(21.))
                     .text_size(px(11.))
-                    .flex_none(),
+                    .flex_1(),
             );
+            if !linked.contains(name) {
+                row = row.child(
+                    label("Shift · забыть", GOLD)
+                        .px_1()
+                        .text_size(px(11.))
+                        .flex_none()
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |v, e: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                if e.modifiers.shift && !v.waiting {
+                                    v.pin_command(command.clone());
+                                }
+                                cx.notify();
+                            }),
+                        ),
+                );
+            }
+            list = list.child(row);
         }
         list.child(
             label("○  Подключить вручную", MUTED)
@@ -743,11 +772,14 @@ impl Panel {
         }
         d = d.child(ports);
         if let Some(i) = open {
+            // Keep the tab buttons still, and make room for a full JACK name
+            // next to the explicit action on a missing endpoint.
+            let extra = if self.external { 144. } else { 0. };
             let mut list = stack()
                 .absolute()
                 .top(px(54.))
-                .left(px(x - 25.))
-                .w(px(187.))
+                .left(px(x - 25. - extra))
+                .w(px(187. + extra))
                 .bg(dialog_style::raised(BAR))
                 .border_1()
                 .border_color(dialog_style::edge(BLACK))
@@ -763,6 +795,7 @@ impl Panel {
                     }
                 }));
             let header = pack()
+                .pl(px(extra))
                 .h(px(22.))
                 .flex_none()
                 .child(tool(
