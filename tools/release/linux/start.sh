@@ -14,5 +14,10 @@ case "${1:-}" in
         shift
         set -- --video "$here/examples/grid.mp4" --srt "$here/examples/grid.srt" "$@" ;;
 esac
+# On GPU-less hosts keep Mesa's CPU renderer from saturating the cores
+# needed for recording. Leave desktop GPU setups and explicit choices alone.
+if [[ ! -e /dev/dri && ! -v LP_NUM_THREADS ]]; then
+    export LP_NUM_THREADS=2
+fi
 mkdir -p "$here/exports"
 exec "$here/bin/daw-lab" --samples "$here/examples" --out "$here/exports" "$@"
