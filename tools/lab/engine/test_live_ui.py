@@ -680,6 +680,15 @@ def test_window():
                     click(width-17,14)
                     assert app.wait(timeout=12)==0
                     return
+                if os.getenv("PIN_VARIANTS")=="1":
+                    from runpy import run_path
+                    variants=run_path("/pin_variants.py")
+                    ids=variants["exercise"](call,invoke,console,view,key,wait_for,page,click,double,shot)
+                    click(width-17,14)
+                    assert app.wait(timeout=12)==0
+                    saved,=set(Path("exports").glob("dawlab-*/Studio/Studio.ardour"))-references
+                    variants["reopen"](launch,saved,ids,children,click,width)
+                    return
                 if os.getenv("PINS")=="1":
                     track=voice()["id"]
                     source=next(r["id"] for r in console() if r["name"]=="Ян")
@@ -17235,6 +17244,7 @@ def run():
     parser.add_argument("--sections",action="store_true")
     parser.add_argument("--arrange",action="store_true")
     parser.add_argument("--ducking",action="store_true")
+    parser.add_argument("--pin-variants",action="store_true",help="Automatic matching, strict I/O, independent effects and large replica counts")
     parser.add_argument("--ace-ducking",action="store_true",help="Voice bus, aux reverb and external key with bundled ACE effects")
     parser.add_argument("--midi-export",action="store_true")
     parser.add_argument("--overview",action="store_true")
@@ -17326,6 +17336,10 @@ def run():
         if not args.workspace or not args.launcher:
             parser.error("--midi-return requires --workspace --launcher")
         args.parity = True
+    if args.pin_variants:
+        if not args.workspace or not args.launcher or args.dpi!=2:
+            parser.error("--pin-variants requires --workspace --launcher --dpi 2")
+        args.parity=True
     if args.ace_ducking:
         if not args.workspace or not args.launcher or args.ducking:
             parser.error("--ace-ducking requires --workspace --launcher and runs separately from --ducking")
@@ -17390,6 +17404,9 @@ def run():
             cmd += ["--ro-bind",root/"transpose","/transpose",
                     "--ro-bind",Path(__file__).with_name("test_midi_return.py").resolve(),"/midi_return.py",
                     "--setenv","MIDI_RETURN","1"]
+        if args.pin_variants:
+            cmd += ["--ro-bind",Path(__file__).with_name("test_pin_variants.py").resolve(),"/pin_variants.py",
+                    "--setenv","PIN_VARIANTS","1"]
         if args.ace_ducking:
             cmd += ["--ro-bind", Path(__file__).with_name("test_signal_path.py").resolve(), "/signal_path.py",
                     "--setenv", "ACE_DUCKING", "1"]
