@@ -61,6 +61,27 @@ inline bool transfer(int fd, iovec* pieces, size_t count, bool writing) noexcept
     return true;
 }
 
+// The engine creates a separate --verify worker for exports. A VST host
+// may also mark offline calls explicitly through the process level.
+struct Budget {
+    static_assert(std::atomic<int64_t>::is_always_lock_free);
+    static constexpr int64_t offline_ns = 2000000000;
+    const bool live = std::getenv("DAWLAB_HOST_LIVE") != nullptr;
+    // Configure on setup, not for individual automation slices. Reserve
+    // 10% of one period for the rest of the graph on a stalled exchange.
+    double rate = 48000;
+    int64_t frames = 512;
+    std::atomic<int64_t> period_ns{9600000};
+    void configure(double hz, int64_t n) noexcept {
+        if (hz >= 8000 && hz <= 768000) rate = hz;
+        if (n > 0 && n <= 1048576) frames = n;
+        period_ns.store(static_cast<int64_t>(900000000.0 * frames / rate));
+    }
+    int64_t audio_ns(bool offline = false) const noexcept {
+        return !live || offline ? offline_ns : period_ns.load();
+    }
+};
+
 // The verified adapter keeps the client library resident. The owner thread
 // checks this counter before publishing an offline render. Each instance
 // remains quarantined until destroyed, including after a late reply.
@@ -68,7 +89,6 @@ inline std::atomic<unsigned> failed_instances{0};
 struct Health {
     static_assert(std::atomic<unsigned>::is_always_lock_free);
     std::atomic<bool> failed{false};
-    const int64_t audio_ns = std::getenv("DAWLAB_HOST_LIVE") ? 5000000 : 2000000000;
     void fail() noexcept {
         if (!failed.exchange(true)) ++failed_instances;
     }

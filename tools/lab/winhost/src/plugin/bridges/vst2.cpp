@@ -531,6 +531,8 @@ intptr_t Vst2PluginBridge::dispatch(AEffect* /*plugin*/,
         return 0;
     }
 
+    if (opcode == effSetSampleRate) budget_.configure(option, 0);
+    if (opcode == effSetBlockSize) budget_.configure(0, value);
     DispatchDataConverter converter(process_buffers_, chunk_data_, plugin_,
                                     editor_rectangle_);
 
@@ -724,7 +726,7 @@ void Vst2PluginBridge::do_process(T** inputs, T** outputs, int sample_frames) {
     // processing request parameters to the Wine plugin host so it can start
     // processing audio. This is why we don't need any explicit synchronisation.
     {
-        dawlab::Deadline timeout(health_.audio_ns);
+        dawlab::Deadline timeout(budget_.audio_ns(request.current_process_level == 4));
         if (!sockets_.host_plugin_process_replacing_.exchange_ack(request)) {
             health_.fail();
             return bypass();
@@ -855,7 +857,7 @@ intptr_t dispatch_proxy(AEffect* plugin,
     auto& bridge = get_bridge_instance(*plugin);
     if (!bridge.health_.failed) {
         try {
-            dawlab::Deadline timeout(opcode == effProcessEvents ? bridge.health_.audio_ns : 5000000000);
+            dawlab::Deadline timeout(opcode == effProcessEvents ? bridge.budget_.audio_ns() : 5000000000);
             const auto result = bridge.dispatch(plugin, opcode, index, value, data, option);
             if (opcode == effClose) return result; // dispatch deleted the bridge
             if (opcode == effGetProgram) bridge.program_ = result;
@@ -873,6 +875,10 @@ intptr_t Vst2PluginBridge::disconnected(int opcode, int index, void* data) noexc
         auto& bytes = saved_chunks_[index];
         *static_cast<uint8_t**>(data) = bytes.data();
         return bytes.size();
+    }
+    if (opcode == effGetParamDisplay && data) {
+        std::memcpy(data, "VST ERR", 8);
+        return 1;
     }
     if (opcode == effGetProgram) return program_.load();
     if (opcode == effClose) delete this;
@@ -907,7 +913,7 @@ void set_parameter_proxy(AEffect* plugin, int index, float value) {
     auto& bridge = get_bridge_instance(*plugin);
     if (bridge.health_.failed) return;
     try {
-        dawlab::Deadline timeout(bridge.health_.audio_ns);
+        dawlab::Deadline timeout(bridge.budget_.audio_ns());
         bridge.set_parameter(plugin, index, value);
         if (index >= 0 && index < bridge.parameter_count_) bridge.parameters_[index] = value;
     } catch (const std::exception&) {
@@ -920,7 +926,7 @@ float get_parameter_proxy(AEffect* plugin, int index) {
     const bool cached = index >= 0 && index < bridge.parameter_count_;
     if (!bridge.health_.failed) {
         try {
-            dawlab::Deadline timeout(bridge.health_.audio_ns);
+            dawlab::Deadline timeout(bridge.budget_.audio_ns());
             float value = bridge.get_parameter(plugin, index);
             if (cached) bridge.parameters_[index] = value;
             return value;

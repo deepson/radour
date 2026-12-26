@@ -186,6 +186,7 @@ uint32 PLUGIN_API Vst3PluginProxyImpl::getLatencySamples() {
 
 tresult PLUGIN_API
 Vst3PluginProxyImpl::setupProcessing(Steinberg::Vst::ProcessSetup& setup) {
+    budget_.configure(setup.sampleRate, setup.maxSamplesPerBlock);
     return bridge_.send_audio_processor_message(
         YaAudioProcessor::SetupProcessing{.instance_id = instance_id(),
                                           .setup = setup});
@@ -267,7 +268,7 @@ Vst3PluginProxyImpl::process(Steinberg::Vst::ProcessData& data) {
     // We'll also receive the response into an existing object so we can also
     // avoid heap allocations there
     try {
-        dawlab::Deadline timeout(bridge_.health_.audio_ns);
+        dawlab::Deadline timeout(budget_.audio_ns(data.processMode == Steinberg::Vst::kOffline));
         bridge_.receive_audio_processor_message_into(
             MessageReference<YaAudioProcessor::Process>(process_request_),
             process_response_);
@@ -700,6 +701,11 @@ tresult PLUGIN_API Vst3PluginProxyImpl::getParamStringByValue(
     Steinberg::Vst::ParamValue valueNormalized /*in*/,
     Steinberg::Vst::String128 string /*out*/) {
     if (string) {
+        if (bridge_.health_.failed) {
+            constexpr char16_t message[] = u"VST ERR";
+            std::copy(std::begin(message), std::end(message), string);
+            return Steinberg::kResultOk;
+        }
         const GetParamStringByValueResponse response =
             bridge_.send_message(YaEditController::GetParamStringByValue{
                 .instance_id = instance_id(),

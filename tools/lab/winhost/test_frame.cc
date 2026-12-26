@@ -82,4 +82,17 @@ int main() {
         assert(first.failed && !second.failed && dawlab::failed_instances==1);
     }
     assert(dawlab::failed_instances==0);
+
+    // Budget the actual configured quantum. Verify uses a separate worker.
+    setenv("DAWLAB_HOST_LIVE", "1", 1);
+    dawlab::Budget audio;
+    for (auto block : {64, 128, 512, 1024, 2048}) {
+        audio.configure(48000, block);
+        const auto limit = int64_t(block)*900000000/48000;
+        assert(audio.audio_ns()==limit && audio.audio_ns(true)==audio.offline_ns);
+    }
+    audio.configure(96000,0);
+    assert(audio.audio_ns()==19200000);
+    unsetenv("DAWLAB_HOST_LIVE");
+    assert(dawlab::Budget{}.audio_ns()==dawlab::Budget::offline_ns);
 }

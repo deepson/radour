@@ -134,6 +134,7 @@ class Vst2PluginBridge : PluginBridge<Vst2Sockets<std::jthread>> {
      */
     AEffect plugin_;
     dawlab::Health health_;
+    dawlab::Budget budget_;
     std::unique_ptr<std::atomic<float>[]> parameters_;
     int parameter_count_ = 0;
     std::array<std::vector<uint8_t>, 2> saved_chunks_;
