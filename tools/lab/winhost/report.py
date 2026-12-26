@@ -12,6 +12,8 @@ from paired import schedule, verify
 def summarize(rows):
     pss = [r["pss_kib"] for r in rows]
     return dict(pairs=len(rows), seconds=sum(r["seconds"] for r in rows),
+                rejected_arms=sum(not r.get("valid", True) for r in rows),
+                mismatched_blocks=sum(r.get("mismatches", 0)-r.get("warmup_mismatches", 0) for r in rows),
                 blocks=sum(r["cycles"] for r in rows), xruns=sum(r["xruns"] for r in rows),
                 deadline_misses=sum(r["deadline_misses"] for r in rows),
                 median_pss_kib=median(pss) if None not in pss else None,
@@ -29,6 +31,7 @@ def summarize(rows):
 def report(directory, seconds=300, pairs=5):
     identity = None
     results = {}
+    attempts = {}
     pending = []
     for block in (128, 64):
         control = directory/f"{block}-control-00-native.json"
@@ -45,16 +48,23 @@ def report(directory, seconds=300, pairs=5):
             previous_end = 0
             for number, mode in schedule(pairs):
                 path = directory/f"{block}-{view}-{number:02d}-{mode}.json"
-                if not path.exists():
+                negative = path.with_name("rejected-"+path.name)
+                if not path.exists() and not negative.exists():
                     pending.append(path.name)
                     continue
-                row = json.loads(path.read_bytes())
-                verify(row, mode, opt, identity, native)
+                if path.exists() and negative.exists():
+                    raise ValueError(f"{path}: conflicting evidence")
+                row = json.loads((negative if negative.exists() else path).read_bytes())
+                verify(row, mode, opt, identity, native, rejected=negative.exists())
                 if row["pair"] != number or row["started_unix_ns"] < previous_end:
                     raise ValueError(f"{path}: wrong pair or run order")
                 previous_end = row["ended_unix_ns"]
                 files.setdefault(number, {})[mode] = row
             complete = [pair for pair in files.values() if len(pair) == 2]
+            if complete:
+                attempts[f"{block}-{view}"] = {
+                    mode: summarize([p[mode] for p in complete]) for mode in ("isolated", "grouped")}
+            complete = [p for p in complete if all(r.get("valid", True) for r in p.values())]
             if complete:
                 results[f"{block}-{view}"] = {
                     mode: summarize([p[mode] for p in complete]) for mode in ("isolated", "grouped")}
@@ -63,7 +73,8 @@ def report(directory, seconds=300, pairs=5):
         row = json.loads(path.read_bytes())
         rejected.append(dict(file=path.name, reason=row["reason"], pair=row["pair"],
                              backend=row["backend"], gui=row["gui"]))
-    return dict(complete=not pending, clean=not pending and not rejected,
+    return dict(coverage_complete=not pending, complete=not pending and not rejected,
+                clean=not pending and not rejected, attempts=attempts,
                 rejected=rejected, pending=pending, paired=results)
 
 

@@ -274,20 +274,6 @@ struct Trial {
         if (mismatch_count || copies != (native ? 0u : uint64_t(current)*slots*4)) {
             if (counter) for (int i = 0; i < slots; ++i)
                 missing[i] = current - int((counter(chain[i]->fx) - initial_copies[i]) / 4);
-            // Keep negative evidence, including the first wrong sample, even
-            // though the arm must never be treated as valid or checkpointed.
-            Json failure = {{"reason", mismatch_count ? "pcm_mismatch" : "missing_copies"},
-                {"block_size", block}, {"cycles", current}, {"warmup", warmup},
-                {"elapsed_ns", last - first}, {"xruns", measured_xruns},
-                {"deadline_misses", clock_available ? Json(misses) : Json(nullptr)},
-                {"processing_ns", metrics(processing)}, {"shm_channel_copies", copies},
-                {"missing_exchanges_by_slot", missing}, {"mismatches", mismatch_count},
-                {"warmup_mismatches", bad_warmup}, {"first_bad_cycle", first_bad},
-                {"last_bad_cycle", last_bad}, {"first_bad_processing_ns", first_bad_time},
-                {"first_bad_sample", first_index}, {"expected", expected}, {"actual", actual},
-                {"copies_at_first_mismatch", first_copies}, {"caller", before.json()}};
-            std::cerr << "PAIR_FAILURE " << failure.dump() << '\n';
-            check(false, mismatch_count ? "PCM mismatch" : "SHM copy count");
         }
         check(!std::system("/usr/bin/python3 -I -B /probe/observe.py"), "observer");
     }
@@ -308,6 +294,19 @@ struct Trial {
                     {"pcm_sha256", hash(reference, current)},
                     {"finish_ns", clock_available ? metrics(finish) : Json(nullptr)},
                     {"deadline_misses", clock_available ? Json(misses) : Json(nullptr)}};
+        row["valid"] = !mismatch_count && copies == (native ? 0u : uint64_t(current)*slots*4);
+        if (!row["valid"].get<bool>()) {
+            // Preserve all timing and scheduler evidence even on loss.
+            // Never report the reference hash as the actual failed output.
+            row["reference_pcm_sha256"] = row["pcm_sha256"];
+            row["pcm_sha256"] = nullptr;
+            row.update(Json{{"reason", mismatch_count ? "pcm_mismatch" : "missing_copies"},
+                {"missing_exchanges_by_slot", missing}, {"mismatches", mismatch_count},
+                {"warmup_mismatches", bad_warmup}, {"first_bad_cycle", first_bad},
+                {"last_bad_cycle", last_bad}, {"first_bad_processing_ns", first_bad_time},
+                {"first_bad_sample", first_index}, {"expected", expected}, {"actual", actual},
+                {"copies_at_first_mismatch", first_copies}});
+        }
         std::cout << row.dump() << std::endl;
     }
 };
