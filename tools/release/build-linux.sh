@@ -59,7 +59,7 @@ if [[ "$mode" == smoke ]]; then
 fi
 
 missing=()
-for cmd in python python3 pkg-config git clang g++ make cargo rustc msgfmt readelf ffmpeg ffprobe; do
+for cmd in python python3 pkg-config git clang g++ make cargo rustc msgfmt readelf ffmpeg ffprobe flac; do
     command -v "$cmd" >/dev/null || missing+=("$cmd")
 done
 if command -v pkg-config >/dev/null; then

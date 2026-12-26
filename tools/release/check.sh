@@ -31,6 +31,9 @@ if not data["packages"] or any(p["version"] != wanted for p in data["packages"])
     cargo fmt --all -- --check
 )
 if [[ ${1:-} == --quick ]]; then exit 0; fi
+for cmd in ffmpeg ffprobe flac; do
+    command -v "$cmd" >/dev/null || { echo "Missing test dependency: $cmd" >&2; exit 1; }
+done
 cd rust-daw
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings

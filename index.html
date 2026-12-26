@@ -101,7 +101,7 @@ tools/release/build-linux.sh --smoke
 tools/release/check.sh
 tools/release/build-linux.sh --smoke
 </code></pre>
-<p>Быстрая проверка охватывает версию, граф задач, форматирование, тесты C++ для реплик и проверки состава пакетов. Полный сценарий дополнительно выполняет тесты Cargo, Clippy, сборку, проверку каталога команд, рендер PCM, монтаж и экспорт MP4. Последняя команда проверяет установленный хост через Dummy без звуковой карты. Для ручной проверки есть <a href="#quick">сценарий с репликами и микшером</a>.</p>
+<p>Полная проверка требует утилит <code>flac</code>, <code>ffmpeg</code> и <code>ffprobe</code>. Быстрая проверка охватывает версию, граф задач, форматирование, тесты C++ для реплик и проверки состава пакетов. Полный сценарий дополнительно выполняет тесты Cargo, Clippy, сборку, проверку каталога команд, рендер PCM, монтаж и экспорт MP4. Последняя команда проверяет установленный хост через Dummy без звуковой карты. Для ручной проверки есть <a href="#quick">сценарий с репликами и микшером</a>.</p>
 <p>Для работы только над Rust достаточно зависимостей <a href="tools/release/linux/ci-ubuntu.txt">минимальной проверки Linux</a> и указанного выше Rust. Команда <code>rust-daw/dev.sh build --workspace --locked</code> создаёт исполняемые файлы Rust. Для живой сессии требуется также собранный хост libardour.</p>
 <p><a href=".github/workflows/ci.yml">CI</a> проверяет изменения в main и pull requests. <a href=".github/workflows/linux.yml">Полная сборка Linux</a> запускается вручную. <a href="docs/RELEASING.md">Процедура выпуска</a> описывает тег, архив и проверку контрольных сумм.</p>
 <h2>Где продолжить работу</h2>
@@ -1431,7 +1431,7 @@ tools/release/build-linux.sh --check
 <li>ALSA, JACK, PipeWire и SPA, libsndfile, libsamplerate, FFTW3f, Vamp, aubio, Rubber Band, liblo, TagLib, FLAC и Ogg.</li>
 <li>LV2 версии 1.18.6 или новее для Octet, Lilv, Serd, Sord и Sratom.</li>
 <li>GLib и glibmm 2.4, libxml2, Boost 1.68+, nlohmann/json (в Ubuntu пакет <code>nlohmann-json3-dev</code>), Cairo и cairomm, Pango и pangomm, libarchive, curl, Wayland, XKB, X11 с XTest и XComposite. GTK2 нужен для отдельного помощника GTK2, Xvfb для виртуального дисплея плагинов.</li>
-<li>FFmpeg и ffprobe для подготовки демонстрационного видео. Видеомонитор старого клиента GTK дополнительно требует заголовки libavformat 62+, libavcodec 62+, libavutil 60+, libswscale 9+ и libass 0.17+. Если эта опция Waf недоступна, видеопроцесс GPUI по-прежнему собирается отдельно на FilmCraft.</li>
+<li>Для тестов библиотеки сэмплов установите утилиту <code>flac</code> вместе с библиотекой libFLAC. Для демонстрационного видео нужны FFmpeg и ffprobe. Видеомонитор старого клиента GTK дополнительно требует заголовки libavformat 62+, libavcodec 62+, libavutil 60+, libswscale 9+ и libass 0.17+. Если эта опция Waf недоступна, видеопроцесс GPUI по-прежнему собирается отдельно на FilmCraft.</li>
 </ul>
 <h2>Первая установка</h2>
 <pre><code class="language-bash">JOBS=2 tools/release/build-linux.sh

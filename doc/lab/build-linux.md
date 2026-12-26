@@ -27,7 +27,7 @@ tools/release/build-linux.sh --check
 - ALSA, JACK, PipeWire и SPA, libsndfile, libsamplerate, FFTW3f, Vamp, aubio, Rubber Band, liblo, TagLib, FLAC и Ogg.
 - LV2 версии 1.18.6 или новее для Octet, Lilv, Serd, Sord и Sratom.
 - GLib и glibmm 2.4, libxml2, Boost 1.68+, nlohmann/json (в Ubuntu пакет `nlohmann-json3-dev`), Cairo и cairomm, Pango и pangomm, libarchive, curl, Wayland, XKB, X11 с XTest и XComposite. GTK2 нужен для отдельного помощника GTK2, Xvfb для виртуального дисплея плагинов.
-- FFmpeg и ffprobe для подготовки демонстрационного видео. Видеомонитор старого клиента GTK дополнительно требует заголовки libavformat 62+, libavcodec 62+, libavutil 60+, libswscale 9+ и libass 0.17+. Если эта опция Waf недоступна, видеопроцесс GPUI по-прежнему собирается отдельно на FilmCraft.
+- Для тестов библиотеки сэмплов установите утилиту `flac` вместе с библиотекой libFLAC. Для демонстрационного видео нужны FFmpeg и ffprobe. Видеомонитор старого клиента GTK дополнительно требует заголовки libavformat 62+, libavcodec 62+, libavutil 60+, libswscale 9+ и libass 0.17+. Если эта опция Waf недоступна, видеопроцесс GPUI по-прежнему собирается отдельно на FilmCraft.
 
 ## Первая установка
 
