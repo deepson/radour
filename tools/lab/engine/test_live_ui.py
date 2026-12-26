@@ -101,6 +101,7 @@ def test_window():
     workspace = os.getenv("WORKSPACE") == "1"
     dpi = float(os.getenv("GPUI_X11_SCALE_FACTOR", "1"))
     width = int(os.getenv("VIEW_WIDTH","1260"))
+    height = int(os.getenv("VIEW_HEIGHT","776"))
     music = os.getenv("MUSIC") == "1"
     base = Path("Music/Music.ardour" if music else "Base/Base.ardour").resolve()
     launch = ["/app/bin/daw-lab", "--ardour", base, "--live", "--out", "/test/exports",
@@ -4163,7 +4164,35 @@ def test_window():
                         time.sleep(.95)
                         assert call("session.status")["snapshot"]=="Studio"
                     chord("o")
-                    modal("open");shot("open-dialog");key("Escape")
+                    modal("open");shot("open-dialog")
+                    # Exercise the actual file manager drop, GPUI event dispatch and
+                    # background extraction without a desktop portal or system files.
+                    import wave
+                    session = Path("Прерванная запись")
+                    channel = "interchange/Studio/audiofiles/take.wav"
+                    mono = session/channel
+                    mono.parent.mkdir(parents=True)
+                    with wave.open(str(mono), "wb") as w:
+                        w.setparams((1,2,48000,0,"NONE","not compressed"))
+                        w.writeframes(bytes.fromhex("00200040"))
+                    journal = session/"failed-take-abcdef/capture.json"
+                    journal.parent.mkdir()
+                    body = json.dumps(dict(track="a",path=channel,paths=[channel,channel+".missing"],
+                                          residual=0,rate=48000,start=11217))
+                    journal.write_text(body)
+                    drop_lane(journal,"rescue",x1=round(width/2),y1=round(height/2))
+                    assert modal("open")["journal"]
+                    assert not list(Path("exports").glob("recovered-*"))
+                    key("Return")
+                    state=wait_view(lambda v: (v["session_dialog"] or {}).get("extracted"))
+                    assert state["session_dialog"]["extracted"]=={"saved":1,"total":2}
+                    shot("rescue-result")
+                    report,=Path("exports").glob("recovered-*/report.json")
+                    left,right=json.loads(report.read_text())["channels"]
+                    assert left["frames"]==2 and (report.parent/left["output"]).is_file() and "error" in right
+                    assert journal.read_text()==body and snapshot==saved.read_bytes()
+                    print("PASS GPUI drop a failed take, local extraction on Enter, incomplete pair and unchanged inputs",flush=True)
+                    key("Escape")
                     click(22,14);shot("session-menu")
                     key("Home");key("Return")
                     modal("new");shot("new-dialog")
@@ -17386,7 +17415,7 @@ def run():
     parser.add_argument("--pin-routing", action="store_true", help="Exercise instrument pins on isolated impulses with --music --launcher --dpi 2")
     parser.add_argument("--report",type=Path)
     parser.add_argument("--trim", action="store_true", help="compensate one period of the test graph")
-    parser.add_argument("--capture-run", choices=("rearm", "seekroll", "fail", "fail-only", "series", "gap", "loop-gap"))
+    parser.add_argument("--capture-run", choices=("rearm", "seekroll", "fail", "fail-only", "fail-short", "series", "gap", "loop-gap"))
     parser.add_argument("--mesa-threads", type=int, help="limit Mesa software rendering in the private fixture")
     parser.add_argument("--capture-takes", type=int, default=100)
     parser.add_argument("--capture-regions", type=int, default=10000)
@@ -17597,6 +17626,7 @@ def run():
                 # Exercise the default combined titlebar in the desktop workflows.
                 "--setenv", "DAWLAB_EXPANDED_HEADER", "0" if args.startup or args.channels or args.import_audio else "1",
                 "--setenv", "VIEW_WIDTH",str(width),
+                "--setenv", "VIEW_HEIGHT",str(height),
                 "--setenv","RIPPLE","1" if args.ripple else "0",
                 "--setenv","PLAYLISTS","1" if args.playlists else "0",
                 "--setenv","STRIP_LANES","1" if args.strip_lanes else "0",

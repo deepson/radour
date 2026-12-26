@@ -11,7 +11,11 @@ sf_writef_float (SNDFILE* file, float const* data, sf_count_t count)
 	static auto const next = reinterpret_cast<decltype (&sf_writef_float)> (dlsym (RTLD_NEXT, "sf_writef_float"));
 	static std::atomic<bool> injected {false};
 	if (count == 12503 && !injected.exchange (true)) {
+#ifdef PARTIAL_CAPTURE
+		return next (file, data, 4093);
+#else
 		return 0;
+#endif
 	}
 	return next (file, data, count);
 }

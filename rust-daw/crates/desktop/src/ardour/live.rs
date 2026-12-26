@@ -24,6 +24,7 @@ mod export;
 mod import_audio;
 mod presets;
 mod recovery;
+pub(crate) use recovery::extract as extract_take;
 mod region_index;
 mod startup;
 pub(crate) use startup::{Source, valid_name};

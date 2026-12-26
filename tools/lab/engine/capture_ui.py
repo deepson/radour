@@ -51,6 +51,7 @@ def prepare(root, mode, count, size):
             (root / "omit-cycle").write_bytes(b"\0")
         source = "test_capture_cycle.cc" if mode in ("gap", "loop-gap") else "test_capture_failure.cc"
         sp.run(["g++", "-shared", "-fPIC", "-std=c++17", here / source, "-o", so, "-ldl",
+                *(["-DPARTIAL_CAPTURE"] if mode == "fail-short" else []),
                 *(["-Wl,--no-as-needed", "-ljack"] if mode in ("gap", "loop-gap") else [])], check=True)
         wrapper = root / "recorder"
         wrapper.write_text('#!/bin/sh\nexport LD_PRELOAD=/test/fault.so\nexec /app/host/dawlab-engine "$@"\n')
@@ -90,6 +91,31 @@ def check_gap_edits(call, region, event):
     assert marks() == [event]
     call("session.save")
     print("PASS GPUI XRUN move, trim, exact cut and undo/redo", event, flush=True)
+
+
+def check_partial(journal):
+    # The interrupted file must still be readable after the next take and close.
+    body = journal.read_bytes()
+    item = json.loads(body)
+    wave = journal.parents[1] / item["path"]
+    original = wave.read_bytes()
+    data = runpy.run_path("/record_guard.py")["wave_data"](original, 4093)
+    first = struct.unpack_from("<f", data)[0] * 262144
+    assert first.is_integer() and 1 <= first <= 65521
+    for i, (v,) in enumerate(struct.iter_unpack("<f", data)):
+        assert v * 262144 == (int(first) - 1 + i) % 65521 + 1, i
+    print("PASS GPUI partial flush preserves exactly 4093 frames across rearm and close", flush=True)
+    dest = Path("rescue")
+    dest.mkdir()
+    sp.run(["/app/bin/daw-lab", "--recover-take", journal, "--out", dest], check=True, timeout=15)
+    receipt, = dest.glob("recovered-*/report.json")
+    row, = json.loads(receipt.read_text())["channels"]
+    assert row["frames"] == 4093 and item["residual"] == 0
+    recovered = (receipt.parent / row["output"]).read_bytes()
+    assert struct.unpack_from("<Q", recovered, recovered.index(b"bext") + 346)[0] == item["start"]
+    assert recovered[recovered.index(b"data") + 8:] == data
+    assert original == wave.read_bytes() and body == journal.read_bytes()
+    print("PASS partial BWF recovery with original position and identical PCM", flush=True)
 
 
 def check_waves(saved, document, regions, omit=0):
@@ -311,6 +337,8 @@ def run(call, app, voice, send, close, tap):
     close()
     assert app.wait(timeout=45) == 0
     saved, = files()
+    if mode == "fail-short":
+        check_partial(journal)
     assert not (saved.parent / ".dawlab-recording.json").exists()
     document = ET.parse(saved)
     captured = document.findall("Playlists/Playlist/Region[@type='audio']")

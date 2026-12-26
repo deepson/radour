@@ -8,6 +8,47 @@ import tempfile
 import xml.etree.ElementTree as ET
 
 
+def rescue(kit, dest, env):
+    """Cold extraction after a failed second channel. No host or device."""
+    import struct
+    import wave
+    root = dest / "Тест записи"
+    source = "interchange/Тест записи/audiofiles/left.wav"
+    left = root / source
+    left.parent.mkdir(parents=True)
+    with wave.open(str(left), "wb") as w:
+        w.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
+        w.writeframes(struct.pack("<hhh", -1, 16384, -8192))
+    original = left.read_bytes()
+    path = root / "failed-take-abcdef/capture.json"
+    path.parent.mkdir()
+    for partial in (True, False):
+        item = dict(track="2", midi=False, path=source, paths=[source], start=98400, rate=48000, residual=1)
+        if partial:
+            item["paths"].append(source.replace("left.wav", "right.wav"))
+        body = json.dumps(item)
+        path.write_text(body)
+        output = dest / ("partial" if partial else "complete")
+        output.mkdir()
+        r = subprocess.run([kit / "start.sh", "--recover-take", path, "--out", output],
+                           cwd=dest, capture_output=True, env=env, timeout=15)
+        if r.returncode < 0 or bool(r.returncode) != partial:
+            raise SystemExit(f"Unexpected extraction outcome {r.returncode} {r.stderr!r}")
+        receipt, = output.glob("recovered-*/report.json")
+        data = json.loads(receipt.read_text())
+        if data["saved"] != 1 or data["total"] != len(item["paths"]):
+            raise SystemExit("Incorrect channel inventory")
+        if partial and "error" not in data["channels"][1]:
+            raise SystemExit("Failed partner not reported")
+        raw = (receipt.parent / data["channels"][0]["output"]).read_bytes()
+        stamp = struct.unpack_from("<Q", raw, raw.index(b"bext") + 8 + 338)[0]
+        if stamp != 98400 or raw[raw.index(b"data") + 8:] != struct.pack("<ff", .5, -.25):
+            raise SystemExit("Unexpected extracted timestamp or samples")
+        if left.read_bytes() != original or path.read_text() != body:
+            raise SystemExit("Extraction modified its inputs")
+    print("PASS offline extraction, complete and partial · BWF position and PCM")
+
+
 def check(kit):
     examples = kit / "examples"
     base = examples / "Base/Base.ardour"
@@ -31,6 +72,7 @@ def check(kit):
         version = (Path(__file__).resolve().parents[3] / "VERSION").read_text().strip()
         if run("daw-lab", "--version").decode().strip() != "Radour " + version:
             raise SystemExit("Unexpected Radour version")
+        rescue(kit, dest, env)
         source = base.read_bytes()
         run("engine", kit / "host/dawlab-engine", base, dest)
         if base.read_bytes() != source or len(list(dest.glob("*/Base/Base.ardour"))) != 1:

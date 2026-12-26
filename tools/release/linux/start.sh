@@ -4,6 +4,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd -P)
 umask 077
 case "${1:-}" in
+    --recover-take) exec "$here/bin/daw-lab" "$@" ;;
     --session)
         [[ $# == 1 ]] || { echo '--session only opens the bundled Base example' >&2; exit 2; }
         mkdir -p "$here/copies"
