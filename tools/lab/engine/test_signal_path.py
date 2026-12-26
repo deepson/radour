@@ -26,6 +26,9 @@ def exercise(call, invoke, console, view, export):
     call("console.send_gain", route=dry, slot=aux["id"], value=.35)
     before, rev = console(), view()["revision"]
     assert invoke("console.send", route=room, target=dry, post=False)["isError"]
+    loop = {"route":room, "target":dry, "out":0, "in":0, "type":"audio",
+            "count":2, "mode":"add", "old_target":"", "old_in":0}
+    assert invoke("console.patch_bank", **loop)["isError"]
     assert view()["revision"] == rev and console() == before
     for label, route in [("Voice", dry), ("Reverb", room)]:
         data = export(label, route)
