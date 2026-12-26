@@ -1009,7 +1009,7 @@ impl Desk {
             Action::Restart | Action::Close => return Err("Закрытие выполняется локально".into()),
             _ => {
                 let clock = matches!(&cmd,Action::Music(a) if a["op"]=="music.clock");
-                let topology = matches!(&cmd,Action::Console(a) if a["op"]=="console.room" || a["op"]=="console.create" || a["op"]=="console.create_at" || a["op"]=="console.duplicate" || a["op"]=="console.remove_tracks" || a["op"]=="console.playlist" || a["op"]=="console.playlists" || a["op"]=="console.freeze")
+                let topology = matches!(&cmd,Action::Console(a) if a["op"]=="console.room" || a["op"]=="console.create" || a["op"]=="console.create_at" || a["op"]=="device.create_pair" || a["op"]=="console.duplicate" || a["op"]=="console.remove_tracks" || a["op"]=="console.playlist" || a["op"]=="console.playlists" || a["op"]=="console.freeze")
                     || matches!(&cmd,Action::Clip(a) if a["op"]=="clip.import_batch" && a["track"]=="new");
                 // The processor list and the clip overlay expose the same GainControl.
                 // Match by processor ID. Plugin port 0 and send gain are unrelated.

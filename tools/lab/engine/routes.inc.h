@@ -151,7 +151,17 @@ Change plan_channels (Json const& a, std::shared_ptr<RouteList> rows, bool audio
     require (!foldback || (channels<=2 && !a["master"].get<bool> () && a.contains ("at") && a["at"]=="last"),"invalid_bus");
     bool const bus=foldback || a["kind"]=="bus" || a["kind"]=="midi_bus";
     bool const midi=a["kind"]=="midi" || a["kind"]=="midi_bus";
-    bool const positioned=a.contains ("op") && a["op"]=="console.create_at";
+    bool const device=a.contains ("op") && a["op"]=="device.create_pair";
+    bool const positioned=a.contains ("op") && (a["op"]=="console.create_at" || (device && a.contains ("at")));
+    Stereo targets;
+    if (device) {
+        require (live && !audio_import && !midi && !foldback && channels<=2 &&
+                 !a["master"].get<bool> () && a.contains ("ports") && a["ports"].is_array () &&
+                 a["ports"].size ()==2 && a["ports"][0].is_string () && a["ports"][1].is_string (),"invalid_port");
+        targets=a["ports"].get<Stereo> ();
+        auto available=pairs (physical (false));
+        require (std::find (available.begin (),available.end (),targets)!=available.end (),"port_unavailable");
+    }
     bool const octet=positioned && a.contains ("instrument") && a["instrument"]=="octet";
     require (!octet || a["kind"]=="midi","invalid_midi_port");
     bool const synth=positioned ? a.contains ("instrument") && (a["instrument"]=="reasonable" || octet) : midi;
@@ -198,6 +208,9 @@ Change plan_channels (Json const& a, std::shared_ptr<RouteList> rows, bool audio
     return {[=] (double forward) {
         require (graph_editable () && (audio_import || stopped ()), "stop_first");
         await_track_cycle ();
+        // Only the original local click authorizes device connections.
+        // On redo the existing strips retain labels but stay disconnected.
+        bool wire=device && rows->empty () && forward;
         auto provision = [&] (bool attach) {
             PBD::Mutex::Lock lock (session.engine ().process_lock ());
             auto in = attach ? ChanCount (midi ? DataType::MIDI : DataType::AUDIO, channels) : ChanCount ();
@@ -221,6 +234,7 @@ Change plan_channels (Json const& a, std::shared_ptr<RouteList> rows, bool audio
                 require (!r->input ()->connected (), "connected_route");
                 for (uint32_t m=0;m<r->n_outputs ().n_midi ();++m)
                     require (!r->output ()->midi (m)->connected (),"connected_route");
+                require (r->n_outputs ().n_audio ()==outputs,"connected_route");
                 for (uint32_t c=0; c<outputs; ++c) {
                     auto p = r->output ()->audio (c);
                     std::vector<std::string> ports;
@@ -287,6 +301,13 @@ Change plan_channels (Json const& a, std::shared_ptr<RouteList> rows, bool audio
                     require (r->n_outputs ().n_audio () == outputs && (midi ? r->n_inputs ().n_midi () == 1 && bool (r->the_instrument ())==synth
                             && (!bare || r->n_outputs ().n_midi ()==1)
                             : r->n_inputs ().n_audio () == uint32_t (channels)), "invalid_port");
+                    if (wire) {
+                        auto out=r->output ();
+                        for (uint32_t c=0;c<2;++c) {
+                            require (!out->audio (c)->connected () && !out->connect (out->audio (c),targets[c]),"patch_failed");
+                            port_hint (*r->extra_xml (port_hints_node,true),false,false,c,targets[c],true);
+                        }
+                    }
                     if (connect) for (uint32_t c=0; c<outputs; ++c) {
                         auto out = r->output ();
                         auto dst = master->input ()->audio (c%2);
@@ -297,10 +318,15 @@ Change plan_channels (Json const& a, std::shared_ptr<RouteList> rows, bool audio
                 owner.await ([&] {
                     for (auto const& r : *rows) for (uint32_t c=0; c<outputs; ++c) {
                         auto p = r->output ()->audio (c);
-                        if (connect ? !p->connected_to (master->input ()->audio (c%2).get ()) : p->connected ()) return false;
+                        if (wire) {
+                            if (!session.engine ().port_engine ().get_port_by_name (targets[c])) return true;
+                            if (!p->connected_to (targets[c])) return false;
+                        } else if (connect ? !p->connected_to (master->input ()->audio (c%2).get ()) : p->connected ()) return false;
                     }
                     return true;
                 }, "channel connection timeout");
+                if (wire) for (auto const& r:*rows) for (uint32_t c=0;c<2;++c)
+                    require (r->output ()->audio (c)->connected_to (targets[c]),"port_unavailable");
             } catch (...) {
                 if (!rows->empty ()) session.remove_routes (rows);
                 restore_order ();

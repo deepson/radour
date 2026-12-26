@@ -1606,6 +1606,7 @@ impl Engine {
                 | "console.send_link"
                 | "console.send_external"
                 | "device.send_pair"
+                | "device.create_pair"
                 | "console.port_insert"
                 | "console.port_remove"
                 | "device.insert_pair"
@@ -2024,6 +2025,7 @@ fi
                     json!({"op":"console.send_link"}),
                     json!({"op":"console.send_external"}),
                     json!({"op":"device.send_pair"}),
+                    json!({"op":"device.create_pair"}),
                     json!({"op":"console.port_insert"}),
                     json!({"op":"console.port_remove"}),
                     json!({"op":"device.insert_pair"}),

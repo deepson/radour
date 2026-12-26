@@ -1447,6 +1447,7 @@ public:
 			ops.push_back ("console.send_link");
 			ops.push_back ("console.send_external");
 			ops.push_back ("device.send_pair");
+			ops.push_back ("device.create_pair");
 			ops.push_back ("console.port_insert");
 			ops.push_back ("console.port_remove");
 			ops.push_back ("device.insert_pair");

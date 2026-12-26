@@ -1016,7 +1016,7 @@ void console_edit (Json const& a, uint64_t& revision) {
     if (a.is_object () && a.contains ("op") && (a["op"]=="console.group" || a["op"]=="console.ungroup")) return change_links (a,revision);
     if (a.is_object () && a.contains ("op") && a["op"] == "console.reorder") return reorder_channels (a, revision);
     if (a.is_object () && a.contains ("op") && (a["op"] == "console.duplicate" || a["op"] == "console.remove_tracks")) return change_routes (a,revision);
-    if (a.is_object () && a.contains ("op") && (a["op"] == "console.create" || a["op"]=="console.create_at")) return add_channels (a, revision);
+    if (a.is_object () && a.contains ("op") && (a["op"] == "console.create" || a["op"]=="console.create_at" || a["op"]=="device.create_pair")) return add_channels (a, revision);
     if (a.is_object () && a.contains ("op") && a["op"] == "console.playlists") return edit_playlist_set (a, revision);
     require (a.is_object () && a.contains ("op") && a["op"].is_string () && a.contains ("route") && a["route"].is_string ());
     auto routes = session.get_routes ();
