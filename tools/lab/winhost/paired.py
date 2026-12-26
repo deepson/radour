@@ -142,12 +142,24 @@ def measure(opt, probe, variant, sandbox, display, identity, pair):
         return row
 
 
-def verify(row, variant, opt, identity, control):
+def verify(row, variant, opt, identity, control, *, rejected=False):
+    missing = 0
+    if rejected:
+        losses = row["missing_exchanges_by_slot"]
+        if (row["valid"] is not False or variant == "native" or row["pcm_sha256"] is not None
+                or len(losses) != 4 or any(not 0 <= n <= opt.cycles for n in losses)
+                or row["reason"] not in ("pcm_mismatch", "missing_copies")
+                or (not row["mismatches"] and not sum(losses))
+                or row["reference_pcm_sha256"] != control["pcm_sha256"]):
+            raise ValueError("invalid rejected arm")
+        missing = 4*sum(losses)
+    elif row.get("valid", True) is not True:
+        raise ValueError("cannot count a rejected arm as valid")
     if (row["schema"] != 2 or row["instances"] != 4 or row["warmup"] != 48000//opt.block
             or row["seconds"] != opt.cycles * opt.block / 48000 or row["elapsed_ns"] <= 0
             or row["started_unix_ns"] >= row["ended_unix_ns"]
             or row["elapsed_ns"] + 2*opt.block*1e9/48000 < row["seconds"]*0.99e9
-            or row["shm_channel_copies"] != opt.cycles * (0 if variant == "native" else 16)
+            or row["shm_channel_copies"] + missing != opt.cycles * (0 if variant == "native" else 16)
             or not isinstance(row["xruns"], int) or row["xruns"] < 0
             or row["deadline_misses"] is None or not 0 <= row["deadline_misses"] <= opt.cycles):
         raise ValueError("incomplete JACK cycle, deadline or copy evidence")
@@ -160,7 +172,8 @@ def verify(row, variant, opt, identity, control):
             or row["gui"] != (opt.gui and variant != "native") or row["latency_samples"] != 0
             or row["scheduler_before"] != row["scheduler_after"]):
         raise ValueError("changed fixture or invalid checkpoint, choose a fresh --results directory")
-    if control and any(row[k] != control[k] for k in ("input_sha256", "pcm_sha256", "levels")):
+    keys = ("input_sha256", "levels") if rejected else ("input_sha256", "levels", "pcm_sha256")
+    if control and any(row[k] != control[k] for k in keys):
         raise ValueError("native/bridge mismatch")
     workers = row["active_dsp"]
     if (len(workers) != (0 if variant == "native" else 4)
@@ -192,30 +205,45 @@ def run(opt, sandbox, display):
         control = None
         new = 0
         previous_end = 0
+        kept_loss = False
+        keep = getattr(opt, "record_rejections", False)
         for pair, variant in [(0, "native"), *schedule(opt.pairs)]:
             if opt.stop_file and opt.stop_file.exists():
                 break
             view = "control" if variant == "native" else ("open" if opt.gui else "closed")
             name = f"{opt.block}-{view}-{pair:02d}-{variant}.json"
             path = opt.results/name if opt.results else None
-            if path and path.exists():
-                row = json.loads(path.read_bytes())
+            negative = path.with_name("rejected-"+name) if path else None
+            rejected = bool(negative and negative.exists())
+            if rejected and (not keep or path.exists()):
+                raise ValueError(f"{name} has a rejected measurement, choose a fresh directory")
+            if rejected or (path and path.exists()):
+                row = json.loads((negative if rejected else path).read_bytes())
                 if row["pair"] != pair:
                     raise ValueError("wrong checkpoint number")
-                verify(row, variant, opt, identity, control)
+                verify(row, variant, opt, identity, control, rejected=rejected)
             else:
                 if opt.limit and new >= opt.limit:
                     break
                 row = measure(opt, probe, variant, sandbox, display, identity, pair)
                 row.update(identity=identity, pair=pair)
-                verify(row, variant, opt, identity, control)
+                rejected = not row["valid"]
+                if rejected and (not keep or variant == "native"):
+                    if path:
+                        atomic_json(opt.results/f"rejected-{row['started_unix_ns']}.json", row)
+                    raise RuntimeError(f"PAIR_FAILURE {row['reason']}")
+                verify(row, variant, opt, identity, control, rejected=rejected)
                 if path:
-                    atomic_json(path, row)
+                    atomic_json(negative if rejected else path, row)
                 print(json.dumps(row), flush=True)
                 new += int(bool(pair))
+                kept_loss |= rejected
             if variant == "native":
                 control = row
             elif row["started_unix_ns"] < previous_end:
                 raise ValueError("non-sequential or out-of-order checkpoint")
             else:
                 previous_end = row["ended_unix_ns"]
+        if kept_loss:
+            print("PAIR_FAILURE: measurements retained, rejected arms excluded from valid pairs", file=sys.stderr)
+            raise SystemExit(3)

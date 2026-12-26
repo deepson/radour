@@ -134,8 +134,10 @@ def main():
     parser.add_argument("--xbin", type=Path, default=Path("/usr/bin"))
     parser.add_argument("--wine", type=Path, help="Wine root with bin/wine and bin/wineserver")
     parser.add_argument("--paired", action="store_true", help="compare two policies of this build via private JACK")
+    parser.add_argument("--record-rejections", action="store_true",
+                        help="retain complete loss measurements separately, finish series and exit 3 on new loss")
     parser.add_argument("--gui", action="store_true", help="show and verify all four Win32 editors")
-    parser.add_argument("--pairs", type=int, default=1, help="alternating AB/BA pairs")
+    parser.add_argument("--pairs", type=int, default=1, help="alternating AB/BA pairs (0 runs the native control only)")
     parser.add_argument("--results", type=Path, help="write and resume verified individual arms")
     parser.add_argument("--limit", type=int, help="maximum number of new arms, excluding the native check")
     parser.add_argument("--stop-file", type=Path, help="stop before the next arm if this file appears")
@@ -149,14 +151,16 @@ def main():
     if not 1 <= opt.cycles <= 1000000:
         parser.error("Choose between 1 and 1000000 blocks")
     if opt.paired:
-        if opt.compare or opt.block not in (64, 128) or not 1 <= opt.pairs <= 100:
-            parser.error("--paired requires block 64/128, 1..100 pairs and no --compare")
+        if opt.compare or opt.block not in (64, 128) or not 0 <= opt.pairs <= 100:
+            parser.error("--paired requires block 64/128, 0..100 pairs and no --compare")
         if opt.limit is not None and (not opt.results or opt.limit < 1):
             parser.error("--limit requires a positive count and --results")
+        if opt.record_rejections and not opt.results:
+            parser.error("--record-rejections requires --results")
         import paired
         paired.run(opt, sandbox, DISPLAY)
         return
-    if opt.gui or opt.results or opt.pairs != 1 or opt.limit or opt.stop_file:
+    if opt.record_rejections or opt.gui or opt.results or opt.pairs != 1 or opt.limit or opt.stop_file:
         parser.error("use --paired for the JACK series options")
     order = ["native", "stock", "lab", "lab", "stock"] if opt.compare else ["native", "lab"]
     with tempfile.TemporaryDirectory() as tmp:

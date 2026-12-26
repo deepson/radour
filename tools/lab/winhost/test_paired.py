@@ -43,6 +43,32 @@ class Tests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify(dict(sample(), **wrong), "isolated", opt, "test", None)
 
+    def test_rejected_timings_are_never_valid_pairs(self):
+        opt = SimpleNamespace(block=128, gui=False, cycles=112500)
+        evidence = dict(sample(), levels=[.5, 1, .25, .96875], input_sha256="input", pcm_sha256="wet")
+        native = dict(evidence, backend="native", active_dsp=[], shm_channel_copies=0, pair=0)
+        failed = dict(evidence, reason="pcm_mismatch", valid=False, mismatches=2,
+                      missing_exchanges_by_slot=[2, 0, 0, 0], shm_channel_copies=1799992,
+                      pcm_sha256=None, reference_pcm_sha256="wet")
+        with self.assertRaises(ValueError):
+            verify(failed, "isolated", opt, "test", native)
+        verify(failed, "isolated", opt, "test", native, rejected=True)
+        with self.assertRaises(ValueError):
+            verify(dict(failed, missing_exchanges_by_slot=[1]*4), "isolated", opt, "test", native,
+                   rejected=True)
+        group = dict(evidence, backend="grouped", started_unix_ns=302000000000,
+                     ended_unix_ns=602000000000,
+                     active_dsp=[dict(t, pid=1) for t in evidence["active_dsp"]])
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            atomic_json(root/"128-control-00-native.json", native)
+            atomic_json(root/"rejected-128-closed-01-isolated.json", failed)
+            atomic_json(root/"128-closed-01-grouped.json", group)
+            summary = report(root, pairs=1)
+            self.assertFalse(summary["paired"])
+            self.assertFalse(summary["complete"])
+            self.assertEqual(summary["attempts"]["128-closed"]["isolated"]["mismatched_blocks"], 2)
+
     def test_negative_evidence_survives(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)/"rejected-1.json"
