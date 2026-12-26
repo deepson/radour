@@ -9,6 +9,7 @@ import shutil
 import subprocess as sp
 import tarfile
 
+from inputs import archives
 import sources as targets
 
 HERE = Path(__file__).resolve().parent
@@ -17,14 +18,7 @@ DEST = {"vst3sdk": "sdk", "vst3_base": "sdk/base",
         "vst3_pluginterfaces": "sdk/pluginterfaces", "vst3_public_sdk": "sdk/public.sdk"}
 
 
-def prepare(archives, root):
-    files = []
-    for line in (HERE/"SHA256SUMS").read_text().splitlines():
-        digest, name = line.split()
-        archive = archives/name
-        if hashlib.sha256(archive.read_bytes()).hexdigest() != digest:
-            raise ValueError(f"source hash mismatch: {name}")
-        files.append((archive, name.partition("-")[0]))
+def prepare(files, root):
     root.mkdir(parents=True, exist_ok=False)
     for archive, key in files:
         dest = root/DEST.get(key, "headers/"+key)
@@ -116,8 +110,9 @@ def main():
     # Do not silently use sources from another revision in an incremental build.
     signed_inputs = [HERE/"SHA256SUMS", HERE/"sdk-3.7.7.diff"]
     stamp = hashlib.sha256(RELEASE.encode()+b"".join(p.read_bytes() for p in signed_inputs)).hexdigest()
+    files = archives(args.sources)
     if not root.exists():
-        prepare(args.sources,root)
+        prepare(files, root)
         (root/".dawlab-inputs").write_text(stamp)
     elif not (root/".dawlab-inputs").is_file() or (root/".dawlab-inputs").read_text()!=stamp:
         parser.error("Use a new private build directory for changed sources")
