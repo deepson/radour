@@ -17567,7 +17567,16 @@ def run():
                 proc.check_returncode()
                 assert b"DummyMidiBuffer: it's too late" not in proc.stdout,"out-of-order MIDI events during offline export"
             else:
-                sp.run(cmd, check=True, timeout=timeout)
+                try:
+                    sp.run(cmd, check=True, timeout=timeout)
+                except (sp.CalledProcessError, sp.TimeoutExpired):
+                    if args.capture_csv and (root/"timings.csv").is_file():
+                        failed = args.capture_csv.with_suffix(".failed.csv")
+                        if not failed.exists():
+                            with failed.open("xb") as dest:
+                                dest.write((root/"timings.csv").read_bytes())
+                            print("FAILED series, diagnostic timings only", failed, flush=True)
+                    raise
             if args.capture_csv:
                 with args.capture_csv.open("xb") as dest:
                     dest.write((root/"timings.csv").read_bytes())

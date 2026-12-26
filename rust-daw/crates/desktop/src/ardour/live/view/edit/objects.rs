@@ -231,7 +231,9 @@ impl Live {
 
     fn object_preview(&self, r: &AudioRegion, dest: &str, scale: Scale) -> Option<Target> {
         let s = self.state.as_ref()?;
+        let shape = s.shapes.get(&r.id)?.clone();
         Some(Target {
+            marks: s.model.capture_marks(&shape.sources),
             others: Arc::default(),
             copy: false,
             fader: false,
@@ -242,7 +244,7 @@ impl Live {
             len: r.length,
             offset: r.offset,
             gain: r.gain,
-            shape: s.shapes.get(&r.id)?.clone(),
+            shape,
             scale,
         })
     }

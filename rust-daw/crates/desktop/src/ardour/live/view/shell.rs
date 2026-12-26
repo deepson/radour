@@ -497,6 +497,8 @@ impl Live {
                 ("До начала следующей области", "Ctrl+K"),
                 ("Спектральный анализ…", ""),
                 ("Анализ громкости…", ""),
+                ("К предыдущему XRUN", ""),
+                ("К следующему XRUN", ""),
             ],
             3 => &[
                 ("Увеличить высоту", ""),
@@ -1006,7 +1008,7 @@ impl Live {
             (7, 31) => self.open_properties(self.menu_at),
             (7, 32 | 33) => self.nudge_target(j == 33, false),
             (7, 34 | 35) => self.nudge_objects(if j == 34 { -1 } else { 1 }),
-            (7, 36..=43) => self.arrange_region(j),
+            (7, 36..=43 | 54 | 55) => self.arrange_region(j),
             (7, 44 | 45) => self.link_regions(j == 44),
             (7, 48..=51) => self.trim_selected(j - 48),
             (7, 12 | 46 | 47) => {

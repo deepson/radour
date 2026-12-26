@@ -355,7 +355,15 @@ impl PageId {
             Trim => region(&[48, 49, 50, 51]),
             Nudge => region(&[32, 33, 34, 35]),
             Layers => region(&[36, 37, 38, 39, 21]),
-            Position => vec![A(7, 40), A(7, 41), A(7, 42), A(7, 43), S("Толкнуть", Nudge)],
+            Position => vec![
+                A(7, 40),
+                A(7, 41),
+                A(7, 42),
+                A(7, 43),
+                S("Толкнуть", Nudge),
+                A(7, 54),
+                A(7, 55),
+            ],
         }
     }
     fn size(self) -> (f32, f32) {
@@ -530,6 +538,19 @@ impl Live {
                 return;
             }
             43 => json!({"op":"clip.clear_sync","region":id}),
+            54 | 55 => {
+                let marks = s.model.capture_marks(&h.sources);
+                if let Some(t) = marks.jump(
+                    r.offset,
+                    r.length,
+                    r.start,
+                    s.snap.session.transport.sample,
+                    j == 55,
+                ) {
+                    self.send(Action::Seek(t))
+                }
+                return;
+            }
             _ => return,
         };
         self.send(Action::Clip(command))
@@ -720,6 +741,17 @@ impl Live {
                     }) =>
             {
                 false
+            }
+            Item::Action(7, 54 | 55) => {
+                clip && self.edit.objects().len() <= 1
+                    && self.active_clip().is_some_and(|(s, r, h)| {
+                        s.punch.is_none()
+                            && !s
+                                .model
+                                .capture_marks(&h.sources)
+                                .visible(r.offset, r.length)
+                                .is_empty()
+                    })
             }
             Item::Action(7, 53) => (clip || range) && self.analysis_query(true).is_ok(),
             Item::Action(7, 52) => (clip || range) && self.can_compare(),

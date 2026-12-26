@@ -62,6 +62,8 @@ def prepare(root, mode, count, size):
 def check_waves(saved, document, regions, omit=0):
     wave_data = runpy.run_path("/record_guard.py")["wave_data"]
     paths = set()
+    bad = []
+    marked = []
     for r in regions:
         assert r.get("channels") == "1" and r.get("start") == "a0"
         frames, remainder = divmod(int(r.get("length").split("@")[0][1:]), 5880)
@@ -75,12 +77,27 @@ def check_waves(saved, document, regions, omit=0):
         data = wave_data(path.read_bytes(), frames)
         first = struct.unpack_from("<f", data)[0] * 262144
         assert first.is_integer() and 1 <= first <= 65521, (path.name, first)
+        xruns = [int(x) for x in source.findtext("xruns", "").split()]
+        if xruns:
+            marked.append((path.name, xruns[:8]))
+        # Keep examining the remaining takes after a broken WAV. Do not lose
+        # the evidence for other sources, and never accept a real gap.
         jump = 0
+        broken = []
         for i, (v,) in enumerate(struct.iter_unpack("<f", data)):
-            if omit and not jump and v * 262144 != (int(first) - 1 + i) % 65521 + 1:
-                jump = omit
-            assert v * 262144 == (int(first) - 1 + i + jump) % 65521 + 1, (path.name, i, frames, first, v * 262144)
-        assert jump == omit
+            expected = (int(first) - 1 + i + jump) % 65521 + 1
+            if v * 262144 != expected:
+                if len(broken) < 8:
+                    broken.append((i, expected, v * 262144))
+                jump += v * 262144 - expected
+        if omit:
+            assert len(broken) == 1 and jump % 65521 == omit, (path.name, broken)
+            assert len(xruns) == 1, (path.name, xruns)
+            print("JACK injected discontinuity at", broken[0][0], "source marker", xruns[0], flush=True)
+        elif broken:
+            bad.append((path.name, frames, broken, xruns[:8]))
+    print("Source XRUN positions", marked, flush=True)
+    assert not bad, ("discontinuous WAVs", len(bad), bad[:10])
     print("PASS JACK ramp with one known gap in" if omit else "PASS complete JACK ramp in",
           len(paths), "unique WAVs", flush=True)
 
@@ -154,6 +171,8 @@ def run(call, app, voice, send, close, tap):
         rows = call("session.regions")["value"]
         new = [r for r in rows if r not in original]
         assert len(new) == 1
+        ui_marks = call("clip.snapshot", region=new[0]["id"])["xrun_frames"]
+        assert len(ui_marks) == 1, ui_marks
         print("Omitted one JACK cycle", result["block_size"], "xruns", result["xruns"],
               "take", result.get("last_capture_xruns"), flush=True)
     elif mode == "series":
@@ -169,6 +188,8 @@ def run(call, app, voice, send, close, tap):
             answer = now()
             assert snap["revision"] not in seen and not snap.get("failed_takes", 0), snap
             seen.add(snap["revision"])
+            if snap.get("last_capture_xruns"):
+                print("Capture XRUN during take", i + 1, snap["last_capture_xruns"], flush=True)
             # Same-position overdub. No seek/jump or wait inserted between
             # the editor acknowledgement and the next keyboard request.
             next_take = arm()
@@ -244,6 +265,9 @@ def run(call, app, voice, send, close, tap):
         check_waves(saved, document, added, result["block_size"] if mode == "gap" else 0)
         if mode == "gap":
             assert result.get("last_capture_xruns") == 1, "an omitted period must cause one warning"
+            source = document.find(f"Sources/Source[@id='{added[0].get('source-0')}']")
+            assert ui_marks == [new[0]["start"] + int(source.findtext("xruns"))], ui_marks
+            print("PASS GPUI XRUN position matches saved source", ui_marks, flush=True)
             assert result["capture_xruns_total"] == initial["capture_xruns_total"] + 1
             assert gaps == 0, "source itself was not continuous"
     print("PASS GPUI saved copy", len(captured), flush=True)

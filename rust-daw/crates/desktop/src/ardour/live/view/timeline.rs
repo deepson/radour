@@ -641,7 +641,10 @@ impl Live {
                                         } else {
                                             ""
                                         };
-                                        let mut text = format!("{prefix}{}", info.name);
+                                        let mut text = match target.xrun_count() {
+                                            0 => format!("{prefix}{}", info.name),
+                                            n => format!("[XRUN ×{n}] {prefix}{}", info.name),
+                                        };
                                         if info.effects > 0 {
                                             text.push_str(if after_fx {
                                                 " (Fx ✓)"

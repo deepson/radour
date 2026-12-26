@@ -1381,7 +1381,15 @@ impl Desk {
                 .iter()
                 .find(|r| r.id == id)
                 .ok_or("Нет региона")?;
-            return Ok(self.state.shapes.get(id).ok_or("Нет кривой")?.snapshot(row));
+            let shape = self.state.shapes.get(id).ok_or("Нет кривой")?;
+            let mut snapshot = shape.snapshot(row);
+            let marks = self.state.model.capture_marks(&shape.sources);
+            snapshot["xrun_frames"] = json!(
+                marks
+                    .frames(row.offset, row.length, row.start)
+                    .collect::<Vec<_>>()
+            );
+            return Ok(snapshot);
         }
         if id == "session.regions" {
             return Ok(Value::Array(self.state.regions.iter().map(|r|json!({"id":r.id,"track":r.track_id,"start":r.start,"length":r.length,"offset":r.offset,"gain":r.gain,"muted":r.muted})).collect()));
