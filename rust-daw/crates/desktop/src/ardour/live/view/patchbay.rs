@@ -1177,6 +1177,13 @@ impl Live {
                         Action::Console(json!({"op":"console.send_remove","route":id,"slot":key})),
                     );
                 }
+                if slot.pins.is_some() && !slot.frozen {
+                    let route = id.clone();
+                    let sid = key.clone();
+                    tabs = tabs.child(tool(cx, "pinout", "Порты", false, move |v, _, _| {
+                        v.open_pins(&route, &sid)
+                    }));
+                }
                 if slot.kind == "fx" {
                     let route = id.clone();
                     let sid = key.clone();
@@ -1194,14 +1201,6 @@ impl Live {
                             v.alias_popup(&route, &sid, &name, at);
                         },
                     ));
-                    if slot.pins.is_some() {
-                        let route = id.clone();
-                        let sid = key.clone();
-                        tabs =
-                            tabs.child(tool(cx, "pinout", "Порты", false, move |v, _, _| {
-                                v.open_pins(&route, &sid)
-                            }));
-                    }
                     add(
                         "Включён".into(),
                         slot.enabled,
