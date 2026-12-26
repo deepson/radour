@@ -21,8 +21,45 @@ LIBS = ("libevoral.so.0", "libtemporal.so.0", "libpbd.so.4")
 COMPONENTS = ("runtime/wine/", "runtime/dxvk/", "runtime/vkd3d-proton/")
 
 
+RECEIPT = "RUNTIME-SHA256SUMS"
+
+
+def digest_of(path):
+    wine.regular(wine.plain(path))
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def inventory(kit):
+    # Derive the names from the installed payload. Never resolve a path read
+    # from the checksum file. An extra file is also a change of installation.
+    rows = []
+    for path in sorted(kit.rglob("*")):
+        if path.is_symlink():
+            raise ValueError(f"Unexpected symlink in runtime: {path.name}")
+        if path.is_dir() or path == kit / RECEIPT:
+            continue
+        name = path.relative_to(kit).as_posix()
+        if any(c in name for c in "\\\r\n"):
+            raise ValueError("Invalid runtime file name")
+        rows.append(f"{digest_of(path)}  {name}\n")
+    return "".join(rows).encode("utf-8")
+
+
+def verify_receipt(kit):
+    receipt = kit / RECEIPT
+    wine.regular(wine.plain(receipt))
+    if inventory(kit) != receipt.read_bytes():
+        raise ValueError("Runtime inventory or checksum mismatch")
+
+
 def verify(kit):
     wine.plain(kit)
+    if os.path.lexists(kit / RECEIPT):
+        verify_receipt(kit)
+        print("PASS runtime and scanner checksums")
+    else:
+        print("No runtime receipt, checking layout only", file=sys.stderr)
     wine.wine_pair(argparse.Namespace(wine=None, root=kit))
     directory = wine.plain(kit / "lib/ardour9")
     for item in SCANNERS + LIBS:
@@ -49,12 +86,8 @@ def copy_runtime(source, dest):
         target.parent.mkdir(parents=True, exist_ok=True)
         with path.open("rb") as src, target.open("xb") as out:
             shutil.copyfileobj(src, out)
-        with target.open("rb") as stream:
-            actual = hashlib.sha256()
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                actual.update(chunk)
-            if actual.hexdigest() != digest:
-                raise ValueError(f"Checksum mismatch: {name}")
+        if digest_of(target) != digest:
+            raise ValueError(f"Checksum mismatch: {name}")
         target.chmod(0o755 if path.stat().st_mode & stat.S_IXUSR else 0o644)
         count += 1
     if not count:
@@ -80,6 +113,7 @@ def stage(source, studio, parent):
             wine.elf(path, executable=item in SCANNERS)
             shutil.copyfile(path, scan / item)
             (scan / item).chmod(0o755 if item in SCANNERS else 0o644)
+        (build / RECEIPT).write_bytes(inventory(build))
         verify(build)
         subprocess.run(["mv", "-Tn", "--", build, dest], check=True)
         if build.exists():

@@ -34,6 +34,32 @@ class Staging(unittest.TestCase):
         self.assertEqual((self.dest / self.name).stat().st_mode & 0o7777, 0o755)
         self.assertFalse((self.dest / "runtime/yabridge").exists())
 
+    def test_receipt(self):
+        kit.copy_runtime(self.source, self.dest)
+        receipt = self.dest / kit.RECEIPT
+        receipt.write_bytes(kit.inventory(self.dest))
+        self.assertEqual(receipt.read_bytes(), self.manifest.read_bytes())
+        kit.verify_receipt(self.dest)
+        loader = self.dest / self.name
+        loader.write_bytes(b"modified")
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            kit.verify_receipt(self.dest)
+        loader.unlink()
+        with self.assertRaisesRegex(ValueError, "inventory"):
+            kit.verify_receipt(self.dest)
+
+    def test_receipt_rejects_extras(self):
+        kit.copy_runtime(self.source, self.dest)
+        (self.dest / kit.RECEIPT).write_bytes(kit.inventory(self.dest))
+        extra = self.dest / "added.so"
+        extra.write_bytes(b"extra")
+        with self.assertRaisesRegex(ValueError, "inventory"):
+            kit.verify_receipt(self.dest)
+        extra.unlink()
+        extra.symlink_to(self.loader)
+        with self.assertRaisesRegex(ValueError, "symlink"):
+            kit.verify_receipt(self.dest)
+
     def test_bad_checksum_not_published(self):
         self.loader.write_bytes(b"modified")
         with self.assertRaisesRegex(ValueError, "Checksum"):
