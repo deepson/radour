@@ -3430,6 +3430,10 @@ def test_window():
                     drag(654,283,629,283)
                     assert snap()["length"]==40800,snap()
                     call("edit.undo")
+                    assert snap() == original
+                    call("edit.redo")
+                    assert snap()["start"] == 110400 and snap()["length"] == 40800
+                    call("session.save")
                     print("PASS resize body, title, both sides, smart, object and head on cut",flush=True)
                     click(width-17,14)
                     assert app.wait(timeout=12)==0
@@ -16705,7 +16709,7 @@ def test_window():
         x.XCloseDisplay(display)
 
 
-def check_workspace(root, report, edits=False, plugins=False, sends=False, lanes=False, levels=False, pins=False, strokes=False, exports=False, dense=False, region_fx=False, region_line=False, fx_slices=False, vcas=False, loudness=False, insert_pass=False, insert_bank=False, gain_strip=False, import_midi=False, insert_chain=False, vst_bank=False, host=None, track_freeze=False, lsp_vst=False):
+def check_workspace(root, report, edits=False, plugins=False, sends=False, lanes=False, levels=False, pins=False, strokes=False, exports=False, dense=False, region_fx=False, region_line=False, fx_slices=False, vcas=False, loudness=False, insert_pass=False, insert_bank=False, gain_strip=False, import_midi=False, insert_chain=False, vst_bank=False, host=None, track_freeze=False, lsp_vst=False, grips=False):
     """Match the edited copy to stock Ardour, then isolate the audible effect of order."""
     import hashlib
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
@@ -16811,6 +16815,17 @@ def check_workspace(root, report, edits=False, plugins=False, sends=False, lanes
             "Routes/Route[@name='Ян']/Processor[@unique-id='http://eq10q.sourceforge.net/eq/eq10qs']") is not None]
         assert len(matches)==2
         edited=matches[0]
+    elif grips:
+        # The reference and edited copies have identical insert order. Pick
+        # by the final mouse edit, never by file timestamp or enumeration.
+        def grip_length(path):
+            rows = ET.parse(path).findall("Playlists/Playlist/Region[@name='Ника · 01']")
+            row, = rows
+            return row.get("length")
+        assert len(files) == 2, files
+        edited, = [p for p in files if grip_length(p) == f"a{40800 * 5880}@a{110400 * 5880}"]
+        original, = [p for p in files if p != edited]
+        assert grip_length(original) == f"a{52800 * 5880}@a{110400 * 5880}"
     elif edits:
         assert len(files)==2
         edited=files[0]
@@ -17048,6 +17063,13 @@ def check_workspace(root, report, edits=False, plugins=False, sends=False, lanes
             print("PASS LSP, Calf, EQ10Q and native automation with separate bypass controls",flush=True)
             return
         assert data==stock
+        if grips:
+            edited = original
+            before = reference("before-drag")
+            delta = max(abs(a - b) for a, b in zip(array.array("f", data), array.array("f", before), strict=True))
+            assert delta > .00001, delta
+            print("PASS 768000 stereo frames equal to Ardour after edge drag, undo, redo and reopen. Peak difference from original", delta, flush=True)
+            return
         if track_freeze:
             edited=matches[1]
             assert reference("retained")==stock
@@ -17705,7 +17727,7 @@ def run():
                 from video_test import verify
                 verify(args.tree.resolve(), args.fixture.resolve().parent/"bin/daw-video", root)
             if args.pcm:
-                check_workspace(args.tree.resolve(),root/"exports",args.edits,args.plugins,args.sends,args.strip_lanes or args.strip_pass,args.levels,args.pins,args.strokes,args.exports,args.dense,args.region_fx,args.region_line,args.fx_slices,args.vcas,args.loudness,args.insert_pass,args.insert_bank,args.gain_strip,args.import_midi,args.insert_chain,args.vst_bank,args.host.resolve(),args.track_freeze,args.lsp_vst)
+                check_workspace(args.tree.resolve(),root/"exports",args.edits,args.plugins,args.sends,args.strip_lanes or args.strip_pass,args.levels,args.pins,args.strokes,args.exports,args.dense,args.region_fx,args.region_line,args.fx_slices,args.vcas,args.loudness,args.insert_pass,args.insert_bank,args.gain_strip,args.import_midi,args.insert_chain,args.vst_bank,args.host.resolve(),args.track_freeze,args.lsp_vst,grips=args.grips)
         finally:
             if args.report:
                 shutil.copytree(root/"exports",args.report)
