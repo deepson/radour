@@ -1689,6 +1689,8 @@ fn edit_hint(code: &str) -> Option<&'static str> {
         "occupied_sidechain" => "Для посыла выберите свободный вход боковой цепи",
         "feedback_loop" => "Это соединение создаст петлю обратной связи",
         "invalid_port" | "patch_failed" => "Проверьте канал и обновите список портов",
+        "unsupported_pin_map" => "Для карт аудио и MIDI обновите хост Radour",
+        "pin_conflict" => "Выход уже занят другим пином или сквозным MIDI",
         "incompatible_pins" => "Несовместимые входы или выходы. Выберите другое место в цепочке",
         "plugin_channels" => "Для этой области нужен эффект с другим числом каналов",
         "unsupported_plugin" | "missing_plugin" => "Эффект отсутствует в проверенном каталоге",

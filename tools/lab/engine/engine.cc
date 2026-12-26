@@ -1422,6 +1422,9 @@ public:
 			ops.push_back ("music.scene");
 			ops.push_back ("music.frame");
 			ops.push_back ("console.edit");
+			ops.push_back ("console.pin_wire");
+			ops.push_back ("console.pin_map");
+			ops.push_back ("console.create_octet");
 			ops.push_back ("console.preview");
 			ops.push_back ("console.meter_preferences");
 			ops.push_back ("console.spectrum");

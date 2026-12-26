@@ -455,6 +455,28 @@ pub struct PinLayout {
     pub sidechain: bool,
     pub sc: Vec<Vec<(String, u32)>>,
     pub keys: Vec<Vec<(String, String)>>,
+    #[serde(flatten)]
+    pub audio: PinPlane,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub midi: Option<PinPlane>,
+}
+
+// The original unqualified fields always refer to the audio pins.
+impl std::ops::Deref for PinLayout {
+    type Target = PinPlane;
+    fn deref(&self) -> &PinPlane {
+        &self.audio
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
+pub struct PinPlane {
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bypass: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidechains: Option<u32>,
     pub sinks: Vec<(String, bool)>,
     pub sources: Vec<String>,
     pub incoming: Vec<Vec<Option<u32>>>,
@@ -1485,6 +1507,22 @@ impl Engine {
         self.call(Some(v), "console.preview", &[edit])
     }
     pub fn console_edit(&mut self, v: &Version, edit: Value) -> Result<Snapshot> {
+        // Never reinterpret a typed pin request as an audio-only edit.
+        let required = match edit["op"].as_str() {
+            Some(op @ ("console.pin_wire" | "console.pin_map")) => Some(op),
+            Some("console.create_at") if edit["instrument"] == "octet" => {
+                Some("console.create_octet")
+            }
+            _ => None,
+        };
+        if let Some(op) = required
+            && !self.hello().ops.iter().any(|name| name == op)
+        {
+            return Err(Error::Rejected {
+                code: "unsupported_pin_map".into(),
+                version: self.version.clone(),
+            });
+        }
         self.state(Some(v), "console.edit", &[edit])
     }
     pub fn cue_push(&mut self, v: &Version, at: usize, data: String) -> Result<usize> {
@@ -1798,6 +1836,22 @@ mod tests {
         assert_eq!(input.len(), 63);
     }
 
+    #[test]
+    fn old_audio_layout_and_typed_instrument_roundtrip() {
+        let mut map = json!({"manual":false,"strict":false,"sidechain":false,"sc":[],"keys":[],
+            "sinks":[],"sources":["L","R"],"incoming":[[]],"outgoing":[[1,0]],"thru":[null,null]});
+        let old: PinLayout = serde_json::from_value(map.clone()).unwrap();
+        assert!(old.midi.is_none());
+        assert_eq!(serde_json::to_value(old).unwrap(), map);
+        map["type"] = json!("audio");
+        map["midi"] = json!({"type":"midi","bypass":true,"sidechains":0,"sinks":[["MIDI",false]],
+            "sources":[],"incoming":[[0]],"outgoing":[[]],"thru":[null]});
+        let new: PinLayout = serde_json::from_value(map.clone()).unwrap();
+        assert_eq!(new.outgoing[0], [Some(1), Some(0)]);
+        assert_eq!(new.midi.as_ref().unwrap().incoming[0], [Some(0)]);
+        assert_eq!(serde_json::to_value(new).unwrap(), map);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn incompatible_handshake_and_dead_host() -> Result<()> {
@@ -1827,6 +1881,16 @@ fi
                 assert!(!root.join("Base.ardour.opened").exists());
             } else {
                 let mut e = Engine::open(&host, &copy)?;
+                let v = e.version.clone();
+                for edit in [
+                    json!({"op":"console.pin_map"}),
+                    json!({"op":"console.pin_wire"}),
+                    json!({"op":"console.create_at","instrument":"octet"}),
+                ] {
+                    assert!(matches!(e.console_edit(&v,edit),
+                        Err(Error::Rejected { code, version }) if code == "unsupported_pin_map" && version == v));
+                    assert_eq!(e.next, 2);
+                }
                 assert!(e.snapshot().is_err());
                 assert!(matches!(e.stop(), Err(Error::Closed)));
                 assert!(root.join("Base.ardour.opened").exists());

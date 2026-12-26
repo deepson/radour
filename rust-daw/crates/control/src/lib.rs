@@ -1170,6 +1170,19 @@ impl Surface {
                     json!({"route":id,"slot":id,"path":{"type":"string","enum":["in","out","thru"]},"instance":int(0,63),"pin":int(0,511),"channel":int(0,127),"enabled":{"type":"boolean"}}),
                 ),
                 (
+                    "console.pin_wire",
+                    "Wire one audio or MIDI pin on an effect or instrument. Zero-based instance, pin and channel within type. For thru use instance 0, output pin and input channel. Replaces the previous output driver. Implicit MIDI bypass is protected. Stopped, one undo.",
+                    json!({"route":id,"slot":id,"type":{"type":"string","enum":["audio","midi"]},"path":{"type":"string","enum":["in","out","thru"]},"instance":int(0,63),"pin":int(0,511),"channel":int(0,127),"enabled":{"type":"boolean"}}),
+                ),
+                (
+                    "console.pin_map",
+                    "Replace all wiring of one type on a stopped insert. Flatten incoming/outgoing by instance then plugin pin, thru by strip output. Values are zero-based channels or -1 for disconnected. Exact widths from console.snapshot. One driver per output. One undo.",
+                    json!({"route":id,"slot":id,"type":{"type":"string","enum":["audio","midi"]},"instances":int(1,64),
+                        "incoming":{"type":"array","maxItems":512,"items":int(-1,127)},
+                        "outgoing":{"type":"array","maxItems":512,"items":int(-1,127)},
+                        "thru":{"type":"array","maxItems":128,"items":int(-1,127)}}),
+                ),
+                (
                     "console.pin_count",
                     "Set manual replication count for this insert, or 0 for automatic configuration.",
                     json!({"route":id,"slot":id,"count":int(0,64)}),
@@ -1286,8 +1299,8 @@ impl Surface {
                 ),
                 (
                     "console.create_at",
-                    "Create channels in one edit. Use target route ID for before/after, empty string for first/last. MIDI takes one input. Instrument none requires master=false for MIDI, reasonable supplies stereo audio. Audio always requires instrument none. Foldback needs one or two channels, at=last, master=false.",
-                    json!({"kind":{"type":"string","enum":["track","bus","midi","midi_bus","foldback"]},"name":{"type":"string","minLength":1,"maxLength":128},"channels":int(1,8),"count":int(1,16),"master":{"type":"boolean"},"at":{"type":"string","enum":["first","before","after","last"]},"target":{"type":"string","minLength":0,"maxLength":64},"instrument":{"type":"string","enum":["none","reasonable"]}}),
+                    "Create channels in one edit. Use target route ID for before/after, empty string for first/last. MIDI takes one input. Instrument none requires master=false for MIDI, reasonable supplies stereo audio, octet supplies eight discrete stereo pairs on MIDI tracks (master=true sums all pairs). Audio always requires instrument none. Foldback needs one or two channels, at=last, master=false.",
+                    json!({"kind":{"type":"string","enum":["track","bus","midi","midi_bus","foldback"]},"name":{"type":"string","minLength":1,"maxLength":128},"channels":int(1,8),"count":int(1,16),"master":{"type":"boolean"},"at":{"type":"string","enum":["first","before","after","last"]},"target":{"type":"string","minLength":0,"maxLength":64},"instrument":{"type":"string","enum":["none","reasonable","octet"]}}),
                 ),
                 (
                     "console.freeze",
@@ -2156,7 +2169,7 @@ mod live_catalog {
     #[test]
     fn no_remote_arming_and_strict_live_values() {
         let tools = Surface::Live.catalog();
-        assert_eq!(tools.len(), 360);
+        assert_eq!(tools.len(), 362);
         let bits = json!({"type":"integer","enum":[16,24,32]});
         assert!(Tool::valid_field(&bits, &json!(24)));
         for invalid in [json!(17), json!("24"), json!(24.5)] {
