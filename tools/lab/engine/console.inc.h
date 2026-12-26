@@ -1340,10 +1340,11 @@ void console_edit (Json const& a, uint64_t& revision) {
             size_t from=std::distance (old.begin (),it), to=insertion_index (old,a);
             return place_effect (r,(*it)->id ().to_s (),from,to-(to>from),revision);
         }
+        if (a["op"].get<std::string> ().rfind ("console.pin",0)==0)
+            return pin_edit (a,r,pin_target (r,a["slot"].get<std::string> ()),revision);
         require (it != old.end () && effect (*it), "unknown_effect");
         auto fx = std::dynamic_pointer_cast<PluginInsert> (*it);
         auto id = fx->id ().to_s ();
-        if (a["op"].get<std::string> ().rfind ("console.pin",0)==0) return pin_edit (a,r,fx,revision);
         if (a["op"] == "console.alias") {
             require (a.contains ("name") && a["name"].is_string (), "invalid_name");
             auto name = a["name"].get<std::string> ();

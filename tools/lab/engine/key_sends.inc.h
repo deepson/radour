@@ -13,7 +13,7 @@ Change key_change (Strip const& source, Strip const& dest, std::string slot, uin
     bool adding=id.empty ();
     return {[this,source,dest,slot,input,id,xml=std::shared_ptr<XMLNode> (),index=0](double on) mutable {
         require (stopped () && requested_scene<0 && !capture,"stop_first");
-        auto fx=find_effect (dest,slot);
+        auto fx=pin_target (dest,slot);
         require (fx->has_sidechain () && input<fx->sidechain_input_ports ().n_audio (),"invalid_port");
         auto port=fx->sidechain_input ()->audio (input);
         if (on) {
@@ -88,7 +88,7 @@ void pin_key (Strip const& source, Strip const& dest, Insert const& fx, uint64_t
     PinState previous (fx);
     edit ({[this,source,dest,slot,previous,pins,sends=std::move (sends)] (double add) mutable {
         require (!capture && stopped () && requested_scene<0,"stop_first");
-        auto target=find_effect (dest,slot);
+        auto target=pin_target (dest,slot);
         require (!target->custom_cfg () && target->get_count ()==1 &&
                  pins==target->sidechain_input_pins (),"incompatible_pins");
         if (add) {
