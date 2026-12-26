@@ -36,7 +36,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             realtime: true,
-            group: 1,
+            group: 0,
             exceptions: Default::default(),
             system: false,
             thumbnails: true,
@@ -53,7 +53,11 @@ impl Settings {
                 return None;
             }
             let s: Self = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-            (matches!(s.fps, 15 | 30 | 60) && s.group <= 2 && s.zoom <= 3).then_some(s)
+            (matches!(s.fps, 15 | 30 | 60)
+                && s.group <= 2
+                && s.exceptions.values().all(|&mode| mode <= 2)
+                && s.zoom <= 3)
+                .then_some(s)
         };
         read().unwrap_or_default()
     }
@@ -1410,5 +1414,22 @@ impl Live {
             .occlude()
             .bg(dialog_style::scrim(0x00000060))
             .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Settings;
+
+    #[test]
+    fn isolate_unless_explicitly_grouped() {
+        let missing: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(missing.group, 0);
+        let old: Settings =
+            serde_json::from_str(r#"{"group":1,"exceptions":{"unstable":0}}"#).unwrap();
+        assert_eq!(old.group, 1);
+        assert_eq!(old.exceptions["unstable"], 0);
+        assert_eq!(old.scale(1.25), 1.25);
+        assert_eq!(Settings { zoom: 2, ..old }.scale(2.), 1.5);
     }
 }

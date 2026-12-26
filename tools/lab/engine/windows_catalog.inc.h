@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // HOST-05/06/15. Only a local, opt-in index created by windows_index.py.
 // No session or command carries executable paths, Wine variables or XML cache data.
+#include <dlfcn.h>
 struct WindowsClass {
     bool v3;
     unsigned key;
@@ -12,6 +13,22 @@ static fs::path wine_data, wine_prefix, pinned_wine_prefix;
 // Never change Wine under a live instance or its undo history.
 static bool windows_used=false, windows_live=false;
 static std::string wine_generation;
+
+// Query only already-loaded libraries from the application directory. Older
+// clients do not expose this optional diagnostic and keep their original ABI.
+static bool windows_host_failed () {
+    if (!windows_used) return false;
+    auto host=fs::canonical ("/proc/self/exe").parent_path ();
+    for (auto name : {"dawlab-vst2.so", "dawlab-vst3.so"}) {
+        auto module=dlopen ((host/name).c_str (),RTLD_NOLOAD|RTLD_NOW|RTLD_LOCAL);
+        if (!module) continue;
+        auto failed=reinterpret_cast<unsigned (*)()> (dlsym (module,"dawlab_v1_failed_instances"));
+        bool fault=failed && failed ();
+        dlclose (module);
+        if (fault) return true;
+    }
+    return false;
+}
 
 static void capture_windows_env (bool live) {
     windows_live=live;
@@ -56,7 +73,7 @@ static fs::path session_bridge (fs::path host, fs::path const& module, fs::path 
                                 bool v3, PluginInfoPtr const& info, Json const& cfg) {
     auto entry=host/(v3 ? "dawlab-host-vst3.so":"dawlab-host-vst2.so");
     require (fs::is_regular_file (entry),"missing_adapter");
-    auto mode=cfg.value ("group",1u);
+    auto mode=cfg.value ("group",0u);
     if (cfg.contains ("exceptions") && cfg["exceptions"].is_object ())
         mode=cfg["exceptions"].value (info->unique_id,mode);
     auto root=fs::path (getenv ("HOME"))/"bridge"/wine_hash (module.string ()+std::to_string (mode));
@@ -144,6 +161,7 @@ static bool load_windows_catalog () {
                 if (env.contains (k)) setenv (k,env.at (k).get<std::string> ().c_str (),1);
             setenv ("WINEDEBUG","-all",1);
             setenv ("DAWLAB_HOST_DIR",bridge.c_str (),1);
+            if (windows_live) setenv ("DAWLAB_HOST_LIVE","1",1);
             setenv ("DAWLAB_WINE_RT",windows_live && settings.value ("realtime",true) ? "1":"0",1);
             setenv ("PATH",(bridge.string ()+":"+wine.parent_path ().string ()+":/usr/bin:/bin").c_str (),1);
             setenv ("LC_ALL","C.UTF-8",1);

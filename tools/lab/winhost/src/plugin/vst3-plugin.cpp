@@ -176,3 +176,8 @@ dawlab_v1_module_get_plugin_factory(Vst3PluginBridge* instance) {
 extern "C" YABRIDGE_EXPORT const char* dawlab_v1_version() {
     return yabridge_git_version;
 }
+
+// Radour. Optional v1 extension, for owner-thread checks before publication.
+extern "C" YABRIDGE_EXPORT unsigned dawlab_v1_failed_instances() noexcept {
+    return dawlab::failed_instances.load();
+}

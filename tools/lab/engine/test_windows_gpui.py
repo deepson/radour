@@ -5,6 +5,7 @@ Run with --gpui local/GPUI from the same configured tree. No system Wine prefix.
 import argparse
 import array
 import ctypes as c
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -24,11 +25,19 @@ def run_fixture():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gpui", type=Path, required=True)
     parser.add_argument("--xbin", type=Path, help="Directory with Xvfb (default: bundled host or system PATH)")
+    parser.add_argument("--wine", type=Path, help="private Wine root with bin/wine and bin/wineserver")
+    parser.add_argument("--studio", type=Path, help="matching Ardour installation containing lib/ardour9 scanners")
     parser.add_argument("--screens", type=Path)
     parser.add_argument("--engine-root", type=Path, help="Checkout with configured libardour and its share tree")
+    parser.add_argument("--discover-only", action="store_true", help="stop before activation or running plugins")
     parser.add_argument("--embedded", action="store_true", help="Drive the real editors through the channel surface")
     parser.add_argument("--external", action="store_true", help="Switch from a populated catalog to an existing Wine prefix")
+    parser.add_argument("--faults", choices=["dry", "all", "v2-crash", "v2-hang", "v3-crash",
+                                              "v3-hang", "group-crash", "group-hang"],
+                        help="exercise capture and export directly in libardour")
     opt = parser.parse_args()
+    if opt.faults and (opt.embedded or opt.external or opt.discover_only):
+        parser.error("run --faults separately from GUI checks")
     client = opt.gpui.resolve()
     root = (opt.engine_root or HERE.parents[2]).resolve()
     with tempfile.TemporaryDirectory() as tmp:
@@ -38,17 +47,25 @@ def run_fixture():
             if version == 3:
                 build /= "vst3"
             sp.run([sys.executable, "-B", build/"build.py", "--out", folder/f"v{version}"], check=True)
-        setup = folder / "test.c"
-        setup.write_text(r'''
-#include <windows.h>
-int main(void) {
-    CreateDirectoryA("C:\\VstPlugins", NULL);
-    CreateDirectoryA("C:\\VST3", NULL);
-    return !CopyFileA("Z:\\test\\v2\\ClickProbe.dll","C:\\VstPlugins\\ClickProbe.dll",FALSE) ||
-           !CopyFileA("Z:\\test\\v3\\ClickProbe3.vst3","C:\\VST3\\ClickProbe3.vst3",FALSE);
-}
-''')
-        sp.run(["x86_64-w64-mingw32-gcc", setup, "-o", folder/"setup.exe"], check=True)
+        if opt.faults:
+            sp.run(["gcc", "-O2", "-Wall", "-Wextra", "-Werror", HERE.parent/"winhost/dry_input.c",
+                    "-ljack", "-o", folder/"dry-input"], check=True)
+        # Only the two generated modules enter the disposable prefixes.
+        # Neither the installed kit nor its EXE helpers are mounted.
+        wine = opt.wine or client.parent/KIT/"runtime/wine"
+        scanners = opt.studio or root/"local/Studio"
+        for binary in [wine/"bin/wine", wine/"bin/wineserver",
+                       scanners/"lib/ardour9/ardour-vst-scanner", scanners/"lib/ardour9/ardour-vst3-scanner"]:
+            if not binary.is_file():
+                raise FileNotFoundError(binary)
+        xbin = opt.xbin or (client/"host" if (client/"host/Xvfb").exists() else Path("/usr/bin"))
+        host = client/"host"
+        if not (host/"Xvfb").exists() and xbin != Path("/usr/bin"):
+            # A missing Xvfb mountpoint cannot be created on a read-only bind.
+            # Stage a private mirror, preserving the Waf symlinks verbatim.
+            host = shutil.copytree(host, folder/"host", symlinks=True)
+            shutil.copyfile(xbin/"Xvfb", host/"Xvfb")
+            (host/"Xvfb").chmod(0o755)
         (folder/"runtime").mkdir(0o700)
         config = folder/"home/.config/pipewire/pipewire.conf.d"
         config.mkdir(parents=True)
@@ -57,16 +74,14 @@ int main(void) {
                "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/run"]
         for path in ["/usr", "/etc", "/bin", "/lib", "/lib64", root/"build", root/"share"]:
             cmd.extend(["--ro-bind", path, path])
-        for path, target in [(HERE, "/engine"), (client.parent/KIT, "/kit/"+KIT),
-                             ((opt.xbin or client/"host").resolve(), "/xbin"), (client/"examples", "/examples"),
-                             (client/"host", "/kit/GPUI/host"), (client/"bin", "/kit/GPUI/bin")]:
+        for path, target in [(HERE, "/engine"), (wine.resolve(), "/kit/"+KIT+"/runtime/wine"),
+                             ((scanners/"lib/ardour9").resolve(), "/kit/"+KIT+"/lib/ardour9"),
+                             (xbin.resolve(), "/xbin"), (client/"examples", "/examples"),
+                             (host, "/kit/GPUI/host"), (client/"bin", "/kit/GPUI/bin")]:
             cmd.extend(["--ro-bind", path, target])
+        if opt.faults:
+            cmd.extend(["--ro-bind", HERE.parent/"winhost", "/winhost", "--setenv", "TEST_FAULTS", opt.faults])
         # Exercise the entire path with the old bridge inaccessible.
-        if (client.parent/KIT/"runtime/yabridge").is_dir():
-            cmd.extend(["--tmpfs", "/kit/"+KIT+"/runtime/yabridge"])
-        for name in ("dawlab-windows-vst", "dawlab-scan-windows", "dawlab-launch-windows", "dawlab-installer"):
-            if (client.parent/KIT/"lib/ardour9"/name).is_file():
-                cmd.extend(["--ro-bind", "/dev/null", "/kit/"+KIT+"/lib/ardour9/"+name])
         for path in [*Path("/usr/bin").glob("yabridge*"), *Path("/usr/lib").glob("libyabridge*.so")]:
             if path.is_file() and not path.is_symlink():
                 cmd.extend(["--ro-bind", "/dev/null", path])
@@ -74,6 +89,7 @@ int main(void) {
                     "--setenv", "XDG_DATA_HOME", "/test/home/.local/share",
                     # Fixed coordinates exercise the retained classic toolbar.
                     "--setenv", "DAWLAB_CLASSIC_UI", "1",
+                    "--setenv", "TEST_DISCOVER", str(int(opt.discover_only)),
                     "--setenv", "TEST_EMBEDDED", str(int(opt.embedded)),
                     "--setenv", "TEST_EXTERNAL", str(int(opt.external)),
                     "--setenv", "XDG_RUNTIME_DIR", "/test/runtime", "--setenv", "LC_ALL", "C.UTF-8",
@@ -85,7 +101,7 @@ int main(void) {
                     "pipewire >pw.log 2>&1 & sleep .5; wireplumber >>pw.log 2>&1 & sleep .7; "
                     "exec python3 -Bu /engine/test_windows_gpui.py --private"])
         try:
-            sp.run(cmd, check=True, timeout=300)
+            sp.run(cmd, check=True, timeout=900 if opt.faults == "all" else 300)
         finally:
             if opt.screens:
                 opt.screens.mkdir(parents=True, exist_ok=True)
@@ -215,8 +231,38 @@ def private():
     directory = Path(os.environ["XDG_DATA_HOME"])/"dawlab9/windows"
     default = directory/"default/pfx"
     prefix = Path.home()/".wine" if external else default
-    sp.run([helper, "--prepare-default", "--dxvk", "--vkd3d",
-            "--exe", "/test/setup.exe"], check=True)
+    def seed(target, dpi):
+        # The external HOME is also inside /test and begins empty.
+        assert target.is_relative_to(Path("/test")) and not target.exists()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        wine = kit/"runtime/wine/bin"
+        env = dict(os.environ, WINEPREFIX=str(target), WINEDEBUG="-all",
+                   WINELOADER=str(wine/"wine"), WINESERVER=str(wine/"wineserver"),
+                   WINEDLLOVERRIDES="mscoree,mshtml=;winemenubuilder.exe=",
+                   PATH=f"{wine}:/usr/bin:/bin")
+        sp.run([wine/"wine", "wineboot.exe", "-i"], env=env, check=True, timeout=60)
+        if dpi != 96:
+            sp.run([wine/"wine", "reg", "add", r"HKCU\Control Panel\Desktop", "/v", "LogPixels",
+                    "/t", "REG_DWORD", "/d", str(dpi), "/f"], env=env, check=True, timeout=30)
+        sp.run([wine/"wineserver", "-w"], env=env, check=True, timeout=30)
+        for directory_name, src in [("VstPlugins", "/test/v2/ClickProbe.dll"), ("VST3", "/test/v3/ClickProbe3.vst3")]:
+            dest = target/"drive_c"/directory_name
+            dest.mkdir(exist_ok=True)
+            shutil.copyfile(src, dest/Path(src).name)
+        found = json.loads(sp.check_output([helper, "--prefix", target]))
+        assert not found["activated"] and found["candidates"] == 2
+
+    if os.environ.get("TEST_FAULTS") != "dry":
+        seed(default, 96)
+    if os.environ["TEST_DISCOVER"] == "1":
+        assert not list(directory.glob("gpui-*.json")) and not (directory/"scan").exists()
+        print("PASS private Wine prefix, two candidates, no activation")
+        return
+    if mode := os.environ.get("TEST_FAULTS"):
+        sys.path.insert(0, "/winhost")
+        from faults import exercise
+        exercise(directory, mode)
+        return
     if external:
         # Seed the managed catalog with only the VST2 class. Same class in
         # both prefixes exercises wrapper replacement and stable favorite IDs.
@@ -225,15 +271,7 @@ def private():
         selection, = directory.glob("gpui-*.json")
         initial = json.loads(selection.read_bytes())
         assert initial["prefix"] == str(default) and len(initial["keys"]) == 1
-        wine = kit/"runtime/wine/bin"
-        env = dict(os.environ, WINEPREFIX=str(prefix), WINEDEBUG="-all",
-                   WINELOADER=str(wine/"wine"), WINESERVER=str(wine/"wineserver"),
-                   PATH=f"{wine}:/usr/bin:/bin")
-        sp.run([wine/"wine", "cmd", "/c", "exit", "0"], env=env, check=True, timeout=60)
-        sp.run([wine/"wine", "reg", "add", r"HKCU\Control Panel\Desktop", "/v", "LogPixels",
-                "/t", "REG_DWORD", "/d", "144", "/f"], env=env, check=True, timeout=30)
-        sp.run([wine/"wineserver", "-w"], env=env, check=True, timeout=30)
-        sp.run([helper, "--prefix", prefix, "--exe", "/test/setup.exe"], check=True)
+        seed(prefix, 144)
         assert not (prefix/".dawlab-wine.json").exists()
     out = Path("/test/exports")
     out.mkdir()
@@ -377,18 +415,21 @@ def private():
         x.XFlush(d)
         time.sleep(.45)
         input_at(1101, 218)  # Clear search and filters
-        input_at(977, 217)
-        input_at(965, 290)  # Calf
-        input_at(897, 218)
-        input_at(900, 381)  # Compressor
-        input_at(1041, 218)
-        input_at(1091, 272)  # LV2
-        result = picker()
-        assert (result["maker"], result["category"], result["format"]) == ("Calf", "Компрессор", "LV2"), result
-        assert result["count"] == 1 and result["uri"].endswith("/Compressor")
-        wait(lambda: any((directory.parent/"previews").glob("*.png")))
-        shot("filters")
-        input_at(1101, 218)
+        has_calf = any(fx["uri"] == "http://calf.sourceforge.net/plugins/Compressor"
+                       for fx in call("console.snapshot")["effects"])
+        if has_calf:
+            input_at(977, 217)
+            input_at(965, 290)  # Calf
+            input_at(897, 218)
+            input_at(900, 381)  # Compressor
+            input_at(1041, 218)
+            input_at(1091, 272)  # LV2
+            result = picker()
+            assert (result["maker"], result["category"], result["format"]) == ("Calf", "Компрессор", "LV2"), result
+            assert result["count"] == 1 and result["uri"].endswith("/Compressor")
+            wait(lambda: any((directory.parent/"previews").glob("*.png")))
+            shot("filters")
+            input_at(1101, 218)
         for letter in "windows":
             key(letter, 1)
             key(letter, 0)
@@ -400,15 +441,27 @@ def private():
     # This fixture runs in its own PID namespace. Check the actual code mapped
     # by the engine and Wine, including when both VST formats share a group.
     mapped = set()
+    images = set()
+    hosts = set()
     for path in Path("/proc").glob("[0-9]*/maps"):
         try:
             for row in path.read_text(errors="replace").splitlines():
+                if "dawlab-wine.exe.so" in row:
+                    hosts.add(path.parent)
+                if "/kit/" in row or "libardour.so" in row:
+                    image = Path(row.split(maxsplit=5)[-1])
+                    if image.is_file():
+                        images.add(image)
                 if "/kit/" in row or "yabridge" in row:
                     mapped.add(row.rsplit("/", 1)[-1])
         except (FileNotFoundError, ProcessLookupError, PermissionError):
             pass
     expected = {"dawlab-wine.exe.so", "dawlab-vst2.so", "dawlab-vst3.so"}
     assert expected <= mapped, expected - mapped
+    assert len(hosts) == 2, hosts
+    for image in sorted(images):
+        with image.open("rb") as stream:
+            print("MAPPED", image, hashlib.file_digest(stream, "sha256").hexdigest(), flush=True)
     assert not any(name.startswith(("libyabridge-", "yabridge-host")) for name in mapped)
     if inline:
         targets = [[master, fx["id"]] for fx in windows()]
@@ -557,23 +610,26 @@ def private():
         call("workspace.embedded_chain", route=master, enabled=False)
         wait(lambda: not surfaces() and not any(s["editor_open"] for s in windows()))
 
-        # The default native path on X11 should use the same GPUI title
-        # bar. Remove this temporary effect before checking the reference mix.
-        uri = "http://calf.sourceforge.net/plugins/Compressor"
-        call("console.insert", route=master, uri=uri, post=False)
-        native = next(p["id"] for p in channel()["slots"] if p.get("uri") == uri)
-        call("workspace.native_editor", route=master, slot=native, enabled=True)
-        wait(lambda: surfaces().get(native, {}).get("size"), 15)
-        assert surfaces()[native]["floating"] and not surfaces()[native]["plugin_keyboard"]
-        time.sleep(.65)
-        move_editor(b"Compressor")
-        test_keys(False)
-        shot("keyboard-lv2")
-        call("workspace.native_editor", route=master, slot=native, enabled=False)
-        wait(lambda: not surfaces())
-        call("edit.undo")
-        assert not any(p.get("uri") == uri for p in channel()["slots"])
-        print("PASS native LV2 floating editor DAW transport", flush=True)
+        if has_calf:
+            # The default native path on X11 should use the same GPUI title
+            # bar. Remove this temporary effect before checking the reference mix.
+            uri = "http://calf.sourceforge.net/plugins/Compressor"
+            call("console.insert", route=master, uri=uri, post=False)
+            native = next(p["id"] for p in channel()["slots"] if p.get("uri") == uri)
+            call("workspace.native_editor", route=master, slot=native, enabled=True)
+            wait(lambda: surfaces().get(native, {}).get("size"), 15)
+            assert surfaces()[native]["floating"] and not surfaces()[native]["plugin_keyboard"]
+            time.sleep(.65)
+            move_editor(b"Compressor")
+            test_keys(False)
+            shot("keyboard-lv2")
+            call("workspace.native_editor", route=master, slot=native, enabled=False)
+            wait(lambda: not surfaces())
+            call("edit.undo")
+            assert not any(p.get("uri") == uri for p in channel()["slots"])
+            print("PASS native LV2 floating editor DAW transport", flush=True)
+        else:
+            print("SKIP optional Calf editor (absent in source kit)")
     call("session.save")
     shot("channel")
     input_at(1664, 20)
