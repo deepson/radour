@@ -114,7 +114,7 @@ Json clip_shapes (Json const& first) const {
     auto film = film_route ();
     auto use = [&] (CurveList const& list) {
         ClipCurveSnapshot snapshot (list);
-        auto pair = indices.emplace (std::move (snapshot.key), curves.size ());
+        auto pair = indices.try_emplace (std::move (snapshot.key), curves.size ());
         if (pair.second) {
             auto c = snapshot.json ();
             bytes += c.dump ().size ();
@@ -136,9 +136,11 @@ Json clip_shapes (Json const& first) const {
         auto track = std::dynamic_pointer_cast<AudioTrack> (route);
         if (!track || !track->playlist ()) continue;
         auto list = track->playlist ()->region_list ();
+        auto const route_id = track->id ().to_s ();
+        auto const skip = first.get<size_t> ();
         for (auto const& region : *list) {
             auto r = std::dynamic_pointer_cast<AudioRegion> (region);
-            if (!r || index++ < first.get<size_t> ()) continue;
+            if (!r || index++ < skip) continue;
             if (bytes > 1600000 || rows.size () >= 2048) { more = true; break; }
             Json ids = Json::array ();
             auto available = r->source_length (0).samples ();
@@ -152,13 +154,29 @@ Json clip_shapes (Json const& first) const {
                 }
                 available = std::min (available, r->source_length (i).samples ());
             }
-            Json item = {{"track",track->id ().to_s ()},{"start",r->position_sample ()},{"id",r->id ().to_s ()}, {"name",r->name ()}, {"sources", ids},
-                         {"tags",r->tags ()},{"rgroup",r->region_group ()},{"effects",r->n_region_fx ()},{"limit",available}, {"locked",clip_locked (track,r,film,true)},
-                         {"layer",r->layer ()},{"opaque",r->opaque ()},{"position_locked",r->position_locked ()},
-                         {"sync",r->sync_marked () ? Json (r->sync_position ().samples ()) : Json (nullptr)},
-                         {"fade_in",use (r->fade_in ())}, {"fade_out",use (r->fade_out ())},
-                         {"in_on",r->fade_in_active ()}, {"out_on",r->fade_out_active ()},
-                         {"env",use (r->envelope ())}, {"enabled",r->envelope_active ()}};
+            // Construct the final object directly. JSON initializer lists first
+            // build a separate heap-allocated array for every key/value pair.
+            Json item = Json::object ();
+            item["track"] = route_id;
+            item["start"] = r->position_sample ();
+            item["id"] = r->id ().to_s ();
+            item["name"] = r->name ();
+            item["sources"] = std::move (ids);
+            item["tags"] = r->tags ();
+            item["rgroup"] = r->region_group ();
+            item["effects"] = r->n_region_fx ();
+            item["limit"] = available;
+            item["locked"] = clip_locked (track,r,film,true);
+            item["layer"] = r->layer ();
+            item["opaque"] = r->opaque ();
+            item["position_locked"] = r->position_locked ();
+            item["sync"] = r->sync_marked () ? Json (r->sync_position ().samples ()) : Json (nullptr);
+            item["fade_in"] = use (r->fade_in ());
+            item["fade_out"] = use (r->fade_out ());
+            item["in_on"] = r->fade_in_active ();
+            item["out_on"] = r->fade_out_active ();
+            item["env"] = use (r->envelope ());
+            item["enabled"] = r->envelope_active ();
             // AudioRegionView also draws the partner on layer zero. This
             // metadata is for display, not a change to opaque playback.
             if (r->inverse_fade_in ()) item["inverse_in"] = use (r->inverse_fade_in ());
@@ -169,7 +187,15 @@ Json clip_shapes (Json const& first) const {
         if (more) break;
     }
     require (bytes < 3900000,"curve_limit");
-    return {{"lanes",lanes},{"rows",rows},{"rendered",rendered}, {"curves",curves}, {"more",more}, {"show_fades",session.config.get_show_region_fades ()}, {"fades",session.config.get_use_region_fades ()}};
+    Json page = Json::object ();
+    page["lanes"] = std::move (lanes);
+    page["rows"] = std::move (rows);
+    page["rendered"] = std::move (rendered);
+    page["curves"] = std::move (curves);
+    page["more"] = more;
+    page["show_fades"] = session.config.get_show_region_fades ();
+    page["fades"] = session.config.get_use_region_fades ();
+    return page;
 }
 
 // REG-07. Native lists created by RegionFxPlugin::set_default_automation

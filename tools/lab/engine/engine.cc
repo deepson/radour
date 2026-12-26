@@ -728,10 +728,15 @@ class Surface {
 					continue;
 				}
 				require (rows.size () < 16384, "region_limit");
-				rows.push_back ({{"track_id", route->id ().to_s ()}, {"id", r->id ().to_s ()},
-				                 {"start", r->position_sample ()}, {"length", r->length_samples ()},
-				                 {"offset", r->start_sample ()}, {"gain", r->scale_amplitude ()},
-				                 {"muted", r->muted ()}});
+				Json row = Json::object ();
+				row["track_id"] = route->id ().to_s ();
+				row["id"] = r->id ().to_s ();
+				row["start"] = r->position_sample ();
+				row["length"] = r->length_samples ();
+				row["offset"] = r->start_sample ();
+				row["gain"] = r->scale_amplitude ();
+				row["muted"] = r->muted ();
+				rows.push_back (std::move (row));
 			}
 		}
 		return rows;
@@ -1559,7 +1564,9 @@ public:
 				auto request = parse (raw);
 				auto op = request[4].get<std::string> ();
 				require (!offline || op != "transport.play", "offline");
-				send ({{"result", surface.execute (op, request, revision)}});
+				Json reply = Json::object ();
+				reply["result"] = surface.execute (op, request, revision);
+				send (std::move (reply));
 				if (op == "session.close") {
 					return;
 				}
