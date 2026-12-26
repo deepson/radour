@@ -36,6 +36,12 @@ if [[ ${1:-} == --quick ]]; then exit 0; fi
 for cmd in ffmpeg ffprobe flac; do
     command -v "$cmd" >/dev/null || { echo "Missing test dependency: $cmd" >&2; exit 1; }
 done
+(
+    scratch=$(mktemp -d)
+    trap 'rm -rf -- "$scratch"' EXIT
+    g++ -std=c++17 -Wall -Wextra -Werror tools/lab/engine/test_cycle_clock.cc -o "$scratch/test-cycle-clock"
+    "$scratch/test-cycle-clock"
+)
 cd rust-daw
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings

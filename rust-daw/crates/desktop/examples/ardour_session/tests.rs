@@ -40,6 +40,8 @@ fn snap(rolling: bool) -> Snapshot {
                 stopped: !rolling,
                 auto_play: true,
                 master_peak_db: None,
+                xruns: 0,
+                capture_xruns: 0,
                 record_enabled: false,
                 recording: false,
             },

@@ -34,6 +34,7 @@
 #include "ardour/types.h"
 
 #include "jack_audiobackend.h"
+#include "jack_cycle_clock.h"
 #include "jack_connection.h"
 #include "jack_utils.h"
 #include "jack_session.h"
@@ -769,6 +770,7 @@ JACKAudioBackend::_xrun_callback (void *arg)
 
 	JACKAudioBackend* jab = static_cast<JACKAudioBackend*> (arg);
 	if (jab->available()) {
+		jab->_clock_epoch.fetch_add (1, std::memory_order_relaxed);
 		jab->engine.Xrun (); /* EMIT SIGNAL */
 	}
 	return 0;
@@ -799,6 +801,7 @@ void
 JACKAudioBackend::freewheel_callback (int onoff)
 {
 	_freewheeling = onoff;
+	_clock_epoch.fetch_add (1, std::memory_order_relaxed);
 	engine.freewheel_callback (onoff);
 }
 
@@ -929,12 +932,22 @@ JACKAudioBackend::process_thread ()
 
         AudioEngine::thread_init_callback (this);
 
+	JackCycleClock clock;
         while (1) {
                 GET_PRIVATE_JACK_POINTER_RET(_priv_jack,0);
                 dsp_stats[AudioBackend::DeviceWait].start ();
                 pframes_t nframes = jack_cycle_wait (_priv_jack);
                 dsp_stats[AudioBackend::DeviceWait].update ();
                 dsp_stats[RunLoop].start();
+
+		// In the wait API the server may silently skip a period. Report it
+		// through Ardour's regular capture marker and xrun recovery path.
+		// A genuine JACK notification already covers this discontinuity.
+		if (clock.missed (jack_last_frame_time (_priv_jack), nframes,
+		                  _clock_epoch.load (std::memory_order_relaxed),
+		                  _freewheeling.load (std::memory_order_relaxed))) {
+			engine.Xrun ();
+		}
 
                 if (engine.process_callback (nframes)) {
                         return 0;
@@ -957,6 +970,7 @@ JACKAudioBackend::_sample_rate_callback (pframes_t nframes, void *arg)
 int
 JACKAudioBackend::jack_sample_rate_callback (pframes_t nframes)
 {
+	_clock_epoch.fetch_add (1, std::memory_order_relaxed);
 	_current_sample_rate = nframes;
 	return engine.sample_rate_change (nframes);
 }

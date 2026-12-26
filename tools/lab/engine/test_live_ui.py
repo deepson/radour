@@ -17249,7 +17249,7 @@ def run():
     parser.add_argument("--pin-routing", action="store_true", help="Exercise instrument pins on isolated impulses with --music --launcher --dpi 2")
     parser.add_argument("--report",type=Path)
     parser.add_argument("--trim", action="store_true", help="compensate one period of the test graph")
-    parser.add_argument("--capture-run", choices=("rearm", "seekroll", "fail", "fail-only", "series"))
+    parser.add_argument("--capture-run", choices=("rearm", "seekroll", "fail", "fail-only", "series", "gap"))
     parser.add_argument("--capture-takes", type=int, default=100)
     parser.add_argument("--capture-regions", type=int, default=10000)
     parser.add_argument("--capture-csv", type=Path)

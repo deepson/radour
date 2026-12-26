@@ -45,10 +45,13 @@ def prepare(root, mode, count, size):
     sp.run(["g++", "-std=c++17", "-O2", here/"test_capture_ramp.cc", "-o", root/"ramp", "-ljack"], check=True)
     args = ["--ro-bind", here/"capture_ui.py", "/capture_ui.py",
             "--ro-bind", here.parent/"perf/record_guard.py", "/record_guard.py"]
-    if mode.startswith("fail"):
+    if mode.startswith("fail") or mode == "gap":
         so = root / "fault.so"
-        sp.run(["g++", "-shared", "-fPIC", "-std=c++17", Path(__file__).with_name("test_capture_failure.cc"),
-                "-o", so, "-ldl"], check=True)
+        if mode == "gap":
+            (root / "omit-cycle").write_bytes(b"\0")
+        source = "test_capture_cycle.cc" if mode == "gap" else "test_capture_failure.cc"
+        sp.run(["g++", "-shared", "-fPIC", "-std=c++17", here / source, "-o", so, "-ldl",
+                *(["-Wl,--no-as-needed", "-ljack"] if mode == "gap" else [])], check=True)
         wrapper = root / "recorder"
         wrapper.write_text('#!/bin/sh\nexport LD_PRELOAD=/test/fault.so\nexec /app/host/dawlab-engine "$@"\n')
         wrapper.chmod(0o700)
@@ -56,7 +59,7 @@ def prepare(root, mode, count, size):
     return args
 
 
-def check_waves(saved, document, regions):
+def check_waves(saved, document, regions, omit=0):
     wave_data = runpy.run_path("/record_guard.py")["wave_data"]
     paths = set()
     for r in regions:
@@ -72,9 +75,14 @@ def check_waves(saved, document, regions):
         data = wave_data(path.read_bytes(), frames)
         first = struct.unpack_from("<f", data)[0] * 262144
         assert first.is_integer() and 1 <= first <= 65521, (path.name, first)
+        jump = 0
         for i, (v,) in enumerate(struct.iter_unpack("<f", data)):
-            assert v * 262144 == (int(first) - 1 + i) % 65521 + 1, (path.name, i, frames, first, v * 262144)
-    print("PASS complete JACK ramp in", len(paths), "unique WAVs", flush=True)
+            if omit and not jump and v * 262144 != (int(first) - 1 + i) % 65521 + 1:
+                jump = omit
+            assert v * 262144 == (int(first) - 1 + i + jump) % 65521 + 1, (path.name, i, frames, first, v * 262144)
+        assert jump == omit
+    print("PASS JACK ramp with one known gap in" if omit else "PASS complete JACK ramp in",
+          len(paths), "unique WAVs", flush=True)
 
 
 def run(call, app, voice, send, close, tap):
@@ -131,9 +139,27 @@ def run(call, app, voice, send, close, tap):
 
     print("GPUI capture", mode, "target", target, "workspaces", len(files()), flush=True)
     start_tap = read_tap()
-    if mode == "series":
+    if mode == "gap":
+        import mmap
+        initial = sync()
+        original = call("session.regions")["value"]
+        with Path("omit-cycle").open("r+b") as signal, mmap.mmap(signal.fileno(), 1) as flag:
+            arm()
+            observe(True, True, origin + 6144)
+            assert flag[0] == 0
+            flag[0] = 1
+            time.sleep(.2)
+            assert flag[0] == 2, "JACK fixture did not omit a period"
+        result = stop()
+        rows = call("session.regions")["value"]
+        new = [r for r in rows if r not in original]
+        assert len(new) == 1
+        print("Omitted one JACK cycle", result["block_size"], "xruns", result["xruns"],
+              "take", result.get("last_capture_xruns"), flush=True)
+    elif mode == "series":
         initial = sync()
         baseline = initial["xruns"]
+        total = initial.get("capture_xruns_total")
         time.sleep(.15)
         arm()
         for i in range(count):
@@ -152,7 +178,9 @@ def run(call, app, voice, send, close, tap):
             if i % 10 == 0:
                 print("GUI_TAKE", *snapshots[-1], flush=True)
         time.sleep(.16)
-        stop()  # keep the extra readiness take and verify it, too
+        last = stop()  # keep the extra readiness take and verify it, too
+        if total is not None:
+            print("GPUI capture XRUN", last["capture_xruns_total"] - total, flush=True)
         with Path("timings.csv").open("x") as stream:
             writer = csv.writer(stream)
             writer.writerow(("take", "editor_us", "next_us", "xruns", "revision"))
@@ -213,5 +241,9 @@ def run(call, app, voice, send, close, tap):
         assert len(captured) == len(rows)
         added = [r for r in captured if r.get("id") in {row["id"] for row in new}]
         assert len(added) == len(new)
-        check_waves(saved, document, added)
+        check_waves(saved, document, added, result["block_size"] if mode == "gap" else 0)
+        if mode == "gap":
+            assert result.get("last_capture_xruns") == 1, "an omitted period must cause one warning"
+            assert result["capture_xruns_total"] == initial["capture_xruns_total"] + 1
+            assert gaps == 0, "source itself was not continuous"
     print("PASS GPUI saved copy", len(captured), flush=True)

@@ -50,6 +50,8 @@ impl SessionOwner {
             record_enabled: self.armed,
             recording: self.recording,
             master_peak_db: None,
+            xruns: 0,
+            capture_xruns: 0,
         }
     }
 

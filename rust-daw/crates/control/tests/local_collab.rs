@@ -70,6 +70,8 @@ impl Host {
             recording: false,
             auto_play: true,
             master_peak_db: None,
+            xruns: 0,
+            capture_xruns: 0,
         }
     }
     fn snapshot(&self) -> Snapshot {

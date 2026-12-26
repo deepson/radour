@@ -1197,14 +1197,14 @@ impl Live {
                             cx.notify();
                         }
                     }
-                    self.recorded = levels.capture_xruns;
+                    self.recorded = levels.transport.capture_xruns;
                     self.input_peak = levels.input_peak_db;
                     let t = levels.transport;
                     self.knobs.trails.update(&t, self.state.as_deref());
                     if let Some(pass) = t.fader_pass() {
                         self.follow_pass(pass);
                     }
-                    let x = levels.xruns;
+                    let x = t.xruns;
                     if self.state.as_ref().is_some_and(|s| s.midi_take.is_some()) {
                         self.midi_preview.append(
                             t.analysis.as_ref().map_or(0, |a| a.pass),

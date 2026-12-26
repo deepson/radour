@@ -21,6 +21,7 @@
 #ifndef __libardour_jack_audiobackend_h__
 #define __libardour_jack_audiobackend_h__
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -224,7 +225,8 @@ class JACKAudioBackend : public AudioBackend {
   private:
 	std::shared_ptr<JackConnection>  _jack_connection;
 	bool            _running;
-	bool            _freewheeling;
+	std::atomic<bool> _freewheeling;
+	std::atomic<uint32_t> _clock_epoch {0};
 	std::map<DataType,size_t> _raw_buffer_sizes;
 
 	std::vector<jack_native_thread_t> _jack_threads;

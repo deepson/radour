@@ -333,6 +333,8 @@ struct Desk {
     changed: bool,
     xruns: u32,
     failed_takes: u64,
+    last_capture_xruns: u32,
+    capture_xruns_total: u64,
 }
 fn capture_write_failed(error: &engine::Error) -> bool {
     matches!(error, engine::Error::Rejected { code, .. } if code == "capture_write_failed")
@@ -413,6 +415,8 @@ impl Desk {
             changed: false,
             xruns: 0,
             failed_takes: 0,
+            last_capture_xruns: 0,
+            capture_xruns_total: 0,
         })
     }
     fn publish(&mut self, tx: &SyncSender<Event>) -> DawResult<()> {
@@ -453,6 +457,17 @@ impl Desk {
         self.finish_capture(false)
     }
     fn finish_capture(&mut self, discard: bool) -> DawResult<String> {
+        let message = self.commit_capture(discard)?;
+        if !discard && self.last_capture_xruns > 0 {
+            Ok(format!(
+                "XRUN при записи ×{}. Проверьте дубль на пропуски. {message}",
+                self.last_capture_xruns
+            ))
+        } else {
+            Ok(message)
+        }
+    }
+    fn commit_capture(&mut self, discard: bool) -> DawResult<String> {
         let at = self.state.punch.ok_or("Запись не запущена")?;
         let before = self.state.regions.clone();
         let before_music = self.state.music.clone();
@@ -468,7 +483,14 @@ impl Desk {
             self.engine.finish_record()
         };
         self.state.snap = match result {
-            Ok(snap) => snap,
+            Ok(snap) => {
+                self.xruns = snap.session.transport.xruns;
+                if !discard {
+                    self.last_capture_xruns = snap.session.transport.capture_xruns;
+                    self.capture_xruns_total += u64::from(self.last_capture_xruns);
+                }
+                snap
+            }
             Err(e @ engine::Error::Rejected { .. }) if capture_write_failed(&e) => {
                 // A failed lane and its intact partners share one revision. Resync
                 // before accepting another command, even when the stop was automatic.
@@ -1529,7 +1551,8 @@ impl Desk {
         let s = &self.state.snap.session;
         Ok(
             json!({"revision":self.state.snap.version.revision,"name":s.name,"snapshot":self.state.active_version(),"rate":s.rate,"frame":s.transport.sample,"end":s.end,"tick":s.transport.tick,"analysis":s.transport.analysis,"export":s.transport.export(),"playing":s.transport.rolling,"stopped":s.transport.stopped,"speed":s.transport.analysis.as_ref().map(|a|a.speed),
-            "pending_fader":self.state.pending_fader,"follow_regions":s.follow_regions,"adjusting":s.transport.adjusting,"auto_play":s.transport.auto_play,"auto_input":self.state.music.auto_input,"session_monitor":self.state.music.session_monitor,"selected_cue":self.state.cues.as_ref().and_then(|sheet|sheet.selected),"recording":self.state.punch.is_some(),"capturing":s.transport.recording && !s.transport.analysis.as_ref().is_some_and(|a|a.count_in_remaining>0),"xruns":self.xruns,"failed_takes":self.failed_takes,"backend":"JACK","block_size":s.block_size,"plugins":self.state.ports.plugins,
+            "pending_fader":self.state.pending_fader,"follow_regions":s.follow_regions,"adjusting":s.transport.adjusting,"auto_play":s.transport.auto_play,"auto_input":self.state.music.auto_input,"session_monitor":self.state.music.session_monitor,"selected_cue":self.state.cues.as_ref().and_then(|sheet|sheet.selected),"recording":self.state.punch.is_some(),"capturing":s.transport.recording && !s.transport.analysis.as_ref().is_some_and(|a|a.count_in_remaining>0),"xruns":self.xruns,"failed_takes":self.failed_takes,
+            "last_capture_xruns":self.last_capture_xruns,"capture_xruns_total":self.capture_xruns_total,"backend":"JACK","block_size":s.block_size,"plugins":self.state.ports.plugins,
             "tracks":s.tracks.iter().map(|t|json!({"name":t.name,"id":t.id,"gain":t.gain,"max_gain":t.max_gain,"writable":t.writable,"muted":t.muted,"mute_writable":t.mute_writable})).collect::<Vec<_>>()}),
         )
     }
@@ -2150,7 +2173,7 @@ impl Job {
                 d.publish(&self.tx)?;
             }
             let meter = &mut levels.transport;
-            d.xruns = levels.xruns;
+            d.xruns = meter.xruns;
             let punching = d.state.music.punch_in || d.state.music.punch_out;
             if meter.fader_pass().is_some() && meter.stopped && !meter.rolling {
                 let saved = d.finish_fader(false)?;

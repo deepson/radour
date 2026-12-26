@@ -59,6 +59,8 @@ fn snapshot(me: Peer) -> Snapshot {
                 stopped: true,
                 auto_play: false,
                 master_peak_db: None,
+                xruns: 0,
+                capture_xruns: 0,
                 record_enabled: false,
                 recording: false,
             },
