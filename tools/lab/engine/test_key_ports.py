@@ -7,7 +7,7 @@ import time
 import xml.etree.ElementTree as ET
 
 
-def exercise(call, invoke, key, click, double, wait_for, page, shot, voice, effects, reopen, children):
+def exercise(call, invoke, key, click, double, wait_for, page, shot, voice, effects, reopen, children, control):
     assert Path.cwd()==Path("/test") and not Path("/dev/snd").exists()
 
     def start():
@@ -70,10 +70,11 @@ def exercise(call, invoke, key, click, double, wait_for, page, shot, voice, effe
         print("DETECTOR",devices,apps,flush=True)
         key("Escape")
         return (134+21*devices.index("KeyProbe:capture_key"),
-                153+21*(len(devices)+apps.index("KeyProbe:envelope")))
+                153+21*(len(devices)+apps.index("KeyProbe:envelope")),
+                153+21*(len(devices)+len(apps)-2))
 
     probe=start()
-    device,app=ports()
+    device,app,offline=ports()
     grid=dict(enabled=True,sources="tracks",targets="apps",row=0,column=0)
     info=call("workspace.connections",**grid)["connections"]
     call("workspace.connections",**dict(grid,row=info["sources_list"].index("Ника  ·  1"),
@@ -115,15 +116,33 @@ def exercise(call, invoke, key, click, double, wait_for, page, shot, voice, effe
     assert detector()==[1] and linked("envelope"),wiring()
     assert signal()<dry*.45
     print("PASS no key leakage and separate JACK application input",flush=True)
+    jack()
+    click(688,device)
+    time.sleep(.4)
+    assert detector()==[2]
     call("session.save")
     probe.communicate("q",timeout=4)
     saved=reopen()
     hints=ET.parse(saved).findall(".//Processor/Extra/RadourPortHints/Hint")
-    assert [h.get("name") for h in hints]==["KeyProbe:envelope"]
+    assert sorted(h.get("name") for h in hints)==["KeyProbe:capture_key","KeyProbe:envelope"]
     assert detector()==[0]
     panel()
     jack()
     shot("key-offline")
+    rev=call("workspace.status")["revision"]
+    click(773,offline)
+    assert call("workspace.status")["revision"]==rev
+    control(True,b"Shift_L")
+    click(773,offline)
+    control(False,b"Shift_L")
+    time.sleep(.45)
+    assert call("workspace.status")["revision"]==rev+1 and detector()==[0]
+    call("session.save")
+    copies=set(Path("exports").glob("dawlab-*/Studio/Studio.ardour"))-{saved}
+    assert any([h.get("name") for h in ET.parse(f).findall(".//Processor/Extra/RadourPortHints/Hint")]==["KeyProbe:envelope"] for f in copies)
+    print("PASS ordinary click leaves labels intact, Shift forgets only one missing detector port",flush=True)
+    jack()
+    shot("key-forgotten")
     probe=start()
     click(730,92)
     shot("key-back")
