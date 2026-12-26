@@ -26,7 +26,10 @@ struct Deadline {
     ~Deadline() { deadline_ns = previous; }
 };
 
-inline bool transfer(int fd, iovec* pieces, size_t count, bool writing) noexcept {
+inline bool transfer(int fd, iovec* pieces, size_t count, bool writing,
+                     bool* untouched_timeout = nullptr) noexcept {
+    bool untouched = true;
+    if (untouched_timeout) *untouched_timeout = false;
     while (count) {
         while (count && !pieces->iov_len) { ++pieces; --count; }
         if (!count) break;
@@ -39,13 +42,19 @@ inline bool transfer(int fd, iovec* pieces, size_t count, bool writing) noexcept
         if (n < 0) {
             if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) return false;
             const auto left = deadline_ns - monotonic_ns();
-            if (left <= 0) return false;
+            if (left <= 0) {
+                if (untouched_timeout && untouched && errno != EINTR) *untouched_timeout = true;
+                return false;
+            }
             const timespec limit{left / 1000000000, left % 1000000000};
             pollfd p{fd, short(writing ? POLLOUT : POLLIN), 0};
             const int rc = ppoll(&p, 1, &limit, nullptr);
-            if (!rc || (rc < 0 && errno != EINTR)) return false;
+            // A descheduled reader can wake with a timeout after the
+            // reply arrived. Try one final nonblocking read in that case.
+            if ((!rc && writing) || (rc < 0 && errno != EINTR)) return false;
             continue;
         }
+        untouched = false;
         auto used = size_t(n);
         while (count && used >= pieces->iov_len) {
             used -= pieces->iov_len;

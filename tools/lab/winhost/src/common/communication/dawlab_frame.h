@@ -23,14 +23,19 @@ inline constexpr uint64_t maximum = UINT32_MAX;
 #ifndef __WINE__
 // VST2 DSP requests fit the short frame. A partial write or malformed ACK
 // retires this instance. Never read a late ACK as the next block's response.
-inline bool exchange_ack(int fd, void* data, size_t size) noexcept {
+inline bool read_ack(int fd, bool* pending = nullptr) noexcept {
+    Header head{};
+    std::array<unsigned char, initial> padding{};
+    iovec in[] = {{head.data(), sizeof(head)}, {padding.data(), initial}};
+    return transfer(fd, in, 2, false, pending) && head[0] == magic && head[1] == 0;
+}
+inline bool exchange_ack(int fd, void* data, size_t size, bool* pending = nullptr) noexcept {
+    if (pending) *pending = false;
     if (size > initial) return false;
     Header head{magic, size};
     std::array<unsigned char, initial> padding{};
     iovec out[] = {{head.data(), sizeof(head)}, {data, size}, {padding.data(), initial-size}};
-    iovec in[] = {{head.data(), sizeof(head)}, {padding.data(), initial}};
-    return transfer(fd, out, 3, true) && transfer(fd, in, 2, false)
-        && head[0] == magic && head[1] == 0;
+    return transfer(fd, out, 3, true) && read_ack(fd, pending);
 }
 #endif
 

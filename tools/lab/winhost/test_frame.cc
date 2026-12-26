@@ -83,6 +83,29 @@ int main() {
     }
     assert(dawlab::failed_instances==0);
 
+    // A completely late ACK may be drained exactly once before reusing
+    // SHM. Neither a partial frame nor a broken peer is recoverable.
+    for (int scenario=0; scenario<4; ++scenario) {
+        Socket a(ctx), b(ctx);
+        asio::local::connect_pair(a,b);
+        std::array<unsigned char,192> bytes{};
+        dawlab::Header head{dawlab::magic,0};
+        std::memcpy(bytes.data(),&head,sizeof(head));
+        if (scenario==1) asio::write(b,asio::buffer(bytes,17));
+        if (scenario==2) b.close();
+        bool pending=true;
+        uint8_t sample=1;
+        {
+            dawlab::Deadline timeout(1000000);
+            assert(!dawlab::exchange_ack(a.native_handle(),&sample,1,&pending));
+            assert(pending==(scenario==0 || scenario==3));
+        }
+        if (!pending) continue;
+        if (!scenario) asio::write(b,asio::buffer(bytes));
+        dawlab::Deadline immediate(0);
+        assert(dawlab::read_ack(a.native_handle())==(scenario==0));
+        assert(!dawlab::read_ack(a.native_handle()));
+    }
     // Budget the actual configured quantum. Verify uses a separate worker.
     setenv("DAWLAB_HOST_LIVE", "1", 1);
     dawlab::Budget audio;

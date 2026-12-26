@@ -79,7 +79,9 @@ def fixture():
 def targets(grouped):
     # Only the two generated modules in our PID namespace. Never signal a
     # caller-selected PID, another prefix or any processes by name alone.
-    assert Path("/proc/1/root/test/dry-input").samefile("/test/dry-input")
+    assert Path(__file__) == Path("/winhost/faults.py") and Path.cwd() == Path("/test")
+    assert os.environ["HOME"] == "/test/home" and not Path("/dev/snd").exists()
+    assert Path("/proc/1/root/test/v2/ClickProbe.dll").samefile("/test/v2/ClickProbe.dll")
     result = {}
     for maps in Path("/proc").glob("[0-9]*/maps"):
         try:
@@ -165,7 +167,14 @@ def render(session, fault=None, grouped=False, pause=False):
     return samples
 
 
-def record(session, fault, grouped):
+def position(source):
+    source.stdin.write("?")
+    source.stdin.flush()
+    xruns, frames = map(int, source.stdout.readline().split())
+    return xruns, frames
+
+
+def record(session, fault, grouped, source):
     if fault:
         module, sig = fault
     f = duplicate(session)
@@ -177,16 +186,23 @@ def record(session, fault, grouped):
     port, = p.call("live.ports")["inputs"]
     hosts = targets(grouped) if fault else {}
     p.call("transport.seek", 0)
+    start_xruns, start_frame = position(source)
     assert p.call("take.start", port, 0)["transport"]["recording"]
     time.sleep(.35)
     middle = p.call("transport.status")
     assert middle["recording"] and middle["sample"] > 0
+    mid_xruns, mid_frame = position(source)
     if fault:
         inject(hosts[module], sig)
     time.sleep(.45)
     end = p.call("transport.status")
     assert end["recording"] and end["sample"] > middle["sample"] + 12000
     result = p.call("take.finish")
+    last_xruns, last_frame = position(source)
+    print("JACK source at injection/end", mid_frame-start_frame, last_frame-start_frame,
+          "source xruns", mid_xruns-start_xruns, last_xruns-start_xruns,
+          "transport", middle["sample"], end["sample"],
+          "capture xruns", result["transport"]["capture_xruns"], flush=True)
     assert result["transport"]["capture_xruns"] == 0, result["transport"]
     rows = p.call("session.regions")
     assert len(rows) == len(before) + 1
@@ -214,6 +230,7 @@ def record(session, fault, grouped):
     for i, value in enumerate(data):
         expected = (first-1+i) % 524287 + 1
         assert value*1048576 == expected, (i, value, expected, len(data))
+    assert start_xruns == last_xruns, (start_xruns, mid_xruns, last_xruns)
     print("PASS dry WAV", (module, sig.name) if fault else "control", len(data), "samples", "xruns", end["capture_xruns"],
           "hosts", hosts, "sha256", hashlib.sha256(data).hexdigest(), flush=True)
     # Check the auto-saved copy itself, including the recovered processor
@@ -248,7 +265,7 @@ def exercise(directory, mode):
         sp.run(["pw-link", output, "synthetic-input:input_MONO"], check=True, timeout=5)
         try:
             if mode == "dry":
-                record(session, None, False)
+                record(session, None, False, source)
                 return
             for grouped in (False, True):
                 if grouped:
@@ -261,7 +278,7 @@ def exercise(directory, mode):
                             continue
                         print("RUN", name, flush=True)
                         fault = (module, sig)
-                        saved = record(session, fault, grouped)
+                        saved = record(session, fault, grouped, source)
                         assert render(saved) == reference, "recovered recording changed reference mix"
                         render(saved, fault, grouped)
                         assert render(saved) == reference, "recovered export changed reference mix"

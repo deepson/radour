@@ -475,6 +475,8 @@ pub(super) struct Rack {
     owner: WindowHandle<Live>,
     key_target: Rc<Cell<Option<u64>>>,
     pub settings: Settings,
+    observed: std::sync::Weak<daw_control::engine::Music>,
+    lost_slot: Option<String>,
     windows: Option<Screen>,
     panels: Vec<Panel>,
     epoch: u64,
@@ -496,6 +498,8 @@ impl Rack {
             message: String::new(),
             thumbnails: Default::default(),
             settings: init.settings,
+            observed: Default::default(),
+            lost_slot: None,
             windows: init.windows,
             panels: Vec::new(),
             epoch: 0,
@@ -822,6 +826,31 @@ impl Live {
         cx.notify();
     }
     pub(super) fn poll_rack(&mut self, cx: &mut Context<Self>) {
+        // Only inspect a newly published graph. A failed native processor
+        // reports the short VST display even if its editor was never opened.
+        if let Some(state) = self.state.as_ref()
+            && self.host.observed.as_ptr() != Arc::as_ptr(&state.music)
+        {
+            self.host.observed = Arc::downgrade(&state.music);
+            let lost = state
+                .music
+                .console
+                .iter()
+                .flat_map(|strip| &strip.slots)
+                .find(|slot| slot.windows && slot.controls.iter().any(|c| c.display == "VST ERR"));
+            if let Some(slot) = lost {
+                if self.host.lost_slot.as_ref() != Some(&slot.id) {
+                    self.host.lost_slot = Some(slot.id.clone());
+                    self.status = format!(
+                        "Сбой Windows VST «{}». Эффект пропущен. Для восстановления откройте сохранённую копию заново.",
+                        slot.name
+                    );
+                    cx.notify();
+                }
+            } else {
+                self.host.lost_slot = None;
+            }
+        }
         // An unrelated preview becoming ready must not redraw the timeline.
         let mut current = None;
         for (uri, frame) in self.host.pictures.try_iter().take(6) {

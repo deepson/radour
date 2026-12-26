@@ -230,6 +230,20 @@ static void show_windows (std::shared_ptr<PluginInsert> const& fx,std::string co
 }
 static void close_windows () {win_editors.clear ();}
 static void pump_windows () {
+    // Faults change the parameter displays even without an editor. Use
+    // the same deferred refresh as a native edit, off the audio thread.
+    // The owner defers this during a take and publishes after take.finish.
+    if (windows_live && windows_used) {
+        static gint64 next_check=0;
+        static bool previous=false;
+        auto now=g_get_monotonic_time ();
+        if (now>=next_check) {
+            next_check=now+250000;
+            bool failed=windows_host_failed ();
+            if (failed && !previous) windows_changed.store (true);
+            previous=failed;
+        }
+    }
     if (win_editors.empty ()) return;
     for (int i=0;i<8 && g_main_context_iteration (nullptr,false);++i) {}
     for (auto it=win_editors.begin ();it!=win_editors.end ();)

@@ -32,10 +32,13 @@ def run_fixture():
     parser.add_argument("--discover-only", action="store_true", help="stop before activation or running plugins")
     parser.add_argument("--embedded", action="store_true", help="Drive the real editors through the channel surface")
     parser.add_argument("--external", action="store_true", help="Switch from a populated catalog to an existing Wine prefix")
+    parser.add_argument("--ui-fault", action="store_true", help="check GPUI warning and save after losing VST2")
     parser.add_argument("--faults", choices=["dry", "all", "v2-crash", "v2-hang", "v3-crash",
                                               "v3-hang", "group-crash", "group-hang"],
                         help="exercise capture and export directly in libardour")
     opt = parser.parse_args()
+    if opt.ui_fault and (not opt.embedded or opt.discover_only):
+        parser.error("--ui-fault requires --embedded")
     if opt.faults and (opt.embedded or opt.external or opt.discover_only):
         parser.error("run --faults separately from GUI checks")
     client = opt.gpui.resolve()
@@ -79,8 +82,12 @@ def run_fixture():
                              (xbin.resolve(), "/xbin"), (client/"examples", "/examples"),
                              (host, "/kit/GPUI/host"), (client/"bin", "/kit/GPUI/bin")]:
             cmd.extend(["--ro-bind", path, target])
+        if opt.faults or opt.ui_fault:
+            cmd.extend(["--ro-bind", HERE.parent/"winhost", "/winhost"])
         if opt.faults:
-            cmd.extend(["--ro-bind", HERE.parent/"winhost", "/winhost", "--setenv", "TEST_FAULTS", opt.faults])
+            cmd.extend(["--setenv", "TEST_FAULTS", opt.faults])
+        if opt.ui_fault:
+            cmd.extend(["--setenv", "TEST_UI_FAULT", "1"])
         # Exercise the entire path with the old bridge inaccessible.
         for path in [*Path("/usr/bin").glob("yabridge*"), *Path("/usr/lib").glob("libyabridge*.so")]:
             if path.is_file() and not path.is_symlink():
@@ -654,6 +661,19 @@ def private():
         assert [s["controls"][0]["value"] for s in windows()] == [.25, .5]
         key("Escape", 1)
         key("Escape", 0)
+        call("session.save")
+    if os.environ.get("TEST_UI_FAULT"):
+        import signal
+        sys.path.insert(0, "/winhost")
+        import faults
+        pid = faults.targets(False)[faults.MODULES[0]]
+        faults.inject(pid, signal.SIGKILL)
+        wait(lambda: "Сбой Windows VST" in call("workspace.status")["notice"])
+        assert "Lab Click Probe" in call("workspace.status")["notice"]
+        assert windows()[0]["controls"][0]["display"] == "VST ERR"
+        assert windows()[1]["controls"][0]["value"] == .5
+        shot("fault")
+        print("PASS GPUI warning", call("workspace.status")["notice"], flush=True)
         call("session.save")
     input_at(1664, 20)
     assert app.wait(timeout=45) == 0
