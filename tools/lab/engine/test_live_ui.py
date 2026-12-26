@@ -658,7 +658,7 @@ def test_window():
                     print("PINS",initial,flush=True)
                     assert not initial["manual"] and initial["incoming"]==[[0,None]] and initial["outgoing"]==[[0]]
                     assert not initial["sidechain"] and initial["sinks"][1][1]
-                    for n in (1,2,8,2):
+                    for n in (1,2,8,16,2):
                         copies(n)
                     print("TWO",pins(),flush=True)
                     assert pins()["manual"]
@@ -681,7 +681,7 @@ def test_window():
                     for mode in [dict(instance=2,pin=0,channel=0),dict(instance=1,pin=2,channel=0),dict(instance=1,pin=0,channel=1)]:
                         assert invoke("console.pin",**target,path="in",enabled=True,**mode)["isError"]
                     assert pins()==wired
-                    print("PASS 1, 2 and 8 instances, fanout, replacement, thru, native defaults, undo and invalid pins",flush=True)
+                    print("PASS 1, 2, 8 and 16 instances, fanout, replacement, thru, native defaults, undo and invalid pins",flush=True)
                     call("console.pin_count",**target,count=0)
                     call("console.pin_default",**target)
                     assert pins()==initial,pins()
@@ -690,7 +690,9 @@ def test_window():
                     double(350,224)
                     shot("pins-header")
                     assert view()["plugin"]["slot"]==fx["id"]
-                    click(805,66)
+                    # The stock ACE bundle has no external editor button.
+                    # "Ports" is anchored immediately left of the close box.
+                    click(930,66)
                     shot("pins-default")
                     click(354,46)
                     click(355,84)
@@ -4496,6 +4498,12 @@ def test_window():
                     assert script.wait(timeout=15)==0
                     print("PASS reopened recorded automation, Lua touch and cancel",flush=True)
                     return
+                if os.getenv("MIDI_RETURN")=="1":
+                    from runpy import run_path
+                    run_path("/midi_return.py")["exercise"](call,key,wait_view,wait_for,children)
+                    click(width-17,14)
+                    assert app.wait(timeout=20)==0
+                    return
                 if os.getenv("MIDI_GRID")=="1":
                     args=dict(enabled=True,sources="tracks",targets="tracks",row=0,column=0)
                     key("m",alt=True,shift=True)
@@ -4581,7 +4589,8 @@ def test_window():
                         call("workspace.midi_connections",**banks)
                         key("Return")
                         wait_view(lambda v:v["connections"] and v["connections"]["connected"])
-                        assert "midi_external_in" not in instrument()
+                        assert "midi_external_in" not in instrument() and "port_hints" not in instrument()
+                        assert grid["target"] == {"route":keys,"channel":0}
                         shot("midi-input")
                         def wiring():
                             return sp.check_output(["jack_lsp","-c"],text=True).splitlines()
@@ -4622,18 +4631,36 @@ def test_window():
                     saved,=set(Path("exports").glob("dawlab-*/Studio/Studio.ardour"))-references
                     click(width-17,14)
                     assert app.wait(timeout=15)==0
+                    hints=ET.parse(saved).findall(f'Routes/Route[@id="{keys}"]/Extra/RadourPortHints/Hint')
+                    assert [(h.get("name"),h.get("channel")) for h in hints]==[(target,"0")], [h.attrib for h in hints]
                     Path("ports.lua").write_text("""
                         local grid=daw.workspace.midi_connections({enabled=true,sources="tracks",targets="tracks",row=0,column=1}).connections
                         assert(grid.connected and grid.midi)
                         daw.console.midi_patch({route="%s",out=0,target="%s",["in"]=0,enabled=false})
+                        local v=daw.workspace.midi_connections({enabled=true,sources="tracks",targets="apps",row=0,column=0})
+                        assert(#v.connections.targets_list==0)
                         return 17
                     """%(keys,piano))
                     script=sp.Popen(launch[:3]+[str(saved.absolute()),"--live","--lua","/test/ports.lua"],stdout=sp.PIPE,text=True)
                     children.append(script)
                     assert int(script.stdout.readline())==17
+                    returned=sp.Popen(["jack_midi_dump"],stdout=sp.DEVNULL)
+                    children.append(returned)
                     time.sleep(.7)
+                    key("F5")
+                    time.sleep(.5)
+                    assert not peers(target),wiring()
+                    shot("midi-remembered")
+                    key("Return")
+                    time.sleep(.5)
+                    assert any(p.startswith("DAW Lab:") for p in peers(target)),wiring()
+                    key("Return")
+                    time.sleep(.5)
+                    assert not peers(target)
+                    key("Escape")
                     click(width-17,14)
                     assert script.wait(timeout=15)==0
+                    print("PASS remembered absent MIDI port, explicit reconnect and detach",flush=True)
                     print("PASS saved, reopened and changed MIDI links from Lua",flush=True)
                     return
                 if os.getenv("BINDINGS")=="1":
@@ -5208,7 +5235,35 @@ def test_window():
                     assert script.wait(timeout=15)==0
                     print("PASS Lua arrangement and independent reopen",flush=True)
                     return
-                if os.getenv("DUCKING")=="1":
+                if os.getenv("DUCKING")=="1" or os.getenv("ACE_DUCKING")=="1":
+                    def export_route(label, route):
+                        call("export.start",label=label,start=0,end=384000,format="wav",bits=32,normalize=False,peak=-1.,dither=False,routes=[route])
+                        for _ in range(160):
+                            report=call("session.status")["export"]
+                            if report and report["state"]!="running":break
+                            time.sleep(.075)
+                        assert report["state"]=="finished",report
+                        path,=Path("exports").glob("dawlab-*/Studio/export/"+label+"/*.wav")
+                        sf=c.CDLL("libsndfile.so.1")
+                        sf.sf_open.restype=c.c_void_p
+                        sf.sf_readf_float.restype=c.c_longlong
+                        meta=(c.c_int*8)()
+                        f=c.c_void_p(sf.sf_open(os.fsencode(path),0x10,c.byref(meta)))
+                        assert f and meta[2]==48000 and meta[3] in [1,2],list(meta)
+                        try:
+                            buf=(c.c_float*(384000*meta[3]))()
+                            assert sf.sf_readf_float(f,buf,c.c_longlong(384000))==384000
+                        finally:
+                            sf.sf_close(f)
+                        return buf
+                    if os.getenv("ACE_DUCKING")=="1":
+                        from runpy import run_path
+                        run_path("/signal_path.py")["exercise"](call,invoke,console,view,export_route)
+                        click(width-17,14)
+                        assert app.wait(timeout=20)==0
+                        return
+                    def export(label):
+                        return export_route(label,route)
                     import math
                     uri="http://lsp-plug.in/plugins/lv2/sc_compressor_stereo"
                     key_route=voice()["id"]
@@ -5260,26 +5315,6 @@ def test_window():
                     assert controls["sidechain type"]["value"]==2
                     for k,v in [("attack threshold",.006),("attack time",5.),("release time",70.),("ratio",6.)]:
                         call("console.value",**target,index=controls[k]["index"],value=v)
-                    def export(label):
-                        call("export.start",label=label,start=0,end=384000,format="wav",bits=32,normalize=False,peak=-1.,dither=False,routes=[route])
-                        for _ in range(160):
-                            report=call("session.status")["export"]
-                            if report and report["state"]!="running":break
-                            time.sleep(.075)
-                        assert report["state"]=="finished",report
-                        path,=Path("exports").glob("dawlab-*/Studio/export/"+label+"/*.wav")
-                        sf=c.CDLL("libsndfile.so.1")
-                        sf.sf_open.restype=c.c_void_p
-                        sf.sf_readf_float.restype=c.c_longlong
-                        meta=(c.c_int*8)()
-                        f=c.c_void_p(sf.sf_open(os.fsencode(path),0x10,c.byref(meta)))
-                        assert f and meta[2]==48000 and meta[3] in [1,2],list(meta)
-                        try:
-                            buf=(c.c_float*(384000*meta[3]))()
-                            assert sf.sf_readf_float(f,buf,c.c_longlong(384000))==384000
-                        finally:
-                            sf.sf_close(f)
-                        return buf
                     before=export("Dry")
                     rev=view()["revision"]
                     call("console.pin_key",**target,source=key_route)
@@ -16288,6 +16323,9 @@ def test_window():
             state = wait_for(recording=False, playing=False)
             def score():
                 return call("music.snapshot")
+            if os.getenv("PIN_ROUTING") == "1":
+                from runpy import run_path
+                return run_path("/routing.py")["exercise"](call, invoke, wait_for, click, control, launch, app, children, width)
             original = score()
             assert original['ppqn']==1920 and original['scenes']==[0,1] and len(original['buses'])==8
             clip = next(c for c in original['clips'] if c['name']=='Keys')
@@ -16657,7 +16695,11 @@ def check_workspace(root, report, edits=False, plugins=False, sends=False, lanes
     with tempfile.TemporaryDirectory() as work:
         tmp=Path(work)
         master=tmp/"master.wav"
-        sp.run([root/"run.sh","--music-wav",edited,master],check=True,timeout=90)
+        # --tree identifies the read-only Waf libraries. Always render with
+        # the very same host that received this window's edits.
+        renderer = Path(__file__).resolve().parents[1] / "music/render.py"
+        sp.run([sys.executable, "-B", renderer, host.parent, STUDIO_BIN.parent, edited, master],
+               check=True, timeout=90)
         data=payload(master,"float",768000)
         assert any(data)
         # Ardour loads its bundled LV2 directory before LV2_PATH. Match DSP
@@ -16772,7 +16814,7 @@ def check_workspace(root, report, edits=False, plugins=False, sends=False, lanes
             if packaged:
                 native(tmp/(label+"-profile"),"/usr/bin/ardour9-export",*args,lv2="/usr/lib/ardour9/LV2")
             else:
-                env=dict(HOME=str(tmp/label),PATH="/usr/bin:/bin",LC_ALL="C",ARDOUR_DLL_PATH=str(dll),
+                env=dict(HOME=str(tmp/label),PATH="/usr/bin:/bin",LC_ALL="C",ARDOUR_DLL_PATH=str(dll),ARDOUR_NO_PATCHFILES="1",
                          ARDOUR_CONFIG_PATH="/etc/ardour9",ARDOUR_DATA_PATH="/usr/share/ardour9",
                          LD_LIBRARY_PATH=str(system),LV2_PATH=lv2)
                 if loudness:
@@ -17100,12 +17142,14 @@ def run():
     parser.add_argument("--shuttle",action="store_true")
     parser.add_argument("--fader-pass",action="store_true")
     parser.add_argument("--midi-grid",action="store_true")
+    parser.add_argument("--midi-return",action="store_true")
     parser.add_argument("--bindings",action="store_true")
     parser.add_argument("--cue-range",action="store_true")
     parser.add_argument("--roles",action="store_true")
     parser.add_argument("--sections",action="store_true")
     parser.add_argument("--arrange",action="store_true")
     parser.add_argument("--ducking",action="store_true")
+    parser.add_argument("--ace-ducking",action="store_true",help="Voice bus, aux reverb and external key with bundled ACE effects")
     parser.add_argument("--midi-export",action="store_true")
     parser.add_argument("--overview",action="store_true")
     parser.add_argument("--editor-views",action="store_true")
@@ -17173,9 +17217,20 @@ def run():
     parser.add_argument("--dual", action="store_true")
     parser.add_argument("--pcm", action="store_true",help="compare workspace edit to local stock Ardour 9")
     parser.add_argument("--music",action="store_true")
+    parser.add_argument("--pin-routing", action="store_true", help="Exercise instrument pins on isolated impulses with --music --launcher --dpi 2")
     parser.add_argument("--report",type=Path)
     parser.add_argument("--trim", action="store_true", help="compensate one period of the test graph")
     args = parser.parse_args()
+    if args.midi_return:
+        if not args.workspace or not args.launcher:
+            parser.error("--midi-return requires --workspace --launcher")
+        args.parity = True
+    if args.ace_ducking:
+        if not args.workspace or not args.launcher or args.ducking:
+            parser.error("--ace-ducking requires --workspace --launcher and runs separately from --ducking")
+        args.parity = True
+    if args.pin_routing and (args.workspace or not args.music or not args.launcher or args.dpi != 2):
+        parser.error("--pin-routing requires --music --launcher --dpi 2")
     if args.record_formats: args.stereo_take=True
     if args.dense:args.motion=True
     if args.repeat or args.silence or args.pins or args.follows or args.strokes or args.splice or args.waves or args.timefx or args.switches or args.monitoring or args.exports or args.browser or args.bounce or args.cycle or args.punch or args.laps or args.trace or args.onsets or args.nudge or args.properties or args.menus or args.linked or args.cliplevel or args.crop or args.motion or args.grips or args.matrix or args.preferences or args.native_ui or args.command_menu or args.navigate or args.versions or args.import_audio or args.startup or args.analyzers or args.shuttle or args.fader_pass or args.midi_grid or args.bindings or args.cue_range or args.roles or args.sections or args.arrange or args.ducking or args.midi_export or args.overview or args.editor_views or args.region_fx or args.region_line or args.fx_slices or args.vcas or args.loudness or args.meter_scales or args.meterbridge or args.rta or args.meter_setup or args.fft or args.measurements or args.editors or args.panel_stack or args.inline_controls or args.desks or args.locations or args.plugin_load or args.virtual_keys or args.midi_take or args.midi_laps or args.midi_regions or args.fx_waves or args.fx_stereo or args.stereo_take or args.recorder or args.group_take or args.duplicate_tracks or args.remove_tracks or args.midi_bus or args.foldback or args.control_room or args.session_options or args.session_key or args.note_edit or args.piano_tools or args.response or args.response_bank or args.insert_pass or args.native_pass or args.insert_bank or args.knob_lanes or args.gain_strip or args.strip_pass or args.import_midi or args.live_graphs or args.plugin_manager or args.insert_chain or args.vst_bank or args.track_freeze or args.lsp_vst or args.record_lead or args.edges or args.groups or args.order or args.mixes or args.levels or args.ripple or args.playlists or args.strip_lanes or args.sends or args.strip or args.channels or args.takes or args.selections or args.objects or args.layers or args.tools or args.plugins: args.parity=True
@@ -17187,7 +17242,7 @@ def run():
         (root / "exports").mkdir()
         config = root / "home/.config/pipewire/pipewire.conf.d"
         config.mkdir(parents=True)
-        settings=two_sinks(CONFIG).replace("QUANTUM", "1024" if args.fx_waves else "512")
+        settings=two_sinks(CONFIG).replace("QUANTUM", "1024" if args.fx_waves or args.midi_return else "512")
         if args.stereo_take or args.group_take: settings=settings.replace("[ MONO ]","[ FL FR FC LFE RL RR SL SR ]" if args.eight_inputs or args.group_take else "[ FL FR ]")
         (config / "90-test.conf").write_text(settings)
         if args.montage:
@@ -17213,6 +17268,20 @@ def run():
                 cmd += ["--ro-bind", path, path]
         for name in ("Xvfb", "xvfb-run"):
             cmd += ["--ro-bind", Path(shutil.which(name)).resolve(), "/xbin/" + name]
+        if args.midi_return:
+            sp.run(["g++","-std=c++17","-O2",Path(__file__).with_name("test_midi_return.cc"),
+                    "-ljack","-o",root/"transpose"],check=True)
+            cmd += ["--ro-bind",root/"transpose","/transpose",
+                    "--ro-bind",Path(__file__).with_name("test_midi_return.py").resolve(),"/midi_return.py",
+                    "--setenv","MIDI_RETURN","1"]
+        if args.ace_ducking:
+            cmd += ["--ro-bind", Path(__file__).with_name("test_signal_path.py").resolve(), "/signal_path.py",
+                    "--setenv", "ACE_DUCKING", "1"]
+        if args.pin_routing:
+            import test_pin_routes
+            test_pin_routes.prepare(root / "Music")
+            cmd += ["--ro-bind", Path(test_pin_routes.__file__).resolve(), "/routing.py",
+                    "--setenv", "PIN_ROUTING", "1"]
         if args.music:
             sp.run(['g++','-std=c++17','-O2',Path(__file__).resolve().parents[1]/'music/clock.cc',
                     '-ljack','-o',root/'receiver'],check=True)
@@ -17418,6 +17487,8 @@ def run():
                 "dbus-run-session", "--", "python3", "-IB", "/check.py", "--private"]
         try:
             timeout=330 if args.lsp_vst or args.native_ui or args.response_bank else 210 if args.parity or args.plugins else (150 if args.workspace else 75)
+            if args.pin_routing:
+                timeout = 150
             if args.midi_export or args.ducking:
                 proc=sp.run(cmd,stderr=sp.STDOUT,stdout=sp.PIPE,timeout=timeout)
                 sys.stdout.buffer.write(proc.stdout)
@@ -17426,6 +17497,8 @@ def run():
                 assert b"DummyMidiBuffer: it's too late" not in proc.stdout,"out-of-order MIDI events during offline export"
             else:
                 sp.run(cmd, check=True, timeout=timeout)
+            if args.pin_routing:
+                test_pin_routes.verify(root / "exports", args.host.resolve().parent)
             if args.montage:
                 from video_test import verify
                 verify(args.tree.resolve(), args.fixture.resolve().parent/"bin/daw-video", root)

@@ -43,6 +43,10 @@ def run(profile, executable, *args, lv2=None):
         directory = profile / key
         directory.mkdir(mode=0o700, parents=True)
         env[key] = str(directory)
+    if Path(executable).name.endswith("-export"):
+        # The 9.8 CLI may exit while its MIDNAMLoader is parsing hardware
+        # descriptions. These are not used in offline audio comparisons.
+        env["ARDOUR_NO_PATCHFILES"] = "1"
     if lv2 is not None:
         env["LV2_PATH"] = str(lv2)
     result = subprocess.run([executable, *args], cwd=profile, env=env, timeout=90,

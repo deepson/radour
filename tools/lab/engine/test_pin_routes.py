@@ -1,0 +1,292 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""IO-09, PIN-04/08/09, INST-01. Run via test_live_ui.py --music --pin-routing."""
+from pathlib import Path
+import array
+import hashlib
+import shutil
+import struct
+import subprocess as sp
+import sys
+import tempfile
+import time
+import wave
+import xml.etree.ElementTree as ET
+
+
+def prepare(folder):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "music"))
+    from kit import KEYS, PADS
+    from start import embed, sequence
+    # A different MIDI time and signed L/R impulse for each pad. The right
+    # impulse also carries a unique delay so an L/R swap cannot go unnoticed.
+    events = []
+    with tempfile.TemporaryDirectory() as work:
+        bank = Path(work)
+        for i, (name, note) in enumerate(zip(PADS, KEYS, strict=True)):
+            tick = (i+1)*480
+            events += [(tick, [0x99, note, 127]), (tick+120, [0x89, note, 64])]
+            samples = [0]*64
+            samples[0] = 1000*(i+1)
+            samples[2*(11+i)+1] = -800*(i+1)
+            with wave.open(str(bank / (name+".wav")), "wb") as w:
+                w.setparams((2, 2, 48000, 0, "NONE", ""))
+                w.writeframes(struct.pack("<64h", *samples))
+        embed(folder, bank)
+    midi = folder / "interchange/Music/midifiles"
+    (midi / "Octet.mid").write_bytes(sequence(events, 7680))
+    # Keep unrelated synth notes out of the impulse comparison.
+    (midi / "Keys.mid").write_bytes(sequence([], 7680))
+
+
+def exercise(call, invoke, wait_for, click, control, launch, app, children, width):
+    assert Path.cwd() == Path("/test") and not Path("/dev/snd").exists()
+
+    def strip(name):
+        return next(r for r in call("console.snapshot")["strips"] if r["name"] == name)
+
+    def instrument(name="Octet"):
+        return next(p for p in strip(name)["slots"] if p["uri"] == "urn:dawlab:octet")
+
+    def pins():
+        return instrument()["pins"]
+
+    def shot(name):
+        time.sleep(.65)
+        sp.run(["magick", "import", "-window", "root", "/test/"+name+".png"], check=True)
+
+    def revision():
+        return call("workspace.status")["revision"]
+
+    track = strip("Octet")
+    slot = instrument()
+    target = dict(route=track["id"], slot=slot["id"])
+    initial = pins()
+    identity = list(range(16))
+    assert slot["instances"] == 1 and slot["midi_in"] == slot["midi_out"] == 1
+    assert initial["outgoing"] == [identity] and initial["incoming"] == [[]]
+    assert initial["midi"]["incoming"] == [[0]] and initial["midi"]["bypass"]
+    assert len(track["patch"]) == 16 and len({p[1] for p in track["patch"]}) == 8
+    print("PASS Octet live MIDI input, implicit bypass and eight stereo destinations", flush=True)
+
+    new = dict(kind="midi", name="Drums", count=1, master=False, channels=1, instrument="octet", at="last", target="")
+    assert invoke("console.create_at", **dict(new, kind="track"))["isError"]
+    call("console.create_at", **new)
+    created = instrument("Drums")
+    assert created["pins"] == initial and not strip("Drums")["patch"]
+    call("edit.undo")
+    call("edit.redo")
+    assert instrument("Drums")["id"] == created["id"] and instrument("Drums")["pins"] == initial
+    call("edit.undo")
+    print("PASS Octet creation, no implicit master or device, Undo/Redo", flush=True)
+
+    midi = dict(**target, type="midi", path="in", instance=0, pin=0, channel=0)
+    call("console.pin_wire", **midi, enabled=False)
+    assert pins()["midi"]["incoming"] == [[None]] and pins()["outgoing"] == [identity]
+    call("edit.undo")
+    assert pins() == initial
+    rev = revision()
+    assert invoke("console.pin_wire", **dict(midi, path="thru"), enabled=True)["isError"]
+    assert invoke("console.pin_wire", **dict(midi, type="audio"), enabled=True)["isError"]
+    assert invoke("console.pin_wire", **dict(midi, type="other"), enabled=True)["isError"]
+    mapping = dict(**target, type="audio", instances=1, incoming=[], outgoing=identity[::-1], thru=[-1]*16)
+    for bad in [dict(instances=2), dict(outgoing=[1]*16), dict(outgoing=[16]+identity[1:]),
+                dict(incoming=[0]), dict(thru=[]), dict(thru=[0]+[-1]*15)]:
+        assert invoke("console.pin_map", **(mapping | bad))["isError"]
+    assert revision() == rev and pins() == initial
+    call("edit.redo")
+    assert pins()["midi"]["incoming"] == [[None]]
+    call("console.pin_wire", **midi, enabled=True)
+    assert pins() == initial
+    print("PASS rejected maps preserve revision, redo and audio/MIDI independence", flush=True)
+
+    call("workspace.show", page="mixer")
+    shot("octet-mixer")
+    click(455,203,3)
+    shot("octet-menu")
+    click(706,243)
+    shot("octet-wiring")
+    control(True, b"Shift_L")
+    try:
+        click(497,191)
+        click(515,191)
+    finally:
+        control(False, b"Shift_L")
+    assert pins()["outgoing"] == [[1,0,*identity[2:]]], pins()
+    call("edit.undo")
+    assert pins() == initial
+    click(426,171)
+    shot("octet-midi")
+    click(547,65)
+    click(547,110)
+    assert pins()["midi"]["incoming"] == [[None]], pins()
+    call("edit.undo")
+    assert pins() == initial
+    click(40,140)
+    print("PASS GPUI swap and MIDI disconnect match MCP, one Undo each", flush=True)
+    call("console.pin_map", **mapping)
+    swapped = pins()
+    assert swapped["outgoing"] == [identity[::-1]] and swapped["midi"] == initial["midi"]
+    assert all(c["pins"] == identity[::-1] for c in call("music.snapshot")["clips"] if c["name"] == "Octet")
+    call("console.pin_default", **target)
+    assert pins() == initial
+    call("edit.undo")
+    assert pins() == swapped
+    call("edit.redo")
+    assert pins() == initial
+    call("edit.undo")
+    assert pins() == swapped
+
+    # Transient route removal is allowed while rolling. Pins cannot change
+    # topology during transport. A feedback request must not affect history.
+    out, dest, inp = track["patch"][0]
+    patch = {"route":track["id"], "target":dest, "out":out, "in":inp}
+    call("transport.play", playing=True)
+    wait_for(playing=True)
+    for on in (False, True, False, True):
+        call("console.patch", **patch, enabled=on)
+        links = strip("Octet")["patch"]
+        assert ([out, dest, inp] in links) == on and len(links) == 15+int(on)
+        assert call("session.status")["playing"]
+    assert invoke("console.pin_default", **target)["isError"] and pins() == swapped
+    call("transport.play", playing=False)
+    wait_for(playing=False)
+    print("PASS four rolling repatches and refusal of a running pin reset", flush=True)
+
+    # Two gain stages on channels 7/8 of the sixteen-channel instrument,
+    # leaving seven pairs completely dry. No offline XML wiring edits.
+    call("console.insert", route=track["id"], uri="urn:ardour:a-comp", post=False)
+    def effect():
+        return next(s for s in strip("Octet")["slots"] if s["uri"] == "urn:ardour:a-comp")
+
+    fx = dict(route=track["id"], slot=effect()["id"])
+    assert effect()["instances"] == 16 and effect()["inputs"] == effect()["outputs"] == 16
+    call("console.pin_count", **fx, count=2)
+    through = [*range(6), -1, -1, *range(8,16)]
+    call("console.pin_map", **fx, type="audio", instances=2, incoming=[6,-1,7,-1],
+         outgoing=[6,7], thru=through)
+    wired = effect()["pins"]
+    assert wired["thru"] == [None if x == -1 else x for x in through]
+    assert wired["outgoing"] == [[6],[7]] and wired["midi"]["bypass"]
+    call("console.pin_count", **fx, count=1)
+    assert len(effect()["pins"]["outgoing"]) == 1
+    call("console.pin_default", **fx)
+    call("edit.undo")
+    call("edit.undo")
+    assert effect()["pins"] == wired
+    for label, value in [("ratio",1.),("makeup",6.)]:
+        port = next(p for p in effect()["controls"] if label in p["label"].lower())
+        call("console.value", **fx, index=port["index"], value=value)
+    assert pins() == swapped
+    print("PASS 16 → 2 → 1 instances, restored two copies and 14 thru channels", flush=True)
+    stems = [r for r in call("console.snapshot")["strips"] if r["id"] in {p[1] for p in track["patch"]}]
+    assert len(stems)==8
+    call("export.start", label="Stems", start=0, end=768000, format="wav", bits=32, normalize=False,
+         peak=-1., dither=False, routes=[s["id"] for s in stems])
+    for _ in range(500):
+        job = call("session.status")["export"]
+        if job and job["state"]!="running":
+            break
+        time.sleep(.075)
+    assert job["state"]=="finished" and len(job["files"])==8, job
+    print("PASS native eight-bus stem export", job["files"], flush=True)
+    call("console.pin_default", **target)
+    call("console.pin_map", **mapping)
+    click(width-17,14)
+    assert app.wait(timeout=20) == 0
+    saved, = Path("exports").glob("dawlab-*/Music/Music.ardour")
+    Path("routing.lua").write_text("""
+        local a = {route="%s",slot="%s"}
+        local function read()
+            for _,r in ipairs(daw.console.snapshot({}).strips) do
+                for _,p in ipairs(r.slots) do
+                    if p.id==a.slot then return p.pins end
+                end
+            end
+        end
+        local function check()
+            local m=read()
+            assert(m.midi.bypass and m.midi.incoming[1][1]==0)
+            for i=1,16 do assert(m.outgoing[1][i]==16-i) end
+        end
+        check()
+        local found=false
+        for _,r in ipairs(daw.console.snapshot({}).strips) do
+            if r.id==a.route then
+                for _,p in ipairs(r.slots) do
+                    if p.uri=="urn:ardour:a-comp" then
+                        assert(p.instances==2 and p.pins.midi.bypass)
+                        assert(p.pins.thru[1]==0 and p.pins.thru[16]==15)
+                        assert(p.pins.outgoing[1][1]==6 and p.pins.outgoing[2][1]==7)
+                        found=true
+                    end
+                end
+            end
+        end
+        assert(found)
+        daw.console.pin_default(a)
+        assert(read().outgoing[1][1]==0)
+        local m={route=a.route,slot=a.slot,type="audio",instances=1,incoming={},outgoing={},thru={}}
+        for i=1,16 do m.outgoing[i]=16-i m.thru[i]=-1 end
+        daw.console.pin_map(m)
+        check()
+        return 16
+    """ % (track["id"],slot["id"]))
+    script = sp.Popen(launch[:2]+["--ardour", str(saved.absolute()), "--live", "--lua", "/test/routing.lua"],
+                      stdout=sp.PIPE, text=True)
+    children.append(script)
+    assert float(script.stdout.readline()) == 16
+    time.sleep(.65)
+    click(width-17,14)
+    assert script.wait(timeout=20) == 0
+    print("PASS immediate close after map, Lua reopen, reset and identical mapping", flush=True)
+
+
+def verify(report, host):
+    """Render independent copies of both MCP and Lua saves. No XML map edits."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from test_pcm import run, payload, STUDIO_BIN
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "music"))
+    from kit import PADS
+    saved = list(report.glob("dawlab-*/Music/Music.ardour"))
+    assert len(saved) == 2
+
+    def export(file, stock, bypass=False):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            folder = shutil.copytree(file.parent, root / "Music")
+            if bypass:
+                tree = ET.parse(folder / "Music.ardour")
+                tree.find('Routes/Route[@name="Octet"]/Processor[@unique-id="urn:ardour:a-comp"]').set("active","0")
+                tree.write(folder / "Music.ardour", encoding="utf-8")
+            target = root / "render.wav"
+            if stock:
+                run(root/"profile", "/usr/bin/ardour9-export", "-s","48000","-b","float","-o",target,folder,
+                    "Music",lv2=str(host/"lv2")+":/usr/lib/ardour9/LV2")
+            else:
+                from render import export as render
+                render(host,STUDIO_BIN.parent,folder/"Music.ardour",target)
+            return payload(target,"float",768000)
+
+    baseline = export(saved[0], True)
+    assert baseline == export(saved[0], False) == export(saved[1], True) == export(saved[1], False)
+    print("PASS MCP, Lua and stock float PCM", hashlib.sha256(baseline).hexdigest(), flush=True)
+    model = array.array("f",export(saved[0],False,bypass=True))
+    for bar in range(8):
+        at = bar*96000 + 5*6000
+        for frame,ch in [(at,1),(at+15,0)]:
+            model[frame*2+ch] *= 10**(6/20)
+    error = max(abs(a-b) for a,b in zip(model,array.array("f",baseline),strict=True))
+    assert error < 1e-5, error
+    print("PASS measured 6 dB on pair 4 only, 14 channels unchanged, max error", error, flush=True)
+    for bus, name in enumerate(PADS):
+        pad = 7-bus
+        waves = list(report.glob("dawlab-*/Music/export/Stems/*-"+name+".wav"))
+        assert waves, name
+        samples = array.array("f",payload(waves[0],"float",768000))
+        hits = [(i//2,i%2,x) for i,x in enumerate(samples) if abs(x)>1e-6]
+        expected = []
+        for bar in range(8):
+            at = bar*96000 + (pad+1)*6000
+            expected += [(at,1,1), (at+11+pad,0,-1)]
+        assert [(i,ch,1 if x>0 else -1) for i,ch,x in hits] == expected, (name, hits[:5], expected[:5])
+        print("PASS",name,"receives only",PADS[pad],"with L/R swapped",flush=True)
