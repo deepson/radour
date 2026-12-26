@@ -174,6 +174,12 @@ python3 -B tools/lab/music/kit.py "$stage/host" "$release/libdaw_lab_octet.a"
 python3 -B tools/lab/make_demo.py --bin "$studio/bin" --workspace "$stage/examples/Studio"
 python3 -B "$helpers/fixtures.py" "$studio/bin" "$stage"
 python3 -B "$helpers/smoke.py" "$stage"
+# Cover only the newly staged payload. User copies and exports are mutable.
+(
+    cd "$stage"
+    find bin examples host start.sh -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
+    sha256sum --quiet --strict -c SHA256SUMS
+)
 mv -Tn "$stage" "$output"
 [[ ! -e "$stage" ]] || fail "could not install to $output"
 trap - EXIT
