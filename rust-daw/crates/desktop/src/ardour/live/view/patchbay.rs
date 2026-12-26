@@ -1174,6 +1174,28 @@ impl Live {
                             ),
                         );
                     }
+                    if let Some(pan) = slot.aux.as_ref().and_then(|a| a.panning.as_ref()) {
+                        let linked = pan.linked;
+                        add(
+                            "Следовать панораме полосы".into(),
+                            linked,
+                            Action::Console(
+                                json!({"op":"console.send_link","route":id,"slot":key,"enabled":!linked}),
+                            ),
+                        );
+                        if pan.writable {
+                            for (label, pos) in [("Влево", 0.), ("По центру", 0.5), ("Вправо", 1.)]
+                            {
+                                add(
+                                    label.into(),
+                                    (pan.position - pos).abs() < 1e-6,
+                                    Action::Console(
+                                        json!({"op":"console.send_pan","route":id,"slot":key,"value":pos}),
+                                    ),
+                                );
+                            }
+                        }
+                    }
                     add(
                         "Удалить посыл".into(),
                         false,

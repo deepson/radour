@@ -13,13 +13,35 @@ std::shared_ptr<Send> editable_send (Proc const& p) const {
     if (auto s=aux (p)) return s;
     return key_send (p);
 }
+// IO-07. Never write a linked panner from a send. That control is
+// the route's main pan. Key sends are detector feeds and have no pan UI.
+std::shared_ptr<AutomationControl> aux_azimuth (std::shared_ptr<Send> const& s) const {
+    auto internal=aux (s);
+    if (!internal || internal->target_route ()->n_inputs ().n_audio ()!=2 ||
+        !s->input_streams ().n_audio () || s->input_streams ().n_audio ()>2 ||
+        !s->has_panner ()) return {};
+    auto shell=s->panner_shell ();
+    if (!shell || shell->bypassed () || !shell->pannable ()) return {};
+    return shell->pannable ()->pan_azimuth_control;
+}
+std::shared_ptr<AutomationControl> send_azimuth (std::shared_ptr<Send> const& s) const {
+    if (s->is_foldback ()) return cue_pan (std::dynamic_pointer_cast<InternalSend> (s));
+    if (s->panner_linked_to_route ()) return {};
+    return aux_azimuth (s);
+}
 Json aux_snapshot (Proc const& p) const {
     auto s = editable_send (p);
     if (!s) return nullptr;
     auto c = s->gain_control ();
     auto target=aux (p) ? aux (p)->target_route ()->id ().to_s () : "SC:"+s->id ().to_s ();
-    return {{"target",target}, {"gain",c->get_value ()},
-            {"max",c->upper ()}, {"writable",writable (c)}};
+    Json result={{"target",target}, {"gain",c->get_value ()},
+                 {"max",c->upper ()}, {"writable",writable (c)}};
+    if (auto pan=aux_azimuth (s)) {
+        bool linked=s->panner_linked_to_route ();
+        result["panning"]={{"linked",linked},{"position",pan->get_value ()},
+                           {"writable",!linked && writable (pan)}};
+    }
+    return result;
 }
 
 std::shared_ptr<Send> find_aux (Strip const& r, std::string const& id) const {
@@ -84,12 +106,29 @@ void edit_aux (Strip const& r, Json const& a, uint64_t& revision) {
     require (a.contains ("slot") && a["slot"].is_string ());
     auto id = a["slot"].get<std::string> ();
     auto s = find_aux (r,id);
+    if (a["op"]=="console.send_link") {
+        require (stopped () && graph_editable (),"stop_first");
+        require (aux_azimuth (s) && a.contains ("enabled") && a["enabled"].is_boolean (),"protected_control");
+        edit ({[this,r,id](double v) {
+            require (stopped () && graph_editable (),"stop_first");
+            auto target=find_aux (r,id);
+            require (bool (aux_azimuth (target)),"protected_control");
+            auto previous=target->panner_linked_to_route ();
+            target->set_panner_linked_to_route (bool (v));
+            if (target->panner_linked_to_route ()!=bool (v) || !aux_azimuth (target)) {
+                target->set_panner_linked_to_route (previous);
+                throw Rejected {"protected_control"};
+            }
+            session.set_dirty ();
+        },double (s->panner_linked_to_route ()),double (a["enabled"].get<bool> ())},revision);
+        return;
+    }
     if (a["op"]=="console.send_pan") {
-        auto pan=cue_pan (std::dynamic_pointer_cast<InternalSend> (s));
+        auto pan=send_azimuth (s);
         require (pan && writable (pan) && a.contains ("value") && a["value"].is_number (),"protected_control");
         edit ({[this,r,id] (double v) {
-            auto c=cue_pan (std::dynamic_pointer_cast<InternalSend> (find_aux (r,id)));
-            require (c && writable (c) && v>=0 && v<=1,"protected_control");
+            auto c=send_azimuth (find_aux (r,id));
+            require (c && writable (c) && std::isfinite (v) && v>=0 && v<=1,"protected_control");
             c->set_value (v,PBD::Controllable::NoGroup);
             session.set_dirty ();
         },pan->get_value (),a["value"].get<double> ()},revision);

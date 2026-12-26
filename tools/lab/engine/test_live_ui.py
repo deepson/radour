@@ -5339,7 +5339,7 @@ def test_window():
                     assert script.wait(timeout=15)==0
                     print("PASS Lua arrangement and independent reopen",flush=True)
                     return
-                if os.getenv("DUCKING")=="1" or os.getenv("ACE_DUCKING")=="1":
+                if os.getenv("DUCKING")=="1" or os.getenv("ACE_DUCKING")=="1" or os.getenv("AUX_PAN")=="1":
                     def export_route(label, route):
                         call("export.start",label=label,start=0,end=384000,format="wav",bits=32,normalize=False,peak=-1.,dither=False,routes=[route])
                         for _ in range(160):
@@ -5360,6 +5360,15 @@ def test_window():
                         finally:
                             sf.sf_close(f)
                         return buf
+                    if os.getenv("AUX_PAN")=="1":
+                        from runpy import run_path
+                        pans=run_path("/aux_pan.py")
+                        ids=pans["exercise"](call,invoke,console,view,export_route,key,page,shot,drag,double)
+                        click(width-17,14)
+                        assert app.wait(timeout=15)==0
+                        saved,=set(Path("exports").glob("dawlab-*/Studio/Studio.ardour"))-references
+                        pans["reopen"](launch,saved,ids,children,click,width)
+                        return
                     if os.getenv("ACE_DUCKING")=="1":
                         from runpy import run_path
                         run_path("/signal_path.py")["exercise"](call,invoke,console,view,export_route)
@@ -17298,6 +17307,7 @@ def run():
     parser.add_argument("--arrange",action="store_true")
     parser.add_argument("--ducking",action="store_true")
     parser.add_argument("--pin-variants",action="store_true",help="Automatic matching, strict I/O, independent effects and large replica counts")
+    parser.add_argument("--aux-pan",action="store_true",help="Independent stereo sends and pre/post stem levels")
     parser.add_argument("--ace-ducking",action="store_true",help="Voice bus, aux reverb and external key with bundled ACE effects")
     parser.add_argument("--midi-export",action="store_true")
     parser.add_argument("--overview",action="store_true")
@@ -17409,6 +17419,10 @@ def run():
         if not args.workspace or not args.launcher or args.dpi!=2:
             parser.error("--pin-variants requires --workspace --launcher --dpi 2")
         args.parity=True
+    if args.aux_pan:
+        if not args.workspace or not args.launcher or args.dpi!=2:
+            parser.error("--aux-pan requires --workspace --launcher --dpi 2")
+        args.parity=True
     if args.ace_ducking:
         if not args.workspace or not args.launcher or args.ducking:
             parser.error("--ace-ducking requires --workspace --launcher and runs separately from --ducking")
@@ -17479,6 +17493,9 @@ def run():
         if args.pin_variants:
             cmd += ["--ro-bind",Path(__file__).with_name("test_pin_variants.py").resolve(),"/pin_variants.py",
                     "--setenv","PIN_VARIANTS","1"]
+        if args.aux_pan:
+            cmd += ["--ro-bind",Path(__file__).with_name("test_aux_pan.py").resolve(),"/aux_pan.py",
+                    "--setenv","AUX_PAN","1"]
         if args.ace_ducking:
             cmd += ["--ro-bind", Path(__file__).with_name("test_signal_path.py").resolve(), "/signal_path.py",
                     "--setenv", "ACE_DUCKING", "1"]
