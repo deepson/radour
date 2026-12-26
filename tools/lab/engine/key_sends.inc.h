@@ -7,18 +7,36 @@ std::shared_ptr<Send> key_send (Proc const& p) const {
     return s && s->role ()==Delivery::Send && s->remove_on_disconnect () && s->output () ? s : nullptr;
 }
 
-Change key_change (Strip const& source, Strip const& dest, std::string slot, uint32_t input, std::string id) {
+Change key_change (Strip const& source, Strip const& dest, std::string slot, uint32_t input, std::string id, bool mix=false) {
     require (!frozen_track (source),"frozen_track");
     require (!source->is_singleton () && !source->is_foldbackbus () && source!=dest,"invalid_sender");
     bool adding=id.empty ();
-    return {[this,source,dest,slot,input,id,xml=std::shared_ptr<XMLNode> (),index=0](double on) mutable {
+    return {[this,source,dest,slot,input,id,mix,xml=std::shared_ptr<XMLNode> (),index=0](double on) mutable {
         require (stopped () && requested_scene<0 && !capture,"stop_first");
         auto fx=pin_target (dest,slot);
         require (fx->has_sidechain () && input<fx->sidechain_input_ports ().n_audio (),"invalid_port");
         auto port=fx->sidechain_input ()->audio (input);
         if (on) {
             require (!dest->feeds (source),"feedback_loop");
-            require (!port->connected (),"occupied_sidechain");
+            // The one-click command still needs a free input. A manually
+            // selected second send can share a detector with other key
+            // sends but must not silently double the same source.
+            if (port->connected () && !xml) {
+                require (mix,"occupied_sidechain");
+                std::vector<std::string> actual;
+                port->get_connections (actual);
+                auto routes=session.get_routes ();
+                size_t covered=0;
+                for (auto const& route:*routes) for (auto const& p:visible_chain (route)) {
+                    auto key=key_send (p);
+                    if (!key || !key->output ()->connected_to (port->name ())) continue;
+                    require (route!=source,"duplicate_key");
+                    auto io=key->output ();
+                    for (uint32_t j=0;j<io->n_ports ().n_audio ();++j)
+                        if (io->audio (j)->connected_to (port.get ())) ++covered;
+                }
+                require (covered && covered==actual.size (),"occupied_sidechain");
+            } else if (mix && !xml) throw Rejected {"patch_conflict"};
             auto outs=source->amp ()->input_streams ();
             require (outs.n_audio ()>0 && outs.n_audio ()<=128,"invalid_sender");
             std::shared_ptr<Send> s;
@@ -70,8 +88,8 @@ Change key_change (Strip const& source, Strip const& dest, std::string slot, uin
 }
 
 void key_history (Strip const& source, Strip const& dest, std::string slot, uint32_t input,
-                  std::string id, uint64_t& revision) {
-    edit (key_change (source,dest,slot,input,id),revision);
+                  std::string id, uint64_t& revision, bool mix=false) {
+    edit (key_change (source,dest,slot,input,id,mix),revision);
 }
 
 // One explicit pre-fader key send to each physical detector input. Use the

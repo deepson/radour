@@ -1356,6 +1356,8 @@ void console_edit (Json const& a, uint64_t& revision) {
             size_t from=std::distance (old.begin (),it), to=insertion_index (old,a);
             return place_effect (r,(*it)->id ().to_s (),from,to-(to>from),revision);
         }
+        if (a["op"]=="device.pin_patch")
+            return device_key (a,pin_target (r,a["slot"].get<std::string> ()),revision);
         if (a["op"]=="console.instrument")
             return change_instrument (r,pin_target (r,a["slot"].get<std::string> ()),a,revision);
         if (a["op"].get<std::string> ().rfind ("console.pin",0)==0)

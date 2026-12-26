@@ -1434,6 +1434,8 @@ public:
 			ops.push_back ("console.pin_wire");
 			ops.push_back ("console.pin_map");
 			ops.push_back ("console.pin_live");
+			ops.push_back ("console.pin_mix");
+			ops.push_back ("device.pin_patch");
 			ops.push_back ("console.patch_bank");
 			ops.push_back ("console.create_octet");
 			ops.push_back ("console.instrument");

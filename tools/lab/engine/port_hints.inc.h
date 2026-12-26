@@ -17,11 +17,32 @@ static void port_hint (XMLNode& hints, bool input, bool midi, uint32_t channel, 
 }
 
 // The route owns the hints, so renaming it cannot redirect a saved label.
-// Preserve opaque Extra data. Do not copy insert, send or sidechain ports.
+// Detector labels live on their own insert. Keep them separate from the
+// route's main IO and never promote send labels into route inputs.
 static void remember_ports (XMLNode& root) {
     auto routes=root.child ("Routes");
     if (!routes) return;
     for (auto r : routes->children ("Route")) {
+        for (auto fx:r->children ("Processor")) for (auto sc:fx->children ("Processor")) {
+            if (attr (*sc,"type")!="sidechain") continue;
+            for (auto io:sc->children ("IO")) {
+                if (attr (*io,"direction")!="Input") continue;
+                uint32_t i=0;
+                for (auto port:io->children ("Port")) {
+                    if (attr (*port,"type")!="audio") continue;
+                    for (auto link:port->children ("ExtConnection")) {
+                        auto name=attr (*link,"other");
+                        if (attr (*link,"for")!="JACK" || name.empty ()) continue;
+                        auto extra=fx->child ("Extra");
+                        if (!extra) extra=fx->add_child ("Extra");
+                        auto hints=extra->child (port_hints_node);
+                        if (!hints) hints=extra->add_child (port_hints_node);
+                        port_hint (*hints,true,false,i,name,true);
+                    }
+                    ++i;
+                }
+            }
+        }
         auto extra=r->child ("Extra");
         auto hints=extra ? extra->child (port_hints_node) : nullptr;
         for (auto io : r->children ("IO")) {

@@ -60,6 +60,8 @@ static Json pin_plane (Insert const& fx, DataType type) {
     return {{"type",type==DataType::MIDI ? "midi" : "audio"},{"sinks",sinks},{"sources",sources},
             {"incoming",in},{"outgoing",out},{"thru",pin_vector (fx->thru_map (),type,fx->output_streams ().get (type))}};
 }
+#include "key_ports.inc.h"
+
 Json pin_snapshot (Insert const& fx) const {
     if (!pin_capable (fx)) return nullptr;
     Json sc=Json::array ();
@@ -85,6 +87,7 @@ Json pin_snapshot (Insert const& fx) const {
         }
     }
     auto result=pin_plane (fx,DataType::AUDIO);
+    result.update (external_keys (fx));
     auto midi=pin_plane (fx,DataType::MIDI);
     midi["bypass"]=fx->has_midi_bypass ();
     midi["sidechains"]=fx->sidechain_input_ports ().n_midi ();
@@ -204,13 +207,13 @@ void pin_edit (Json const& a, Strip const& r, Insert const& fx, uint64_t& revisi
                 return pin_key (source,r,fx,revision);
         throw Rejected {"invalid_sender"};
     }
-    if (a["op"]=="console.pin_send") {
+    if (a["op"]=="console.pin_send" || a["op"]=="console.pin_mix") {
         require (a.contains ("source") && a["source"].is_string () && a.contains ("in") && a["in"].is_number_unsigned () &&
             a["in"]<fx->sidechain_input_ports ().n_audio (),"invalid_port");
         auto routes=session.get_routes ();
         for (auto const& source : *routes)
             if (a["source"]==source->id ().to_s () && !source->is_monitor () && !source->is_auditioner ())
-                return key_history (source,r,fx->id ().to_s (),a["in"].get<uint32_t> (),{},revision);
+                return key_history (source,r,fx->id ().to_s (),a["in"].get<uint32_t> (),{},revision,a["op"]=="console.pin_mix");
         throw Rejected {"invalid_sender"};
     }
     if (a["op"]=="console.pin_patch") return patch_sc (a,r,fx,revision);

@@ -455,10 +455,36 @@ pub struct PinLayout {
     pub sidechain: bool,
     pub sc: Vec<Vec<(String, u32)>>,
     pub keys: Vec<Vec<(String, String)>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_count: Vec<u32>,
+    // Port names are for the local picker. Scripts can only see counts.
+    #[serde(default, skip_serializing)]
+    pub external_sc: Vec<Vec<String>>,
+    #[serde(default, skip_serializing)]
+    pub sc_hints: Vec<Vec<String>>,
     #[serde(flatten)]
     pub audio: PinPlane,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub midi: Option<PinPlane>,
+}
+
+impl PinLayout {
+    // The verification process uses Dummy and never connects to JACK.
+    // Live names can move into disconnected hints as a client disappears.
+    // Keep detector ports, internal links, sends and both maps exact.
+    fn same_saved(a: Option<&Self>, b: Option<&Self>) -> bool {
+        if a == b {
+            return true;
+        }
+        let stable = |p: &Self| {
+            let mut wiring = p.clone();
+            wiring.external_count.clear();
+            wiring.external_sc.clear();
+            wiring.sc_hints.clear();
+            wiring
+        };
+        a.map(stable) == b.map(stable)
+    }
 }
 
 // The original unqualified fields always refer to the audio pins.
@@ -964,7 +990,7 @@ impl Music {
                         && l.slots.iter().zip(&r.slots).all(|(x, y)| {
                             x.id == y.id
                                 && AuxSend::same(x.aux.as_ref(), y.aux.as_ref())
-                                && x.pins == y.pins
+                                && PinLayout::same_saved(x.pins.as_deref(), y.pins.as_deref())
                                 && x.alias == y.alias
                                 && x.uri == y.uri
                                 && x.enabled == y.enabled
@@ -1522,7 +1548,7 @@ impl Engine {
         let required = match edit["op"].as_str() {
             Some(
                 op @ ("console.pin_wire" | "console.pin_map" | "console.instrument"
-                | "console.patch_bank"),
+                | "console.patch_bank" | "console.pin_mix" | "device.pin_patch"),
             ) => Some(op),
             Some("console.create_at") if edit["instrument"] == "octet" => {
                 Some("console.create_octet")
@@ -1851,6 +1877,30 @@ mod tests {
     }
 
     #[test]
+    fn detector_ports_are_local_but_internal_wiring_is_verified() {
+        let active: PinLayout = serde_json::from_value(json!({
+            "manual":false,"strict":false,"sidechain":true,"sc":[[]],"keys":[[]],
+            "sinks":[["Audio",false],["Detector",true]],"sources":["Out"],
+            "incoming":[[0,1]],"outgoing":[[0]],"thru":[null],
+            "external_count":[1],"external_sc":[["Probe:out"]],"sc_hints":[[]]
+        }))
+        .unwrap();
+        let exported = serde_json::to_value(&active).unwrap();
+        assert_eq!(exported["external_count"], json!([1]));
+        assert!(!exported.to_string().contains("Probe:out"));
+        let mut offline = active.clone();
+        offline.external_count[0] = 0;
+        offline.sc_hints[0] = std::mem::take(&mut offline.external_sc[0]);
+        assert!(PinLayout::same_saved(Some(&active), Some(&offline)));
+        assert!(!PinLayout::same_saved(Some(&active), None));
+        offline.sc[0].push(("55".into(), 0));
+        assert!(!PinLayout::same_saved(Some(&active), Some(&offline)));
+        offline.sc[0].clear();
+        offline.audio.incoming[0][1] = None;
+        assert!(!PinLayout::same_saved(Some(&active), Some(&offline)));
+    }
+
+    #[test]
     fn old_audio_layout_and_typed_instrument_roundtrip() {
         let mut map = json!({"manual":false,"strict":false,"sidechain":false,"sc":[],"keys":[],
             "sinks":[],"sources":["L","R"],"incoming":[[]],"outgoing":[[1,0]],"thru":[null,null]});
@@ -1901,6 +1951,8 @@ fi
                     json!({"op":"console.pin_wire"}),
                     json!({"op":"console.instrument"}),
                     json!({"op":"console.patch_bank"}),
+                    json!({"op":"console.pin_mix"}),
+                    json!({"op":"device.pin_patch"}),
                     json!({"op":"console.create_at","instrument":"octet"}),
                 ] {
                     assert!(matches!(e.console_edit(&v,edit),
