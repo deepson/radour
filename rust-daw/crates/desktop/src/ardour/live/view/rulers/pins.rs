@@ -475,6 +475,7 @@ impl Panel {
         let left = (v.dimensions.0 - width - 2.).clamp(0., 314.5);
         let x = frame + 173.;
         let manual = m.manual;
+        let strict = m.strict;
         let sc = m.sidechain;
         let slots = m.memory.len() == 3;
         let height = if slots { 224. } else { 201. };
@@ -534,20 +535,46 @@ impl Panel {
                     .left(px(9.)),
             )
             .child(
-                label(
-                    if plane.bypass == Some(true) {
-                        "MIDI 1 → 1 сквозной"
-                    } else if m.strict {
-                        "Строгий ввод/вывод"
-                    } else {
-                        "Гибкий ввод/вывод"
-                    },
-                    MUTED,
-                )
-                .absolute()
-                .top(px(114.))
-                .left(px(9.))
-                .text_size(px(11.)),
+                if plane.bypass == Some(true) || r.midi_inputs > 0 || r.master {
+                    label(
+                        if plane.bypass == Some(true) {
+                            "MIDI 1 → 1 сквозной"
+                        } else if strict {
+                            "Строгий ввод/вывод"
+                        } else {
+                            "Гибкий ввод/вывод"
+                        },
+                        MUTED,
+                    )
+                    .absolute()
+                    .top(px(114.))
+                    .left(px(9.))
+                    .text_size(px(11.))
+                    .into_any_element()
+                } else {
+                    let route = r.id.clone();
+                    tool(
+                        cx,
+                        "pins-strict",
+                        if strict {
+                            "Строгий ввод/вывод"
+                        } else {
+                            "Гибкий ввод/вывод"
+                        },
+                        strict,
+                        move |v, _, _| {
+                            v.send(Action::Console(
+                                json!({"op":"console.strict_io","route":route,"enabled":!strict}),
+                            ))
+                        },
+                    )
+                    .absolute()
+                    .top(px(114.))
+                    .left(px(6.))
+                    .w(px(137.))
+                    .text_size(px(11.))
+                    .into_any_element()
+                },
             )
             .child(
                 tool(

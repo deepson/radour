@@ -1551,9 +1551,18 @@ impl Engine {
         // Never reinterpret a typed pin request as an audio-only edit.
         let required = match edit["op"].as_str() {
             Some(
-                op @ ("console.pin_wire" | "console.pin_map" | "console.instrument"
-                | "console.patch_bank" | "console.pin_memory" | "console.pin_ports"
-                | "console.pin_mix" | "device.pin_patch" | "device.bundle" | "device.forget"),
+                op @ ("console.pin_wire"
+                | "console.pin_map"
+                | "console.instrument"
+                | "console.patch_bank"
+                | "console.pin_memory"
+                | "console.pin_ports"
+                | "console.strict_io"
+                | "console.output_count"
+                | "console.pin_mix"
+                | "device.pin_patch"
+                | "device.bundle"
+                | "device.forget"),
             ) => Some(op),
             Some("console.create_at") if edit["instrument"] == "octet" => {
                 Some("console.create_octet")
@@ -1958,6 +1967,8 @@ fi
                     json!({"op":"console.patch_bank"}),
                     json!({"op":"console.pin_mix"}),
                     json!({"op":"console.pin_ports"}),
+                    json!({"op":"console.strict_io"}),
+                    json!({"op":"console.output_count"}),
                     json!({"op":"console.pin_memory"}),
                     json!({"op":"device.pin_patch"}),
                     json!({"op":"device.bundle"}),

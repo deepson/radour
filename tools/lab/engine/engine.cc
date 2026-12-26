@@ -1436,6 +1436,8 @@ public:
 			ops.push_back ("console.pin_live");
 			ops.push_back ("console.pin_memory");
 			ops.push_back ("console.pin_ports");
+			ops.push_back ("console.strict_io");
+			ops.push_back ("console.output_count");
 			ops.push_back ("console.pin_mix");
 			ops.push_back ("device.pin_patch");
 			ops.push_back ("device.bundle");
