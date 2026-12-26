@@ -38,7 +38,7 @@ def prepare(folder):
     (midi / "Keys.mid").write_bytes(sequence([], 7680))
 
 
-def exercise(call, invoke, wait_for, click, control, launch, app, children, width):
+def exercise(call, invoke, wait_for, click, control, launch, app, children, width, key):
     assert Path.cwd() == Path("/test") and not Path("/dev/snd").exists()
 
     def strip(name):
@@ -165,6 +165,76 @@ def exercise(call, invoke, wait_for, click, control, launch, app, children, widt
     call("edit.undo")
     assert pins() == swapped
 
+    # A missing wire, an occupied new destination or an incomplete pair
+    # cannot consume the existing redo. Preserve parallel taps on a move.
+    def taps():
+        return sorted(strip("Octet")["patch"])
+
+    before = taps()
+    first, second, third = [before[i][1] for i in (0,2,4)]
+    assert before[:2]==[[0,first,0],[1,first,1]]
+    pair = {"route":track["id"], "target":second, "out":0, "in":0, "type":"audio",
+            "count":2, "mode":"add", "old_target":"", "old_in":0}
+    move = dict(pair,mode="replace",old_target=first,target=third)
+    extra = [[0,second,0],[1,second,1]]
+    after = sorted(before[2:]+extra+[[0,third,0],[1,third,1]])
+    call("console.patch_bank", **dict(pair,count=1))
+    call("console.patch_bank", **pair)
+    assert taps()==sorted(before+extra)
+    call("edit.undo")
+    assert taps()==sorted(before+extra[:1])
+    rev=revision()
+    for bad in [dict(move,old_target=second),dict(move,target=second),dict(move,count=3),
+                dict(pair,out=15),dict(move,old_in=1)]:
+        assert invoke("console.patch_bank", **bad)["isError"],bad
+    assert revision()==rev and taps()==sorted(before+extra[:1])
+    call("edit.redo")
+    call("console.patch_bank", **pair)
+    call("console.patch_bank", **move)
+    assert taps()==after
+    call("edit.undo")
+    assert taps()==sorted(before+extra)
+    call("edit.redo")
+    assert taps()==after
+    call("edit.undo")
+    print("PASS partial group, stale assignment, preserved redo, fan-out and atomic stereo move",flush=True)
+
+    def bus(b):
+        return next(r["name"] for r in call("console.snapshot")["strips"] if r["id"]==b)
+
+    grid = dict(enabled=True,sources="tracks",targets="buses",row=0,column=0)
+    info = call("workspace.connections", **grid)["connections"]
+    row = info["sources_list"].index("Octet  ·  1")
+    a,b = [info["targets_list"].index(bus(t)+"  ·  1") for t in (first,third)]
+    def stereo():
+        control(True)
+        try:
+            key("Return",alt=True)
+        finally:
+            control(False)
+
+    call("workspace.connections", **dict(grid,row=row,column=b))
+    rev=revision()
+    stereo()
+    assert taps()==sorted(before+extra) and revision()==rev
+    call("workspace.connections", **dict(grid,row=row,column=a))
+    stereo()
+    assert call("workspace.status")["connections"]["replace_from"]==dict(
+        route=track["id"],out=0,target=first,count=2,**{"in":0})
+    for _ in range(abs(b-a)):
+        key("Right" if b>a else "Left")
+    key("Return")
+    assert taps()==sorted(before+extra)
+    shot("octet-replace")
+    key("Return",alt=True)
+    time.sleep(.35)
+    assert taps()==after, taps()
+    key("Escape")
+    call("edit.undo")
+    call("console.patch_bank", **dict(pair,mode="remove"))
+    assert taps()==before
+    print("PASS GPUI ambiguous pair protected, select old and new with Alt then Undo",flush=True)
+
     # Transient route removal is allowed while rolling. Pins cannot change
     # topology during transport. A feedback request must not affect history.
     out, dest, inp = track["patch"][0]
@@ -176,10 +246,29 @@ def exercise(call, invoke, wait_for, click, control, launch, app, children, widt
         links = strip("Octet")["patch"]
         assert ([out, dest, inp] in links) == on and len(links) == 15+int(on)
         assert call("session.status")["playing"]
+    call("console.pin_map", **dict(mapping,outgoing=identity))
+    assert pins()==initial
+    call("edit.undo")
+    assert pins()==swapped
+    call("edit.redo")
+    assert pins()==initial
+    call("console.pin_wire", **dict(midi,type="audio",path="out",enabled=False))
+    assert pins()["outgoing"]==[[None,*identity[1:]]]
+    call("console.pin_map", **mapping)
+    assert invoke("console.pin_wire", **midi, enabled=False)["isError"]
     assert invoke("console.pin_default", **target)["isError"] and pins() == swapped
+    call("console.patch_bank", **move)
+    assert taps()==sorted(before[2:]+[[0,third,0],[1,third,1]])
+    call("edit.undo")
+    assert taps()==before
+    call("edit.redo")
+    assert taps()==sorted(before[2:]+[[0,third,0],[1,third,1]])
+    assert call("session.status")["playing"]
     call("transport.play", playing=False)
     wait_for(playing=False)
-    print("PASS four rolling repatches and refusal of a running pin reset", flush=True)
+    call("edit.undo")
+    assert taps()==before
+    print("PASS four rolling repatches, map, disconnect, stereo transfer and blocked topology change",flush=True)
 
     # Two gain stages on channels 7/8 of the sixteen-channel instrument,
     # leaving seven pairs completely dry. No offline XML wiring edits.

@@ -24,6 +24,16 @@ impl Bank {
         matches!(self, Tracks | Buses)
     }
 }
+// An armed replacement keeps stable route IDs, not row/column ordinals.
+// It never leaves this local dialog as an editable workspace preference.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+struct Origin {
+    route: u64,
+    out: u32,
+    target: u64,
+    input: u32,
+    count: u32,
+}
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub(super) struct Grid {
     #[serde(default)]
@@ -32,6 +42,10 @@ pub(super) struct Grid {
     targets: Bank,
     row: usize,
     column: usize,
+    #[serde(skip)]
+    group: usize,
+    #[serde(skip)]
+    origin: Option<Origin>,
 }
 impl Default for Grid {
     fn default() -> Self {
@@ -41,6 +55,8 @@ impl Default for Grid {
             targets: Buses,
             row: 0,
             column: 0,
+            group: 0,
+            origin: None,
         }
     }
 }
@@ -156,6 +172,115 @@ pub(super) fn connection(a: End, b: End, midi: bool) -> Option<(bool, Action)> {
         _ => None,
     }
 }
+type Links = [(u32, String, u32)];
+
+fn complete(links: &Links, out: u32, target: &str, input: u32, n: u32) -> bool {
+    (0..n).all(|offset| {
+        links
+            .iter()
+            .any(|(x, id, y)| *x == out + offset && id == target && *y == input + offset)
+    })
+}
+
+// When an output fans out, an Alt-click on an unconnected cell alone
+// cannot tell which tap to move. Only infer a unique consecutive bank.
+fn unique_group(links: &Links, out: u32, n: u32) -> Option<(&str, u32)> {
+    let mut groups = links
+        .iter()
+        .filter(|(x, id, y)| *x == out && complete(links, out, id, *y, n));
+    let (_, target, input) = groups.next()?;
+    groups.next().is_none().then_some((target.as_str(), *input))
+}
+
+impl Live {
+    pub(super) fn patch_selected(&mut self, cmd: Action, pair: bool, replace: bool) {
+        let Action::Console(ref a) = cmd else {
+            return self.send(cmd);
+        };
+        let midi = match a["op"].as_str() {
+            Some("console.patch") => false,
+            Some("console.midi_patch") => true,
+            _ => return self.send(cmd),
+        };
+        let grid = self.connection_grid();
+        let origin = grid.and_then(|g| g.origin);
+        let count = if pair {
+            2
+        } else {
+            grid.map_or(1, |g| 1u32 << g.group)
+        };
+        if !replace && origin.is_none() && count == 1 {
+            return self.send(cmd);
+        }
+        let Some(s) = self.state.as_ref() else { return };
+        let Some(r) = s.music.console.iter().find(|r| r.id == a["route"]) else {
+            return;
+        };
+        let Some(t) = s.music.console.iter().find(|r| r.id == a["target"]) else {
+            return;
+        };
+        let links = if midi { &r.midi_patch } else { &r.patch };
+        let (Some(out), Some(input)) = (a["out"].as_u64(), a["in"].as_u64()) else {
+            return;
+        };
+        let (out, input) = (out as u32, input as u32);
+        let n = origin.map_or(count, |o| o.count);
+        let present = complete(links, out, &t.id, input, n);
+        let mut mode = if present { "remove" } else { "add" };
+        let mut old_target = String::new();
+        let mut old_in = 0;
+        if replace || origin.is_some() {
+            mode = "replace";
+            if let Some(o) = origin {
+                if r.id != o.route.to_string() || out != o.out || !replace {
+                    self.status =
+                        "Для замены нажмите Alt и выберите новый вход в той же строке".into();
+                    return;
+                }
+                old_target = o.target.to_string();
+                old_in = o.input;
+                if old_target == t.id && old_in == input {
+                    self.connections(grid.map(|mut g| {
+                        g.origin = None;
+                        g
+                    }));
+                    self.status = "Замена отменена".into();
+                    return;
+                }
+            } else if present {
+                if let (Some(mut g), Ok(route), Ok(target)) = (grid, r.id.parse(), t.id.parse()) {
+                    g.origin = Some(Origin {
+                        route,
+                        out,
+                        target,
+                        input,
+                        count: n,
+                    });
+                    self.connections(Some(g));
+                    self.status = "Повторный Alt + щелчок по прежней связи отменяет выбор".into();
+                } else {
+                    self.status="Выберите свободное назначение или сначала укажите старую связь в общей матрице".into();
+                }
+                return;
+            } else if let Some((id, i)) = unique_group(links, out, n) {
+                old_target = id.to_owned();
+                old_in = i;
+            } else {
+                self.status =
+                    "Укажите прежнюю связь с Alt в общей матрице. Для добавления нажмите без Alt"
+                        .into();
+                return;
+            }
+        }
+        let edit = json!({"op":"console.patch_bank","route":r.id,"out":out,"target":t.id,"in":input,
+            "count":n,"type":if midi {"midi"}else{"audio"},"mode":mode,"old_target":old_target,"old_in":old_in});
+        if let Some(mut g) = grid {
+            g.origin = None;
+            self.connections(Some(g));
+        }
+        self.send(Action::Console(edit))
+    }
+}
 fn page(index: usize, count: usize, visible: usize) -> std::ops::Range<usize> {
     let visible = visible.max(1);
     let from = index.min(count.saturating_sub(1)) / visible * visible;
@@ -182,6 +307,11 @@ impl Grid {
         let rows = endpoints(s, self.sources, true, self.midi);
         let cols = endpoints(s, self.targets, false, self.midi);
         let mut info = json!(self);
+        info["group_size"] = json!(1 << self.group);
+        if let Some(old) = self.origin {
+            info["replace_from"] = json!({"route":old.route.to_string(),"out":old.out,
+                "target":old.target.to_string(),"in":old.input,"count":old.count});
+        }
         info["sources_list"] = json!(rows.iter().map(|e| e.caption()).collect::<Vec<_>>());
         info["targets_list"] = json!(cols.iter().map(|e| e.caption()).collect::<Vec<_>>());
         if let (Some(a), Some(b)) = (rows.get(self.row), cols.get(self.column)) {
@@ -220,6 +350,12 @@ impl Grid {
             if !b.internal() && !self.sources.internal() {
                 self.sources = Tracks
             }
+        }
+        if source || !b.internal() {
+            self.origin = None;
+        }
+        if !self.sources.internal() || !self.targets.internal() {
+            self.group = 0;
         }
         self.row = 0;
         self.column = 0;
@@ -322,7 +458,7 @@ impl Grid {
         };
         v.connections(Some(self));
         if let Some(cmd) = action {
-            v.send(cmd)
+            v.patch_selected(cmd, ctrl, k.modifiers.alt)
         }
     }
     pub(super) fn render(mut self, v: &Live, cx: &Context<Live>) -> Div {
@@ -375,6 +511,18 @@ impl Grid {
                     move |v, _, _| v.connections(Some(next)),
                 ));
             }
+        }
+        if self.sources.internal() && self.targets.internal() {
+            let mut next = self;
+            next.group = (self.group + 1) % 6;
+            next.origin = None;
+            bar = bar.child(tool(
+                cx,
+                "grid-count",
+                format!("Каналов × {}", 1 << self.group),
+                self.group != 0,
+                move |v, _, _| v.connections(Some(next)),
+            ));
         }
         bar = bar
             .child(tool(
@@ -513,7 +661,11 @@ impl Grid {
                                     && e.click_count == 1
                                     && let Some((_, a)) = pair.as_ref()
                                 {
-                                    v.send(a.clone())
+                                    v.patch_selected(
+                                        a.clone(),
+                                        e.modifiers.control,
+                                        e.modifiers.alt,
+                                    )
                                 }
                                 cx.notify()
                             }),
@@ -540,12 +692,29 @@ impl Grid {
             } else {
                 "Остановите транспорт для изменения связей"
             }
+        } else if self.origin.is_some() {
+            "Alt + щелчок по новому входу в этой строке    ·    Esc закрывает матрицу без замены"
         } else if self.sources.internal() && self.targets.internal() {
-            "Щелчок или Enter меняет соединение    ·    Ctrl+Z отменяет    ·    Esc закрывает"
+            "Щелчок или Enter    ·    Ctrl — пара    ·    Alt — заменить назначение    ·    Ctrl+Z — отменить"
         } else if self.midi {
             "Внешние MIDI-соединения действуют до закрытия проекта."
         } else {
             "Внешние соединения действуют до закрытия проекта. Выход мастера выбирается на его полосе."
+        };
+        let title = if let Some(old) = self.origin {
+            let name = s
+                .music
+                .console
+                .iter()
+                .find(|r| r.id == old.target.to_string())
+                .map_or("?", |r| r.name.as_str());
+            format!(
+                "Заменить {name} / {} (×{})   ·   {title}",
+                old.input + 1,
+                old.count
+            )
+        } else {
+            title
         };
         body.child(label(title, INK).mt_2().truncate())
             .child(label(help, MUTED).mt_1().truncate())
@@ -554,7 +723,17 @@ impl Grid {
 }
 #[cfg(test)]
 mod tests {
-    use super::{Apps, Devices, Grid, Tracks, page, step};
+    use super::{Apps, Devices, Grid, Tracks, complete, page, step, unique_group};
+    #[test]
+    fn infer_only_a_whole_unique_target_group() {
+        let mut wires = vec![(0, "A".into(), 2), (1, "A".into(), 3), (0, "B".into(), 2)];
+        assert_eq!(unique_group(&wires, 0, 1), None);
+        assert_eq!(unique_group(&wires, 0, 2), Some(("A", 2)));
+        assert!(!complete(&wires, 0, "B", 2, 2));
+        wires.push((1, "B".into(), 3));
+        assert_eq!(unique_group(&wires, 0, 2), None);
+        assert_eq!(unique_group(&wires, 1, 2), None);
+    }
     #[test]
     fn bounded_edges_and_ports_disappearing() {
         assert_eq!(page(77, 0, 9), 0..0);
