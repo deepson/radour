@@ -17,13 +17,17 @@ pub(super) struct Set {
     pub timeline: Option<Span>,
 }
 impl Set {
+    fn marked<'a>(&'a self, selected: &'a str) -> impl Iterator<Item = &'a str> {
+        let lanes = if self.timeline.is_some() {
+            &[][..]
+        } else {
+            self.lanes.as_slice()
+        };
+        let fallback = (self.timeline.is_none() && lanes.is_empty()).then_some(selected);
+        lanes.iter().map(String::as_str).chain(fallback)
+    }
     fn includes(&self, selected: &str, id: &str) -> bool {
-        self.timeline.is_none()
-            && if self.lanes.is_empty() {
-                selected == id
-            } else {
-                self.lanes.iter().any(|k| k == id)
-            }
+        self.marked(selected).any(|lane| lane == id)
     }
 
     fn activate(&mut self, range: &mut Option<Span>, t: i64) -> bool {
@@ -144,12 +148,12 @@ fn normalize(mut spans: Vec<Span>) -> Vec<Span> {
     });
     spans
 }
-fn inclusive(ids: &[String], a: &str, b: &str) -> Vec<String> {
+fn inclusive(ids: &[String], a: &str, b: &str) -> std::ops::Range<usize> {
     let Some(i) = ids.iter().position(|k| k == a) else {
-        return Vec::new();
+        return 0..0;
     };
     let j = ids.iter().position(|k| k == b).unwrap_or(i);
-    ids[i.min(j)..=i.max(j)].to_vec()
+    i.min(j)..i.max(j) + 1
 }
 impl Editor {
     pub fn spans(&self) -> Vec<Span> {
@@ -189,6 +193,27 @@ impl Editor {
         };
     }
 
+    // Only the time changes on a handle drag. Rebuild the union from the
+    // press snapshot on every frame so that backing out of a merge restores
+    // the neighbouring ranges. Reuse the current lanes and interval buffer.
+    fn resize_interval(&mut self, previous: &Editor, (a, b): Span, next: Span) {
+        let original = (a.min(b), a.max(b));
+        let lanes = std::mem::take(&mut self.selection.lanes);
+        let mut spans = std::mem::take(&mut self.selection.other);
+        spans.clear();
+        spans.extend(
+            previous
+                .selection
+                .other
+                .iter()
+                .copied()
+                .chain(previous.range)
+                .filter(|&span| span != original),
+        );
+        spans.push(next);
+        self.set_merged(lanes, normalize(spans), next.0);
+    }
+
     // Ctrl-click subtracts a whole interval only on a lane where it is
     // actually painted. A click in a hole must not switch the active span.
     fn subtract_interval(&mut self, route: &str, lane: &str, sample: i64) {
@@ -215,14 +240,11 @@ impl Live {
         self.edit.selection.includes(&self.selected, id)
     }
     pub(super) fn marked_lanes(&self) -> Vec<String> {
-        if self.edit.selection.timeline.is_some() {
-            return Vec::new();
-        }
-        if self.edit.selection.lanes.is_empty() {
-            vec![self.selected.clone()]
-        } else {
-            self.edit.selection.lanes.clone()
-        }
+        self.edit
+            .selection
+            .marked(&self.selected)
+            .map(str::to_owned)
+            .collect()
     }
     pub(super) fn activate_interval(&mut self, t: i64) -> bool {
         self.edit.selection.activate(&mut self.edit.range, t)
@@ -254,7 +276,8 @@ impl Live {
             }
             let mut ids = self.lane_ids(self.state.as_ref().ok_or("Нет сессии")?);
             if action == "invert" {
-                ids.retain(|id| !self.selected_lane(id));
+                let marked: HashSet<_> = self.edit.selection.marked(&self.selected).collect();
+                ids.retain(|id| !marked.contains(id.as_str()));
             }
             if ids.len() > 256 {
                 return Err("Выбрано больше 256 дорожек".into());
@@ -286,9 +309,10 @@ impl Live {
             self.edit.spans()
         };
         if e.modifiers.shift {
-            ids = inclusive(&ids, &self.selected, id);
+            ids = ids[inclusive(&ids, &self.selected, id)].to_vec();
         } else if multi {
-            ids.retain(|lane| self.selected_lane(lane) != (lane == id))
+            let marked: HashSet<_> = self.edit.selection.marked(&self.selected).collect();
+            ids.retain(|lane| marked.contains(lane.as_str()) != (lane == id))
         } else {
             ids = vec![id.to_string()];
         }
@@ -449,9 +473,14 @@ impl Live {
             .edge
             .map_or(d.extend && t == d.first, |(moving, _)| t == moving);
         if unchanged {
-            self.edit.clone_from(&d.previous);
-            self.selected.clone_from(&d.previous_route);
-            if finish && d.extend && !d.moved {
+            if d.moved {
+                if finish {
+                    (self.selected, self.edit) = d.take_previous();
+                } else if self.selected != d.previous_route || self.edit != d.previous {
+                    self.edit.clone_from(&d.previous);
+                    self.selected.clone_from(&d.previous_route);
+                }
+            } else if finish && d.extend {
                 // Use the physical hit, not a snap point across an endpoint.
                 let hit = d.edge.map_or(d.press, |(a, b)| a.min(b));
                 self.edit
@@ -483,42 +512,10 @@ impl Live {
             }
             return;
         }
-        let ids = self.lane_ids(s);
-        let bounds = self.scroll.viewport_bounds();
-        let y =
-            at.y.clamp(bounds.top(), (bounds.bottom() - px(1.)).max(bounds.top()));
-        let target = ids
-            .iter()
-            .enumerate()
-            .find(|(i, _)| {
-                self.scroll
-                    .bounds_for_item(*i)
-                    .is_some_and(|b| b.top() <= y && y < b.bottom())
-            })
-            .map(|(_, id)| id.as_str())
-            .unwrap_or_else(|| {
-                if at.y >= bounds.bottom() {
-                    ids.last().map_or(d.anchor_lane.as_str(), String::as_str)
-                } else {
-                    &d.anchor_lane
-                }
-            });
-        let mut tracks = inclusive(&ids, &d.anchor_lane, target);
-        let mut spans = Vec::new();
-        if d.extend || d.edge.is_some() {
-            spans = d.previous.spans();
-            tracks = ids
-                .into_iter()
-                .filter(|id| {
-                    d.previous.selection.includes(&d.previous_route, id)
-                        || (d.edge.is_none() && tracks.contains(id))
-                })
-                .collect();
-            if let Some((moving, fixed)) = d.edge {
-                spans.retain(|&s| s != (moving.min(fixed), moving.max(fixed)));
-            }
-        }
-        if span.0 == span.1 && d.edge.is_none() && !d.extend {
+        if let Some(edge) = d.edge {
+            self.edit.resize_interval(&d.previous, edge, span);
+            self.selected.clone_from(&d.anchor_lane);
+        } else if span.0 == span.1 {
             self.edit.clear();
             if let Some((id, _, _)) = &d.clip {
                 self.edit.select_inside(id);
@@ -527,9 +524,44 @@ impl Live {
                 self.send(Action::Seek(t));
             }
         } else {
-            if span.0 < span.1 {
-                spans.push(span)
+            let ids = self.lane_ids(s);
+            let bounds = self.scroll.viewport_bounds();
+            let y =
+                at.y.clamp(bounds.top(), (bounds.bottom() - px(1.)).max(bounds.top()));
+            let target = ids
+                .iter()
+                .enumerate()
+                .find(|(i, _)| {
+                    self.scroll
+                        .bounds_for_item(*i)
+                        .is_some_and(|b| b.top() <= y && y < b.bottom())
+                })
+                .map(|(_, id)| id.as_str())
+                .unwrap_or_else(|| {
+                    if at.y >= bounds.bottom() {
+                        ids.last().map_or(d.anchor_lane.as_str(), String::as_str)
+                    } else {
+                        &d.anchor_lane
+                    }
+                });
+            let block = inclusive(&ids, &d.anchor_lane, target);
+            let mut tracks = ids;
+            let mut spans = Vec::new();
+            if d.extend {
+                let marked: HashSet<_> = d.previous.selection.marked(&d.previous_route).collect();
+                tracks = tracks
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(i, id)| {
+                        (block.contains(&i) || marked.contains(id.as_str())).then_some(id)
+                    })
+                    .collect();
+                spans = d.previous.spans();
+            } else {
+                tracks.truncate(block.end);
+                tracks.drain(..block.start);
             }
+            spans.push(span);
             if !self.edit.apply_drag(tracks, spans, span.0) {
                 self.status = "Максимум 256 дорожек и 128 интервалов".into();
                 self.edit = d.previous.clone();
@@ -585,8 +617,8 @@ mod tests {
     #[test]
     fn symmetric_track_selection() {
         let ids = vec!["a".to_string(), "b".into(), "c".into()];
-        assert_eq!(inclusive(&ids, "c", "b"), ids[1..]);
-        assert_eq!(inclusive(&ids, "b", "c"), ids[1..]);
+        assert_eq!(ids[inclusive(&ids, "c", "b")], ids[1..]);
+        assert_eq!(ids[inclusive(&ids, "b", "c")], ids[1..]);
     }
     #[test]
     fn retain_primary_after_merging() {
@@ -720,5 +752,28 @@ mod tests {
         assert!(!history.can_redo());
         history.step(false, &mut route, &mut edit, None).unwrap();
         assert_eq!(edit.spans(), [(95, 96), (200, 201)]);
+    }
+
+    #[test]
+    fn dragging_back_out_of_a_merge_restores_every_neighbour_and_lane() {
+        let lanes: Vec<_> = (0..256).map(|i| i.to_string()).collect();
+        let intervals: Vec<_> = (0..128).map(|i| (5 * i, 5 * i + 2)).collect();
+        let mut edit = Editor::default();
+        edit.set_intervals(lanes.clone(), intervals.clone(), 500);
+        let before = edit.clone();
+        let original_lanes = edit.selection.lanes.as_ptr();
+        let original_buffer = edit.selection.other.as_ptr();
+        for end in [635, 201, 202, 205, 204, 505, 206, 203] {
+            edit.resize_interval(&before, (202, 200), (200, end));
+            let mut expected = intervals.clone();
+            expected[40] = (200, end);
+            assert_eq!(edit.spans(), normalize(expected));
+            assert_eq!(edit.selection.lanes, lanes);
+            assert_eq!(edit.selection.lanes.as_ptr(), original_lanes);
+            assert_eq!(edit.selection.other.as_ptr(), original_buffer);
+        }
+        assert_eq!(edit.range, Some((200, 203)));
+        assert_eq!(edit.spans()[41], (205, 207));
+        assert_eq!(before.spans(), intervals);
     }
 }
