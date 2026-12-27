@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Offline group publication. At most eight sinks at once. No user-provided
 //! ID or source path is ever interpreted as an output file name.
-use super::{ArmSet, Captured, Track};
+use super::{ArmSet, Captured, Restored, Track};
 use crate::{
     capture::takes::{PassLimits, disk, split},
     wave::{
@@ -12,13 +12,13 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{File, Permissions},
-    io::{self, ErrorKind, Read, Seek, Write},
+    io::{self, ErrorKind, Read, Seek, SeekFrom, Write},
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::Path,
 };
 
 const BATCH: usize = 8;
-const MANIFEST: &str = "manifest.json";
+pub(super) const MANIFEST: &str = "manifest.json";
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -39,6 +39,10 @@ pub struct Manifest {
     pub start: i64,
     pub frames: u64,
     pub files: Vec<TrackFile>,
+    /// Always present after explicit restart recovery, including a complete
+    /// take originally retained because publication failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restored: Option<Restored>,
     /// Canonical manifest digest, computed with this field set to "".
     pub blake3: String,
 }
@@ -47,7 +51,7 @@ fn invalid() -> io::Error {
     io::Error::new(ErrorKind::InvalidData, "Invalid or changed recording group")
 }
 
-fn file_name(index: usize) -> String {
+pub(super) fn file_name(index: usize) -> String {
     format!("track-{:04}.wav", index + 1)
 }
 
@@ -66,6 +70,29 @@ pub(super) fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> 
 }
 
 impl Manifest {
+    pub(super) fn empty(arm: &ArmSet, rate: u32, start: i64, frames: u64) -> Self {
+        Self {
+            version: 1,
+            inputs: arm.inputs(),
+            tracks: arm.tracks().to_vec(),
+            rate,
+            start,
+            frames,
+            files: Vec::new(),
+            restored: None,
+            blake3: String::new(),
+        }
+    }
+
+    pub(super) fn bytes(&self, arm: &ArmSet) -> io::Result<u64> {
+        arm.selected().try_fold(0u64, |total, (_, track)| {
+            let bytes = self.spec(track.inputs.len()).file_bytes()?;
+            total
+                .checked_add(bytes)
+                .ok_or_else(|| ErrorKind::FileTooLarge.into())
+        })
+    }
+
     /// Restore the stopped selection, including unarmed and safe tracks.
     pub fn arming(&self) -> io::Result<ArmSet> {
         ArmSet::new(self.inputs, self.tracks.clone())
@@ -91,7 +118,10 @@ impl Manifest {
     /// Check the exact file set, stable IDs, channel counts, lengths,
     /// BWF positions and whole-file digests before using a batch.
     pub fn read(path: impl AsRef<Path>) -> io::Result<Self> {
-        let path = path.as_ref();
+        Self::read_limited(path.as_ref(), u64::MAX)
+    }
+
+    pub(super) fn read_limited(path: &Path, max_bytes: u64) -> io::Result<Self> {
         if !path.symlink_metadata()?.is_dir() {
             return Err(invalid());
         }
@@ -116,6 +146,12 @@ impl Manifest {
             || manifest.files.len() != arm.selected().count()
         {
             return Err(invalid());
+        }
+        if manifest.bytes(&arm)? > max_bytes {
+            return Err(ErrorKind::FileTooLarge.into());
+        }
+        if let Some(recovery) = &manifest.restored {
+            recovery.validate(manifest.start, manifest.frames)?;
         }
         let mut entries = path.read_dir()?;
         for _ in 0..=manifest.files.len() {
@@ -173,14 +209,16 @@ struct Lane<'a> {
     offset: usize,
 }
 
-fn render(
-    source: &mut File,
+pub(super) fn render(
+    source: &mut split::Source,
     directory: &Path,
     arm: &ArmSet,
     result: &mut Manifest,
 ) -> io::Result<()> {
-    let layout = WaveLayout::inspect(source)?;
-    let width = usize::from(layout.channels());
+    // A pending file can have stale or torn RIFF lengths. Source::open
+    // validated the rdtk receipt and the entire prefix before this point.
+    let width = usize::from(source.info.channels);
+    let at = source.payload_start();
     let mut lanes = Vec::new();
     let mut offset = 0;
     for (i, track) in arm.selected() {
@@ -195,9 +233,8 @@ fn render(
         return Err(invalid());
     }
     let frames = 16384 / width;
-    let mut pcm = vec![0.; frames * width];
-    let mut scratch = vec![0; pcm.len() * 4];
-    let mut selected = vec![0.; pcm.len()];
+    let mut scratch = vec![0; frames * width * 4];
+    let mut selected = vec![0.; frames * width];
     for batch in lanes.chunks(BATCH) {
         let mut files = Vec::new();
         for lane in batch {
@@ -210,21 +247,30 @@ fn render(
         for (lane, sink) in batch.iter().zip(&mut files) {
             writers.push(WaveWriter::new(sink, result.spec(lane.track.inputs.len()))?);
         }
+        source.file.seek(SeekFrom::Start(at))?;
+        let mut payload = blake3::Hasher::new();
         for start in (0..result.frames).step_by(frames) {
             let n = (result.frames - start).min(frames as u64) as usize;
-            let block = &mut pcm[..n * width];
-            layout.read_interleaved(source, start, block, &mut scratch)?;
+            let block = &mut scratch[..n * width * 4];
+            source.file.read_exact(block)?;
+            payload.update(block);
             for (lane, writer) in batch.iter().zip(&mut writers) {
                 let channels = lane.track.inputs.len();
                 let out = &mut selected[..n * channels];
                 for (src, dst) in block
-                    .chunks_exact(width)
+                    .chunks_exact(width * 4)
                     .zip(out.chunks_exact_mut(channels))
                 {
-                    dst.copy_from_slice(&src[lane.offset..lane.offset + channels]);
+                    for (word, sample) in src[lane.offset * 4..].as_chunks::<4>().0.iter().zip(dst)
+                    {
+                        *sample = f32::from_le_bytes(*word);
+                    }
                 }
                 writer.write_interleaved(out)?;
             }
+        }
+        if payload.finalize() != source.hash {
+            return Err(invalid());
         }
         for writer in writers {
             writer.finish()?;
@@ -253,14 +299,14 @@ fn publish_with(
     input: &Path,
     captured: &Captured,
     destination: &Path,
-    write: impl FnOnce(&mut File, &Path, &ArmSet, &mut Manifest) -> io::Result<()>,
+    write: impl FnOnce(&mut split::Source, &Path, &ArmSet, &mut Manifest) -> io::Result<()>,
     rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<Manifest> {
     let arm = &captured.arm;
     let rate = captured.rate;
     let window = &captured.window;
     let dest = std::path::absolute(destination)?;
-    let parent = disk::fresh_parent(&dest)?;
+    disk::fresh_parent(&dest)?;
     let limits = PassLimits {
         max_input_bytes: u64::MAX,
         max_passes: 1,
@@ -275,21 +321,24 @@ fn publish_with(
     {
         return Err(invalid());
     }
-    let mut manifest = Manifest {
-        version: 1,
-        inputs: arm.inputs(),
-        tracks: arm.tracks().to_vec(),
-        rate,
-        start: window.start,
-        frames: source.info.passes.frames(),
-        files: Vec::new(),
-        blake3: String::new(),
-    };
+    let manifest = Manifest::empty(arm, rate, window.start, source.info.passes.frames());
+    stage_output(&mut source, arm, manifest, &dest, write, rename)
+}
+
+pub(super) fn stage_output(
+    source: &mut split::Source,
+    arm: &ArmSet,
+    mut manifest: Manifest,
+    dest: &Path,
+    write: impl FnOnce(&mut split::Source, &Path, &ArmSet, &mut Manifest) -> io::Result<()>,
+    rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<Manifest> {
+    let parent = disk::fresh_parent(dest)?;
     let mut stage = tempfile::Builder::new()
         .prefix(".radour-tracks-")
         .permissions(Permissions::from_mode(0o700))
         .tempdir_in(parent)?;
-    write(&mut source.file, stage.path(), arm, &mut manifest)?;
+    write(source, stage.path(), arm, &mut manifest)?;
     manifest.blake3 = manifest.digest()?;
     write_json(&stage.path().join(MANIFEST), &manifest)?;
     if Manifest::read(stage.path())? != manifest {
@@ -297,7 +346,7 @@ fn publish_with(
     }
     File::open(stage.path())?.sync_all()?;
     source.unchanged()?;
-    rename(stage.path(), &dest)?;
+    rename(stage.path(), dest)?;
     stage.disable_cleanup(true);
     Ok(manifest)
 }

@@ -8,10 +8,12 @@
 //! Parent directories must be stable and trusted throughout these operations.
 mod arm;
 mod export;
+mod recover;
 
-use super::{Config, Failure, Input, Progress, Punch, Recorder, disk, start_punched};
+use super::{Config, Failure, Input, Progress, Punch, Recorder, disk, start_bound};
 pub use arm::{ArmReport, ArmSet, Track};
 pub use export::{Manifest, TrackFile};
+pub use recover::{GroupInfo, GroupLimits, GroupState, Restored, list_group, recover_group};
 use std::{
     fmt,
     fs::{File, Permissions},
@@ -28,6 +30,7 @@ const SOURCE: &str = "capture.wav";
 pub struct GroupRecorder<'a> {
     recorder: Recorder,
     spool: TempDir,
+    _plan_lock: File,
     arm: &'a ArmSet,
     dest: PathBuf,
 }
@@ -122,15 +125,16 @@ pub fn start(
         config,
         arm,
         config.start,
-        |file, packed, order| {
-            let (recorder, mut input) = start_punched(
-                file,
+        |file, packed, order, binding| {
+            let (recorder, mut input) = start_bound(
+                &file,
                 packed,
                 Punch {
                     start: config.start,
                     end: config.end,
                     repeat_every: None,
                 },
+                Some(binding),
             )?;
             input.select_ports(config.channels, &order);
             Ok((recorder, input))
@@ -152,8 +156,14 @@ pub fn start_aligned(
         config,
         arm,
         punch_in,
-        |file, packed, order| {
-            let (recorder, mut input) = super::start_aligned(file, packed, punch_in, alignment)?;
+        |file, packed, order, binding| {
+            let (recorder, mut input) = super::aligned::start_aligned_with(
+                &file,
+                packed,
+                punch_in,
+                alignment,
+                Some(binding),
+            )?;
             input.select_ports(config.channels, &order);
             Ok((recorder, input))
         },
@@ -165,7 +175,7 @@ fn start_with<'a, T>(
     config: Config,
     arm: &'a ArmSet,
     first: i64,
-    prepare: impl FnOnce(PathBuf, Config, Vec<u16>) -> io::Result<(Recorder, T)>,
+    prepare: impl FnOnce(PathBuf, Config, Vec<u16>, blake3::Hash) -> io::Result<(Recorder, T)>,
 ) -> io::Result<(GroupRecorder<'a>, T)> {
     if !cfg!(any(
         target_os = "linux",
@@ -188,27 +198,18 @@ fn start_with<'a, T>(
         .prefix(".radour-group-")
         .permissions(Permissions::from_mode(0o700))
         .tempdir_in(parent)?;
-    export::write_json(
-        &spool.path().join("plan.json"),
-        &serde_json::json!({
-            "version": 1,
-            "inputs": arm.inputs(),
-            "tracks": arm.tracks(),
-            "rate": config.rate,
-            "start": first,
-            "end": config.end,
-        }),
-    )?;
+    let (lock, binding) = recover::save_plan(spool.path(), arm, config, first)?;
     File::open(spool.path())?.sync_all()?;
     let packed = Config {
         channels: order.len() as u16,
         ..config
     };
-    let (recorder, input) = prepare(spool.path().join(SOURCE), packed, order)?;
+    let (recorder, input) = prepare(spool.path().join(SOURCE), packed, order, binding)?;
     Ok((
         GroupRecorder {
             recorder,
             spool,
+            _plan_lock: lock,
             arm,
             dest,
         },

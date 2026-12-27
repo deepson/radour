@@ -559,4 +559,21 @@ fn process_exit_keeps_the_routing_plan_and_recoverable_packed_prefix() {
     receipt.save_as(&saved).unwrap();
     check_pcm(&saved, config, 6, &[4., 5., 0., 4., 6., 7.]);
     assert!(partial.exists());
+    let limits = group::GroupLimits::default();
+    let pending = group::list_group(&spool, limits).unwrap();
+    assert_eq!(pending.state, group::GroupState::Pending);
+    let restored = root.join("restored");
+    let info = group::recover_group(&spool, &restored, limits).unwrap();
+    assert!(info.recovered && info.partial);
+    assert_eq!(info.requested_end, config.end);
+    assert_eq!(info.end, config.start + 1);
+    assert_eq!(group::list_group(&restored, limits).unwrap(), info);
+    for (name, samples) in [
+        ("track-0002.wav", &[4.][..]),
+        ("track-0004.wav", &[5., 0.][..]),
+        ("track-0005.wav", &[4., 6., 7.][..]),
+    ] {
+        check_pcm(&restored.join(name), config, samples.len() as u16, samples);
+    }
+    assert!(partial.exists());
 }

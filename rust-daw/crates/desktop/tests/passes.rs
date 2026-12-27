@@ -254,3 +254,176 @@ fn native_non_utf8_names_are_reversible_in_json() {
         assert!(dir.join(out).join("pass-0003.wav").is_file());
     }
 }
+
+// Return the private group spool after the writer and controller have
+// exited. The CLI must work independently in a new process.
+fn group_spool(dir: &Path, complete: bool) -> (String, PathBuf) {
+    use daw_lab_audio::capture::takes::group::{self, ArmSet, GroupFailure, Track};
+    let arm = ArmSet::new(
+        4,
+        vec![
+            Track {
+                id: "Voice".into(),
+                inputs: vec![1],
+                armed: true,
+                record_safe: false,
+            },
+            Track {
+                id: "Guide".into(),
+                inputs: vec![2],
+                armed: false,
+                record_safe: true,
+            },
+            Track {
+                id: "Room".into(),
+                inputs: vec![3, 0],
+                armed: true,
+                record_safe: false,
+            },
+        ],
+    )
+    .unwrap();
+    let config = Config {
+        rate: 48000,
+        channels: 4,
+        start: START,
+        end: Some(START + 7),
+        max_block: 8,
+        queue_frames: 8,
+    };
+    let path = dir.join("not-published");
+    let (recorder, mut input) = group::start(&path, config, &arm).unwrap();
+    let frames = if complete { 7 } else { 6 };
+    let data: Vec<_> = (0..frames)
+        .flat_map(|frame| (0..4).map(move |channel| sample(frame, channel)))
+        .collect();
+    input.push_interleaved(START, &data).unwrap();
+    if complete {
+        fs::write(&path, b"preserve").unwrap();
+    } else {
+        input.xrun(1).unwrap();
+    }
+    let file = match recorder.finish().unwrap_err() {
+        GroupFailure::Capture(failure) if !complete => failure.partial.unwrap().path().to_owned(),
+        GroupFailure::Publication(failure) if complete => failure.directory().join("capture.wav"),
+        failure => panic!("unexpected failure {failure}"),
+    };
+    (
+        file.parent()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned(),
+        file,
+    )
+}
+
+#[test]
+fn list_and_recover_pending_and_complete_groups_in_separate_processes() {
+    if !CAN_RENAME {
+        return;
+    }
+    for complete in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let (source, audio) = group_spool(dir, complete);
+        let plan = dir.join(&source).join("plan.json");
+        let before = fs::read(&plan).unwrap();
+        let mut bytes = fs::read(&audio).unwrap();
+        if !complete {
+            bytes.extend_from_slice(b"tail");
+            fs::write(&audio, &bytes).unwrap();
+        }
+        let info = run(dir, &["--list-group", &source]);
+        assert_eq!(info["status"], "listed");
+        assert_eq!(info["state"], if complete { "ready" } else { "pending" });
+        assert_eq!(info["input"], source);
+        assert!(info["output"].is_null());
+        let frames: usize = if complete { 7 } else { 6 };
+        assert_eq!(info["time_reference"], START);
+        assert_eq!(info["requested_end"], START + 7);
+        assert_eq!(info["end"], START + frames as i64);
+        assert_eq!(info["inputs"], 4);
+        assert_eq!(info["channels"], 3);
+        assert_eq!(info["tracks"][1]["record_safe"], true);
+        assert_eq!(info["files"], json!(["track-0001.wav", "track-0003.wav"]));
+        assert_eq!(info["output_bytes"], 2 * 668 + 3 * frames * 4);
+        assert_eq!(info["ignored_bytes"], if complete { 0 } else { 4 });
+        let args = ["--recover-group", &source, "--out", OUT];
+        let saved = run(dir, &args);
+        assert_eq!(saved["status"], "recovered");
+        assert_eq!(saved["output"], OUT);
+        let reopened = run(dir, &["--list-group", OUT]);
+        for report in [&saved, &reopened] {
+            assert_eq!(report["state"], "published");
+            assert_eq!(report["partial"], !complete);
+            assert_eq!(report["recovered"], true);
+            for key in [
+                "files",
+                "tracks",
+                "frames",
+                "time_reference",
+                "end",
+                "ignored_bytes",
+                "requested_end",
+            ] {
+                assert_eq!(report[key], info[key]);
+            }
+        }
+        assert!(refused(dir, &args).contains("новое"));
+        assert_eq!(dir.join(OUT).read_dir().unwrap().count(), 3);
+        for (name, channels) in [
+            ("track-0001.wav", &[1][..]),
+            ("track-0003.wav", &[3, 0][..]),
+        ] {
+            let path = dir.join(OUT).join(name);
+            let mut reader = hound::WavReader::open(&path).unwrap();
+            let mut pcm = reader.samples::<f32>();
+            for frame in 0..frames {
+                for &channel in channels {
+                    assert_eq!(pcm.next().unwrap().unwrap(), sample(frame, channel));
+                }
+            }
+            assert!(pcm.next().is_none());
+        }
+        assert_eq!(fs::read(audio).unwrap(), bytes);
+        assert_eq!(fs::read(plan).unwrap(), before);
+    }
+}
+
+#[test]
+fn group_cli_rejects_malformed_requests_and_damaged_plans_without_writing() {
+    if !CAN_RENAME {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (source, audio) = group_spool(dir, false);
+    let bytes = fs::read(&audio).unwrap();
+    for args in [
+        &["--list-group"][..],
+        &["--list-group", &source, "--out", OUT],
+        &["--recover-group", &source],
+        &["--recover-group", &source, "--out", OUT, "trailing"],
+        &["--recover-group", &source, "--out", ""],
+        &[
+            "--recover-group",
+            &source,
+            "--out",
+            &format!("{source}/inside"),
+        ],
+    ] {
+        refused(dir, args);
+    }
+    let plan = dir.join(&source).join("plan.json");
+    let mut changed: Value = serde_json::from_slice(&fs::read(&plan).unwrap()).unwrap();
+    changed["tracks"][0]["id"] = json!("Another track");
+    fs::write(&plan, serde_json::to_vec(&changed).unwrap()).unwrap();
+    refused(dir, &["--list-group", &source]);
+    assert!(refused(dir, &["--recover-group", &source, "--out", OUT]).contains("plan.json"));
+    assert_eq!(fs::read(audio).unwrap(), bytes);
+    assert_eq!(dir.read_dir().unwrap().count(), 1);
+    assert_eq!(dir.join(source).read_dir().unwrap().count(), 2);
+}

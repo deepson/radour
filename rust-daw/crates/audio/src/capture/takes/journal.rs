@@ -13,6 +13,17 @@ pub(super) const AT: usize = bwf::HEADER - 8;
 const META: usize = 48;
 const SLOT: usize = 8 + 32;
 pub(super) const SIZE: usize = META + 2 * SLOT;
+const GROUP: usize = 8 + 32;
+
+pub(super) fn size(plan: Plan) -> usize {
+    if !plan.journal {
+        0
+    } else if plan.group.is_some() {
+        SIZE + GROUP
+    } else {
+        SIZE
+    }
+}
 
 fn metadata(plan: Plan) -> [u8; META] {
     let mut bytes = [0; META];
@@ -21,6 +32,9 @@ fn metadata(plan: Plan) -> [u8; META] {
     bytes[8..16].copy_from_slice(b"Radour01");
     bytes[16..20].copy_from_slice(&plan.config.rate.to_le_bytes());
     bytes[20..22].copy_from_slice(&plan.config.channels.to_le_bytes());
+    if plan.group.is_some() {
+        bytes[22..24].copy_from_slice(b"GP");
+    }
     bytes[24..32].copy_from_slice(&plan.punch.start.to_le_bytes());
     bytes[32..40].copy_from_slice(&plan.punch.end.unwrap_or(-1).to_le_bytes());
     bytes[40..48].copy_from_slice(&plan.punch.repeat_every.unwrap_or(-1).to_le_bytes());
@@ -33,6 +47,9 @@ fn receipt(plan: Plan, frames: u64, hash: blake3::Hash) -> [u8; SLOT] {
     tag.update(&metadata(plan))
         .update(&frames.to_le_bytes())
         .update(hash.as_bytes());
+    if let Some(binding) = plan.group {
+        tag.update(binding.as_bytes());
+    }
     bytes[..8].copy_from_slice(&frames.to_le_bytes());
     bytes[8..].copy_from_slice(tag.finalize().as_bytes());
     bytes
@@ -44,6 +61,11 @@ pub(super) fn append(out: &mut Vec<u8>, plan: Plan, frames: u64, hash: Option<bl
         out.extend_from_slice(&metadata(plan));
         out.extend_from_slice(&record);
         out.extend_from_slice(&record);
+        if let Some(binding) = plan.group {
+            out.extend_from_slice(b"rdgp");
+            out.extend_from_slice(&32u32.to_le_bytes());
+            out.extend_from_slice(binding.as_bytes());
+        }
     }
 }
 
@@ -88,10 +110,12 @@ pub(super) fn seal(file: &File, header: &[u8]) -> io::Result<()> {
         file.write_all_at(&header[at..at + SLOT], at as u64)?;
     }
     file.write_all_at(&header[..AT], 0)?;
-    file.write_all_at(&header[AT + SIZE..], (AT + SIZE) as u64)
+    // After an optional immutable rdgp binding only the data size changes.
+    let data = header.len() - 8;
+    file.write_all_at(&header[data..], data as u64)
 }
 
-fn parse(bytes: &[u8; SIZE]) -> io::Result<Plan> {
+fn parse(file: &File, bytes: &[u8; SIZE]) -> io::Result<Plan> {
     let word = |at| i64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
     let optional = |at| (word(at) != -1).then(|| word(at));
     let punch = Punch {
@@ -108,7 +132,15 @@ fn parse(bytes: &[u8; SIZE]) -> io::Result<Plan> {
         max_block: 1,
         queue_frames: 1,
     };
-    let plan = Plan::new(config, Some(punch)).map_err(|_| ErrorKind::InvalidData)?;
+    let mut plan = Plan::new(config, Some(punch)).map_err(|_| ErrorKind::InvalidData)?;
+    if &bytes[22..24] == b"GP" {
+        let mut group = [0; GROUP];
+        file.read_exact_at(&mut group, (AT + SIZE) as u64)?;
+        if &group[..4] != b"rdgp" || group[4..8] != 32u32.to_le_bytes() {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        plan.group = Some(blake3::Hash::from_bytes(group[8..].try_into().unwrap()));
+    }
     if bytes[..META] != metadata(plan) {
         return Err(ErrorKind::InvalidData.into());
     }
@@ -152,7 +184,7 @@ pub(super) fn read_limited(
 ) -> io::Result<(Plan, u64, blake3::Hash)> {
     let mut bytes = [0; SIZE];
     file.read_exact_at(&mut bytes, AT as u64)?;
-    let plan = parse(&bytes)?;
+    let plan = parse(file, &bytes)?;
     let offset = bwf::header_size(plan) as u64;
     let available = file_bytes.saturating_sub(offset);
     let stride = u64::from(plan.config.channels) * 4;

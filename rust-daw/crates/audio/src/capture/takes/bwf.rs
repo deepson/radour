@@ -9,7 +9,7 @@ use tempfile::NamedTempFile;
 pub(super) const HEADER: usize = 12 + 36 + 26 + 12 + 610 + 8;
 
 pub(super) fn header_size(plan: Plan) -> usize {
-    HEADER + if plan.journal { journal::SIZE } else { 0 }
+    HEADER + journal::size(plan)
 }
 
 fn header(plan: Plan, frames: u64, hash: Option<blake3::Hash>) -> io::Result<Vec<u8>> {

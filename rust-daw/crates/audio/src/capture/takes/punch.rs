@@ -129,6 +129,8 @@ pub(super) struct Plan {
     pub punch: Punch,
     pub stop: Option<i64>,
     pub journal: bool,
+    /// Optional binding of group channels to plan.json, covered by both receipts.
+    pub group: Option<blake3::Hash>,
 }
 
 impl Plan {
@@ -158,6 +160,7 @@ impl Plan {
             punch,
             stop,
             journal: window.is_some(),
+            group: None,
         })
     }
 
