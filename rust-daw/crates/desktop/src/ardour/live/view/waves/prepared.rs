@@ -7,41 +7,6 @@ use super::{
 };
 use std::sync::Weak;
 
-impl Curve {
-    // At a sample, linear, step and gain interpolation use the two adjacent
-    // events. A monotone spline also uses one neighbour on each side for its
-    // tangents. Keep those, including fractional knots and endpoint status.
-    pub(super) fn same_window(&self, other: &Self, a: i64, b: i64) -> bool {
-        if std::ptr::eq(self, other) {
-            return true;
-        }
-        if self.mode != other.mode || self.upper != other.upper {
-            return false;
-        }
-        if [self, other]
-            .into_iter()
-            .any(|c| !c.knots.is_empty() && c.knots.len() != c.points.len())
-        {
-            return self == other;
-        }
-        let pad = if self.mode == "spline" { 2 } else { 1 };
-        let window = |c: &Self| {
-            let first = c.after(a);
-            let start = first.saturating_sub(pad);
-            let end = (c.after(b - 1) + pad).min(c.points.len());
-            (first - start, start..end)
-        };
-        let (ix, r) = window(self);
-        let (iy, s) = window(other);
-        ix == iy
-            && self.points[r.clone()] == other.points[s.clone()]
-            && (self.knots.is_empty() && other.knots.is_empty()
-                || !self.knots.is_empty()
-                    && !other.knots.is_empty()
-                    && self.knots[r] == other.knots[s])
-    }
-}
-
 fn lane_eq(x: &Option<(i64, Arc<Curve>)>, y: &Option<(i64, Arc<Curve>)>, a: i64, b: i64) -> bool {
     match (x, y) {
         (None, None) => true,

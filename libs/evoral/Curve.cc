@@ -293,10 +293,21 @@ Curve::_get_vector (Temporal::timepos_t x0, Temporal::timepos_t x1, float *vec, 
 		veclen -= fill_len;
 	}
 
+	/* A request ending on the very first control point can be
+	 * entirely consumed by the prefix. Do not write another sample.
+	 * Likewise a read starting on the last point is already complete.
+	 */
+	if (veclen == 0) {
+		return;
+	}
+
 	lx = max (min_x, start);
 	hx = min (max_x, end);
 
-	if (npoints == 2) {
+	/* The two-point arithmetic path has no hold law. Use the same
+	 * sample-and-hold evaluator as a longer discrete list.
+	 */
+	if (npoints == 2 && _list.interpolation () != ControlList::Discrete) {
 
 		const double lpos = _list.events().front()->when.val();
 		const double lval = _list.events().front()->value;
@@ -310,11 +321,11 @@ Curve::_get_vector (Temporal::timepos_t x0, Temporal::timepos_t x1, float *vec, 
 			const double lower = _list.descriptor().lower;
 			const double upper = _list.descriptor().upper;
 
-			/* gradient of the line */
-			const double m_num = uval - lval;
+			/* Work in offsets from lpos for all interpolation laws. An
+			 * absolute y intercept can lose precision for short ramps
+			 * positioned hours into a session.
+			 */
 			const double m_den = upos - lpos;
-			/* y intercept of the line */
-			const double c = uval - (m_num * upos / m_den);
 
 			switch (_list.interpolation()) {
 				case ControlList::Logarithmic:
@@ -337,7 +348,8 @@ Curve::_get_vector (Temporal::timepos_t x0, Temporal::timepos_t x1, float *vec, 
 					/* fallthrough */
 				default: // Linear:
 					for (int i = 0; i < veclen; ++i) {
-						vec[i] = (lx * (m_num / m_den) + m_num * i * dx_num / (m_den * dx_den)) + c;
+						const double fraction = (lx - lpos + i * dx_num / dx_den) / m_den;
+						vec[i] = interpolate_linear (lval, uval, fraction);
 					}
 					break;
 			}
@@ -432,6 +444,15 @@ Curve::multipoint_eval (Temporal::timepos_t const & x) const
 		ControlEvent* after = (*range.second);
 		range.second--;
 		ControlEvent* before = (*range.second);
+
+		/* A cached forward lookup can still refer to the interval on
+		 * the left when we land exactly on the next event. Honour the
+		 * stored value, as for a direct seek, before any interpolation
+		 * (including the gain law's denormal offset).
+		 */
+		if (x == after->when) {
+			return after->value;
+		}
 
 		double vdelta = after->value - before->value;
 
