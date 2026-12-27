@@ -2,6 +2,7 @@
 //! Saved-session analysis. Read exactly the same raw pre-strip PCM as the
 //! independent renderer, including its block boundaries and version checks.
 use super::*;
+use daw_lab_audio::loudness::edges::{EdgeAnalyzer, EdgeSettings};
 use daw_lab_audio::loudness::profile::{LoudnessProfile, ProfilePoint};
 use daw_lab_audio::loudness::{ChannelRole, LoudnessMeter, LoudnessReport};
 use serde_json::json;
@@ -64,11 +65,36 @@ pub(crate) fn analyze(
     range: Option<(i64, i64)>,
     layout: Option<&str>,
     profile: Option<&Path>,
+    edges: Option<(&str, Option<f32>)>,
 ) -> Result<()> {
     let s = session_for_audio(path)?;
     let mut playlist = reader(&s, id, None)?;
     let span = range.unwrap_or((0, playlist.end));
     let mut meter = meter(s.rate, playlist.channels, layout)?;
+    let mut edge_meter = edges
+        .map(|(preset, threshold)| -> Result<EdgeAnalyzer> {
+            let mut settings = match preset {
+                "strict" => EdgeSettings::default(),
+                "voice" => EdgeSettings::voice(s.rate),
+                _ => return Err("Неизвестный режим определения границ".into()),
+            };
+            if let Some(value) = threshold {
+                settings.threshold_dbfs = value
+            }
+            Ok(EdgeAnalyzer::new(
+                s.rate,
+                playlist.channels.try_into()?,
+                settings,
+            )?)
+        })
+        .transpose()?;
+    let mut analyze_block = |block: &mut [f32]| -> Result<()> {
+        meter.push_interleaved(block)?;
+        if let Some(s) = edge_meter.as_mut() {
+            s.push_interleaved(block)?;
+        }
+        Ok(())
+    };
     let mut output = None;
     let mut summary = None;
     if let Some(target) = profile {
@@ -94,7 +120,7 @@ pub(crate) fn analyze(
             use std::io::{BufWriter, Write};
             let mut writer = BufWriter::new(temp.as_file_mut());
             playlist.blocks(span, |block| {
-                meter.push_interleaved(block)?;
+                analyze_block(block)?;
                 let mut status = Ok(());
                 sampler.push_interleaved(block, |point| {
                     if status.is_ok() {
@@ -116,17 +142,36 @@ pub(crate) fn analyze(
         temp.as_file().sync_all()?;
         output = Some((temp, target));
     } else {
-        playlist.blocks(span, |data| {
-            meter.push_interleaved(data)?;
-            Ok(())
-        })?;
+        playlist.blocks(span, analyze_block)?;
     }
     let report = meter.finish();
+    let mut result = json!({"track":id,"start":span.0,"end":span.1,"point":"playlist","layout":layout,"levels":report});
+    if let (Some(edge_meter), Some((preset, _))) = (edge_meter, edges) {
+        let edges = edge_meter.finish()?;
+        let absolute = |start: u64, end: u64| -> Result<[u64; 2]> {
+            let origin = u64::try_from(span.0)?;
+            Ok([
+                origin.checked_add(start).ok_or("Слишком позднее начало")?,
+                origin.checked_add(end).ok_or("Слишком поздний конец")?,
+            ])
+        };
+        let signal = edges
+            .signal_start
+            .zip(edges.signal_end)
+            .map(|(start, end)| absolute(start, end))
+            .transpose()?;
+        let keep = edges
+            .plan
+            .as_ref()
+            .map(|plan| absolute(plan.source_start, plan.source_end))
+            .transpose()?;
+        result["edges"] =
+            json!({"preset":preset,"signal_range":signal,"keep_range":keep,"report":edges});
+    }
     verify_inputs(&s, path, &playlist.sources)?;
     if let Some((temp, target)) = output {
         temp.persist_noclobber(target)?;
     }
-    let mut result = json!({"track":id,"start":span.0,"end":span.1,"point":"playlist","layout":layout,"levels":report});
     if let Some(summary) = summary {
         result["profile"] = summary;
     }

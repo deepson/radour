@@ -570,3 +570,82 @@ fn explicit_container_includes_the_last_frame_and_never_renames_a_wave() {
         assert!(!dir.join(options[0]).exists());
     }
 }
+
+#[test]
+fn edge_plans_use_absolute_half_open_ranges_without_trimming_the_profile() {
+    use serde_json::{Value, json};
+    let temp = fixture();
+    let dir = temp.path();
+    let file = dir.join("Studio.ardour");
+    let before = fs::read(&file).unwrap();
+    let query = |args: &[&str]| -> Value {
+        let report = run(
+            dir,
+            &[&["--analyze-playlist", "Studio.ardour", "r"][..], args].concat(),
+            true,
+        );
+        serde_json::from_str(&report).unwrap()
+    };
+    let strict = query(&[
+        "--edges",
+        "strict",
+        "--range",
+        "1",
+        "8500",
+        "--threshold-dbfs",
+        "-320",
+    ]);
+    assert_eq!(strict["edges"]["signal_range"], json!([2, 8194]));
+    assert_eq!(strict["edges"]["keep_range"], json!([2, 8194]));
+    assert_eq!(strict["edges"]["report"]["leading_silence"], 1);
+    assert_eq!(strict["edges"]["report"]["trailing_silence"], 306);
+    let voice = query(&[
+        "--range",
+        "1",
+        "8500",
+        "--profile",
+        "line.jsonl",
+        "--edges",
+        "voice",
+    ]);
+    assert_eq!(voice["levels"], strict["levels"]);
+    assert_eq!(voice["edges"]["keep_range"], json!([1, 8500]));
+    assert_eq!(voice["edges"]["report"]["signal_start"], 1);
+    assert_eq!(voice["edges"]["report"]["plan"]["tail_missing"], 11694);
+    assert_eq!(
+        voice["edges"]["report"]["settings"]["threshold_dbfs"],
+        -60.0
+    );
+    assert_eq!(voice["profile"]["points"], 2);
+    let silent = query(&["--edges", "voice", "--range", "8194", "9000"]);
+    assert_eq!(silent["edges"]["report"]["status"], "silence");
+    assert!(silent["edges"]["keep_range"].is_null());
+    let single = query(&["--edges", "voice", "--range", "2", "3"]);
+    assert_eq!(single["edges"]["report"]["status"], "unconfirmed");
+    assert!(single["edges"]["signal_range"].is_null());
+    for bad in [
+        &["--edges", "trim"][..],
+        &["--edges", "strict", "--edges", "voice"],
+        &["--threshold-dbfs", "-60"],
+        &["--edges", "voice", "--threshold-dbfs", "0"],
+        &["--edges", "voice", "--threshold-dbfs", "NaN"],
+    ] {
+        run(
+            dir,
+            &[
+                &[
+                    "--analyze-playlist",
+                    "Studio.ardour",
+                    "r",
+                    "--profile",
+                    "bad.jsonl",
+                ],
+                bad,
+            ]
+            .concat(),
+            false,
+        );
+        assert!(!dir.join("bad.jsonl").exists());
+    }
+    assert_eq!(fs::read(file).unwrap(), before);
+}

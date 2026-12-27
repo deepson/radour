@@ -33,7 +33,7 @@ const USAGE: &str = "Radour · Rust / GPUI
   daw-lab --recover-passes FILE.partial --out NEW.wav
   daw-lab --list-playlists FILE.ardour
   daw-lab --list-takes FILE.ardour TRACK_ID
-  daw-lab --analyze-playlist FILE.ardour TRACK_ID [--range START END] [--layout F,F,F,LFE,S,S] [--profile FILE.jsonl]
+  daw-lab --analyze-playlist FILE.ardour TRACK_ID [--range START END] [--layout F,F,F,LFE,S,S] [--profile FILE.jsonl] [--edges strict|voice [--threshold-dbfs DB]]
   daw-lab --compare-takes FILE.ardour REGION_A REGION_B --fps 60/1 [--ceiling -1] [--out AB.wav]
   daw-lab --render-playlist FILE.ardour TRACK_ID --out FILE [--container wav|aiff|caf|w64] [--range START END] [--bwf] [--format f32|s16|s24] [--tpdf-seed N] [--normalize LUFS --ceiling DBTP [--layout F,F]]
 --render-playlist сохраняет аудиорегионы до микшера. Границы в отсчётах, END не включён.
@@ -106,6 +106,8 @@ fn run() -> media::Result<()> {
         let mut range = None;
         let mut layout = None;
         let mut profile = None;
+        let mut edges = None;
+        let mut threshold = None;
         while let Some(flag) = args.next() {
             if flag == "--range" && range.is_none() {
                 let mut sample = || {
@@ -116,6 +118,19 @@ fn run() -> media::Result<()> {
                 range = Some((sample()?, sample()?));
             } else if flag == "--profile" && profile.is_none() {
                 profile = Some(next(&mut args)?);
+            } else if flag == "--edges" && edges.is_none() {
+                edges = Some(match args.next().as_deref().and_then(|v| v.to_str()) {
+                    Some("strict") => "strict",
+                    Some("voice") => "voice",
+                    _ => return Err("Для --edges выберите strict или voice".into()),
+                });
+            } else if flag == "--threshold-dbfs" && threshold.is_none() {
+                threshold = Some(
+                    args.next()
+                        .and_then(|v| v.to_str()?.parse::<f32>().ok())
+                        .filter(|v| (-320.0..0.0).contains(v))
+                        .ok_or("Порог должен быть от −320 до 0 дБFS, не включая 0")?,
+                );
             } else if flag == "--layout" && layout.is_none() {
                 layout = Some(
                     args.next()
@@ -126,12 +141,16 @@ fn run() -> media::Result<()> {
                 return Err(USAGE.into());
             }
         }
+        if threshold.is_some() && edges.is_none() {
+            return Err("Порог --threshold-dbfs применим только вместе с --edges".into());
+        }
         return ardour::playlist::levels::analyze(
             &path,
             &track,
             range,
             layout.as_deref(),
             profile.as_deref(),
+            edges.map(|preset| (preset, threshold)),
         );
     }
     if args.peek().is_some_and(|s| s == "--compare-takes") {

@@ -4418,6 +4418,12 @@ def test_window():
                         key("Home");key("space")
                         wait_view(lambda v:v["import_dialog"]["checked"]==1)
                     open_poly()
+                    key("4")
+                    wait_view(lambda v: (v["import_dialog"]["channel_probe"] or {}).get("state")=="ready"
+                              and v["import_dialog"]["channel_error"])
+                    key("Return")
+                    assert view()["import_dialog"]["channel_error"] and regions()==old
+                    key("0")
                     key("c");key("Right")
                     wait_view(lambda v:dict(track="new",channel_mode="split",at=120000).items()<=v["import_dialog"].items())
                     shot("import-split")
@@ -4437,6 +4443,7 @@ def test_window():
                     open_poly()
                     key("2");key("Tab");key("b")
                     wait_view(lambda v:dict(track=track,bwf=True,at=None,channel_mode="mono",channel=2).items()<=v["import_dialog"].items())
+                    wait_view(lambda v:(v["import_dialog"]["channel_probe"] or {}).get("state")=="ready" and not v["import_dialog"]["channel_error"])
                     shot("import-chan2")
                     prior=pcm_assets()
                     key("Return")
