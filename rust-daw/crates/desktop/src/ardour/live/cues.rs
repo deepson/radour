@@ -85,6 +85,62 @@ pub(super) struct Sheet {
     ends: Arc<[i64]>,
 }
 
+// A long background cue can outlive an entire book of short lines. Visit
+// actual intersections, not a prefix-max candidate range: both timeline
+// layers apply their 1000-item drawing budget directly to this iterator.
+struct Intersections<'a> {
+    ends: &'a [i64],
+    left: i64,
+    rows: std::ops::Range<usize>,
+}
+
+impl Intersections<'_> {
+    // Leaf i stores the end of row i in scope order. Walk up past expired
+    // subtrees, then descend the nearest live sibling, preferring left for
+    // iteration and right for the latest active row (GTK CueBook::active).
+    fn seek(&self, i: usize, backwards: bool) -> Option<usize> {
+        let base = self.ends.len() / 2;
+        let side = usize::from(backwards);
+        let mut node = base + i;
+        while self.ends[node] <= self.left {
+            while node > 1 && node % 2 != side {
+                node /= 2;
+            }
+            if node == 1 {
+                return None;
+            }
+            node ^= 1;
+        }
+        while node < base {
+            node = node * 2 + side;
+            if self.ends[node] <= self.left {
+                node ^= 1;
+            }
+        }
+        Some(node - base)
+    }
+}
+
+impl Iterator for Intersections<'_> {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<usize> {
+        if !self.rows.is_empty() {
+            self.rows.start = self.seek(self.rows.start, false).unwrap_or(self.rows.end);
+        }
+        self.rows.next()
+    }
+}
+
+impl DoubleEndedIterator for Intersections<'_> {
+    fn next_back(&mut self) -> Option<usize> {
+        if !self.rows.is_empty() {
+            self.rows.end = self.seek(self.rows.end - 1, true).map_or(0, |i| i + 1);
+        }
+        self.rows.next_back()
+    }
+}
+
 impl Sheet {
     pub fn load(xml: &str, rate: u32, options: &CueOptions) -> DawResult<Option<Self>> {
         let doc = roxmltree::Document::parse(xml)?;
@@ -232,29 +288,35 @@ impl Sheet {
         self.visible = opt.visible;
         self.selected = None;
         self.through = None;
-        let mut latest = 0;
-        self.ends = (0..self.ids.len())
-            .map(|i| {
-                latest = latest.max(self.bounds(i).1);
-                latest
-            })
-            .collect();
+        let base = self.ids.len().next_power_of_two();
+        let mut ends = vec![i64::MIN; 2 * base];
+        for i in 0..self.ids.len() {
+            ends[base + i] = self.bounds(i).1;
+        }
+        for node in (1..base).rev() {
+            ends[node] = ends[node * 2].max(ends[node * 2 + 1]);
+        }
+        self.ends = ends.into();
         Ok(())
     }
-    pub fn window(&self, start: i64, end: i64) -> std::ops::Range<usize> {
-        let first = self.ends.partition_point(|&t| t <= start);
-        let last = self.ids.partition_point(|&i| self.bounds_index(i).0 < end);
-        first..last
+    pub fn window(&self, start: i64, end: i64) -> impl DoubleEndedIterator<Item = usize> + '_ {
+        let last = if start < end {
+            self.ids.partition_point(|&i| self.bounds_index(i).0 < end)
+        } else {
+            0
+        };
+        Intersections {
+            ends: &self.ends,
+            left: start,
+            rows: 0..last,
+        }
     }
     pub fn bounds(&self, i: usize) -> (i64, i64, i64) {
         self.bounds_index(self.ids[i])
     }
     pub fn target(&self, here: i64) -> Option<usize> {
         self.selected
-            .or_else(|| {
-                self.window(here, here + 1)
-                    .find(|&i| self.bounds(i).1 > here)
-            })
+            .or_else(|| self.window(here, here.saturating_add(1)).next_back())
             .or_else(|| self.choose(here, 1))
     }
     pub fn span(&self, i: usize, limit: i64, tail_ms: Option<u32>) -> Result<(i64, i64), String> {
@@ -688,7 +750,7 @@ mod tests {
         assert_eq!(s.ids.len(), 4);
         assert_eq!(s.selected, None);
         assert_eq!(s.window(130000, 140000).next(), Some(0));
-        assert!(s.window(145200, 150000).is_empty());
+        assert!(s.window(145200, 150000).next().is_none());
     }
     #[test]
     fn track_override_and_explicit_pattern_take_precedence() {
@@ -719,5 +781,206 @@ mod tests {
             ..Default::default()
         };
         assert!(Sheet::load(&xml(), 48000, &bad).is_err());
+    }
+}
+
+#[cfg(test)]
+mod lookup_tests {
+    use super::{Arc, Cue, HashMap, Settings, Sheet};
+    use std::{hint::black_box, time::Instant};
+
+    fn settings(pattern: &str, offset: i64) -> Settings {
+        Settings {
+            pattern: pattern.into(),
+            auto: true,
+            offset,
+            lead: 125,
+            visible: true,
+        }
+    }
+
+    fn book(rows: Vec<Cue>, rate: i64) -> Sheet {
+        let settings = HashMap::from([
+            (String::new(), settings("", 0)),
+            ("role".into(), settings("(?i)^ЁЖ$", -10)),
+            ("bad".into(), settings("[", 0)),
+        ]);
+        let mut sheet = Sheet {
+            rows: rows.into(),
+            embedded: None,
+            origin: None,
+            settings: Arc::new(settings),
+            scope: String::new(),
+            ids: Arc::from([]),
+            selected: None,
+            lead: 0,
+            through: None,
+            visible: true,
+            rate,
+            offset: 0,
+            ends: Arc::from([]),
+        };
+        sheet.scope("", "").unwrap();
+        sheet
+    }
+
+    fn row(i: i64, start_ms: i64, end_ms: i64) -> Cue {
+        Cue {
+            start_ms,
+            end_ms,
+            actor: if i % 2 == 0 { "Ёж" } else { "Анна" }.into(),
+            text: i.to_string(),
+        }
+    }
+
+    #[test]
+    fn long_background_does_not_spend_the_ruler_budget_on_expired_rows() {
+        let n = 100_000;
+        let mut s = book(
+            (0..n)
+                .map(|i| row(i, i, if i == 0 { n + 1 } else { i + 1 }))
+                .collect(),
+            48_000,
+        );
+        let here = (n - 1) * 48;
+        let shown = s
+            .window(here, here + 1)
+            .take(1000)
+            .filter(|&i| s.bounds(i).1 > here)
+            .collect::<Vec<_>>();
+        let t = Instant::now();
+        for _ in 0..256 {
+            black_box(
+                s.window(black_box(here), here + 1)
+                    .filter(|&i| s.bounds(i).1 > here)
+                    .take(3)
+                    .count(),
+            );
+        }
+        let query = t.elapsed();
+        let candidates = s.window(here, here + 1).count();
+        let t = Instant::now();
+        for _ in 0..8 {
+            s.scope("role", "Анна").unwrap();
+            assert_eq!(s.ids.len(), 49_996);
+            s.scope("", "").unwrap();
+        }
+        eprintln!(
+            "100k: window items {candidates}, 256 point queries {query:?}, 8 regex/project pairs {:?}",
+            t.elapsed()
+        );
+        assert_eq!(shown, [0, 99_999]);
+        assert_eq!(candidates, 2);
+    }
+
+    #[test]
+    fn dialogue_targets_explicit_selection_then_latest_active_then_next() {
+        let mut s = book(
+            vec![
+                row(0, 10, 200),
+                row(1, 20, 90),
+                row(2, 20, 40),
+                row(3, 240, 250),
+            ],
+            48_000,
+        );
+        assert_eq!(s.target(0), Some(0));
+        assert_eq!(s.target(20 * 48), Some(2));
+        assert_eq!(s.target(40 * 48), Some(1));
+        assert_eq!(s.target(90 * 48), Some(0));
+        assert_eq!(s.target(200 * 48), Some(3));
+        assert_eq!(s.target(250 * 48), None);
+        s.anchor(0, None);
+        assert_eq!(s.target(20 * 48), Some(0));
+    }
+
+    #[test]
+    fn exact_windows_match_a_full_scan_in_both_directions_after_scope_changes() {
+        let n = 2_003;
+        let mut s = book(
+            (0..n)
+                .map(|i| {
+                    let t = (i / 4) * 10;
+                    row(i, t, t + if i % 367 == 0 { 900 } else { 1 + (i * 43) % 70 })
+                })
+                .collect(),
+            44_100,
+        );
+        for (track, name) in [
+            ("", ""),
+            ("lane", "  анНА "),
+            ("role", "Анна"),
+            ("other", "Нет роли"),
+        ] {
+            s.scope(track, name).unwrap();
+            let expected: Vec<_> = (0..n)
+                .filter(|i| match track {
+                    "role" => i % 2 == 0 && s.rows[*i as usize].end_ms > 10,
+                    "lane" => i % 2 == 1,
+                    _ => true,
+                })
+                .map(|i| i as usize)
+                .collect();
+            assert_eq!(s.ids.as_ref(), expected);
+            for j in 0..750 {
+                let left = (j * 14591) % 258_000 - 1000;
+                let right = left + if j % 3 == 0 { 1 } else { 3307 };
+                let expected: Vec<_> = (0..s.ids.len())
+                    .filter(|&i| {
+                        let (a, b, _) = s.bounds(i);
+                        a < right && b > left
+                    })
+                    .collect();
+                assert!(s.window(left, right).eq(expected.iter().copied()));
+                assert!(
+                    s.window(left, right)
+                        .rev()
+                        .eq(expected.iter().rev().copied())
+                );
+                let mut mixed = s.window(left, right);
+                let mut reference = expected.into_iter();
+                while reference.len() != 0 {
+                    assert_eq!(mixed.next_back(), reference.next_back());
+                    assert_eq!(mixed.next(), reference.next());
+                }
+                assert_eq!(mixed.next_back(), None);
+                assert_eq!(mixed.next(), None);
+            }
+            assert!(s.window(1, 1).next().is_none());
+            assert!(s.window(20, 10).next_back().is_none());
+        }
+    }
+
+    #[test]
+    fn scope_errors_leave_navigation_intact_and_lead_in_uses_sample_boundaries() {
+        let mut s = book(
+            vec![
+                row(0, 0, 10),
+                row(1, 50, 80),
+                row(2, 136, 250),
+                row(3, 136, 260),
+                row(4, 136, 270),
+            ],
+            44_100,
+        );
+        s.scope("role", "Анна").unwrap();
+        assert_eq!(s.ids.as_ref(), [2, 4]);
+        // 136 - 10 - 125 = 1 ms. The two rows share a locate but not an end.
+        assert_eq!(s.bounds(0), (5557, 10584, 44));
+        assert_eq!(s.bounds(1), (5557, 11466, 44));
+        assert_eq!(s.choose(44, 1), Some(0));
+        s.anchor(0, None);
+        let before = s.ids.clone();
+        assert!(s.scope("bad", "").is_err());
+        assert!(Arc::ptr_eq(&before, &s.ids));
+        assert_eq!(s.scope, "role");
+        assert_eq!(s.choose(43, 1), Some(0));
+        assert_eq!(s.choose(44, 1), Some(1));
+        assert_eq!(s.choose(10583, 1), Some(1));
+        assert_eq!(s.choose(10584, 1), None);
+        assert_eq!(s.choose(10584, 0), Some(0));
+        s.scope("", "").unwrap();
+        assert_eq!(s.choose(44, 0), None);
+        assert_eq!(s.ids.len(), 5);
     }
 }
