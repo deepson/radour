@@ -86,36 +86,48 @@ impl Stroke {
     }
 
     pub fn command(&self, op: &str) -> Value {
-        let (times, values): (Vec<_>, Vec<_>) = self.ordered().unzip();
-        json!({"op":op,"times":times,"values":values})
+        let (times, values) = self
+            .ordered()
+            .map(|(t, v)| (Value::from(t), Value::from(v)))
+            .unzip();
+        let mut command = json!({"op": op});
+        command["times"] = Value::Array(times);
+        command["values"] = Value::Array(values);
+        command
     }
 
     pub fn preview(&self, points: &mut Vec<Knot>, end: i64, guard: i64, eval: impl Fn(i64) -> f64) {
         let first = self.points[0].0;
         let last = self.points.last().unwrap().0;
         let (a, b) = (first.min(last), first.max(last));
-        points.retain(|p| p.0 < a || p.0 > b);
+        // The curve and the incoming stroke are both in sample order.
+        // Replace just the covered slice, including knots exactly at a and b.
+        let lo = points.partition_point(|p| p.0 < a);
+        let hi = points.partition_point(|p| p.0 <= b);
         // draw_curve seeds an empty list at zero before Evoral adds guards.
-        // On either constant extension use the surviving endpoint, never
-        // a value interpolated through a knot that this stroke just erased.
-        if points.is_empty() && a > 0 {
-            points.push((0, self.ordered().next().unwrap().1));
-        }
-        let left = points.first().copied();
-        let right = points.last().copied();
+        let seed =
+            (lo == 0 && hi == points.len() && a > 0).then(|| (0, self.ordered().next().unwrap().1));
+        let prev = points[..lo].last().copied().or(seed);
+        let next = points.get(hi).copied();
+        // Constant extensions use surviving endpoints, never erased knots.
+        let left = points[..lo].first().copied().or(next).or(seed);
+        let right = points[hi..].last().copied().or(prev);
         let guard_value = |t| match (left, right) {
             (Some((first, value)), _) if t <= first => value,
             (_, Some((last, value))) if t >= last => value,
             _ => eval(t),
         };
-        if a >= guard && !points.iter().any(|p| (a - guard..a).contains(&p.0)) {
-            points.push((a - guard, guard_value(a - guard)));
-        }
-        if guard <= end - b && !points.iter().any(|p| p.0 > b && p.0 <= b + guard) {
-            points.push((b + guard, guard_value(b + guard)));
-        }
-        points.extend(self.ordered());
-        points.sort_unstable_by_key(|p| p.0);
+        let before = (a >= guard && prev.is_none_or(|p| p.0 < a - guard))
+            .then(|| (a - guard, guard_value(a - guard)));
+        let after = (guard <= end - b && next.is_none_or(|p| p.0 > b + guard))
+            .then(|| (b + guard, guard_value(b + guard)));
+        points.splice(
+            lo..hi,
+            seed.into_iter()
+                .chain(before)
+                .chain(self.ordered())
+                .chain(after),
+        );
     }
 }
 
@@ -147,6 +159,48 @@ mod tests {
         let mut points = vec![(0, 0.125), (170, 0.75)];
         s.preview(&mut points, 263, 64, |_| 0.75);
         assert_eq!(points, [(0, 0.125), (86, 0.125), (150, 0.5), (200, 1.)]);
+    }
+
+    #[test]
+    fn preview_replaces_an_inclusive_slice_in_place_without_duplicate_guards() {
+        for guard in [1, 64] {
+            let from = (100, 0.25);
+            let to = (200, 0.75);
+            for (start, end) in [(from, to), (to, from)] {
+                let mut s = Stroke::default();
+                assert!(s.push(start, (150, 1.)));
+                assert!(s.push(start, end));
+                let mut points = vec![
+                    (0, 1.),
+                    (100 - guard, 0.5),
+                    (100, 0.),
+                    (125, 0.),
+                    (175, 0.),
+                    (200, 0.),
+                    (300, 1.),
+                    (400, 0.),
+                ];
+                let base = points.as_ptr();
+                s.preview(&mut points, 400, guard, |t| {
+                    assert_eq!(t, 200 + guard);
+                    0.125
+                });
+                assert_eq!(points.as_ptr(), base);
+                assert_eq!(
+                    points,
+                    [
+                        (0, 1.),
+                        (100 - guard, 0.5),
+                        from,
+                        (150, 1.),
+                        to,
+                        (200 + guard, 0.125),
+                        (300, 1.),
+                        (400, 0.),
+                    ]
+                );
+            }
+        }
     }
 
     #[test]
