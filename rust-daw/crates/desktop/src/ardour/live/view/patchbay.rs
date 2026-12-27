@@ -1496,20 +1496,29 @@ impl Live {
                         }
                     }
                 }
-                if slot.kind == "instrument" && slot.pins.is_some() && !slot.frozen && !bus {
-                    if let Some(filters) = midi_filter {
-                        let pick = Picker::MidiFilter(id.clone(), false);
-                        let active = filters.playback.mode != "all" || filters.input.mode != "all";
-                        tabs = tabs.child(tool(
-                            cx,
-                            "midi-filter",
-                            "Каналы",
-                            active,
-                            move |v, _, _| v.pick(pick.clone(), at),
-                        ));
-                    }
+                let instrument =
+                    slot.kind == "instrument" && slot.pins.is_some() && !slot.frozen && !bus;
+                if instrument && let Some(filters) = midi_filter {
+                    let pick = Picker::MidiFilter(id.clone(), false);
+                    let active = filters.playback.mode != "all" || filters.input.mode != "all";
+                    tabs = tabs.child(tool(
+                        cx,
+                        "midi-filter",
+                        "Каналы",
+                        active,
+                        move |v, _, _| v.pick(pick.clone(), at),
+                    ));
+                }
+                if slot.pins.is_some() && !slot.frozen {
+                    let route = id.clone();
+                    let sid = key.clone();
+                    tabs = tabs.child(tool(cx, "pinout", "Порты", false, move |v, _, _| {
+                        v.open_pins(&route, &sid)
+                    }));
+                }
+                if instrument {
                     let change = match slot.uri.as_str() {
-                        "urn:dawlab:octet" => {
+                        "urn:dawlab:octet" | "urn:ardour:a-fluidsynth" => {
                             Some(("ACE Reasonable Synth · 2 выхода", "reasonable", 2))
                         }
                         "https://community.ardour.org/node/7596" => {
@@ -1517,6 +1526,56 @@ impl Live {
                         }
                         _ => None,
                     };
+                    if matches!(
+                        slot.uri.as_str(),
+                        "https://community.ardour.org/node/7596" | "urn:ardour:a-fluidsynth"
+                    ) {
+                        let rid = id.clone();
+                        let sid = key.clone();
+                        tabs =
+                            tabs.child(tool(cx, "soundfont", "SF2…", false, move |v, _, cx| {
+                                v.floating = None;
+                                let (route, slot) = (rid.clone(), sid.clone());
+                                let prompt = cx.prompt_for_paths(PathPromptOptions {
+                                    files: true,
+                                    directories: false,
+                                    multiple: false,
+                                    prompt: Some("Банк SoundFont для ACE Fluid Synth".into()),
+                                });
+                                cx.spawn(async move |this, cx| {
+                                    let choice = prompt.await;
+                                    let _ = this.update(cx, |v, cx| {
+                                        match choice {
+                                            Ok(Ok(Some(mut paths))) if paths.len() == 1 => {
+                                                v.send(Action::SoundFont(
+                                                    paths.remove(0),
+                                                    route,
+                                                    slot,
+                                                ));
+                                            }
+                                            Ok(Ok(None)) => (),
+                                            _ => v.status = "Не удалось выбрать банк SF2".into(),
+                                        }
+                                        cx.notify()
+                                    });
+                                })
+                                .detach();
+                            }));
+                        if slot.soundfont_missing {
+                            title(&format!("Нет банка · {}", slot.soundfont));
+                        } else if !slot.soundfont.is_empty() {
+                            title(&format!("ACE Fluid Synth · {}", slot.soundfont));
+                        }
+                        for file in &s.music.soundfonts {
+                            add(
+                                format!("SF2 · {file}"),
+                                !slot.soundfont_missing && slot.soundfont == *file,
+                                Action::Console(
+                                    json!({"op":"console.soundfont","slot":key,"route":id,"file":file}),
+                                ),
+                            );
+                        }
+                    }
                     if let Some((name, instrument, outputs)) = change {
                         add(
                             format!("Заменить на {name}"),
@@ -1525,13 +1584,6 @@ impl Live {
                             "slot":key,"route":id,"instrument":instrument,"outputs":outputs})),
                         );
                     }
-                }
-                if slot.pins.is_some() && !slot.frozen {
-                    let route = id.clone();
-                    let sid = key.clone();
-                    tabs = tabs.child(tool(cx, "pinout", "Порты", false, move |v, _, _| {
-                        v.open_pins(&route, &sid)
-                    }));
                 }
                 if slot.kind == "fx" {
                     let route = id.clone();

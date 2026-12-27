@@ -275,6 +275,8 @@ std::string attr (XMLNode const& node, const char* key) {
 	return value;
 }
 
+#include "soundfont.inc.h"
+
 // Admit self-contained test sessions only. This is a compatibility check, not a sandbox for untrusted XML.
 using ExpectedRegionFx = std::map<std::string,std::vector<std::pair<std::string,std::string>>>;
 
@@ -347,7 +349,8 @@ void inspect (XMLNode const& node, fs::path const& media, bool native, unsigned&
 				require ((type=="vst3" && studio_vst (uri)) || windows_class (uri,type),"missing_vst");
 				required_vst.insert (uri);
 			} else {
-				require (native && type=="lv2" && (admitted_insert (uri) ||
+				if (uri == fluid_uri) check_sf2_state (node, media.parent_path ().parent_path ());
+				require (native && type=="lv2" && (admitted_insert (uri) || (uri==fluid_uri && has_fluid ()) ||
 				         uri == "https://community.ardour.org/node/7596" || uri == "urn:dawlab:octet"), "unsupported_processor");
 			}
 			++plugins;
@@ -578,6 +581,7 @@ public:
 	}
 
 	std::unique_ptr<XMLNode> validate (Session& session, bool capture = false) {
+		check_banks (session);
 		require (session.snap_name () == file.stem (), "changed_on_disk");
 		require (unchanged (stamp (), original), "changed_on_disk");
 		for (auto ext : {".pending", ".reclog", ".tmp"}) {
@@ -1139,6 +1143,7 @@ public:
 			}
 			if (op=="export.cancel" || op=="export.poll") return export_result;
 			if (op=="export.start") {
+				check_banks (session);
 				begin_export (args[5]);
 				return export_result;
 			}
@@ -1568,6 +1573,7 @@ public:
 			ops.push_back ("console.patch_bank");
 			ops.push_back ("console.create_octet");
 			ops.push_back ("console.instrument");
+			if (has_fluid ()) ops.push_back ("console.soundfont");
 			ops.push_back ("console.midi_filter");
 			ops.push_back ("console.midi_chase");
 			ops.push_back ("console.scene_link");
@@ -1667,6 +1673,7 @@ public:
 		Session session (*engine, file.parent_path (), file.stem ());
 		auto warm = engine->processed_samples () + settle * session.get_block_size ();
 		ui.await ([&] { return engine->processed_samples () >= warm; });
+		if (plugins) check_banks (session, &ui, !render_copy);
 		snapshot.restore (session);
 		require (!plugins || session.unknown_processors ().empty (), "missing_plugin");
 		require (session.io_plugs ()->size ()==io_count,"missing_plugin");

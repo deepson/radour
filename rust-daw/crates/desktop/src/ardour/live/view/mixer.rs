@@ -101,6 +101,10 @@ fn slot_name(s: &Slot) -> String {
             "○"
         };
         format!("JACK {mark} {}", s.name)
+    } else if s.soundfont_missing {
+        format!("! Нет SF2 · {}", s.soundfont)
+    } else if !s.soundfont.is_empty() {
+        format!("SF2 · {}", s.soundfont)
     } else if !s.alias.is_empty() {
         s.alias.clone()
     } else {
@@ -2156,7 +2160,7 @@ impl Live {
                     }
                     params = params.child(line);
                 }
-                if slot.kind == "fx" {
+                if slot.kind == "fx" || slot.uri == "urn:ardour:a-fluidsynth" {
                     for p in &slot.controls {
                         params = params.child(self.parameter_row(cx, &id, &key, p, true));
                     }

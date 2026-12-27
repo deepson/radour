@@ -248,7 +248,7 @@ Json music () const {
 	auto mode=session.config.get_record_mode ();
 	return {{"properties",properties ()},{"punch_in",session.config.get_punch_in ()}, {"punch_out",session.config.get_punch_out ()},
 	        {"auto_input",session.config.get_auto_input ()}, {"session_monitor",int (session.config.get_session_monitoring ())}, {"record_mode",mode==RecLayered ? "layered" : mode==RecSoundOnSound ? "sound_on_sound" : "replace"},
-	        {"patterns", pattern_snapshot ()}, {"bpm", tempo.quarter_notes_per_minute ()}, {"tempos", tempos}, {"meter", {meter.divisions_per_bar (), meter.note_value ()}},
+	        {"soundfonts", soundfonts (file.path ().parent_path ())}, {"patterns", pattern_snapshot ()}, {"bpm", tempo.quarter_notes_per_minute ()}, {"tempos", tempos}, {"meter", {meter.divisions_per_bar (), meter.note_value ()}},
 	        {"simple", map->n_tempos () == 1 && map->n_meters () == 1 && tempo.note_type () == 4},
 	        {"output_db",session.master_volume () ? Json (accurate_coefficient_to_dB (session.master_volume ()->get_value ())) : Json (nullptr)},
             {"output_post",session.master_out () && session.master_out ()->volume_applies_to_output ()},

@@ -153,6 +153,18 @@ impl Desk {
         if start < 0 || start >= end || end > s.end {
             return Err("Недопустимый диапазон");
         }
+        if self
+            .state
+            .music
+            .console
+            .iter()
+            .flat_map(|r| &r.slots)
+            .any(|s| s.soundfont_missing)
+        {
+            return Err(
+                "Нет банка SoundFont. Выберите другой SF2 в меню инструмента перед экспортом",
+            );
+        }
         // The worker reopens the session on the offline backend. A
         // live insert would have no external return there.
         if a["format"] != "midi"
