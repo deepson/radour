@@ -25,6 +25,9 @@ struct Knot {
     // superclock origin. Fractions of a sample must survive preparation.
     poly: [f64; 4],
 }
+/// Prepared audio-domain automation with Evoral's inclusive vector law.
+/// The native absolute cubic can lose precision for closely spaced events
+/// far into a session. Validate the output range before using it as gain.
 #[derive(Clone, Debug)]
 pub struct PreparedCurve {
     mode: Mode,
@@ -57,14 +60,20 @@ fn solve(p: &mut [Knot]) {
         } else {
             tangent(a, b, p[i + 1])
         };
-        let dl = -2. * (right + 2. * left) / dx + 6. * dy / dx2;
-        let dr = 2. * (2. * right + left) / dx - 6. * dy / dx2;
-        let d = (dr - dl) / (6. * dx);
-        let c = (b.x * dl - a.x * dr) / (2. * dx);
+        // Match the operation groups in the x86-64 Waf build of
+        // Evoral::Curve::solve (-ffast-math). Adjacent knots can lose
+        // many digits to cancellation when evaluated in absolute ticks.
+        // The left derivative divides directly, the right uses 1/dx.
+        let inv_dx = dx.recip();
+        let bend = 6. * dy / dx2;
+        let dl = -2. * (right + 2. * left) / dx + bend;
+        let dr = (2. * inv_dx) * (2. * right + left) - bend;
+        let d = (dr - dl) * (1. / 6.) / dx;
+        let c = (b.x * dl - a.x * dr) * 0.5 / dx;
         let (x2, y2) = (a.x * a.x, b.x * b.x);
         let (x3, y3) = (x2 * a.x, y2 * b.x);
-        let slope = (dy - c * (y2 - x2) - d * (y3 - x3)) / dx;
-        p[i].poly = [a.y - slope * a.x - c * x2 - d * x3, slope, c, d];
+        let slope = (dy + (c * (x2 - y2) + d * (x3 - y3))) * inv_dx;
+        p[i].poly = [a.y - slope * a.x - (c * x2 + d * x3), slope, c, d];
         left = right;
     }
 }
@@ -230,7 +239,8 @@ impl PreparedCurve {
                 Mode::Spline => {
                     let [a, b, c, d] = r.poly;
                     let x2 = x * x;
-                    a + b * x + c * x2 + d * x2 * x
+                    // Compiled multipoint_eval groups even and odd powers.
+                    (a + c * x2) + x * (b + d * x2)
                 }
             } as f32;
         }
@@ -281,6 +291,74 @@ mod tests {
             .fill(base * ticks, (base + 256) * ticks, &mut b)
             .unwrap();
         assert_eq!(a.map(f32::to_bits), b.map(f32::to_bits));
+    }
+    #[test]
+    fn curved_adjacent_gain_and_trim_events_follow_waf_after_seek() {
+        // MIX-02. Real Amp automation buffers from a saved 48 kHz session.
+        // Each read includes both ends. The same output index on the
+        // timeline thus samples a different fractional position after seek.
+        const TICKS: i64 = 5880;
+        let positions = [0, 503, 2497, 4095, 4096, 6171, 8192, 12345, 15020];
+        let gain = [0.3125, 1.125, 0.25, 0.125, 1.625, 0.5, 0.875, 1.25, 0.375];
+        let trim = [1.25, 0.9375, 1.375, 1.5, 0.25, 1.125, 0.75, 0.3125, 1.0625];
+        for (values, upper, seek, edge) in [
+            (gain, 2., 0.4720459_f32, 0.12487793_f32),
+            (trim, 10., 1.2108154_f32, 1.5_f32),
+        ] {
+            let curve = Curve {
+                points: positions.into_iter().zip(values).collect(),
+                knots: vec![],
+                mode: "spline".into(),
+                upper,
+            };
+            let prepared = PreparedCurve::new(&curve, TICKS, 1.).unwrap();
+            let mut out = [0.; 4096];
+            for (start, offset, expected) in [
+                (2817, 1278, seek),
+                (4096, 0, values[4] as f32),
+                (4089, 6, edge),
+                (0, 4095, values[4] as f32),
+                (2817, 1278, seek),
+            ] {
+                prepared
+                    .fill(start * TICKS, (start + 4096) * TICKS, &mut out)
+                    .unwrap();
+                assert_eq!(out[offset].to_bits(), expected.to_bits(), "start {start}");
+            }
+        }
+    }
+
+    #[test]
+    fn curved_adjacent_events_with_nonzero_tangents_match_evoral() {
+        // Same segment at 44.1 kHz as the first, interior, and last span.
+        // Waf Evoral::Curve::get_vector, seven inclusive tick positions.
+        const TICKS: i64 = 11520;
+        let points = [
+            (0, 0.1),
+            (4093, 0.35),
+            (4095, 0.5),
+            (4096, 1.125),
+            (4098, 1.3),
+            (4126, 1.9),
+        ];
+        for (knots, middle) in [
+            (&points[2..], 0.9009094_f32),
+            (&points[..], 0.8100891_f32),
+            (&points[..4], 0.72042084_f32),
+        ] {
+            let curve = Curve {
+                points: knots.to_vec(),
+                knots: vec![],
+                mode: "spline".into(),
+                upper: 2.,
+            };
+            let mut out = [0.; 7];
+            PreparedCurve::new(&curve, TICKS, 1.)
+                .unwrap()
+                .fill(4095 * TICKS, 4096 * TICKS, &mut out)
+                .unwrap();
+            assert_eq!([out[0], out[3], out[6]], [0.5, middle, 1.125]);
+        }
     }
     #[test]
     fn holds_exact_sample_change_and_rejects_bad_knots() {
