@@ -96,7 +96,17 @@ impl Stroke {
         command
     }
 
-    pub fn preview(&self, points: &mut Vec<Knot>, end: i64, guard: i64, eval: impl Fn(i64) -> f64) {
+    pub fn preview(
+        &self,
+        points: &mut Vec<Knot>,
+        end: i64,
+        guard: i64,
+        eval: impl Fn(&[Knot], i64) -> f64,
+    ) {
+        // A collapsed straight line falls back to a click or a held step.
+        if self.points.len() < 2 {
+            return;
+        }
         let first = self.points[0].0;
         let last = self.points.last().unwrap().0;
         let (a, b) = (first.min(last), first.max(last));
@@ -109,18 +119,25 @@ impl Stroke {
             (lo == 0 && hi == points.len() && a > 0).then(|| (0, self.ordered().next().unwrap().1));
         let prev = points[..lo].last().copied().or(seed);
         let next = points.get(hi).copied();
-        // Constant extensions use surviving endpoints, never erased knots.
-        let left = points[..lo].first().copied().or(next).or(seed);
-        let right = points[hi..].last().copied().or(prev);
-        let guard_value = |t| match (left, right) {
-            (Some((first, value)), _) if t <= first => value,
-            (_, Some((last, value))) if t >= last => value,
-            _ => eval(t),
+        // Evoral::ControlList::editor_add_ordered erases [a,b] before
+        // evaluating guards. Never interpolate through a removed knot.
+        let value = |left, t| match (left, next) {
+            (Some(l), Some(r)) => eval(&[l, r], t),
+            (Some(p), _) | (_, Some(p)) => p.1,
+            _ => eval(&[], t),
         };
         let before = (a >= guard && prev.is_none_or(|p| p.0 < a - guard))
-            .then(|| (a - guard, guard_value(a - guard)));
-        let after = (guard <= end - b && next.is_none_or(|p| p.0 > b + guard))
-            .then(|| (b + guard, guard_value(b + guard)));
+            .then(|| (a - guard, value(prev, a - guard)));
+        let right = (guard <= end - b).then(|| b + guard);
+        let after = right
+            .filter(|&t| next.is_none_or(|p| p.0 > t))
+            .map(|t| (t, value(before.or(prev), t)));
+        // add_guard_point skips a nearby right knot only if upper_bound
+        // finds a later event. Otherwise it extends the final value.
+        let tail = right.and_then(|t| {
+            let &(last, v) = points.last()?;
+            (b < last && last < t).then_some((t, v))
+        });
         points.splice(
             lo..hi,
             seed.into_iter()
@@ -128,6 +145,9 @@ impl Stroke {
                 .chain(self.ordered())
                 .chain(after),
         );
+        if let Some(p) = tail {
+            points.push(p);
+        }
     }
 }
 
@@ -140,7 +160,7 @@ mod tests {
             let mut s = Stroke::new(true);
             assert!(s.push((200, 1.), (a, 0.25)));
             for mut points in [vec![], vec![(80, 0.5), (125, 0.)]] {
-                s.preview(&mut points, 264, 64, |_| 0.75);
+                s.preview(&mut points, 264, 64, |_, _| 0.75);
                 let mut expected = vec![(0, 0.25)];
                 if a > 64 {
                     expected.push((a - 64, 0.25));
@@ -157,7 +177,7 @@ mod tests {
         let mut s = Stroke::new(false);
         assert!(s.push((150, 0.5), (200, 1.)));
         let mut points = vec![(0, 0.125), (170, 0.75)];
-        s.preview(&mut points, 263, 64, |_| 0.75);
+        s.preview(&mut points, 263, 64, |_, _| 0.75);
         assert_eq!(points, [(0, 0.125), (86, 0.125), (150, 0.5), (200, 1.)]);
     }
 
@@ -181,7 +201,8 @@ mod tests {
                     (400, 0.),
                 ];
                 let base = points.as_ptr();
-                s.preview(&mut points, 400, guard, |t| {
+                s.preview(&mut points, 400, guard, |pair, t| {
+                    assert_eq!(pair, [(100 - guard, 0.5), (300, 1.)]);
                     assert_eq!(t, 200 + guard);
                     0.125
                 });
@@ -204,6 +225,39 @@ mod tests {
     }
 
     #[test]
+    fn existing_guards_and_the_last_event_follow_evoral_upper_bound() {
+        let mut s = Stroke::default();
+        assert!(s.push((150, 0.), (250, 1.)));
+        // Reference vectors from ControlList::editor_add_ordered in AudioTime.
+        for (end, right, expected) in [
+            (400, vec![(314, 0.75)], vec![(314, 0.75)]),
+            (400, vec![(300, 0.5)], vec![(300, 0.5), (314, 0.5)]),
+            (313, vec![(300, 0.5)], vec![(300, 0.5)]),
+            (
+                400,
+                vec![(300, 0.5), (315, 0.)],
+                vec![(300, 0.5), (315, 0.)],
+            ),
+        ] {
+            let mut projected = vec![(86, 0.25), (150, 1.), (250, 0.)];
+            projected.extend(right);
+            s.preview(&mut projected, end, 64, |_, _| unreachable!());
+            assert_eq!(projected[..3], [(86, 0.25), (150, 0.), (250, 1.)]);
+            assert_eq!(projected[3..], expected);
+        }
+    }
+
+    #[test]
+    fn a_collapsed_straight_line_never_erases_the_prior_curve() {
+        let mut s = Stroke::new(true);
+        let mut points = vec![(0, 0.), (200, 1.), (400, 0.)];
+        assert!(s.push((150, 0.5), (250, 0.75)));
+        assert!(!s.push((150, 0.5), (150, 1.)));
+        s.preview(&mut points, 400, 64, |_, _| unreachable!());
+        assert_eq!(points, [(0, 0.), (200, 1.), (400, 0.)]);
+    }
+
+    #[test]
     fn reversed_sweep_stays_ordered_and_keeps_guards() {
         let mut s = Stroke::new(false);
         let a = (800, 0.);
@@ -211,7 +265,7 @@ mod tests {
             assert!(s.push(a, p));
         }
         let mut original = vec![(0, 0.), (560, 1.), (644, 0.), (1000, 1.)];
-        s.preview(&mut original, 1000, 64, |_| 0.1);
+        s.preview(&mut original, 1000, 64, |_, _| 0.1);
         assert_eq!(
             original,
             [
@@ -294,6 +348,18 @@ mod tests {
             );
             let ordered: Vec<_> = s.ordered().collect();
             assert!(ordered.windows(2).all(|p| p[0].0 < p[1].0));
+            // The projected slice must be exactly the thinned wire data.
+            let lo = ordered[0].0;
+            let hi = ordered.last().unwrap().0;
+            let mut shown = vec![(lo - 128, 0.), (lo + 12, 1.), (hi + 128, 0.)];
+            s.preview(&mut shown, hi + 128, 64, |pair, _| {
+                assert!(pair.iter().all(|p| p.1 == 0.));
+                0.
+            });
+            assert_eq!(shown[1], (lo - 64, 0.));
+            assert_eq!(shown[2..2 + LIMIT], ordered);
+            assert_eq!(shown[2 + LIMIT], (hi + 64, 0.));
+
             let cmd = s.command("clip.fx_curve_draw");
             assert_eq!(cmd["op"], "clip.fx_curve_draw");
             assert_eq!(cmd["times"].as_array().unwrap().len(), ordered.len());

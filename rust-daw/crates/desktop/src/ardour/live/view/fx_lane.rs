@@ -317,6 +317,7 @@ impl Live {
     }
     fn project_points(
         &self,
+        slot: &Slot,
         p: &Parameter,
         lane: &PluginLane,
         preview: Option<&Motion>,
@@ -356,12 +357,21 @@ impl Live {
         }
         if let Some(d) = preview {
             if let Some(stroke) = d.stroke.as_ref().filter(|s| s.len() > 1) {
-                let prior = line_points.clone();
+                let gain = slot.aux.is_some() || (slot.kind == "fader" && p.index == 0);
+                let trim = slot.kind == "fader" && p.index == 1;
                 stroke.preview(
                     &mut line_points,
                     d.right,
                     if lane.beats { 1 } else { 64 },
-                    |t| eval(&prior, t, lane.step, p.unit),
+                    |pair, t| {
+                        if gain {
+                            return gain_guard(pair, t, p.max);
+                        }
+                        // draw_curve gets its interpolation from the descriptor
+                        // of a new ControlList, not the current lane display mode.
+                        let normal = if trim { 0.5 } else { normal_unit(p) };
+                        eval(pair, t, p.toggle, normal)
+                    },
                 );
                 return line_points;
             }
@@ -413,7 +423,7 @@ impl Live {
             },
         );
         let points = if preview.is_some() || offset.is_some_and(|(_, d)| d != 0.) {
-            self.project_points(p, lane, preview, offset)
+            self.project_points(slot, p, lane, preview, offset)
                 .into_iter()
                 .map(|(x, y)| {
                     let value = if index == 0 {
@@ -569,7 +579,7 @@ impl Live {
         let limits = (p.min, p.max);
         let right_title = title.clone();
         let right_address = address.clone();
-        let line_points = self.project_points(p, lane, preview, offset);
+        let line_points = self.project_points(fx, p, lane, preview, offset);
         let right_route = route.clone();
         let right_key = k.clone();
         let selection = offset.and_then(|((a, b), _)| {
@@ -661,6 +671,38 @@ impl Live {
                 .child(track),
         )
     }
+}
+
+// Empty lists evaluate to the descriptor's normal, not the current knob.
+// Preserve the native mapping when the snapshot already contains that value.
+pub(super) fn normal_unit(p: &Parameter) -> f64 {
+    if p.value == p.normal || p.max <= p.min {
+        return p.unit;
+    }
+    let width = p.max - p.min;
+    let unit = (p.normal - p.min) / width;
+    if p.toggle {
+        unit.round()
+    } else if p.integer {
+        (p.normal - p.min + 0.5) / (width + 1.)
+    } else {
+        unit
+    }
+    .clamp(0., 1.)
+}
+
+// The fader uses a nonlinear slider. Native guards interpolate the gain
+// coefficients, then return to slider coordinates for display.
+fn gain_guard(pair: &[(i64, f64)], t: i64, upper: f64) -> f64 {
+    let &[(a, x), (b, y)] = pair else {
+        return clips::position(2. / upper);
+    };
+    clips::position(eval(
+        &[(a, clips::gain(x)), (b, clips::gain(y))],
+        t,
+        false,
+        1.,
+    ))
 }
 
 pub(super) fn eval(points: &[(i64, f64)], t: i64, step: bool, default: f64) -> f64 {
@@ -779,6 +821,16 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn fader_guards_interpolate_amplitude_before_mapping_to_the_slider() {
+        let pair = [(0, 0.), (400, 1.)];
+        for t in [86, 314] {
+            let unit = super::gain_guard(&pair, t, 2.);
+            assert!((super::clips::gain(unit) - t as f64 / 200.).abs() < 1e-12);
+        }
+        assert_eq!(super::gain_guard(&[], 64, 2.), super::clips::position(1.));
+    }
+
     #[test]
     fn interpolation_and_native_pointer() {
         assert_eq!(eval(&[], 60, false, 0.4), 0.4);

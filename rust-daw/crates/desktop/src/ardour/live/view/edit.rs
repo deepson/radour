@@ -803,8 +803,16 @@ impl Drag {
                     ))
                     .min(curve.upper);
                     if self.stroke.push((start, g0), (at, g)) {
-                        self.stroke
-                            .preview(&mut curve.points, s.len, 64, |t| s.shape.env.at(t));
+                        // draw_curve builds a fresh list. Envelope and gain
+                        // descriptors both use linear amplitude for its guards.
+                        let end = if s.fader {
+                            s.len
+                        } else {
+                            s.len.min(curve.len())
+                        };
+                        self.stroke.preview(&mut curve.points, end, 64, |pair, at| {
+                            fx_lane::eval(pair, at, false, 1.)
+                        });
                         self.note = format!(
                             "Карандаш   ·   {} точек    {:+.1} dB",
                             self.stroke.len(),

@@ -14,6 +14,7 @@ pub(super) struct Line {
     play: bool,
     step: bool,
     toggle: bool,
+    normal: f64,
     base: f64,
     points: Vec<(i64, f64)>,
 }
@@ -45,6 +46,7 @@ impl Line {
             play: lane.play,
             step: lane.step,
             toggle: c.toggle,
+            normal: fx_lane::normal_unit(c),
             base: c.unit,
             points: lane.points.iter().map(|p| (p.0, p.1)).collect(),
         })
@@ -404,8 +406,8 @@ impl Line {
         len: i64,
     ) -> Value {
         if from.is_some_and(|start| stroke.push(start, (at, value))) {
-            stroke.preview(points, len, 64, |t| {
-                fx_lane::eval(&self.points, t, self.step, self.base)
+            stroke.preview(points, len, 64, |pair, t| {
+                fx_lane::eval(pair, t, self.toggle, self.normal)
             });
             return stroke.command("clip.fx_curve_draw");
         }
@@ -539,9 +541,8 @@ impl Drag {
 mod tests {
     use super::{Line, json, stroke, unit, y};
 
-    #[test]
-    fn ctrl_drag_keeps_one_sample_step_when_snapped_times_coincide() {
-        let line = Line {
+    fn test_line(points: Vec<(i64, f64)>) -> Line {
+        Line {
             region: "r".into(),
             slot: "s".into(),
             name: "test".into(),
@@ -549,9 +550,62 @@ mod tests {
             play: true,
             step: false,
             toggle: false,
+            normal: 0.25,
             base: 0.125,
-            points: vec![(0, 0.25), (30, 0.5), (32, 1.), (33, 0.75), (64, 0.)],
-        };
+            points,
+        }
+    }
+
+    #[test]
+    fn draw_guards_follow_the_native_replacement_list_in_both_directions() {
+        // draw_curve constructs a fresh ControlList from the descriptor.
+        // An explicitly stepped display need not be a toggled control.
+        for (toggle, step, last, expected) in [
+            (false, false, 0., [0., 0.]),
+            (false, false, 1., [0.215, 0.785]),
+            (false, true, 1., [0.215, 0.785]),
+            (true, true, 1., [0., 0.]),
+        ] {
+            let line = Line {
+                toggle,
+                step,
+                ..test_line(vec![(0, 0.), (200, 1.), (400, last)])
+            };
+            for (from, to) in [((150, 0.), (250, 1.)), ((250, 1.), (150, 0.))] {
+                let mut preview = line.points.clone();
+                let mut stroke = stroke::Stroke::default();
+                let cmd = line.draw(&mut preview, &mut stroke, false, Some(from), to, 400);
+                assert_eq!(cmd["times"], json!([150, 250]));
+                assert_eq!(cmd["values"], json!([0., 1.]));
+                assert_eq!(
+                    preview.iter().map(|p| p.0).collect::<Vec<_>>(),
+                    [0, 86, 150, 250, 314, 400]
+                );
+                assert!((preview[1].1 - expected[0]).abs() < 1e-14);
+                assert!((preview[4].1 - expected[1]).abs() < 1e-14);
+            }
+        }
+    }
+
+    #[test]
+    fn draw_from_zero_uses_the_normal_when_no_knot_survives() {
+        let line = test_line(vec![(0, 0.5), (100, 1.)]);
+        let mut preview = line.points.clone();
+        let mut stroke = stroke::Stroke::default();
+        line.draw(
+            &mut preview,
+            &mut stroke,
+            false,
+            Some((0, 1.)),
+            (205, 0.5),
+            400,
+        );
+        assert_eq!(preview, [(0, 1.), (205, 0.5), (269, 0.25)]);
+    }
+
+    #[test]
+    fn ctrl_drag_keeps_one_sample_step_when_snapped_times_coincide() {
+        let line = test_line(vec![(0, 0.25), (30, 0.5), (32, 1.), (33, 0.75), (64, 0.)]);
         let mut stroke = stroke::Stroke::new(true);
         let mut preview = line.points.clone();
         let start = Some((32, 0.75));
@@ -612,24 +666,14 @@ mod tests {
     #[test]
     fn pan_keeps_point_offset_and_stroke_start_without_moving_fixed_controls() {
         use super::{Arc, Drag, Scale, point, px, rulers::points::Axis};
-        let line = Arc::new(Line {
-            region: "r".into(),
-            slot: "s".into(),
-            name: "test".into(),
-            port: 1,
-            play: true,
-            step: false,
-            toggle: false,
-            base: 0.,
-            points: vec![
-                (0, 0.),
-                (1001, 0.5),
-                (1800, 0.),
-                (1801, 0.),
-                (1802, 0.),
-                (2000, 1.),
-            ],
-        });
+        let line = Arc::new(test_line(vec![
+            (0, 0.),
+            (1001, 0.5),
+            (1800, 0.),
+            (1801, 0.),
+            (1802, 0.),
+            (2000, 1.),
+        ]));
         let scale = Scale {
             dpi: 2.,
             start: 51_840_000_000,
@@ -680,7 +724,7 @@ mod tests {
         assert_eq!(start, (1000, 0.75));
         assert!(drag.stroke.push(start, (1041, 0.5)));
         let mut points = Vec::new();
-        drag.stroke.preview(&mut points, drag.len, 64, |_| 0.);
+        drag.stroke.preview(&mut points, drag.len, 64, |_, _| 0.);
         assert!(points.contains(&start));
         assert!(points.contains(&(1041, 0.5)));
         drag.hit = Some(1);
