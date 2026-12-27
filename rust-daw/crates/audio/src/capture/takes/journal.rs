@@ -74,6 +74,7 @@ pub(super) struct Checkpoints {
     plan: Plan,
     slot: usize,
     next: u64,
+    last: u64,
 }
 
 impl Checkpoints {
@@ -87,15 +88,27 @@ impl Checkpoints {
             plan,
             slot: 0,
             next: 1,
+            last: 0,
         }))
     }
 
     pub fn update(&mut self, frames: u64, digest: &blake3::Hasher) -> io::Result<()> {
         if frames >= self.next {
+            self.keep_prefix(frames, digest)?;
+        }
+        Ok(())
+    }
+
+    /// The ordinary quarter-second cadence need not delay a final receipt
+    /// on a short write or a failed flush. Never overwrite the most recent
+    /// intact slot. A complete prefix may still be recoverable on restart.
+    pub fn keep_prefix(&mut self, frames: u64, digest: &blake3::Hasher) -> io::Result<()> {
+        if frames > self.last {
             let at = AT + META + self.slot * SLOT;
             self.file
                 .write_all_at(&receipt(self.plan, frames, digest.finalize()), at as u64)?;
             self.slot ^= 1;
+            self.last = frames;
             self.next = frames + u64::from(self.plan.config.rate) / 4;
         }
         Ok(())
@@ -154,7 +167,7 @@ pub(super) fn read(file: &mut File, finalized: bool) -> io::Result<(Plan, u64, b
 // Validate the same Float32 contract as capture, even for a hand-crafted
 // file with a matching checksum. A torn newest prefix can still fall back
 // to the older receipt.
-fn pcm_hash(file: &mut File, bytes: u64) -> io::Result<Option<blake3::Hash>> {
+pub(super) fn pcm_hash(file: &mut File, bytes: u64) -> io::Result<Option<blake3::Hash>> {
     let mut remaining = bytes;
     let mut digest = blake3::Hasher::new();
     let mut buffer = vec![0; 65536];
