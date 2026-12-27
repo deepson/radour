@@ -372,7 +372,7 @@ fn reader(session: &Session, id: &str, isolate: Option<&str>) -> Result<TrackRea
         p.layer = z;
     }
     let plan = PreparedPlaylist::new(placements, MAX_SEGMENTS)?;
-    let disk = DiskPlaylist::new(plan, files, inputs, session.rate, channels, PAGE)
+    let disk = DiskPlaylist::from_files(plan, files, inputs, session.rate, channels, PAGE)
         .map_err(|e| format!("Не удалось открыть звуковые источники · {e:?}"))?;
     Ok(TrackReader {
         disk,
@@ -386,7 +386,7 @@ impl TrackReader {
     fn blocks(
         &mut self,
         (start, end): (i64, i64),
-        mut sink: impl FnMut(&[f32]) -> Result<()>,
+        mut sink: impl FnMut(&mut [f32]) -> Result<()>,
     ) -> Result<()> {
         if start < 0 || end <= start || end - start > i64::from(u32::MAX) {
             return Err("Нужен непустой диапазон до 4294967295 отсчётов".into());
@@ -478,6 +478,7 @@ pub(crate) struct Format {
     pub encoding: Encoding,
     pub bwf: bool,
     pub tpdf_seed: Option<u64>,
+    pub normalize: Option<(f64, f64, Option<String>)>,
 }
 
 pub(crate) fn render(
@@ -507,8 +508,24 @@ pub(crate) fn render(
     };
     let expected = spec.file_bytes()?;
     let mut temp = destination(out)?;
+    let mut normalization = format
+        .normalize
+        .map(|(target, ceiling, layout)| {
+            levels::Normalization::prepare(
+                &mut playlist,
+                s.rate,
+                (start, end),
+                target,
+                ceiling,
+                layout.as_deref(),
+            )
+        })
+        .transpose()?;
     let mut wav = WaveWriter::new(temp.as_file_mut(), spec)?;
     playlist.blocks((start, end), |pcm| {
+        if let Some(n) = normalization.as_mut() {
+            n.apply(pcm)?;
+        }
         wav.write_interleaved(pcm)?;
         Ok(())
     })?;
@@ -517,8 +534,19 @@ pub(crate) fn render(
     if temp.as_file().metadata()?.len() != expected || report.frames != spec.frames {
         return Err("Неполный файл после рендера".into());
     }
+    let levels = normalization
+        .map(|n| n.verify(temp.as_file_mut(), spec))
+        .transpose()?;
     verify_inputs(&s, path, &playlist.sources)?;
     temp.persist_noclobber(out)?;
+    if let Some(levels) = levels {
+        println!(
+            "{}",
+            serde_json::json!({"frames":report.frames,"rf64":report.rf64,
+            "saturated_samples":report.saturated_samples,"normalization":levels})
+        );
+        return Ok(());
+    }
     println!(
         "{} Гц · {} каналов · [{}, {}) · до обработки дорожки · {} {:?}{} · ограничено отсчётов {}",
         s.rate,

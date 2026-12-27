@@ -210,6 +210,100 @@ fn report_and_compare_two_overlapping_takes_without_mutating_the_project() {
     ]);
     assert!(one["levels"]["integrated_lufs"].is_null());
     assert!(one["levels"]["sample_peak_dbfs"].is_number());
+    let render = [
+        &CMD[..4],
+        &[
+            "loud.wav",
+            "--range",
+            "2",
+            "48002",
+            "--normalize",
+            "-23",
+            "--ceiling",
+            "-1",
+            "--format",
+            "s16",
+            "--tpdf-seed",
+            "15",
+            "--bwf",
+        ],
+    ]
+    .concat();
+    let gain = query(&render);
+    let normalized = &gain["normalization"];
+    assert_eq!(normalized["plan"]["before"], result["levels"]);
+    assert_eq!(normalized["float_verification"]["outcome"], "target_met");
+    assert_eq!(normalized["encoded_target_met"], true);
+    assert!(normalized["encoded_headroom_db"].as_f64().unwrap() > 0.);
+    let mut check = daw_lab_audio::loudness::LoudnessMeter::new(48000, 2).unwrap();
+    let mut encoded = hound::WavReader::open(dir.join("loud.wav")).unwrap();
+    let data: Vec<_> = encoded
+        .samples::<i16>()
+        .map(|s| f32::from(s.unwrap()) / 32768.)
+        .collect();
+    check.push_interleaved(&data).unwrap();
+    let roundtrip = check.finish();
+    assert!((roundtrip.integrated_lufs.unwrap() + 23.).abs() < 0.01);
+    assert!(
+        (roundtrip.true_peak_dbtp.unwrap()
+            - normalized["encoded"]["true_peak_dbtp"].as_f64().unwrap())
+        .abs()
+            < 1e-10
+    );
+    let limited = query(
+        &[
+            &CMD[..4],
+            &[
+                "limited.wav",
+                "--range",
+                "2",
+                "48002",
+                "--ceiling",
+                "-18",
+                "--normalize",
+                "-3",
+            ],
+        ]
+        .concat(),
+    );
+    assert_eq!(
+        limited["normalization"]["float_verification"]["outcome"],
+        "peak_limited"
+    );
+    assert_eq!(limited["normalization"]["encoded_target_met"], false);
+    assert!(
+        limited["normalization"]["encoded"]["true_peak_dbtp"]
+            .as_f64()
+            .unwrap()
+            <= -18.
+    );
+    for invalid in [
+        &["--normalize", "-16"][..],
+        &["--ceiling", "-1"],
+        &["--normalize", "NaN", "--ceiling", "-1"],
+        &["--normalize", "-18", "--ceiling", "1"],
+        &[
+            "--normalize",
+            "-23",
+            "--ceiling",
+            "-1",
+            "--range",
+            "2",
+            "19",
+        ],
+        &[
+            "--normalize",
+            "-23",
+            "--ceiling",
+            "-1",
+            "--range",
+            "90000",
+            "140000",
+        ],
+    ] {
+        run(dir, &[CMD, invalid].concat(), false);
+        assert!(!dir.join("result.wav").exists());
+    }
     let compare = [
         "--compare-takes",
         "Studio.ardour",
@@ -391,4 +485,37 @@ fn profile_tracks_exact_positions_even_in_an_incomplete_last_interval() {
         false,
     );
     assert!(!dir.join("bad.jsonl").exists());
+}
+
+#[test]
+#[cfg(unix)]
+#[ignore = "Requires ffmpeg with FLAC support"]
+fn lossless_disk_playlist_same_output_for_flac_and_pcm() {
+    let tmp = fixture();
+    let dir = tmp.path();
+    let file = dir.join("Studio.ardour");
+    let original = fs::read_to_string(&file).unwrap();
+    let pool = dir.join("interchange/Studio/audiofiles");
+    run(dir, CMD, true);
+    let reference = fs::read(dir.join("result.wav")).unwrap();
+    let input = pool.join("recording.wav");
+    let flac = pool.join("recording.flac");
+    assert!(
+        Command::new("ffmpeg")
+            .args(["-nostdin", "-loglevel", "error", "-i"])
+            .arg(&input)
+            .args(["-c:a", "flac", "-frame_size", "192"])
+            .arg(&flac)
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::write(&file, original.replace("recording.wav", "recording.flac")).unwrap();
+    run(dir, &[&CMD[..4], &["flac.wav"]].concat(), true);
+    assert_eq!(reference, fs::read(dir.join("flac.wav")).unwrap());
+    let mut bytes = fs::read(&flac).unwrap();
+    bytes.truncate(bytes.len() - 100);
+    fs::write(&flac, bytes).unwrap();
+    run(dir, &[&CMD[..4], &["broken.wav"]].concat(), false);
+    assert!(!dir.join("broken.wav").exists());
 }

@@ -18,6 +18,11 @@ pub(super) enum WaveReader {
         channel: u16,
         scratch: Vec<u8>,
     },
+    #[cfg(unix)]
+    Flac {
+        source: Box<daw_lab_audio::wave::flac::FlacReader>,
+        channel: u16,
+    },
     Other(Reader),
 }
 
@@ -36,6 +41,16 @@ impl WaveReader {
                 scratch: Vec::new(),
             });
         }
+        #[cfg(unix)]
+        if let Ok(source) = daw_lab_audio::wave::flac::FlacReader::open(&file) {
+            if source.rate() != rate || src.channel >= source.channels() {
+                return Err("Частота или канал источника".into());
+            }
+            return Ok(Self::Flac {
+                source: Box::new(source),
+                channel: src.channel,
+            });
+        }
         // Give the same file descriptor back, even if an import moved or
         // replaced the path while we read the header.
         file.rewind().map_err(|e| e.to_string())?;
@@ -44,6 +59,18 @@ impl WaveReader {
     pub fn read(&mut self, at: u64) -> Result<Vec<f32>> {
         match self {
             Self::Other(other) => other.read(at),
+            #[cfg(unix)]
+            Self::Flac { source, channel } => {
+                let count = source.frames().saturating_sub(at).min(BLOCK) as usize;
+                if count == 0 {
+                    return Err("Нет данных источника".into());
+                }
+                let mut out = vec![0.; count];
+                source
+                    .read_channel(*channel, at, &mut out)
+                    .map_err(|e| e.to_string())?;
+                Ok(out)
+            }
             Self::Pcm {
                 file,
                 layout,

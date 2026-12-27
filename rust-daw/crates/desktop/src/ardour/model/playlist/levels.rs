@@ -267,3 +267,97 @@ pub(crate) fn compare(
     );
     Ok(())
 }
+
+pub(super) struct Normalization {
+    plan: daw_lab_audio::loudness::normalize::NormalizationPlan,
+    meter: LoudnessMeter,
+    layout: Option<String>,
+}
+
+impl Normalization {
+    pub(super) fn prepare(
+        input: &mut TrackReader,
+        rate: u32,
+        range: (i64, i64),
+        target: f64,
+        ceiling: f64,
+        layout: Option<&str>,
+    ) -> Result<Self> {
+        use daw_lab_audio::loudness::normalize;
+        if ![target, ceiling].into_iter().all(|v| v > -70.0 && v <= 0.0) {
+            return Err("Для LUFS и dBTP нужны числа больше −70 и не выше нуля".into());
+        }
+        let mut original = meter(rate, input.channels, layout)?;
+        input.blocks(range, |block| {
+            original.push_interleaved(block)?;
+            Ok(())
+        })?;
+        let plan = normalize::plan(original, target, ceiling)?;
+        Ok(Self {
+            plan,
+            meter: meter(rate, input.channels, layout)?,
+            layout: layout.map(str::to_owned),
+        })
+    }
+    pub(super) fn apply(&mut self, data: &mut [f32]) -> Result<()> {
+        self.plan.apply(data)?;
+        self.meter.push_interleaved(data)?;
+        Ok(())
+    }
+    pub(super) fn verify(self, file: &mut File, spec: Spec) -> Result<serde_json::Value> {
+        use daw_lab_audio::{loudness::normalize::TARGET_TOLERANCE_LU, wave::WaveLayout};
+        // The gain-only contract is for Float32. Re-read the actual encoded
+        // signal separately, including integer rounding and seeded dither.
+        let float = self.meter.finish();
+        let verification = self.plan.verify(&float)?;
+        let wave = WaveLayout::inspect(file)?;
+        if wave.rate() != spec.rate
+            || wave.channels() != spec.channels
+            || wave.frames() != spec.frames
+            || wave.encoding() != spec.encoding
+            || wave.time_reference(file)? != spec.time_reference
+        {
+            return Err("Неверный заголовок после экспорта".into());
+        }
+        let channels = usize::from(spec.channels);
+        let mut encoded = meter(spec.rate, channels, self.layout.as_deref())?;
+        let mut samples = vec![0.; PAGE * channels];
+        let mut bytes = vec![0; wave.scratch_bytes(PAGE).ok_or("Размер PCM")?];
+        let mut at = 0;
+        while at < spec.frames {
+            let n = (spec.frames - at).min(PAGE as u64) as usize;
+            let block = &mut samples[..n * channels];
+            wave.read_interleaved(file, at, block, &mut bytes)?;
+            encoded.push_interleaved(block)?;
+            at += n as u64;
+        }
+        let output = encoded.finish();
+        let peak = output
+            .true_peak_dbtp
+            .ok_or("Нет измеримого пика после экспорта")?;
+        let level = output
+            .integrated_lufs
+            .ok_or("Не удалось измерить громкость после экспорта")?;
+        if peak > self.plan.ceiling_dbtp {
+            return Err(
+                "Кодирование превысило предел true peak. Снизьте уровень или выберите Float32"
+                    .into(),
+            );
+        }
+        let delta = level - self.plan.target_lufs;
+        if delta > TARGET_TOLERANCE_LU
+            || (level - float.integrated_lufs.ok_or("Нет исходного уровня")?).abs()
+                > TARGET_TOLERANCE_LU
+        {
+            return Err("Кодирование изменило громкость более чем на 0,01 LU. Выберите более высокую разрядность".into());
+        }
+        if spec.encoding == Encoding::F32 && output != float {
+            return Err("Измерения сохранённого Float32 разошлись с рендером".into());
+        }
+        Ok(
+            json!({"plan":self.plan,"float_verification":verification,"encoded":output,
+            "encoded_target_error_lu":delta,"encoded_target_met":delta.abs()<=TARGET_TOLERANCE_LU,
+            "encoded_headroom_db":self.plan.ceiling_dbtp-peak,"layout":self.layout}),
+        )
+    }
+}

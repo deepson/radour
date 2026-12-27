@@ -27,7 +27,7 @@ const USAGE: &str = "Radour · Rust / GPUI
   daw-lab --list-takes FILE.ardour TRACK_ID
   daw-lab --analyze-playlist FILE.ardour TRACK_ID [--range START END] [--layout F,F,F,LFE,S,S] [--profile FILE.jsonl]
   daw-lab --compare-takes FILE.ardour REGION_A REGION_B --fps 60/1 [--ceiling -1] [--out AB.wav]
-  daw-lab --render-playlist FILE.ardour TRACK_ID --out FILE.wav [--range START END] [--bwf] [--format f32|s16|s24] [--tpdf-seed N]
+  daw-lab --render-playlist FILE.ardour TRACK_ID --out FILE.wav [--range START END] [--bwf] [--format f32|s16|s24] [--tpdf-seed N] [--normalize LUFS --ceiling DBTP [--layout F,F]]
 --render-playlist сохраняет аудиорегионы до микшера. Границы в отсчётах, END не включён.
   daw-lab --new NAME [--out DIR] [--mcp | --lua SCRIPT.lua]
   daw-lab --ardour FILE.ardour --live [--video VIDEO [--montage] [--append-video VIDEO [--append-subs FILE]]...] [--subs FILE.ass|FILE.srt] [--speaker REGEX] [--lead-ms N] [--latency-frames N] [--out DIR] [--mcp | --lua SCRIPT.lua]
@@ -157,6 +157,9 @@ fn run() -> media::Result<()> {
         let mut encoding = None;
         let mut bwf = false;
         let mut tpdf_seed = None;
+        let mut target = None;
+        let mut ceiling = None;
+        let mut layout = None;
         while let Some(flag) = args.next() {
             if flag == "--range" && range.is_none() {
                 let mut sample = || {
@@ -172,6 +175,24 @@ fn run() -> media::Result<()> {
                     Some("s24") => Encoding::I24,
                     _ => return Err(USAGE.into()),
                 });
+            } else if flag == "--normalize" && target.is_none() {
+                target = Some(
+                    args.next()
+                        .and_then(|s| s.to_str()?.parse::<f64>().ok())
+                        .ok_or(USAGE)?,
+                );
+            } else if flag == "--ceiling" && ceiling.is_none() {
+                ceiling = Some(
+                    args.next()
+                        .and_then(|s| s.to_str()?.parse::<f64>().ok())
+                        .ok_or(USAGE)?,
+                );
+            } else if flag == "--layout" && layout.is_none() {
+                layout = Some(
+                    args.next()
+                        .and_then(|s| s.into_string().ok())
+                        .ok_or(USAGE)?,
+                );
             } else if flag == "--bwf" && !bwf {
                 bwf = true;
             } else if flag == "--tpdf-seed" && tpdf_seed.is_none() {
@@ -184,7 +205,13 @@ fn run() -> media::Result<()> {
                 return Err(USAGE.into());
             }
         }
+        let normalize = match (target, ceiling) {
+            (Some(t), Some(c)) => Some((t, c, layout)),
+            (None, None) if layout.is_none() => None,
+            _ => return Err(USAGE.into()),
+        };
         let format = ardour::playlist::Format {
+            normalize,
             encoding: encoding.unwrap_or(Encoding::F32),
             bwf,
             tpdf_seed,
