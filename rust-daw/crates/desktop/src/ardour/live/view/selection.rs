@@ -4,11 +4,13 @@
 //! envelope editor and the separate track fader lane can still use it.
 use super::*;
 use edit::Editor;
+use std::collections::VecDeque;
 type Span = (i64, i64);
 
 #[derive(Clone, PartialEq, Eq, Default)]
 pub(super) struct Set {
     pub lanes: Vec<String>,
+    // Sorted, disjoint, excluding the active range in Editor.
     other: Vec<Span>,
     // Ruler triangles select only time. Never feed an implicit track into
     // cut, delete or a gain edit when there is no track selection.
@@ -22,6 +24,22 @@ impl Set {
             } else {
                 self.lanes.iter().any(|k| k == id)
             }
+    }
+
+    fn activate(&mut self, range: &mut Option<Span>, t: i64) -> bool {
+        let Some(focus) = range else { return false };
+        if (focus.0..focus.1).contains(&t) {
+            return true;
+        }
+        let Some(i) = containing(&self.other, t) else {
+            return false;
+        };
+        // A swap alone leaves the secondary intervals out of order.
+        // Re-selecting the same spans then looks like an edit and drops redo.
+        let next = self.other.remove(i);
+        let pos = self.other.partition_point(|r| *r < *focus);
+        self.other.insert(pos, std::mem::replace(focus, next));
+        true
     }
 
     pub fn multiple(&self) -> bool {
@@ -49,10 +67,21 @@ pub(super) struct SpanDrag {
     clip: Option<(String, i64, i64)>,
 }
 
+impl SpanDrag {
+    // The dispatcher drops the gesture after mouse-up. Transfer its
+    // snapshot into history instead of copying every selected lane again.
+    fn take_previous(&mut self) -> (String, Editor) {
+        (
+            std::mem::take(&mut self.previous_route),
+            std::mem::take(&mut self.previous),
+        )
+    }
+}
+
 #[derive(Default)]
 pub(super) struct History {
-    back: Vec<(String, Editor)>,
-    forward: Vec<(String, Editor)>,
+    back: VecDeque<(String, Editor)>,
+    forward: VecDeque<(String, Editor)>,
 }
 impl History {
     pub fn can_undo(&self) -> bool {
@@ -61,7 +90,42 @@ impl History {
     pub fn can_redo(&self) -> bool {
         !self.forward.is_empty()
     }
+    fn record(&mut self, previous: (String, Editor), route: &str, edit: &Editor) {
+        if previous.0 == route && previous.1 == *edit {
+            return;
+        }
+        self.forward.clear();
+        if self.back.len() == 64 {
+            self.back.pop_front();
+        }
+        self.back.push_back(previous);
+    }
+    fn step(
+        &mut self,
+        redo: bool,
+        route: &mut String,
+        edit: &mut Editor,
+        state: Option<&State>,
+    ) -> Result<(), String> {
+        let (src, dst) = if redo {
+            (&mut self.forward, &mut self.back)
+        } else {
+            (&mut self.back, &mut self.forward)
+        };
+        let (id, mut next) = src.pop_back().ok_or("История выделения пуста")?;
+        if let Some(s) = state {
+            next.update(s);
+        }
+        dst.push_back((std::mem::replace(route, id), std::mem::replace(edit, next)));
+        Ok(())
+    }
 }
+
+fn containing(spans: &[Span], t: i64) -> Option<usize> {
+    let i = spans.partition_point(|&(_, end)| end <= t);
+    spans.get(i).filter(|p| p.0 <= t).map(|_| i)
+}
+
 // Half-open intervals: touching endpoints merge, a one-sample hole survives.
 fn normalize(mut spans: Vec<Span>) -> Vec<Span> {
     spans.retain_mut(|(a, b)| {
@@ -92,9 +156,12 @@ impl Editor {
         let Some(active) = self.range else {
             return vec![];
         };
-        let mut spans = self.selection.other.clone();
+        let other = &self.selection.other;
+        let (left, right) = other.split_at(other.partition_point(|r| *r < active));
+        let mut spans = Vec::with_capacity(other.len() + 1);
+        spans.extend_from_slice(left);
         spans.push(active);
-        spans.sort_unstable();
+        spans.extend_from_slice(right);
         spans
     }
     pub fn set_intervals(&mut self, lanes: Vec<String>, spans: Vec<Span>, active: i64) {
@@ -113,10 +180,7 @@ impl Editor {
 
     fn set_merged(&mut self, lanes: Vec<String>, mut spans: Vec<Span>, active: i64) {
         self.clear();
-        let i = spans
-            .iter()
-            .position(|&(a, b)| (a..b).contains(&active))
-            .unwrap_or(0);
+        let i = containing(&spans, active).unwrap_or(0);
         self.range = (!spans.is_empty()).then(|| spans.remove(i));
         self.selection = Set {
             lanes,
@@ -133,7 +197,7 @@ impl Editor {
         }
         let Some(active) = self.range else { return };
         let mut spans = self.spans();
-        let Some(i) = spans.iter().position(|&(a, b)| (a..b).contains(&sample)) else {
+        let Some(i) = containing(&spans, sample) else {
             return;
         };
         let removed = spans.remove(i);
@@ -161,51 +225,21 @@ impl Live {
         }
     }
     pub(super) fn activate_interval(&mut self, t: i64) -> bool {
-        if self.edit.range.is_some_and(|(a, b)| (a..b).contains(&t)) {
-            return true;
-        }
-        if let Some(span) = self
-            .edit
-            .selection
-            .other
-            .iter_mut()
-            .find(|r| (r.0..r.1).contains(&t))
-            && let Some(focus) = &mut self.edit.range
-        {
-            std::mem::swap(span, focus);
-            return true;
-        }
-        false
+        self.edit.selection.activate(&mut self.edit.range, t)
     }
     pub(super) fn selection_checkpoint(&mut self, previous: (String, Editor)) {
-        if previous.0 == self.selected && previous.1 == self.edit {
-            return;
-        }
-        self.selections.forward.clear();
-        if self.selections.back.len() == 64 {
-            self.selections.back.remove(0);
-        }
-        self.selections.back.push(previous);
+        self.selections.record(previous, &self.selected, &self.edit);
     }
     pub(super) fn selection_step(&mut self, redo: bool) -> Result<(), String> {
         if self.gesture.is_some() {
             return Err("Завершите жест".into());
         }
-        let History { back, forward } = &mut self.selections;
-        let (src, dst) = if redo {
-            (forward, back)
-        } else {
-            (back, forward)
-        };
-        let (id, mut edit) = src.pop().ok_or("История выделения пуста")?;
-        if let Some(s) = &self.state {
-            edit.update(s)
-        }
-        dst.push((
-            std::mem::replace(&mut self.selected, id),
-            std::mem::replace(&mut self.edit, edit),
-        ));
-        Ok(())
+        self.selections.step(
+            redo,
+            &mut self.selected,
+            &mut self.edit,
+            self.state.as_deref(),
+        )
     }
     pub(super) fn select_lanes(&mut self, action: &str) -> Result<(), String> {
         if self.gesture.is_some() {
@@ -389,7 +423,7 @@ impl Live {
                 self.edit.selection.timeline = Some((t.min(d.first), t.max(d.first)));
             }
             if finish {
-                self.selection_checkpoint((d.previous_route.clone(), d.previous.clone()))
+                self.selection_checkpoint(d.take_previous())
             }
             return;
         }
@@ -422,7 +456,7 @@ impl Live {
                 let hit = d.edge.map_or(d.press, |(a, b)| a.min(b));
                 self.edit
                     .subtract_interval(&d.previous_route, &d.anchor_lane, hit);
-                self.selection_checkpoint((d.previous_route.clone(), d.previous.clone()));
+                self.selection_checkpoint(d.take_previous());
             }
             return;
         }
@@ -432,7 +466,7 @@ impl Live {
             && t.cmp(&fixed) != moving.cmp(&fixed)
         {
             if finish {
-                self.selection_checkpoint((d.previous_route.clone(), d.previous.clone()));
+                self.selection_checkpoint(d.take_previous());
             }
             return;
         }
@@ -513,7 +547,7 @@ impl Live {
             }
         }
         if finish {
-            self.selection_checkpoint((d.previous_route.clone(), d.previous.clone()))
+            self.selection_checkpoint(d.take_previous())
         }
     }
     pub(super) fn audio_ids(&self) -> Vec<String> {
@@ -540,7 +574,7 @@ impl Live {
 }
 #[cfg(test)]
 mod tests {
-    use super::{Editor, inclusive, normalize};
+    use super::{Editor, History, inclusive, normalize};
     #[test]
     fn overlapping_reversed_touching_intervals() {
         assert_eq!(
@@ -624,5 +658,67 @@ mod tests {
         assert!(e == before);
         assert!(!e.apply_drag((0..257).map(|i| i.to_string()).collect(), vec![(1, 2)], 1));
         assert!(e == before);
+    }
+
+    #[test]
+    fn changing_focus_preserves_sorted_intervals_and_noop_keeps_redo() {
+        let ids: Vec<_> = (0..256).map(|i| i.to_string()).collect();
+        let intervals: Vec<_> = (0..128).map(|i| (5 * i, 5 * i + 2)).collect();
+        let mut edit = Editor::default();
+        edit.set_intervals(ids.clone(), intervals.clone(), 0);
+        for i in 0..128 {
+            let at = 5 * ((i * 73) % 128);
+            assert!(edit.selection.activate(&mut edit.range, at + 1));
+            assert_eq!(edit.range, Some((at, at + 2)));
+            assert!(!edit.selection.activate(&mut edit.range, at + 2));
+            assert_eq!(edit.spans(), intervals);
+            assert!(edit.selection.other.is_sorted());
+        }
+        let mut history = History::default();
+        let mut route = "0".to_string();
+        let old = (route.clone(), edit.clone());
+        edit.clear();
+        history.record(old, &route, &edit);
+        history.step(false, &mut route, &mut edit, None).unwrap();
+        let old = (route.clone(), edit.clone());
+        edit.set_intervals(ids, intervals, edit.range.unwrap().0);
+        history.record(old, &route, &edit);
+        assert!(history.can_redo());
+        assert!(!history.can_undo());
+        history.step(true, &mut route, &mut edit, None).unwrap();
+        assert!(edit.spans().is_empty());
+    }
+
+    #[test]
+    fn selection_history_evicts_only_the_oldest_and_branches_on_a_real_change() {
+        let mut history = History::default();
+        let mut route = "0".to_owned();
+        let mut edit = Editor::default();
+        for i in 1..=96 {
+            let old = (route, edit);
+            route = i.to_string();
+            edit = Editor::default();
+            edit.set_intervals(vec![route.clone()], vec![(i, i + 1), (200, 201)], i);
+            history.record(old, &route, &edit);
+        }
+        for redo in [false, true] {
+            for n in 1..=64 {
+                history.step(redo, &mut route, &mut edit, None).unwrap();
+                let i = if redo { 32 + n } else { 96 - n };
+                assert_eq!(route, i.to_string());
+                assert_eq!(edit.selection.lanes, [route.as_str()]);
+                assert_eq!(edit.range, Some((i, i + 1)));
+                assert_eq!(edit.spans(), [(i, i + 1), (200, 201)]);
+                assert_eq!(history.back.len() + history.forward.len(), 64);
+            }
+            assert!(history.step(redo, &mut route, &mut edit, None).is_err());
+        }
+        history.step(false, &mut route, &mut edit, None).unwrap();
+        let old = (route.clone(), edit.clone());
+        edit.subtract_interval(&route, &route, 200);
+        history.record(old, &route, &edit);
+        assert!(!history.can_redo());
+        history.step(false, &mut route, &mut edit, None).unwrap();
+        assert_eq!(edit.spans(), [(95, 96), (200, 201)]);
     }
 }
