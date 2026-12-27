@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """HOST-01. Real child processes, disposable profiles and synthetic scanner inputs."""
+import errno
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -78,11 +80,167 @@ class Fixture(unittest.TestCase):
             peer.parent.mkdir(parents=True, exist_ok=True)
             peer.symlink_to(path)
         plan = dict(profile=str(profile), prefix=str(self.prefix), root=str(self.root),
-                    scan=dirs, targets=targets, wine=str(self.root/"wine"), sha256="before", runtime=runtime)
+                    scan=dirs, targets=targets, wine=str(self.root/"wine"),
+                    sha256=hashlib.sha256(profile.name.encode()).hexdigest(), runtime=runtime)
         with patch.object(index, "SCAN_SECONDS", .65):
             return index.index_profile(self.root, {"EVENTS": str(self.events)}, plan,
                                        lambda: dict(sha256="after") if changed else plan,
                                        retry_failed=retry)
+
+    def pointers(self):
+        # The diagnostic report survives even scans with no usable classes.
+        return {p: (p.stat().st_ino, p.read_bytes())
+                for directory in (self.active.parent, self.store)
+                for p in directory.iterdir() if p.is_file() and p.name != "scan-results.json"}
+
+    def test_selection_write_and_sync_fail_before_either_pointer_changes(self):
+        runtime = {"kind": "wine"}
+        (self.prefix/"A.dll").write_text("1")
+        self.scan(runtime=runtime)
+        before = self.pointers()
+        (self.prefix/"B.dll").write_text("2")
+        make_temp, sync = tempfile.NamedTemporaryFile, os.fsync
+
+        for step in ("create", "write", "fsync"):
+            with self.subTest(step=step):
+                selected_fd = None
+
+                def fail(*args):
+                    pointer = self.store/"gpui.json"
+                    self.assertEqual((pointer.stat().st_ino, pointer.read_bytes()), before[pointer])
+                    raise OSError(errno.ENOSPC, step)
+
+                def stage(*args, **kwargs):
+                    nonlocal selected_fd
+                    if Path(kwargs["dir"]) != self.active.parent:
+                        return make_temp(*args, **kwargs)
+                    if step == "create":
+                        fail()
+                    out = make_temp(*args, **kwargs)
+                    selected_fd = out.fileno()
+                    if step == "write":
+                        out.write = fail
+                    return out
+
+                def flush(fd):
+                    if fd == selected_fd and step == "fsync":
+                        fail()
+                    sync(fd)
+
+                with patch.object(tempfile, "NamedTemporaryFile", stage), patch.object(os, "fsync", flush):
+                    with self.assertRaises(OSError) as exc:
+                        self.scan(runtime=runtime)
+                self.assertEqual(exc.exception.errno, errno.ENOSPC)
+                self.assertEqual(self.pointers(), before)
+        self.scan(runtime=runtime)
+        self.assert_consistent()
+
+    def assert_consistent(self):
+        active = json.loads(self.active.read_bytes())
+        pointer = json.loads((self.store/"gpui.json").read_bytes())
+        self.assertEqual(set(self.pointers()), {self.active, self.active.with_suffix(".lock"),
+                                                self.store/"gpui.json"})
+        self.assertEqual(active["keys"], {"1": 102, "2": 103})
+        self.assertEqual(active["keys"], pointer["keys"])
+        self.assertEqual(active["runtimes"][str(self.prefix)]["sha256"], pointer["sha256"])
+
+    def test_first_selection_failure_removes_uncommitted_index(self):
+        (self.prefix/"A.dll").write_text("1")
+        replace, unlink = os.replace, os.unlink
+        removals = 0
+
+        def remove(path, *args, **kwargs):
+            nonlocal removals
+            if path == self.store/"gpui.json":
+                removals += 1
+                if removals == 1:
+                    raise OSError(errno.ENOSPC, "first rollback")
+            unlink(path, *args, **kwargs)
+
+        def rename(src, dst):
+            if dst == self.active:
+                raise OSError(errno.ENOSPC, "first activation")
+            replace(src, dst)
+
+        with patch.object(os, "replace", rename), patch.object(os, "unlink", remove):
+            with self.assertRaises(OSError) as exc:
+                self.scan()
+        self.assertEqual(removals, 2)
+        self.assertEqual(exc.exception.errno, errno.ENOSPC)
+        self.assertEqual(set(self.pointers()), {self.active.with_suffix(".lock")})
+        runtime = {"kind": "wine"}
+        self.assertEqual(self.scan(runtime=runtime)["count"], 1)
+
+        # First publish to a different prefix must not move the old selection.
+        first = self.store/"gpui.json"
+        old = first.read_bytes(), self.active.read_bytes()
+        self.store = self.store.parent/"second"
+        self.store.mkdir()
+        self.prefix = self.root/"second prefix"
+        self.prefix.mkdir()
+        (self.prefix/"B.dll").write_text("2")
+        with patch.object(os, "replace", rename), self.assertRaises(OSError):
+            self.scan(runtime=runtime)
+        self.assertEqual((first.read_bytes(), self.active.read_bytes()), old)
+        self.assertEqual(set(self.pointers()), {self.active.with_suffix(".lock"), self.active})
+        self.scan(runtime=runtime)
+        self.assert_consistent()
+        self.assertEqual(len(json.loads(self.active.read_bytes())["runtimes"]), 2)
+
+    def test_index_and_selection_rename_failures(self):
+        runtime = {"kind": "wine"}
+        (self.prefix/"A.dll").write_text("1")
+        self.scan(runtime=runtime)
+        before = self.pointers()
+        (self.prefix/"B.dll").write_text("2")
+        pointer = self.store/"gpui.json"
+        with patch.object(os, "link", side_effect=OSError(errno.ENOSPC, "backup")):
+            with self.assertRaises(OSError):
+                self.scan(runtime=runtime)
+        self.assertEqual(self.pointers(), before)
+        replace, unlink = os.replace, os.unlink
+        for step in ("index", "selection", "retry", "persistent", "cleanup"):
+            with self.subTest(step=step):
+                choice = None
+                cleanup_failed = False
+                restores = 0
+
+                def rename(src, dst):
+                    nonlocal choice, restores
+                    if dst == self.active or (dst == pointer and step == "index"):
+                        choice = src
+                        raise OSError(errno.ENOSPC, "commit")
+                    if dst == pointer and choice is not None:
+                        restores += 1
+                        if step in ("persistent", "cleanup") or (step == "retry" and restores == 1):
+                            raise OSError(errno.EIO, "rollback")
+                    replace(src, dst)
+
+                def remove(path, *args, **kwargs):
+                    nonlocal cleanup_failed
+                    if step == "cleanup" and path == choice and not cleanup_failed:
+                        cleanup_failed = True
+                        raise OSError(errno.EIO, "cleanup")
+                    unlink(path, *args, **kwargs)
+
+                with patch.object(os, "replace", rename), patch.object(os, "unlink", remove):
+                    with self.assertRaises(OSError) as exc:
+                        self.scan(runtime=runtime)
+                self.assertEqual(exc.exception.errno, errno.ENOSPC)
+                self.assertEqual(cleanup_failed, step == "cleanup")
+                if step in ("persistent", "cleanup"):
+                    self.assertIn("откат", str(exc.exception))
+                    self.assertEqual(exc.exception.__cause__.errno, errno.EIO)
+                    backup, = set(self.pointers()) - set(before)
+                    self.assertIn(backup.name, str(exc.exception))
+                    self.assertEqual(backup.stat().st_ino, before[pointer][0])
+                    # Once the filesystem is writable the old name is recoverable
+                    # without another scan or allocating a new copy of the JSON.
+                    replace(backup, pointer)
+                self.assertEqual(restores, {"index": 0, "selection": 1}.get(step, 2))
+                self.assertEqual(self.pointers(), before)
+        self.scan(runtime=runtime)
+        self.assert_consistent()
 
     def test_runtime_changes_are_blocked_before_scanning(self):
         (self.prefix/"Good.dll").write_text("1")

@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """HOST-15. Invoked only by the explicit GPUI profile activation gesture."""
+from contextlib import contextmanager, suppress
 import fcntl
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import signal
@@ -123,12 +125,85 @@ def describe(bin_dir, env, module, v3, cache):
         return classes, found[0].name
 
 
+def _discard(path):
+    # A cleanup failure must neither hide a rollback error nor report a fully
+    # committed profile as unselected.
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as err:
+        logging.getLogger(__name__).warning("Не удалось убрать %s: %s", path.name, err.strerror)
+
+
+@contextmanager
+def _staged_json(path, data):
+    """Finish the write in the destination directory before moving any pointer."""
+    staging = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    name = Path(staging.name)
+    try:
+        with staging:
+            staging.write(json.dumps(data).encode())
+            staging.flush()
+            os.fsync(staging.fileno())
+        yield name
+    except BaseException:
+        _discard(name)
+        raise
+
+
 def publish(path, data):
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as staging:
-        staging.write(json.dumps(data).encode())
-        staging.flush()
-        os.fsync(staging.fileno())
-    os.replace(staging.name, path)
+    with _staged_json(path, data) as staged:
+        os.replace(staged, path)
+
+
+def _restore_index(index, backup, choice):
+    def restore():
+        if backup is None:
+            index.unlink()
+        else:
+            os.replace(backup, index)
+
+    try:
+        restore()
+    except OSError:
+        # Metadata changes can also fail on a full filesystem. Release the
+        # uncommitted selection if possible, then try the rollback once more.
+        with suppress(OSError):
+            choice.unlink(missing_ok=True)
+        restore()
+
+
+def publish_profile(index, data, active, selection):
+    """Under the selection lock, commit both pointers or restore the old index."""
+    with _staged_json(index, data) as pending, _staged_json(active, selection) as choice:
+        # Keep the original inode, including its exact contents and permissions.
+        # Rollback must not have to allocate and write another JSON file.
+        backup = pending.with_name(f".{index.name}.previous-{pending.name}")
+        try:
+            os.link(index, backup, follow_symlinks=False)
+        except FileNotFoundError:
+            backup = None
+        try:
+            os.replace(pending, index)
+        except OSError:
+            if backup is not None:
+                _discard(backup)
+            raise
+        try:
+            os.replace(choice, active)
+        except OSError as commit_error:
+            try:
+                _restore_index(index, backup, choice)
+            except OSError as rollback_error:
+                # Never remove the only remaining copy if restoration failed.
+                hint = (f"Прежний индекс сохранён рядом в {backup.name}."
+                        if backup else "Прежнего индекса не было.")
+                raise OSError(commit_error.errno,
+                              f"Сбой выбора профиля ({commit_error.strerror}), "
+                              f"откат индекса не удался ({rollback_error.strerror}). "
+                              f"{hint}") from rollback_error
+            raise
+        if backup is not None:
+            _discard(backup)
 
 
 def selection_path(directory, root):
@@ -228,8 +303,8 @@ def index_profile(bin_dir, env, plan, verified, *, retry_failed=False):
             selection["runtimes"] = runtimes
         if len(json.dumps(selection)) > 1048576:
             raise ValueError("Слишком много сохранённых профилей")
-        publish(index, dict(provider=plan.get("provider", "legacy"), profile=cache.parent.name, sha256=plan["sha256"], keys=keys, modules=modules))
-        # Only a successfully indexed profile may become the launch default.
-        publish(active, selection)
+        data = dict(provider=plan.get("provider", "legacy"), profile=cache.parent.name,
+                    sha256=plan["sha256"], keys=keys, modules=modules)
+        publish_profile(index, data, active, selection)
     return dict(count=len(seen), skipped=len(errors), errors=errors[:2],
                 quarantined=sum(r["quarantined"] for r in results.values()))
