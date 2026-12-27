@@ -29,6 +29,8 @@ fn dialog() -> Dialog {
         checking_width: false,
         probing: None,
         start: 0,
+        end: 480000,
+        rate: 48000,
         head: 120000,
         context: false,
         origin: false,
@@ -327,7 +329,7 @@ fn channel_preview_tracks_selection_identity_and_keeps_rejected_choices_editable
     assert!(!d.channels_ready());
     d.mark(1);
     let both = plan(&mut d);
-    let pair = Preview::inspect(&both).unwrap();
+    let pair = Preview::inspect(&both, 48000, 0, 480000).unwrap();
     assert_eq!((pair.min, pair.max, pair.total), (1, 3, 4));
     assert!(pair.check(&[b.clone(), a.clone()]).is_err());
     d.finish_width(&token, &first, Err("stale".into()));
@@ -347,9 +349,17 @@ fn channel_preview_tracks_selection_identity_and_keeps_rejected_choices_editable
     assert!(!Arc::ptr_eq(&current, &old));
     assert!(!d.finish_width(&dialog().token, &current, Err("closed".into())));
     assert!(d.checking_width);
-    d.finish_width(&token, &old, Ok(Preview::inspect(&old).unwrap()));
+    d.finish_width(
+        &token,
+        &old,
+        Ok(Preview::inspect(&old, 48000, 0, 480000).unwrap()),
+    );
     assert_eq!(d.status()["channel_probe"]["state"], "loading");
-    d.finish_width(&token, &current, Ok(Preview::inspect(&current).unwrap()));
+    d.finish_width(
+        &token,
+        &current,
+        Ok(Preview::inspect(&current, 48000, 0, 480000).unwrap()),
+    );
     assert_eq!(
         d.status()["channel_probe"],
         json!({"state":"ready","min":3,"max":3,"total":3})

@@ -3,18 +3,19 @@
 //! finishes, including while the import command is waiting in the queue.
 #[cfg(target_os = "linux")]
 use super::super::streams::Source;
-use super::{DawResult, Input, LIMIT, supported};
+use super::{Channels, DawResult, Input, LIMIT, supported};
 use std::path::PathBuf;
 
 pub struct Preview {
     pub min: u16,
     pub max: u16,
     pub total: usize,
-    sources: Vec<(PathBuf, Source)>,
+    pub origins: Result<Vec<i64>, String>,
+    sources: Vec<(PathBuf, Source, u16)>,
 }
 
 impl Preview {
-    pub fn inspect(paths: &[PathBuf]) -> DawResult<Self> {
+    pub fn inspect(paths: &[PathBuf], rate: u32, start: i64, end: i64) -> DawResult<Self> {
         if !(1..=16).contains(&paths.len()) {
             return Err("Выберите от одного до 16 файлов".into());
         }
@@ -23,26 +24,52 @@ impl Preview {
             min: u16::MAX,
             max: 0,
             total: 0,
+            origins: Ok(vec![]),
             sources: vec![],
         };
         for path in paths {
             if !supported(path) {
                 return Err("Выберите PCM или FLAC".into());
             }
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|n| super::super::short_name(n))
+                .ok_or("Нужно короткое имя файла без разделителей пути")?;
             let source = Source::open(path)
-                .map_err(|_| "Проверьте, что это обычный локальный файл без ссылок")?;
+                .map_err(|_| format!("{name} · нужен обычный локальный файл без ссылок"))?;
             let file = source.cursor()?;
             budget = budget
                 .checked_sub(file.metadata()?.len())
                 .ok_or("Размер партии превышает 2 ГиБ")?;
-            let input = Input::inspect(path, file)?;
+            let mut input = Input::inspect(path, file).map_err(|e| format!("{name} · {e}"))?;
+            // A missing or malformed stamp must never invalidate a usable
+            // channel preview or ordinary placement at the playhead.
+            if let Ok(positions) = &mut result.origins {
+                match super::super::origin(name, input.reference(), input.rate, rate, start, end) {
+                    Ok(at) => positions.push(at),
+                    Err(message) => result.origins = Err(message),
+                }
+            }
             result.min = result.min.min(input.width);
             result.max = result.max.max(input.width);
             result.total += usize::from(input.width);
-            result.sources.push((path.clone(), source));
+            result.sources.push((path.clone(), source, input.width));
         }
         result.check(paths)?;
         Ok(result)
+    }
+
+    pub(in super::super) fn expected_origins(&self, mode: Channels) -> DawResult<Vec<i64>> {
+        let origins = self.origins.as_ref().map_err(|e| e.to_owned())?;
+        if mode != Channels::Split {
+            return Ok(origins.clone());
+        }
+        Ok(origins
+            .iter()
+            .zip(&self.sources)
+            .flat_map(|(&at, (_, _, width))| std::iter::repeat_n(at, usize::from(*width)))
+            .collect())
     }
 
     pub(in super::super) fn cursor(
@@ -51,10 +78,10 @@ impl Preview {
         path: &std::path::Path,
     ) -> DawResult<std::fs::File> {
         use std::io::Seek;
-        let (_, source) = self
+        let (_, source, _) = self
             .sources
             .get(index)
-            .filter(|(original, _)| original == path)
+            .filter(|(original, _, _)| original == path)
             .ok_or("Порядок файлов изменился")?;
         let mut input = source.cursor()?;
         input.rewind()?;
@@ -65,7 +92,7 @@ impl Preview {
         if self.sources.len() != paths.len() {
             return Err("Набор файлов изменился".into());
         }
-        for ((original, source), path) in self.sources.iter().zip(paths) {
+        for ((original, source, _), path) in self.sources.iter().zip(paths) {
             if path != original {
                 return Err("Порядок файлов изменился".into());
             }

@@ -254,8 +254,9 @@ impl Live {
         d.checking_width = true;
         let token = d.token.clone();
         let request = request.clone();
+        let (rate, start, end) = (d.rate, d.start, d.end);
         let job = cx.background_spawn(async move {
-            let result = Preview::inspect(&request).map_err(|e| e.to_string());
+            let result = Preview::inspect(&request, rate, start, end).map_err(|e| e.to_string());
             (request, result)
         });
         cx.spawn(async move |this, cx| {

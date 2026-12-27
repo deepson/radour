@@ -207,7 +207,7 @@ fn copying_a_channel_uses_the_probed_inode_even_during_a_path_swap() {
     let path = dir.join("poly.wav");
     fixture(&path, 3, 48000, None);
     let paths = [path.clone()];
-    let preview = Preview::inspect(&paths).unwrap();
+    let preview = Preview::inspect(&paths, 48000, 0, 480000).unwrap();
     preview.check(&paths).unwrap();
     let expected = fs::read(&path).unwrap();
     let replacement = dir.join("new");

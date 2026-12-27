@@ -10,6 +10,7 @@ use super::*;
 
 use daw_lab_audio::wave::resample::Quality;
 mod audio;
+mod bwf;
 mod channels;
 use audio::Audio;
 use channels::Width;
@@ -32,6 +33,8 @@ pub(super) struct Dialog {
     checking_width: bool,
     probing: Option<Task<()>>,
     start: i64,
+    end: i64,
+    rate: u32,
     head: i64,
     context: bool,
     origin: bool,
@@ -77,7 +80,7 @@ impl Dialog {
         };
         json!({
             "files": self.choices.len(), "checked": self.checked.len(), "track": self.dest(),
-            "bwf": self.stamped(), "at": (!self.stamped()).then(|| self.at()),
+            "bwf_preview": self.placement().status(), "bwf": self.stamped(), "at": (!self.stamped()).then(|| self.at()),
             "midi": self.midi(), "stream": self.audio.status(), "quality": quality,
             "channel_mode": mode, "channel": channel, "channel_error": self.channel_error(),
             "channel_probe": self.width.status(),
@@ -139,7 +142,9 @@ impl Dialog {
             );
         }
         let count = self.checked.len();
-        let submit = count > 0 && self.audio.can_submit() && self.channels_ready();
+        let placement = self.placement();
+        let submit =
+            count > 0 && self.audio.can_submit() && self.channels_ready() && placement.can_submit();
         let choices = self.choices.len();
         let cursor = if choices == 0 { 0 } else { self.cursor + 1 };
         if choices == 0 {
@@ -200,14 +205,15 @@ impl Dialog {
                 .truncate(),
             );
         }
+        let placement_hint = placement.hint();
         let hint = if let Some(message) = self.channel_error() {
             message
         } else if !self.channels_ready() {
             "Проверяю число каналов…"
+        } else if let Some(text) = placement_hint.as_deref() {
+            text
         } else if self.audio.active() && self.note.is_empty() {
             self.audio.hint()
-        } else if self.stamped() && self.note.is_empty() {
-            "BWF  ·  Каждый файл встанет по своей метке.  Без метки импорт не начнётся."
         } else if self.quality.is_some() && !self.midi() && self.note.is_empty() {
             "Другие частоты → WAV float  ·  Из BWF сохраняется только время  ·  Q меняет режим"
         } else if self.note.is_empty() {
@@ -374,7 +380,10 @@ impl Dialog {
             .child(
                 label(
                     hint.to_owned(),
-                    if self.note.is_empty() && self.channel_error().is_none() {
+                    if self.note.is_empty()
+                        && self.channel_error().is_none()
+                        && !matches!(placement, bwf::Placement::Error(_))
+                    {
                         MUTED
                     } else {
                         GOLD
@@ -566,6 +575,8 @@ impl Live {
             probing: None,
             lane_midi,
             start: s.snap.session.start,
+            end: s.snap.session.end,
+            rate: s.snap.session.rate,
             head: s.snap.session.transport.sample,
             context: false,
             origin: true,
@@ -661,15 +672,16 @@ impl Live {
             self.pick_audio(cx);
             return;
         }
-        if !d.channels_ready() {
+        if !d.channels_ready() || !d.placement().can_submit() {
             return;
         }
         let channels = d.channels;
         let track = d.dest();
         let at = d.at();
         let files = d.selected_paths();
-        let preview = match (&d.width, channels) {
-            (Width::Ready(p), Channels::Split | Channels::Mono(_)) => Some(p.clone()),
+        let stamped = d.stamped();
+        let preview = match &d.width {
+            Width::Ready(p) if stamped || channels != Channels::Native => Some(p.clone()),
             _ => None,
         };
         let midi = d.midi().then_some(d.options);
@@ -678,7 +690,6 @@ impl Live {
             return;
         };
         let quality = if d.pcm() { d.quality } else { None };
-        let stamped = d.stamped();
         if !self.can_import() {
             self.status = "Завершите запись, экспорт или правку перед импортом".into();
             return;
