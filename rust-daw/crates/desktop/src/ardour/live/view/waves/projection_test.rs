@@ -7,7 +7,7 @@ use super::{
     tests::file,
 };
 
-fn shape(length: i64) -> Shape {
+pub(super) fn shape(length: i64) -> Shape {
     let curve = |mode: &str, points| {
         Arc::new(Curve {
             mode: mode.into(),

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use super::{Cache, Entry, Grid, Hover, Pool, Scale, point, px, tests};
+use super::{Cache, Entry, Grid, Hover, Pool, Projection, Scale, point, px, tests};
 
 #[test]
 fn stationary_probe_uses_current_columns_and_never_a_drag_preview() {
@@ -23,8 +23,7 @@ fn stationary_probe_uses_current_columns_and_never_a_drag_preview() {
             rate: j.rate,
             shape: None,
             grid,
-            guard: j.guard.clone(),
-            result: Some(Ok(data.clone())),
+            projection: Projection::Ready(Ok(data.clone())),
             preview: None,
             last: 0,
         },
@@ -45,10 +44,10 @@ fn stationary_probe_uses_current_columns_and_never_a_drag_preview() {
     assert_eq!(next.low, -first.high / 2.);
     assert_eq!(next.rms, first.rms / 2.);
     pool.entries.get_mut(&j.key).unwrap().preview = Some((grid, data));
-    pool.entries.get_mut(&j.key).unwrap().result = None;
+    pool.entries.get_mut(&j.key).unwrap().projection = Projection::Pending(j.guard.clone());
     assert!(pool.probe().is_none());
     j.source.gain = 0.25;
-    pool.entries.get_mut(&j.key).unwrap().result = Some(cache.project(&j));
+    pool.entries.get_mut(&j.key).unwrap().projection = Projection::Ready(cache.project(&j));
     assert_eq!(pool.probe().unwrap().rms, first.rms / 8.);
     pool.refresh_hover(
         &j.key.0,

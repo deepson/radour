@@ -66,7 +66,7 @@ pub(super) struct Overviews {
 }
 impl Overviews {
     pub(super) fn remember(&mut self, key: &Id, entry: &Entry) {
-        let Some(Ok(data)) = &entry.result else {
+        let Some(Ok(data)) = entry.result() else {
             return;
         };
         if key.0.starts_with("copy:") {

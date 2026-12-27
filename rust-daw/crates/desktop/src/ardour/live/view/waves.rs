@@ -8,6 +8,8 @@ mod prepared;
 mod probe_test;
 #[cfg(test)]
 mod projection_test;
+#[cfg(test)]
+mod request_test;
 mod tiles;
 use super::*;
 use crate::ardour::model::{Region, Source};
@@ -336,20 +338,36 @@ impl Cache {
         Ok(out.into())
     }
 }
-type Answer = ((String, usize), Guard, Result<Arc<[Column]>>);
+type LaneKey = (String, usize);
+type Answer = (LaneKey, Guard, Result<Arc<[Column]>>);
+enum Projection {
+    // No queue slot yet. Keep the last drawing, but never its measurements.
+    Deferred,
+    Pending(Guard),
+    Ready(Result<Arc<[Column]>>),
+}
 struct Entry {
     source: Source,
     rate: u32,
     shape: Option<Arc<clips::Shape>>,
     grid: Grid,
-    guard: Guard,
-    result: Option<Result<Arc<[Column]>>>,
+    projection: Projection,
     preview: Option<(Grid, Arc<[Column]>)>,
     last: u64,
 }
+impl Entry {
+    fn result(&self) -> Option<&Result<Arc<[Column]>>> {
+        match &self.projection {
+            Projection::Ready(result) => Some(result),
+            _ => None,
+        }
+    }
+}
 impl Drop for Entry {
     fn drop(&mut self) {
-        self.guard.store(true, Ordering::Relaxed)
+        if let Projection::Pending(guard) = &self.projection {
+            guard.store(true, Ordering::Relaxed);
+        }
     }
 }
 #[derive(serde::Serialize, Clone, Copy, PartialEq, Debug)]
@@ -445,7 +463,7 @@ pub(super) struct Pool {
     overviews: overview::Overviews,
     jobs: SyncSender<Job>,
     done: Receiver<Answer>,
-    entries: HashMap<(String, usize), Entry>,
+    entries: HashMap<LaneKey, Entry>,
     tick: u64,
     pub(super) submitted: u64,
     compact: usize,
@@ -461,7 +479,7 @@ impl Pool {
         }
         // Never report a placeholder's amplitudes. Re-read the active column
         // after a same-grid curve change, even if the pointer didn't move.
-        let columns = e.result.as_ref()?.as_ref().ok()?;
+        let columns = e.result()?.as_ref().ok()?;
         h.grid.probe(columns, h.key.1, h.gain, h.scale, h.point.x)
     }
     fn refresh_hover(&mut self, id: &str, grid: Grid, scale: Scale, gain: f32, dragging: bool) {
@@ -500,6 +518,9 @@ impl Pool {
                 }
             }
         });
+        Self::with_worker(jobs, done)
+    }
+    fn with_worker(jobs: SyncSender<Job>, done: Receiver<Answer>) -> Self {
         Self {
             generation: 0,
             tiles: tiles::Tiles::default(),
@@ -529,13 +550,14 @@ impl Pool {
         while let Ok((id, guard, result)) = self.done.try_recv() {
             dirty |= self.deferred > 0;
             if let Some(e) = self.entries.get_mut(&id)
-                && Arc::ptr_eq(&guard, &e.guard)
+                && let Projection::Pending(pending) = &e.projection
+                && Arc::ptr_eq(&guard, pending)
             {
                 if let Err(message) = &result {
                     eprintln!("Волна · {} · канал {} · {message}", id.0, id.1 + 1)
                 }
                 dirty = true;
-                e.result = Some(result);
+                e.projection = Projection::Ready(result);
                 e.preview = None;
                 self.overviews.remember(&id, e);
             }
@@ -558,16 +580,15 @@ impl Pool {
             let e = self
                 .entries
                 .get(&(drag_id.clone(), channel))
-                .filter(|candidate| candidate.result.is_some())
+                .filter(|candidate| candidate.result().is_some())
                 .unwrap_or(e);
-            if let Some(Ok(data)) = &e.result {
+            if let Some(Ok(data)) = e.result() {
                 let clone = Entry {
                     source: e.source.clone(),
                     rate: e.rate,
                     shape: e.shape.clone(),
                     grid: e.grid,
-                    guard: Arc::new(AtomicBool::new(false)),
-                    result: Some(Ok(data.clone())),
+                    projection: Projection::Ready(Ok(data.clone())),
                     preview: None,
                     last: self.tick,
                 };
@@ -582,10 +603,11 @@ impl Pool {
     pub fn counts(&self) -> [usize; 3] {
         let mut counts = [self.deferred, 0, 0];
         for e in self.entries.values() {
-            counts[match e.result {
-                None => 0,
-                Some(Ok(_)) => 1,
-                Some(Err(_)) => 2,
+            counts[match &e.projection {
+                Projection::Deferred => continue, // already counted by this frame
+                Projection::Pending(_) => 0,
+                Projection::Ready(Ok(_)) => 1,
+                Projection::Ready(Err(_)) => 2,
             }] += 1
         }
         counts
@@ -608,7 +630,7 @@ impl Pool {
             ink: 0x9b9b9b,
             ..style
         };
-        match &e.result {
+        match e.result() {
             Some(Ok(data)) => row.child(plot(
                 e.grid,
                 data.clone(),
@@ -625,6 +647,79 @@ impl Pool {
             _ => row,
         }
     }
+    // A translated viewport can have exactly the same sample intervals.
+    // Accept a matching in-flight job too: its reply carries the guard, not
+    // the old screen coordinates. A deferred request must always retry.
+    fn request(
+        &mut self,
+        original: &LaneKey,
+        key: &LaneKey,
+        source: &Source,
+        sound: (u32, Option<Arc<clips::Shape>>),
+        grid: Grid,
+        mut preview: Option<(Grid, Arc<[Column]>)>,
+    ) -> Option<&Entry> {
+        let (rate, shape) = sound;
+        let current = self.entries.get(key).is_some_and(|e| {
+            !matches!(e.projection, Projection::Deferred)
+                && (e.grid == grid
+                    || (!matches!(e.projection, Projection::Ready(Err(_)))
+                        && e.grid.same_columns(grid)))
+                && e.rate == rate
+                && e.source.file == source.file
+                && e.source.channel == source.channel
+                && e.source.gain == source.gain
+                && e.shape == shape
+        });
+        if !current {
+            let cached = self
+                .overviews
+                .lookup(original, source, rate, &shape, grid, &mut preview);
+            let projection = if let Some(data) = cached {
+                preview = None;
+                Projection::Ready(Ok(data))
+            } else {
+                let guard = Arc::new(AtomicBool::new(false));
+                let job = Job {
+                    generation: self.generation,
+                    key: key.clone(),
+                    source: source.clone(),
+                    shape: shape.clone(),
+                    rate,
+                    grid,
+                    guard: guard.clone(),
+                };
+                if self.jobs.try_send(job).is_ok() {
+                    self.submitted += 1;
+                    Projection::Pending(guard)
+                } else {
+                    self.deferred += 1;
+                    if preview.is_none() {
+                        self.entries.remove(key);
+                        return None;
+                    }
+                    Projection::Deferred
+                }
+            };
+            self.entries.insert(
+                key.clone(),
+                Entry {
+                    source: source.clone(),
+                    rate,
+                    shape,
+                    grid,
+                    projection,
+                    preview,
+                    last: self.tick,
+                },
+            );
+        }
+        let e = self.entries.get_mut(key)?;
+        e.grid = grid;
+        e.last = self.tick;
+        Some(e)
+    }
+
     pub fn lane(
         &mut self,
         region: &Region,
@@ -641,7 +736,8 @@ impl Pool {
             original.clone()
         };
         self.refresh_hover(&key.0, grid, style.scale, style.gain, style.dragging);
-        let plot = |g, d, s, p| plot(g, d, s, p, Some(self.tiles.clone()));
+        let tiles = self.tiles.clone();
+        let plot = |g, d, s, p| plot(g, d, s, p, Some(tiles));
         let preview_key = if style.copy && !self.entries.contains_key(&key) {
             &original
         } else {
@@ -660,7 +756,7 @@ impl Pool {
                     && e.source.channel == region.channels[channel].channel
                     && e.source.gain == region.channels[channel].gain
             })
-            .and_then(|e| match &e.result {
+            .and_then(|e| match e.result() {
                 Some(Ok(data)) => Some((e.grid, data.clone())),
                 None => e.preview.clone(),
                 _ => None,
@@ -677,7 +773,7 @@ impl Pool {
                 && e.grid.frames == grid.frames
                 && (e.shape.as_ref().is_some_and(|s| s.effects > 0)
                     || shape.as_ref().is_some_and(|s| s.effects > 0))
-                && let Some(Ok(data)) = &e.result
+                && let Some(Ok(data)) = e.result()
             {
                 preview = Some((
                     Grid {
@@ -705,78 +801,23 @@ impl Pool {
             && old.range().end >= grid.range().end
             && let Some(e) = self.entries.get_mut(preview_key)
             && e.shape == shape
-            && e.result.is_some()
+            && e.result().is_some()
         {
             e.last = self.tick;
             return lane().child(plot(*old, data.clone(), style, Some(grid)));
         }
-        if let Some(e) = self.entries.get_mut(&key)
-            && e.grid != grid
-            && e.grid.same_columns(grid)
-            && matches!(e.result, Some(Ok(_)))
-        {
-            // The checks below still reject a different source, rate or curve.
-            e.grid = grid;
-        }
-        if self.entries.get(&key).is_none_or(|e| {
-            e.grid != grid
-                || e.rate != rate
-                || e.shape != shape
-                || e.source.file != region.channels[channel].file
-                || e.source.channel != region.channels[channel].channel
-                || e.source.gain != region.channels[channel].gain
-        }) {
-            let guard = Arc::new(AtomicBool::new(false));
-            let cached = self.overviews.lookup(
-                &original,
-                &region.channels[channel],
-                rate,
-                &shape,
-                grid,
-                &mut preview,
-            );
-            if cached.is_none() {
-                let job = Job {
-                    generation: self.generation,
-                    key: key.clone(),
-                    source: region.channels[channel].clone(),
-                    shape: shape.clone(),
-                    rate,
-                    grid,
-                    guard: guard.clone(),
-                };
-                if self.jobs.try_send(job).is_err() {
-                    self.deferred += 1;
-                    if let Some((old, data)) = preview {
-                        if let Some(e) = self.entries.get_mut(&key) {
-                            e.last = self.tick
-                        }
-                        return lane().child(plot(old, data, style, Some(grid)));
-                    }
-                    return lane();
-                }
-                self.submitted += 1;
-            } else {
-                preview = None;
-            }
-            self.entries.insert(
-                key.clone(),
-                Entry {
-                    source: region.channels[channel].clone(),
-                    rate,
-                    shape,
-                    grid,
-                    guard,
-                    result: cached.map(Ok),
-                    preview,
-                    last: self.tick,
-                },
-            );
-        }
-        let e = self.entries.get_mut(&key).unwrap();
-        e.last = self.tick;
+        let Some(e) = self.request(
+            &original,
+            &key,
+            &region.channels[channel],
+            (rate, shape),
+            grid,
+            preview,
+        ) else {
+            return lane();
+        };
         let lane = lane();
-        match &e.result {
+        match e.result() {
             Some(Ok(data)) => lane
                 .child(plot(grid, data.clone(), style, None))
                 .cursor_crosshair()
@@ -1057,7 +1098,7 @@ impl Pool {
             {
                 return None;
             }
-            columns.push(e.result.as_ref()?.as_ref().ok()?.clone());
+            columns.push(e.result()?.as_ref().ok()?.clone());
             e.last = self.tick;
         }
         self.refresh_hover(&r.id, grid, style.scale, style.gain, false);
@@ -1213,8 +1254,7 @@ mod tests {
             rate: j.rate,
             shape: None,
             grid,
-            guard: Arc::new(AtomicBool::new(false)),
-            result: Some(Ok(data.clone())),
+            projection: super::Projection::Ready(Ok(data.clone())),
             preview: None,
             last: 0,
         };
@@ -1269,8 +1309,7 @@ mod tests {
                 rate: job.rate,
                 shape: None,
                 grid,
-                guard: Arc::new(AtomicBool::new(false)),
-                result: Some(Ok(data.clone())),
+                projection: super::Projection::Ready(Ok(data.clone())),
                 preview: None,
                 last: 0,
             };

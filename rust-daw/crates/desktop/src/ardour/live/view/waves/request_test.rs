@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Control worker completion explicitly so that queue pressure, cancellation
+//! and the preview handoff are deterministic without a window or sleeps.
+use super::*;
+
+fn manual_pool() -> (Pool, Receiver<Job>, SyncSender<Answer>) {
+    let (jobs, rx) = mpsc::sync_channel(1);
+    let (tx, done) = mpsc::sync_channel(1);
+    (Pool::with_worker(jobs, done), rx, tx)
+}
+
+fn finish(job: Job, tx: &SyncSender<Answer>, pool: &mut Pool) {
+    let result = Cache::default().project(&job);
+    tx.try_send((job.key, job.guard, result)).unwrap();
+    assert!(pool.poll());
+}
+
+#[test]
+fn aligned_motion_keeps_in_flight_columns_until_the_exact_reply() {
+    let (_dir, j, _) = tests::file(1003);
+    let (mut pool, rx, tx) = manual_pool();
+    let grid = |start| Grid::crop(start, 1000, 3, 2000, 400).unwrap();
+    let request = |pool: &mut Pool, x| {
+        pool.request(&j.key, &j.key, &j.source, (j.rate, None), grid(x), None);
+    };
+    request(&mut pool, 0);
+    let job = rx.try_recv().unwrap();
+    for x in (5..=500).step_by(5) {
+        request(&mut pool, x);
+    }
+    assert_eq!(pool.submitted, 1);
+    assert!(!job.guard.load(Ordering::Relaxed));
+    assert!(rx.try_recv().is_err());
+    finish(job, &tx, &mut pool);
+    assert_eq!(pool.entries[&j.key].grid, grid(500));
+    assert_eq!(pool.counts(), [0, 1, 0]);
+    request(&mut pool, 501);
+    assert_eq!(pool.submitted, 2);
+    assert_eq!(rx.try_recv().unwrap().grid, grid(501));
+}
+
+#[test]
+fn deferred_envelope_edit_hides_the_probe_and_retries_with_the_preview() {
+    let (_dir, j, _) = tests::file(1003);
+    let (mut pool, rx, tx) = manual_pool();
+    let grid = Grid::crop(25, 1000, 3, 2000, 400).unwrap();
+    let mut shape = projection_test::shape(1000);
+    shape.fades = false;
+    shape.trim = None;
+    shape.fader = None;
+    shape.env = Arc::new(clips::Curve {
+        points: vec![(0, 1.)],
+        knots: vec![],
+        mode: "linear".into(),
+        upper: 2.,
+    });
+    let old = Arc::new(shape);
+    pool.request(
+        &j.key,
+        &j.key,
+        &j.source,
+        (j.rate, Some(old.clone())),
+        grid,
+        None,
+    );
+    finish(rx.try_recv().unwrap(), &tx, &mut pool);
+    pool.hover = Some(Hover {
+        key: j.key.clone(),
+        grid,
+        point: point(px(30.), px(4.)),
+        scale: Scale {
+            start: 0,
+            span: 2000,
+            width: 400.,
+            left: 0.,
+            dpi: 1.,
+        },
+        gain: 1.,
+    });
+    let before = pool.probe().unwrap();
+    assert!(before.rms > 0.);
+    let preview = pool.entries[&j.key]
+        .result()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .clone();
+    let other = ("other".to_string(), 0);
+    pool.request(&other, &other, &j.source, (j.rate, None), grid, None);
+    let mut edited = old;
+    Arc::make_mut(&mut Arc::make_mut(&mut edited).env).points[0].1 = 0.25;
+    let request = |pool: &mut Pool| {
+        pool.request(
+            &j.key,
+            &j.key,
+            &j.source,
+            (j.rate, Some(edited.clone())),
+            grid,
+            Some((grid, preview.clone())),
+        );
+        assert!(pool.probe().is_none(), "old gain under a stationary cursor");
+        let entry = &pool.entries[&j.key];
+        assert!(entry.result().is_none());
+        assert!(Arc::ptr_eq(&entry.preview.as_ref().unwrap().1, &preview));
+    };
+    request(&mut pool);
+    assert_eq!(pool.counts(), [2, 0, 0]);
+    assert_eq!(pool.submitted, 2);
+    finish(rx.try_recv().unwrap(), &tx, &mut pool);
+    request(&mut pool);
+    assert_eq!(pool.submitted, 3);
+    finish(rx.try_recv().unwrap(), &tx, &mut pool);
+    let after = pool.probe().unwrap();
+    assert_eq!(after.high, before.high * 0.25);
+    assert_eq!(after.low, before.low * 0.25);
+    assert_eq!(after.rms, before.rms * 0.25);
+    assert!(pool.entries[&j.key].preview.is_none());
+}
+
+#[test]
+fn late_zoom_reply_cannot_replace_the_new_phase_or_drop_its_preview() {
+    let (_dir, j, _) = tests::file(1003);
+    let (mut pool, rx, tx) = manual_pool();
+    let grid = |start| Grid::crop(start, 1000, 3, 2000, 400).unwrap();
+    pool.request(&j.key, &j.key, &j.source, (j.rate, None), j.grid, None);
+    finish(rx.try_recv().unwrap(), &tx, &mut pool);
+    let request = |pool: &mut Pool, x| {
+        pool.request(&j.key, &j.key, &j.source, (j.rate, None), grid(x), None);
+    };
+    request(&mut pool, 25);
+    let old = rx.try_recv().unwrap();
+    let late = Cache::default().project(&old);
+    request(&mut pool, 26);
+    assert!(old.guard.load(Ordering::Relaxed));
+    tx.try_send((old.key, old.guard, late)).unwrap();
+    assert!(!pool.poll());
+    let e = &pool.entries[&j.key];
+    assert!(e.result().is_none());
+    assert_eq!(e.preview.as_ref().unwrap().0, j.grid);
+    finish(rx.try_recv().unwrap(), &tx, &mut pool);
+    let e = &pool.entries[&j.key];
+    let exact = e.result().unwrap().as_ref().unwrap();
+    assert!(e.preview.is_none());
+    assert_eq!(exact.len(), 201);
+    assert_eq!(e.grid, grid(26));
+}
