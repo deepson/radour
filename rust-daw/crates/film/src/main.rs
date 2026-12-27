@@ -24,6 +24,7 @@ fn open(path: &str) -> Result<Session> {
             .as_u64()
             .ok_or_else(|| format!("Импорт не удался: {r}"))?;
         exec(&mut s, "file.newSequenceFromClip", json!({"items":[id]}))?;
+        conform::include_last_frame(&mut s, id)?;
     }
     s.active_sequence().ok_or("Нет активной секвенции")?;
     Ok(s)

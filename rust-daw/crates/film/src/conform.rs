@@ -325,6 +325,51 @@ fn captions(s: &mut Session, rows: &Value, start: Tick) -> Result<()> {
     project.sequence_mut(id).unwrap().caption_tracks = tracks;
     Ok(())
 }
+// FilmCraft places a new item by rounding its duration to the nearest
+// program frame. A short last VFR picture may start exactly at that
+// (exclusive) end. Cover all program frame starts below the media end,
+// using the same half-open interval as picture export. Only do this on
+// import, never when reopening a trimmed project or reading its status.
+pub(super) fn include_last_frame(s: &mut Session, item: u64) -> Result<()> {
+    let q = sequence(s)?;
+    let Some(clip) = q.video_tracks.first().and_then(|t| t.items.last()) else {
+        return Ok(());
+    };
+    if clip.item.0 != item || clip.source_in != Tick::ZERO {
+        return Ok(());
+    }
+    let Some(media) = s.project.item(clip.item).and_then(|i| i.as_media()) else {
+        return Ok(());
+    };
+    if media.mark_out.is_some() || media.duration() <= clip.duration {
+        return Ok(());
+    }
+    let rate = q.settings.frame_rate;
+    if media.duration() > Tick::MAX {
+        return Err("Длительность видео вне диапазона".into());
+    }
+    // Count relative frames before converting the absolute end to ticks.
+    // Two rounded tick addresses need not add up on non-integral grids.
+    let frames = rate.frame_at(media.duration() - Tick(1)) + 1;
+    let end = rate.tick_of(rate.frame_at(clip.start) + frames);
+    if end > Tick::MAX {
+        return Err("Длительность видео вне диапазона".into());
+    }
+    let start = clip.start;
+    let id = s.state.active_sequence.ok_or("Нет секвенции")?;
+    let q = Arc::make_mut(&mut s.project)
+        .sequence_mut(id)
+        .ok_or("Нет секвенции")?;
+    for track in q.video_tracks.iter_mut().chain(&mut q.audio_tracks) {
+        if let Some(c) = track.items.last_mut()
+            && c.item.0 == item
+            && c.start == start
+        {
+            c.duration = end - start;
+        }
+    }
+    Ok(())
+}
 fn init(s: &mut Session, p: &Value) -> Result<()> {
     captions(s, &p["captions"], Tick::ZERO)?;
     if let Some(paths) = p["append"].as_array() {
@@ -341,6 +386,7 @@ fn init(s: &mut Session, p: &Value) -> Result<()> {
                 "timeline.place",
                 json!({"item":item,"time":at.0,"audio":true,"video":true,"insert":false}),
             )?;
+            include_last_frame(s, item)?;
             if check(sequence(s)?)? <= at {
                 return Err("Нет нового видеоклипа".into());
             }
@@ -495,6 +541,40 @@ mod tests {
         assert_eq!(read["captions"], moved["captions"]);
         assert_eq!(read["audio"], moved["audio"]);
         assert_eq!(read["video"], moved["video"]);
+    }
+
+    #[test]
+    fn new_media_keeps_the_last_started_frame_on_the_program_grid() {
+        let mut s = example();
+        let id = s.state.active_sequence.unwrap();
+        let item = sequence(&s).unwrap().video_tracks[0].items[0].item;
+        let rate = filmcraft_time::FrameRate::FPS_29_97;
+        let edge = rate.tick_of(6);
+        for extra in [Tick::ZERO, Tick(1), rate.frame_duration().mul_ratio(1, 4)] {
+            // Simulate FilmCraft placing the full source at the nearest
+            // frame. Only a strictly positive tail needs a seventh frame.
+            let p = Arc::make_mut(&mut s.project);
+            p.item_mut(item)
+                .unwrap()
+                .as_media_mut()
+                .unwrap()
+                .info
+                .duration = edge + extra;
+            let q = p.sequence_mut(id).unwrap();
+            q.settings.frame_rate = rate;
+            for track in q.video_tracks.iter_mut().chain(&mut q.audio_tracks) {
+                track.items[0].duration = edge;
+            }
+            include_last_frame(&mut s, item.0).unwrap();
+            let q = sequence(&s).unwrap();
+            let expected = if extra == Tick::ZERO {
+                edge
+            } else {
+                rate.tick_of(7)
+            };
+            assert_eq!(check(q).unwrap(), expected);
+            assert_eq!(q.audio_tracks[0].end(), expected);
+        }
     }
 
     #[test]
