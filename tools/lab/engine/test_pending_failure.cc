@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Private JACK fixture only. Fail publication after the real temporary file
+// Private JACK and Dummy fixtures only. Fail publication after the real temporary file
 // has been written. No changes to the engine or libardour file operations.
 #include <cerrno>
 #include <cstdio>
@@ -8,11 +8,29 @@
 #include <fcntl.h>
 #include <jack/jack.h>
 #include <unistd.h>
+#ifdef TEST_ORPHANS
+#include "../experiments/orphan_registry.h"
+#endif
 
 extern "C" int
 rename (const char* from, const char* to) noexcept
 {
     static auto const next = reinterpret_cast<decltype (&rename)> (dlsym (RTLD_NEXT, "rename"));
+#ifdef TEST_ORPHANS
+    // save_state has already released source and playlist read locks. Only
+    // observe the publication explicitly requested by the private driver.
+    if (!std::strcmp (from, "/test/Base/Base.tmp") &&
+        (!std::strcmp (to, "/test/Base/Base.pending") || !std::strcmp (to, "/test/Base/Base.ardour")) &&
+        !::access ("/test/capture-commit-test", F_OK) &&
+        !::unlink ("/test/observe-orphans")) {
+        try {
+            auto engine = ARDOUR::AudioEngine::instance ();
+            if (engine && engine->session ()) Orphans::observe (*engine->session (), "/test/orphan-state.json");
+        } catch (...) {
+            // The driver requires a complete observation. Keep rename noexcept.
+        }
+    }
+#endif
     if (!std::strcmp (from, "/test/Base/Base.tmp") &&
         !std::strcmp (to, "/test/Base/Base.pending") &&
         !::access ("/test/capture-commit-test", F_OK) &&
@@ -55,6 +73,12 @@ jack_disconnect (jack_client_t* client, const char* src, const char* dst)
     constexpr auto fail = "/test/reject-disconnect";
     constexpr auto retry = "/test/await-disconnect";
     if (::access ("/test/capture-commit-test", F_OK)) return next (client, src, dst);
+    if (matches ("/test/reject-all-disconnects", src, dst)) {
+        auto fd = open ("/test/disconnect-attempts", O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (fd < 0 || write (fd, "x", 1) != 1 || close (fd)) _exit (124);
+        errno = EIO;
+        return -1;
+    }
     if (matches (fail, src, dst) && !::rename (fail, retry)) {
         errno = EIO;
         return -1;

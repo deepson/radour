@@ -303,22 +303,74 @@ def checkpoint_failure(peer, folder, port):
     return after
 
 
+def persistent_disconnect(peer, folder, port):
+    """Both teardown attempts fail. Stop and close must not commit another take."""
+    call = peer.call
+    before = call("session.regions")
+    call("transport.seek", START)
+    assert call("take.start", port, 0)["transport"]["recording"]
+    time.sleep(.25)
+    assert call("take.finish")["transport"]["stopped"]
+    rows = call("session.regions")
+    take, = [r for r in rows if r not in before]
+    call("transport.seek", START)
+    state = call("session.snapshot")
+    track, = [row for row in state["tracks"] if row["id"] == take["track_id"]]
+    endpoint = f"DAW Lab:{track['name']}/audio_in 1"
+    await_links(endpoint, set())
+    revision = peer.rev
+    saved = (folder / "Base.ardour").read_bytes()
+    marker = Path("/test/reject-pending")
+    marker.touch(exist_ok=False)
+    with Path("/test/reject-all-disconnects").open("x") as stream:
+        stream.write(endpoint)
+    call("take.start", {"input": port, "track": track["id"]}, 0, error="record_restore_failed")
+    attempts = Path("/test/disconnect-attempts").read_bytes()
+    assert not marker.exists() and attempts.count(b"x") >= 2, attempts
+    status = call("transport.stop")
+    assert status["stopped"] and not status["record_enabled"] and not status["recording"], status
+    assert status["sample"] == START and call("session.regions") == rows and peer.rev == revision
+    restored = call("session.snapshot")
+    assert restored["tracks"] == state["tracks"]
+    remaining = connections()[endpoint]
+    if remaining:
+        assert remaining == {port} and restored["dirty"], (remaining, restored)
+    for name in (".dawlab-recording.json", "Base.pending", "Base.tmp", "Base.reclog"):
+        assert not os.path.lexists(folder / name), name
+    # Leave the fault in place through normal session.close. Do not mask a
+    # stuck input by reconnecting, forcefully disconnecting or killing the host.
+    assert (folder / "Base.ardour").read_bytes() == saved
+    print("PASS repeated disconnect fault reported", len(attempts), "input still connected", bool(remaining), flush=True)
+    return rows, saved
+
+
 def exercise(peer, quantum):
     folder = Path("/test/Base")
     assert not Path("/dev/snd").exists() and os.environ["XDG_RUNTIME_DIR"] == "/test/runtime"
     mode, count, regions = json.loads(Path("/test/capture-commit-test").read_text())
     path = folder / "Base.ardour"
     (folder / ".dawlab-copy-v1").write_text(path.name)
+    if mode == "fail-orphans":
+        import runpy
+        return runpy.run_path("/orphan_tracks.py")["run_host"](peer, quantum, count)
     engine = peer(path, "--live", fault=mode.startswith("fail"))
     port, = engine.call("live.ports")["inputs"]
     assert engine.call("session.snapshot")["block_size"] == quantum
     if mode == "fail-pending":
         rows = checkpoint_failure(engine, folder, port)
+    elif mode == "fail-restore":
+        rows, saved = persistent_disconnect(engine, folder, port)
     elif mode == "series":
         rows = series(engine.call, port, count, regions)
     else:
         rows = record(engine.call, folder, mode, port)
     engine.close()
+    if mode == "fail-restore":
+        assert path.read_bytes() == saved
+        deadline = time.monotonic() + 4
+        while any(name.startswith("DAW Lab:") for name in connections()):
+            assert time.monotonic() < deadline, "Engine ports survived close"
+            time.sleep(.02)
     verifier = peer(path, "--verify")
     assert by_id(rows) == by_id(verifier.call("session.regions"))
     verifier.close()
