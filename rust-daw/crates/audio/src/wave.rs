@@ -14,6 +14,8 @@ mod caf;
 pub mod delivery;
 #[cfg(unix)]
 pub mod flac;
+#[cfg(target_os = "linux")]
+mod mp3;
 pub mod resample;
 mod riff;
 #[cfg(unix)]

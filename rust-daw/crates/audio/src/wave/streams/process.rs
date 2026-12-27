@@ -161,6 +161,15 @@ pub(super) fn query(
     Ok(out)
 }
 
+pub(super) fn mp3_padding(source: &Input<'_>, index: u32) -> io::Result<String> {
+    let mut cmd = command(source, FFPROBE)?;
+    super::super::mp3::query(&mut cmd, index).arg("fd:");
+    let mut out = Vec::new();
+    run(cmd, &mut out, 16384, 30)?;
+    source.check()?;
+    String::from_utf8(out).map_err(|_| bad("Invalid MP3 side data"))
+}
+
 pub(super) fn decode(
     source: &Input<'_>,
     index: u32,

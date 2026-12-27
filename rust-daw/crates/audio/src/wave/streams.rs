@@ -99,7 +99,7 @@ pub fn extract(source: &Path, stream_index: u32, output: &Path) -> io::Result<Re
     let leading = if manual { skip_samples } else { 0 };
     raw.seek(SeekFrom::Start(leading * stride))?;
     let frames = playable(
-        input.container,
+        &input,
         &stream,
         skip_samples,
         manual,
@@ -134,7 +134,7 @@ pub fn extract(source: &Path, stream_index: u32, output: &Path) -> io::Result<Re
 }
 
 fn playable(
-    container: Container,
+    input: &Input<'_>,
     stream: &Stream,
     skip: u64,
     manual: bool,
@@ -144,7 +144,12 @@ fn playable(
         return Ok(decoded);
     };
     let mismatch = || bad("Decoded audio length disagrees with the selected stream");
-    let (expected, tail) = match (container, stream.codec.as_str()) {
+    let (expected, tail) = match (input.container, stream.codec.as_str()) {
+        (Container::Mp3, "mp3") if duration > decoded && skip > 0 => {
+            let text = process::mp3_padding(input, stream.index)?;
+            super::mp3::check(&text, stream.rate, duration, skip, decoded)?;
+            return Ok(decoded);
+        }
         (Container::Ogg, "opus") => (duration.checked_sub(skip).ok_or_else(mismatch)?, 0),
         (Container::Ogg, "vorbis") if manual => (duration, 8192),
         // A delayed AAC track may still yield a full final codec block.

@@ -64,7 +64,11 @@ fn probe(stage: &Stage<'_>, codec: Codec) -> io::Result<String> {
         "default=noprint_wrappers=1",
         codec.filename(),
     ]);
-    capture(&mut cmd, |stdout| {
+    read_probe(&mut cmd)
+}
+
+fn read_probe(cmd: &mut Command) -> io::Result<String> {
+    capture(cmd, |stdout| {
         let mut text = String::new();
         stdout.take(16385).read_to_string(&mut text)?;
         if text.len() > 16384 {
@@ -199,13 +203,23 @@ pub(super) fn output(
     } else {
         0
     };
-    // Ogg Opus counts the pre-skip in its final granule position. The MP3
-    // Xing header reports the gapless duration separately from leading delay.
+    // Ogg Opus counts the pre-skip in its final granule position.
     let duration_frames = if codec == Codec::Opus {
         frames.checked_add(skip_samples).ok_or_else(damaged)?
     } else {
         frames
     };
+    let ticks = u128::from(duration_ts) * u128::from(rate);
+    if ticks != u128::from(duration_frames) * u128::from(units) {
+        let scale = u128::from(units);
+        if codec != Codec::Mp3 || !ticks.is_multiple_of(scale) {
+            return Err(damaged());
+        }
+        let padded = u64::try_from(ticks / scale).map_err(|_| damaged())?;
+        let mut cmd = command("/usr/bin/ffprobe", &stage.package());
+        super::super::mp3::query(input(&mut cmd, codec), 0).arg(filename);
+        super::super::mp3::check(&read_probe(&mut cmd)?, rate, padded, skip_samples, frames)?;
+    }
     if field("codec_type")? != "audio"
         || field("codec_name")? != codec.name()
         || field("format_name")? != codec.demuxer()
@@ -213,8 +227,6 @@ pub(super) fn output(
         || field("TAG:album")? != quality.name()
         || number("channels")? != u64::from(channels)
         || number("sample_rate")? != u64::from(rate)
-        || u128::from(duration_ts) * u128::from(rate)
-            != u128::from(duration_frames) * u128::from(units)
         || (codec == Codec::Flac
             && number("bits_per_raw_sample")? != source.layout.encoding().width() as u64 * 8)
         || (codec == Codec::Mp3

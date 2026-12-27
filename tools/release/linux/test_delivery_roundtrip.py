@@ -238,9 +238,16 @@ def check_stream(run, path, item, quality, bits):
            start_pts=stream.get("start_pts"), duration_ts=stream["duration_ts"],
            skip_samples=skip, stream_bps=int(stream.get("bit_rate", 0)) or None,
            title="Radour", album=quality, lossless_verified=codec == "flac")
-    # Total ticks include the Opus pre-skip but exclude MP3 encoder delay.
+    # Older FFprobe builds include leading and trailing MP3 padding.
     ticks, scale = map(int, stream["time_base"].split("/"))
     duration = frames + (skip if codec == "opus" else 0)
+    if codec == "mp3" and stream["duration_ts"] * ticks * rate != duration * scale:
+        packets = json.loads(run.process("ffprobe", "-v", "error", "-select_streams", "a:0",
+                                         "-show_packets", "-of", "json", path).stdout)["packets"]
+        trailing = sum(s.get("discard_padding", 0) for p in packets
+                       for s in p.get("side_data_list", []))
+        assert skip > 0 and frames + skip + trailing == len(packets) * 1152
+        duration = frames + skip + trailing
     assert stream["duration_ts"] * ticks * rate == duration * scale, stream
     if codec == "flac":
         assert int(stream["bits_per_raw_sample"]) == bits
