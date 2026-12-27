@@ -6,6 +6,8 @@
 //! playlist revision, then primes the disk side before rolling. No sleeping,
 //! file access, final buffer release, or waiting on the consumer. One reader
 //! per clock domain. A pass belongs to its original endpoint pair.
+//! Drain complete periods after the worker stops. A permanent shortfall
+//! on a retired pair returns Replaced. Stop retrying on that pair.
 
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 
@@ -22,7 +24,9 @@ pub enum Error {
     InvalidBuffer,
     /// No complete aligned period yet. All output channels are silent.
     Starved,
-    /// A later pass is already at the front. It is not discarded.
+    /// This pass is obsolete, belongs to another pair, or its peer
+    /// has retired and can no longer satisfy the request. Any later
+    /// pass already in the queue is preserved.
     Replaced,
     /// A backwards read needs a fresh pass, even within a cached page.
     Behind,
@@ -155,7 +159,8 @@ impl Worker {
     /// The caller loads one full page per channel or reports failure.
     /// No part of a failed page is published. Retry at the same sample or
     /// locate. At the end of the session the caller supplies explicit silence.
-    /// Returns false if all pages are already in flight.
+    /// Returns false if all pages are already in flight. A retired
+    /// playback endpoint is reported as Queue(Replaced).
     pub fn fill<E>(
         &mut self,
         mut load: impl FnMut(usize, i64, &mut [f32]) -> Result<usize, E>,
@@ -165,7 +170,15 @@ impl Worker {
             .checked_add(self.frames as i64)
             .filter(|_| self.generation != 0)
             .ok_or(FillError::Queue(Error::InvalidPosition))?;
-        let Some(mut page) = self.retry.take().or_else(|| self.free.pop().ok()) else {
+        if self.filled.is_abandoned() {
+            return Err(FillError::Queue(Error::Replaced));
+        }
+        // Keep ownership across user code, even when the owner catches
+        // an unwind from a reader and starts a fresh pass on this worker.
+        if self.retry.is_none() {
+            self.retry = self.free.pop().ok();
+        }
+        let Some(page) = self.retry.as_mut() else {
             return Ok(false);
         };
         page.start = start;
@@ -173,7 +186,12 @@ impl Worker {
         for (channel, out) in page.audio.chunks_exact_mut(self.frames).enumerate() {
             out.fill(0.);
             let error = match load(channel, start, out) {
-                Ok(received) if received == self.frames => continue,
+                Ok(received) if received == self.frames => {
+                    if self.filled.is_abandoned() {
+                        return Err(FillError::Queue(Error::Replaced));
+                    }
+                    continue;
+                }
                 Ok(received) => FillError::Short {
                     channel,
                     start,
@@ -185,9 +203,9 @@ impl Worker {
                     error,
                 },
             };
-            self.retry = Some(page);
             return Err(error);
         }
+        let page = self.retry.take().ok_or(FillError::Queue(Error::Pool))?;
         if let Err(PushError::Full(page)) = self.filled.push(page) {
             self.retry = Some(page);
             return Err(FillError::Queue(Error::Pool));
@@ -198,6 +216,27 @@ impl Worker {
 }
 
 impl Playback {
+    // All pages start at pass.start + k * frames and must have a
+    // representable exclusive end. The short suffix at i64::MAX cannot
+    // ever be filled, even if a single requested timestamp fits there.
+    fn addressable(&self, pass: Pass, sample: i64) -> bool {
+        let frames = self.frames as i64;
+        sample <= i64::MAX - frames || sample < i64::MAX - (i64::MAX - pass.start) % frames
+    }
+
+    fn shortage(&self) -> Error {
+        if self.filled.is_abandoned() {
+            // rtrb tests the peer count with a relaxed load. Synchronize
+            // with its release and recheck in case it pushed its last page
+            // between our failed pop/peek and the observation of exit.
+            std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+            if self.filled.is_empty() {
+                return Error::Replaced;
+            }
+        }
+        Error::Starved
+    }
+
     fn recycle(&mut self) -> Result<(), Error> {
         // The entire pool contains exactly depth pages. Since we own one
         // here, the return queue necessarily has a free slot. Keep ownership
@@ -213,10 +252,15 @@ impl Playback {
     /// Bounded discard after seek, rapid revisions or skipped periods.
     /// Can be called while stopped to free stale buffers for a new pass.
     pub fn prime(&mut self, pass: Pass, at: i64) -> Result<(), Error> {
+        self.prime_period(pass, at, at)
+    }
+
+    fn prime_period(&mut self, pass: Pass, at: i64, last: i64) -> Result<(), Error> {
         if pass.stream != self.stream {
             return Err(Error::Replaced);
         }
-        if at < pass.start {
+        // Reject an impossible tail before consuming the old queue.
+        if at < pass.start || !self.addressable(pass, last) {
             return Err(Error::InvalidPosition);
         }
         if self.generation > pass.generation {
@@ -233,7 +277,7 @@ impl Playback {
             if self.head.is_none() {
                 self.head = self.filled.pop().ok();
             }
-            let page = self.head.as_ref().ok_or(Error::Starved)?;
+            let page = self.head.as_ref().ok_or_else(|| self.shortage())?;
             if page.generation > pass.generation {
                 return Err(Error::Replaced);
             }
@@ -247,7 +291,7 @@ impl Playback {
             }
             self.recycle()?;
         }
-        Err(Error::Starved)
+        Err(self.shortage())
     }
 
     /// Supply a complete period of 1..=page_frames in every channel. A
@@ -273,15 +317,21 @@ impl Playback {
             return Err(Error::InvalidBuffer);
         }
         let end = at.checked_add(n as i64).ok_or(Error::InvalidPosition)?;
-        self.prime(pass, at)?;
+        self.prime_period(pass, at, end - 1)?;
         let page = self.head.as_ref().ok_or(Error::Pool)?;
         let skip = (at - page.start) as usize;
         let first = n.min(self.frames - skip);
         let tail = if first < n {
-            let next = self.filled.peek().map_err(|_| Error::Starved)?;
-            if next.generation != pass.generation {
-                return Err(Error::Replaced);
-            }
+            let next = match self.filled.peek() {
+                Ok(next) if next.generation == pass.generation => next,
+                Err(_) if self.shortage() == Error::Starved => return Err(Error::Starved),
+                _ => {
+                    // A shorter retry must not expose the retired tail.
+                    // Give its slot back without consuming the newer page.
+                    self.recycle()?;
+                    return Err(Error::Replaced);
+                }
+            };
             if next.start != page.start + self.frames as i64 {
                 return Err(Error::Pool);
             }
