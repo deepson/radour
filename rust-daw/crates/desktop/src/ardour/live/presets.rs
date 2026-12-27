@@ -50,15 +50,31 @@ fn read(path: &Path) -> DawResult<Library> {
     }
     Ok(decoded.into_iter().map(|(k, v)| (k, Arc::new(v))).collect())
 }
+// Another thread may fork a helper just before this scope ends. On Unix
+// close then leaves the lock held until the child executes its new image.
+// Unlock the open file description explicitly, including on early returns.
+struct LibraryLock(fs::File);
+impl LibraryLock {
+    fn acquire(path: &Path) -> DawResult<Self> {
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path.with_extension("lock"))?;
+        file.try_lock().map_err(|_| "Библиотека пресетов занята")?;
+        Ok(Self(file))
+    }
+}
+impl Drop for LibraryLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 fn commit(path: &Path, expected: &Library, next: &Library) -> DawResult<()> {
     let parent = path.parent().ok_or("Нет каталога пресетов")?;
     fs::create_dir_all(parent)?;
-    let guard = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(path.with_extension("lock"))?;
-    guard.try_lock().map_err(|_| "Библиотека пресетов занята")?;
+    let _guard = LibraryLock::acquire(path)?;
     if read(path)? != *expected {
         return Err("Пресеты изменились в другом окне. Откройте сессию заново".into());
     }
@@ -391,6 +407,21 @@ mod tests {
         serde_json::from_value(json!({"name":"ACE Compressor","uri":"urn:ardour:a-comp","kind":"fx","id":"4","enabled":true,"inputs":1,"outputs":1,
         "controls":[{"index":4,"label":"Threshold","value":-15.,"writable":true,"unit":0.5,"min":-60.,"max":0.,"normal":0.,"toggle":false,"integer":false,"display":"-15 dB"}]})).unwrap()
     }
+    #[cfg(unix)]
+    #[test]
+    fn duplicated_descriptor_cannot_extend_the_library_transaction() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bank.json");
+        let guard = LibraryLock::acquire(&path).unwrap();
+        let inherited = guard.0.try_clone().unwrap();
+        assert!(LibraryLock::acquire(&path).is_err());
+        drop(guard);
+        let next = LibraryLock::acquire(&path).unwrap();
+        drop(inherited);
+        assert!(LibraryLock::acquire(&path).is_err());
+        drop(next);
+        LibraryLock::acquire(&path).unwrap();
+    }
     #[test]
     fn library_is_atomic_bounded_and_separate_from_parameter_history() {
         let dir = tempfile::tempdir().unwrap();
@@ -407,7 +438,7 @@ mod tests {
         assert!(b.modify(&fx, "save", "PoppySnare", "").is_err());
         assert!(b.modify(&fx, "rename", "Тихо", "\n").is_err());
         assert!(b.modify(&fx, "delete", "Zero", "").is_err());
-        assert!(b.modify(&fx, "rename", "Тихо", "Голос").is_ok());
+        b.modify(&fx, "rename", "Тихо", "Голос").unwrap();
         fx.controls[0].value = -9.;
         let op = b.apply("2", &fx, "Голос").unwrap();
         assert_eq!(op["indices"], json!([4]));
