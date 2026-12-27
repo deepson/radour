@@ -47,6 +47,7 @@ enum Action {
     Load(Value),
     Response(u64, Value),
     Keyboard(Vec<[u8; 3]>),
+    Midnam(u64, Value),
     Trace(u64, Value),
     Spectrum(Value),
     MeterOptions(Value),
@@ -105,6 +106,7 @@ enum Event {
     Load(Value),
     Response(u64, Value),
     KeyError,
+    Midnam(u64, Value),
     Trace(u64, Value),
     SpectrumError(u64),
     MeterOptions(bool),
@@ -1334,6 +1336,9 @@ impl Desk {
                 json!({"strips":self.state.music.console,"room":self.state.music.room,"output_db":self.state.music.output_db,"output_post":self.state.music.output_post,"vcas":self.state.music.vcas,"groups":self.state.music.groups,"mixes":self.state.music.mixes,"markers":self.state.music.markers,"effects":self.state.music.effects}),
             );
         }
+        if id == "music.midnam" {
+            return Ok(self.engine.midnam(&self.state.snap.version, a)?);
+        }
         if id == "music.snapshot" {
             return Ok(serde_json::to_value(self.state.music.as_ref())?);
         }
@@ -2029,6 +2034,13 @@ impl Job {
                         self.tx.send(Event::KeyError).ok();
                     }
                 }
+                Ok(Action::Midnam(token, query)) => {
+                    let result = d
+                        .engine
+                        .midnam(&d.state.snap.version, query)
+                        .unwrap_or(Value::Null);
+                    self.tx.send(Event::Midnam(token, result)).ok();
+                }
                 Ok(Action::Trace(token, plan)) => {
                     let response = d
                         .engine
@@ -2358,6 +2370,7 @@ impl Job {
                     && id != "console.presets"
                     && id != "export.analysis"
                     && id != "console.snapshot"
+                    && id != "music.midnam"
                     && id != "music.snapshot";
                 let _ = reply.send(result);
                 if changed {

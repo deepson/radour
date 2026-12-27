@@ -5580,7 +5580,7 @@ def test_window():
                     assert script.wait(timeout=12)==0
                     print("PASS two sidechain ports, measured ducking, rendered undo, redo, Lua reopen",flush=True)
                     return
-                if os.getenv("MIDI_EXPORT")=="1" or os.getenv("MIDI_EXPRESSION")=="1" or os.getenv("MPE")=="1":
+                if os.getenv("MIDI_EXPORT")=="1" or os.getenv("MIDNAM")=="1" or os.getenv("MIDI_EXPRESSION")=="1" or os.getenv("MPE")=="1":
                     def status():return call("session.status")
                     def completed():
                         for _ in range(160):
@@ -5628,9 +5628,9 @@ def test_window():
                                 events.append((round(tick*1920/ppqn),command,*message))
                         print("RESULT PPQN",ppqn,len(events),events[:15],events[-3:],flush=True)
                         return events
-                    if os.getenv("MIDI_EXPRESSION")=="1" or os.getenv("MPE")=="1":
+                    if os.getenv("MIDI_EXPRESSION")=="1" or os.getenv("MIDNAM")=="1" or os.getenv("MPE")=="1":
                         from runpy import run_path
-                        scenario="/mpe.py" if os.getenv("MPE")=="1" else "/midi_expression.py"
+                        scenario=next("/"+name.lower()+".py" for name in ("MPE","MIDNAM","MIDI_EXPRESSION") if os.getenv(name)=="1")
                         run_path(scenario)["exercise"](
                             call,invoke,view,wait_for,completed,smf,key,click,control,shot,
                             app,children,launch,references,width,height)
@@ -17409,6 +17409,7 @@ def run():
     parser.add_argument("--fader-pass",action="store_true")
     parser.add_argument("--midi-grid",action="store_true")
     parser.add_argument("--midi-return",action="store_true")
+    parser.add_argument("--midnam",action="store_true",help="MIDI-06 named device programs, controllers and drum notes via private JACK")
     parser.add_argument("--midi-scenes",action="store_true",help="MIDI-08 marker editing, locate and native Scene out")
     parser.add_argument("--midi-sysex",action="store_true",help="MIDI-07 private SysEx capture, wire replay and trace filters")
     parser.add_argument("--midi-chase",action="store_true",help="MIDI-04 locate with active notes, sustain and Panic")
@@ -17536,7 +17537,7 @@ def run():
         if not args.workspace or not args.launcher or args.dpi!=2:
             parser.error("--key-ports requires --workspace --launcher --dpi 2")
         args.parity=True
-    wire_cases=[name for name in ("midi_sysex","midi_chase","midi_ensemble","midi_scenes") if getattr(args,name)]
+    wire_cases=[name for name in ("midi_sysex","midi_chase","midi_ensemble","midi_scenes","midnam") if getattr(args,name)]
     if wire_cases:
         if not (args.workspace and args.launcher and args.dpi==2) or args.capture_run or len(wire_cases)>1:
             parser.error("Choose one MIDI wire test and --workspace --launcher --dpi 2")

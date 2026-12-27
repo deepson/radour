@@ -7,6 +7,9 @@
 #include <cmath>
 #include <csignal>
 #include <filesystem>
+#include <string_view>
+#include <libxml/xmlreader.h>
+#include "midi++/midnam_patch.h"
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -963,6 +966,7 @@ class Surface {
 #include "export.inc.h"
 #include "fader_pass.inc.h"
 #include "cycle.inc.h"
+#include "midnam.inc.h"
 #include "music.inc.h"
 #include "subtitles.inc.h"
 #include "clips.inc.h"
@@ -1042,7 +1046,7 @@ public:
 	Json execute (std::string const& op, Json const& args, uint64_t& revision) {
 		bool const pair = op == "session.branch" || op == "mixer.gain" || op == "take.start" || op == "mixer.mute" || op == "live.output";
 		bool const onset = op=="clip.find_onsets" || op=="clip.next_transient";
-		bool const single = op=="console.inline" || op=="music.keys" || op=="music.trace" || op=="console.input_levels" || op=="console.load" || op=="console.response" || op=="clip.loudness" || op=="clip.spectrum" || op=="console.meter_preferences" || op=="console.spectrum" || op=="cue.push" || op=="cue.edit" || op=="console.ui_views" || op=="console.ui_atoms" || op=="console.ui_status" || op=="clip.inspect" || op=="clip.fx_list" || op=="clip.fx_wave" || onset || op == "transport.control" || op == "export.start" || op == "clip.find_silence" || op == "clip.shapes" || op == "clip.edit" || op == "film.sync" || op == "transport.seek" || op == "transport.auto_play" || op == "music.edit" || op == "music.scene" || op == "music.frame" || op == "console.edit" || op == "console.preview";
+		bool const single = op=="console.inline" || op=="music.midnam" || op=="music.keys" || op=="music.trace" || op=="console.input_levels" || op=="console.load" || op=="console.response" || op=="clip.loudness" || op=="clip.spectrum" || op=="console.meter_preferences" || op=="console.spectrum" || op=="cue.push" || op=="cue.edit" || op=="console.ui_views" || op=="console.ui_atoms" || op=="console.ui_status" || op=="clip.inspect" || op=="clip.fx_list" || op=="clip.fx_wave" || onset || op == "transport.control" || op == "export.start" || op == "clip.find_silence" || op == "clip.shapes" || op == "clip.edit" || op == "film.sync" || op == "transport.seek" || op == "transport.auto_play" || op == "music.edit" || op == "music.scene" || op == "music.frame" || op == "console.edit" || op == "console.preview";
 		require (args.size () == (pair ? 7 : single ? 6 : 5));
 		if (live && op=="console.meter_preferences") return meter_preferences (args[5]);
 		if (live && op=="console.spectrum") return observe_rta (args[5]);
@@ -1118,7 +1122,7 @@ public:
 					return true;
 				}
 			} else if (audition && op != "transport.status" && !ui_read && op != "session.snapshot" &&
-			           op != "music.snapshot" && op != "console.displays" && op != "clip.shapes" && !onset && op != "clip.inspect" && op != "clip.fx_list" && op != "clip.fx_wave" && op != "clip.spectrum" && op != "clip.loudness" && op != "clip.find_silence" &&
+			           op != "music.snapshot" && op != "music.midnam" && op != "console.displays" && op != "clip.shapes" && !onset && op != "clip.inspect" && op != "clip.fx_list" && op != "clip.fx_wave" && op != "clip.spectrum" && op != "clip.loudness" && op != "clip.find_silence" &&
 			           op != "session.regions" && op != "music.frame" && op != "live.ports") {
 				discard_audition ();
 			}
@@ -1180,6 +1184,7 @@ public:
 		if (live && (op == "clip.spectrum" || op == "clip.loudness")) return analyze_selection (args[5],revision,op == "clip.loudness");
 		if (live && op == "clip.find_silence") return strip_silence (args[5],revision,false);
 		if (live && op == "console.displays") return console_displays ();
+		if (live && op == "music.midnam") return midnam (args[5]);
 		if (live && op == "music.frame") {
 			require (args[5].is_number_unsigned () && args[5] <= 1000000000);
 			return Temporal::timepos_t (Temporal::Beats::ticks (args[5].get<int64_t> ())).samples ();
@@ -1472,6 +1477,7 @@ public:
 			ops.push_back ("music.mpe");
 			ops.push_back ("music.mpe_quantize");
 			ops.push_back ("music.program");
+			ops.push_back ("music.midnam");
 			ops.push_back ("music.scene");
 			ops.push_back ("music.frame");
 			ops.push_back ("console.edit");

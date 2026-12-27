@@ -1270,6 +1270,11 @@ impl Live {
                     self.status = "Виртуальная клавиатура недоступна".into();
                     cx.notify();
                 }
+                Event::Midnam(token, reply) => {
+                    if self.receive_midnam(token, reply) {
+                        cx.notify()
+                    }
+                }
                 Event::Trace(token, reply) => {
                     if self.midi_log.receive(token, reply) {
                         cx.notify()
