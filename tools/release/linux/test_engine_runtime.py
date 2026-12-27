@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Test staging with dummy files, without executing an ELF or Waf."""
+import os
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -53,6 +56,42 @@ class InstalledEngine(unittest.TestCase):
             with self.subTest(entry=entry), self.assertRaises(ValueError):
                 readelf.return_value = entry
                 list(runtime.dependencies("fixture"))
+
+
+class KitSelection(unittest.TestCase):
+    def test_explicit_kit_is_shared_by_launcher_and_offline_commands(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            launch = root / "run.sh"
+            shutil.copy2(Path(__file__).resolve().parents[3] / "run.sh", launch)
+            studio = root / "local/Studio"
+            studio.mkdir(parents=True)
+            (studio / "start.sh").touch(0o755)
+            for name in ("local/GPUI", "Проверка с пробелами/GPUI"):
+                kit = root / name
+                for file in ("start.sh", "bin/daw-lab", "bin/daw-video", "host/dawlab-engine"):
+                    path = kit / file
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text("#!/bin/sh\nprintf '%s' \"$0\"\n")
+                    path.chmod(0o755)
+            for tool in ("render", "video"):
+                py = root / f"tools/lab/music/{tool}.py"
+                py.parent.mkdir(parents=True, exist_ok=True)
+                py.write_text("import sys; print(sys.argv[1])")
+            env = {"PATH": os.environ["PATH"], "HOME": tmp}
+            def check(option):
+                return subprocess.run([launch, option], env=env, capture_output=True,
+                                      text=True, timeout=5)
+            self.assertEqual(check("--gpui").stdout, str(root / "local/GPUI/start.sh"))
+            env["RADOUR_GPUI"] = str(kit)
+            self.assertEqual(check("--gpui").stdout, str(kit / "start.sh"))
+            self.assertEqual(check("--video-export").stdout.strip(), str(kit))
+            self.assertEqual(check("--music-wav").stdout.strip(), str(kit / "host"))
+            (kit / "host/dawlab-engine").chmod(0o644)
+            self.assertNotEqual(check("--video-export").returncode, 0)
+            self.assertNotEqual(check("--music-wav").returncode, 0)
+            env["RADOUR_GPUI"] = str(root / "absent")
+            self.assertNotEqual(check("--gpui").returncode, 0)
 
 
 if __name__ == "__main__":

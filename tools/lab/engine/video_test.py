@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """VIDEO-04. Distinguishable frame and PCM sections either side of every cut."""
+import os
 import subprocess as sp
 
 
@@ -32,14 +33,15 @@ def verify(tree, binary, root):
     doc = session.with_name(f"DAWLab-Video-{key}.fcproj")
     target = root/"Final.mp4"
     cmd = [tree/"run.sh", "--video-export", session, target]
-    sp.run(cmd, check=True, timeout=100)
-    assert sp.run(cmd, stderr=-1).returncode != 0
+    env = dict(os.environ, RADOUR_GPUI=str(binary.parent.parent))
+    sp.run(cmd, check=True, timeout=100, env=env)
+    assert sp.run(cmd, stderr=-1, timeout=100, env=env).returncode != 0
     original = doc.read_bytes()
     try:
         # Only touch the generated private fixture.
         doc.write_bytes(original+b" ")
         rejected = root/"mismatch.mp4"
-        attempt = sp.run([*cmd[:-1], rejected], capture_output=True)
+        attempt = sp.run([*cmd[:-1], rejected], capture_output=True, timeout=100, env=env)
         assert attempt.returncode and not rejected.exists() and b"FilmCraft" in attempt.stderr
     finally:
         doc.write_bytes(original)

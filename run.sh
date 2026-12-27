@@ -2,11 +2,20 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+# An explicit kit applies to both the editor and its offline exporters. Never
+# silently switch to a different engine when the selected kit is incomplete.
+select_gpui() {
+    gpui="${RADOUR_GPUI:-$root/local/GPUI}"
+    if [[ -z "${RADOUR_GPUI:-}" && ! -x "$gpui/$1" ]]; then gpui="$root/../GPUI"; fi
+    if [[ ! -x "$gpui/$1" ]]; then
+        echo "Не найден компонент GPUI $1 в $gpui. Проверьте RADOUR_GPUI." >&2
+        exit 1
+    fi
+}
 case "${1:-}" in
     --gpui)
         shift
-        gpui="$root/local/GPUI"
-        if [[ ! -x "$gpui/start.sh" ]]; then gpui="$root/../GPUI"; fi
+        select_gpui start.sh
         if [[ ! -x "$gpui/start.sh" || ! -x "$gpui/bin/daw-lab" ]]; then
             echo "Распакуйте GPUI в $root/local или рядом с Git-проектом." >&2
             exit 1
@@ -88,20 +97,18 @@ if [[ ! -x "$studio/start.sh" ]]; then
 fi
 if [[ ${1:-} == --video-export ]]; then
     shift
-    gpui="$root/local/GPUI"
-    if [[ ! -x "$gpui/bin/daw-video" ]]; then gpui="$root/../GPUI"; fi
+    select_gpui bin/daw-video
+    [[ -x "$gpui/host/dawlab-engine" ]] || { echo "В $gpui отсутствует хост DAW." >&2; exit 1; }
     exec python3 -B "$root/tools/lab/music/video.py" "$gpui" "$studio" "$@"
 fi
 if [[ ${1:-} == --music-wav ]]; then
     shift
-    gpui="$root/local/GPUI"
-    if [[ ! -x "$gpui/host/dawlab-engine" ]]; then gpui="$root/../GPUI"; fi
+    select_gpui host/dawlab-engine
     exec python3 -B "$root/tools/lab/music/render.py" "$gpui/host" "$studio" "$@"
 fi
 if [[ ${1:-} == --music-editor ]]; then
     shift
-    gpui="$root/local/GPUI"
-    if [[ ! -d "$gpui/host/lv2" ]]; then gpui="$root/../GPUI"; fi
+    select_gpui host/lv2
     export LV2_PATH="$gpui/host/lv2:$studio/lib/ardour9/LV2:${LV2_PATH:-$HOME/.lv2:/usr/local/lib/lv2:/usr/lib/lv2:/usr/local/lib64/lv2:/usr/lib64/lv2}"
 fi
 if [[ ${1:-} == --demo ]]; then
