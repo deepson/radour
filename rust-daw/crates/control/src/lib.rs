@@ -72,6 +72,10 @@ impl Surface {
                 json!({"type":"array","minItems":min,"maxItems":1024,"uniqueItems":true,
                 "items":{"type":"array","minItems":6,"maxItems":6,"items":int(0,1000000000)}})
             };
+            let zone = json!({"type":"string","enum":["lower","upper"]});
+            let quantize = json!({"clip":id,"before":chord(1),"start":{"type":"boolean"},"end":{"type":"boolean"},"start_grid":int(1,1920),"end_grid":int(1,1920),"threshold":int(-1920,1920),"strength":int(0,100),"swing":int(-250,250)});
+            let mut mpe_quantize = quantize.clone();
+            mpe_quantize["zone"] = zone.clone();
             let mut add = note.clone();
             add["length"] = int(1, 1000000000);
             add["velocity"] = int(1, 127);
@@ -182,7 +186,17 @@ impl Surface {
                 (
                     "music.quantize",
                     "Apply Ardour Quantize to exact music.snapshot rows in one clip. Both grid sizes and threshold are in ticks (1920 per quarter). Select start or end or both. Strength in percent, swing in native units. One undo.",
-                    json!({"clip":id,"before":chord(1),"start":{"type":"boolean"},"end":{"type":"boolean"},"start_grid":int(1,1920),"end_grid":int(1,1920),"threshold":int(-1920,1920),"strength":int(0,100),"swing":int(-250,250)}),
+                    quantize,
+                ),
+                (
+                    "music.mpe_quantize",
+                    "Apply music.quantize to unambiguous MPE member voices. Also retime each note's pitch bend, channel pressure, matching poly pressure and CC74. Supply zone lower (master channel 0) or upper (master 15).",
+                    mpe_quantize,
+                ),
+                (
+                    "music.mpe",
+                    "Edit MPE voices as one undoable operation. Like music.notes but include pitch bend, channel pressure, CC74 and matching poly pressure in [start,end). Preserve release, retime points in proportion to length. Lower zone excludes channel 0, upper excludes 15. Use empty before for insert, empty after for remove. No RPN sent. Reject ambiguous voices and existing destination events.",
+                    json!({"clip":id,"zone":zone,"mode":{"type":"string","enum":["change","copy","remove","insert"]},"before":chord(0),"after":chord(0)}),
                 ),
                 (
                     "music.notes",
@@ -2302,7 +2316,7 @@ mod live_catalog {
     #[test]
     fn no_remote_arming_and_strict_live_values() {
         let tools = Surface::Live.catalog();
-        assert_eq!(tools.len(), 386);
+        assert_eq!(tools.len(), 388);
         let bits = json!({"type":"integer","enum":[16,24,32]});
         assert!(Tool::valid_field(&bits, &json!(24)));
         for invalid in [json!(17), json!("24"), json!(24.5)] {
@@ -2311,6 +2325,19 @@ mod live_catalog {
 
         assert!(tools.iter().all(|t| !t.name.starts_with("take.")));
         let get = |name: &str| tools.iter().find(|t| t.name == name).unwrap();
+        let mpe = get("music.mpe");
+        let row = json!({"clip":"2","zone":"lower","mode":"insert","before":[],"after":[[0,60,480,100,1,55]]});
+        assert!(mpe.validate(&row).is_ok());
+        for (field, bad) in [
+            ("zone", json!("both")),
+            ("mode", json!("voicing")),
+            ("before", json!([[0, 60, 480, 100, 1]])),
+            ("after", json!([[0, 60, 480, 100, 1, 0.5]])),
+        ] {
+            let mut invalid = row.clone();
+            invalid[field] = bad;
+            assert!(mpe.validate(&invalid).is_err());
+        }
         let expr = get("music.expression");
         let pitch =
             json!({"clip":"2","channel":15,"tick":480,"kind":"pitch","key":-1,"value":16383});
@@ -2693,6 +2720,11 @@ mod live_catalog {
         let mut q = json!({"clip":"42","before":[[0,60,240,96,0,64]],"start":true,"end":false,
           "start_grid":480,"end_grid":480,"threshold":0,"strength":100,"swing":-250});
         assert!(get("music.quantize").validate(&q).is_ok());
+        let mut mq = q.clone();
+        assert!(get("music.mpe_quantize").validate(&mq).is_err());
+        mq["zone"] = json!("upper");
+        assert!(get("music.mpe_quantize").validate(&mq).is_ok());
+        assert!(get("music.quantize").validate(&mq).is_err());
         for (field, bad) in [
             ("swing", 251),
             ("start_grid", 0),

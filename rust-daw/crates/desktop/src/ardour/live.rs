@@ -1463,6 +1463,8 @@ impl Desk {
                 | "music.flag"
                 | "music.split"
                 | "music.add"
+                | "music.mpe"
+                | "music.mpe_quantize"
                 | "music.quantize"
                 | "music.notes"
                 | "music.change"
@@ -1868,6 +1870,16 @@ fn edit_hint(code: &str) -> Option<&'static str> {
         "disarm_filter" => "Перед сменой каналов MIDI снимите готовность к записи",
         "release_keys" => "Сначала отпустите все клавиши MIDI",
         "unsupported_midi_event" => "Для этих событий MIDI требуется новая версия движка",
+        "invalid_mpe" => "Выберите нижнюю или верхнюю зону MPE",
+        "mpe_interpolation" => "У кривых разная интерполяция. Выберите свободный канал MPE",
+        "mpe_master" => "На общем канале зоны MPE нельзя править отдельный голос",
+        "mpe_polyphony" => "Для MPE нужен отдельный канал для каждой одновременно звучащей ноты",
+        "mpe_occupied" => "В этом месте канал MPE занят другой нотой или её событиями",
+        "mpe_resolution" => "Две точки MPE попадут в один тик. Увеличьте длину ноты",
+        "note_conflict" | "ambiguous_note" => "Исходная нота изменилась. Выберите её заново",
+        "note_overlap" => "Перекрытие нот одной высоты и канала",
+        "outside_clip" => "Ноты выходят за границу MIDI-региона",
+        "release_velocity" => "Сохраните исходную скорость отпускания ноты",
         "invalid_expression" => "Проверьте вид события MIDI, канал и номер ноты",
         "bank_requires_program" => "Укажите банк и программу вместе в выборе программы MIDI",
         "ambiguous_program" | "ambiguous_cc" => {

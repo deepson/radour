@@ -12,15 +12,23 @@ void note_batch (Json const& a, std::shared_ptr<MidiRegion> const& clip, uint64_
     auto offset = clip->start ().beats ().to_ticks ();
     auto length = clip->length ().beats ().to_ticks ();
     require (stopped () && !capture && !armed () && requested_scene<0, "stop_first");
-    bool const quantize = a["op"]=="music.quantize";
+    bool const mpe = a["op"]=="music.mpe" || a["op"]=="music.mpe_quantize";
+    bool const quantize = a["op"]=="music.quantize" || a["op"]=="music.mpe_quantize";
+    if (mpe) require (a.contains ("zone") && (a["zone"]=="lower" || a["zone"]=="upper"), "invalid_mpe");
     require (a.contains ("before") && (quantize || (a.contains ("mode") && a.contains ("after"))));
     auto const& before = a["before"];
     auto const& after = quantize ? before : a["after"];
     bool const copy = !quantize && a["mode"]=="copy", remove = !quantize && a["mode"]=="remove";
-    bool const voicing = !quantize && a["mode"]=="voicing";
-    require ((quantize || copy || remove || voicing || a["mode"]=="change") && before.is_array () && after.is_array () &&
-             before.size ()>=1 && before.size ()<=1024 &&
-             (voicing ? before.size ()<=16 && after.size ()>=1 && after.size ()<=16 : after.size ()==(remove ? 0 : before.size ())), "invalid_notes");
+    bool const voicing = !quantize && !mpe && a["mode"]=="voicing";
+    bool const insert = mpe && !quantize && a["mode"]=="insert";
+    require (before.is_array () && after.is_array (), "invalid_notes");
+    if (insert) {
+        require (before.empty () && !after.empty () && after.size ()<=1024, "invalid_notes");
+    } else {
+        require ((quantize || copy || remove || voicing || a["mode"]=="change") &&
+                 before.size ()>=1 && before.size ()<=1024 &&
+                 (voicing ? before.size ()<=16 && after.size ()>=1 && after.size ()<=16 : after.size ()==(remove ? 0 : before.size ())), "invalid_notes");
+    }
     auto row = [length] (Json const& raw, bool original) -> Row {
         require (raw.is_array () && raw.size ()==6, "invalid_notes");
         for (auto const& x:raw) require (x.is_number_integer () && x>=0 && x<=1000000000, "invalid_notes");
@@ -40,8 +48,9 @@ void note_batch (Json const& a, std::shared_ptr<MidiRegion> const& clip, uint64_
             next.push_back (dest);
         }
     }
-    if (voicing) for (auto const& dest:after) next.push_back (row (dest,false));
+    if (voicing || insert) for (auto const& dest:after) next.push_back (row (dest,false));
     auto cmd=std::shared_ptr<D> (model->new_note_diff_command ());
+    MpeChanges expression;
     bool changed=false;
     {
         auto lock=model->read_lock ();
@@ -105,6 +114,11 @@ void note_batch (Json const& a, std::shared_ptr<MidiRegion> const& clip, uint64_
                 if (updated) edited_end=end;
             }
         }
+        if (mpe) {
+            std::vector<Row> src (before.size ());
+            for (auto const& [r,i] : wanted) src[i] = r;
+            expression = plan_mpe (clip,offset,length,src,next,copy,a["zone"]=="lower" ? 0 : 15);
+        }
         auto insert_note = [&cmd,&changed,offset] (Row const& r) {
             auto out=std::make_shared<Note> (r[4],Beats::ticks (offset+r[0]),Beats::ticks (r[2]),r[1],r[3]);
             out->set_id (Evoral::next_event_id ());
@@ -112,6 +126,7 @@ void note_batch (Json const& a, std::shared_ptr<MidiRegion> const& clip, uint64_
             cmd->add (out);
             changed=true;
         };
+        if (insert) for (auto const& r:next) insert_note (r);
         std::map<int,Row> voices;
         if (voicing) {
             // NoteDiffCommand adds before removing. Retain the identity of
@@ -149,8 +164,9 @@ void note_batch (Json const& a, std::shared_ptr<MidiRegion> const& clip, uint64_
         }
     }
     if (!changed) return;
-    edit ({[this,model,cmd](double forward) {
+    edit ({[this,model,cmd,source=clip->midi_source (),expression=std::move (expression)](double forward) {
         require (stopped () && !capture && !armed () && requested_scene<0,"stop_first");
+        apply_mpe (model,source,expression,forward);
         if (forward) model->apply_diff_command_only (cmd.get ());
         else {cmd->undo ();model->set_edited (true);}
         session.set_dirty ();

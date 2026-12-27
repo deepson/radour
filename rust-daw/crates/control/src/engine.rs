@@ -1749,7 +1749,9 @@ impl Engine {
         self.state(Some(v), "cue.edit", &[params])
     }
     pub fn music_edit(&mut self, v: &Version, edit: Value) -> Result<Snapshot> {
-        if let Some(op @ ("music.expression" | "music.program")) = edit["op"].as_str()
+        if let Some(
+            op @ ("music.expression" | "music.program" | "music.mpe" | "music.mpe_quantize"),
+        ) = edit["op"].as_str()
             && !self.hello().ops.iter().any(|name| name == op)
         {
             return Err(Error::Rejected {
@@ -2202,7 +2204,12 @@ fi
                         Err(Error::Rejected { code, version }) if code == "unsupported_pin_map" && version == v));
                     assert_eq!(e.next, 2);
                 }
-                for op in ["music.expression", "music.program"] {
+                for op in [
+                    "music.expression",
+                    "music.program",
+                    "music.mpe",
+                    "music.mpe_quantize",
+                ] {
                     assert!(matches!(e.music_edit(&v,json!({"op":op})),
                         Err(Error::Rejected { code, version }) if code == "unsupported_midi_event" && version == v));
                     assert_eq!(e.next, 2);
