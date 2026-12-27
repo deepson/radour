@@ -5,6 +5,8 @@
 use daw_lab_audio::loudness::LoudnessMeter;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+mod selection;
+
 const MAX_BLOCK: usize = 8192;
 
 pub struct Analysis {

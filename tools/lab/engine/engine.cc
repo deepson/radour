@@ -133,6 +133,7 @@ using namespace std::chrono_literals;
 using Json = nlohmann::json;
 
 #include "selection_meter.h"
+#include "selection_fft.h"
 
 namespace {
 
