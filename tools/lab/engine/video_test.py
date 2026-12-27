@@ -26,9 +26,11 @@ def verify(tree, binary, root):
     import json
     import math
     import xml.etree.ElementTree as ET
-    sessions = sorted((root/"exports").glob("dawlab-*/Base/Base.ardour"), key=lambda f: f.stat().st_mtime_ns)
-    assert len(sessions) == 2
-    session = sessions[-1]
+    # The second montage and both reopen checks also create fresh snapshots.
+    # Never choose a different cut based on its filesystem timestamp.
+    sessions = set((root/"exports").glob("dawlab-*/Base/Base.ardour"))
+    session = root/"exports"/(root/"verify-session.txt").read_text()
+    assert session in sessions and len(sessions) == 5, sessions
     key = ET.parse(session).find("Extra/DAWLabFilm").get("key")
     doc = session.with_name(f"DAWLab-Video-{key}.fcproj")
     target = root/"Final.mp4"

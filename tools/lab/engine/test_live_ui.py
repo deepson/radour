@@ -516,6 +516,9 @@ def test_window():
                 # Independent working copy, the same source is now placed second.
                 # Never reuse the first project's item ID or timeline coordinates.
                 previous=set(Path("exports").glob("dawlab-*/Base/Base.ardour"))
+                reopened, = previous - {saved}
+                # Export this exact re-opened cut even after creating later copies.
+                Path("verify-session.txt").write_text(str(reopened.relative_to("exports")))
                 second=launch[:5]+["--video",str(media/"B.mp4"),"--subs","/test/B.srt",
                                    "--append-video",str(media/"A.mp4"),"--append-subs","/test/A.ass"]
                 app=sp.Popen(second+["--mcp"],stdin=sp.PIPE,stdout=sp.PIPE,text=True)
