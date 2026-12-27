@@ -187,3 +187,18 @@ fn dense_bands_match_pixel_centers_without_repeated_paint() {
         assert_eq!(a.bands.len(), 10_000);
     }
 }
+
+#[test]
+fn growing_viewport_during_drag_moves_from_the_new_limit() {
+    let mut a = Axis::default();
+    a.push(600., 1, None);
+    a.push(600., 2, None);
+    let a = Rc::new(a);
+    let before = a.rail(172., 250., 1.);
+    let original = a.locate(before.limit, before.height);
+    let d = Drag::begin(a.clone(), original, &before, 382.);
+    let after = a.rail(172., 400., 1.);
+    assert_eq!(d.target(&after, 382.).offset_in_item, px(200.));
+    assert_eq!(d.target(&after, 381.).offset_in_item, px(197.));
+    assert_eq!(d.target(&before, 382.), original);
+}

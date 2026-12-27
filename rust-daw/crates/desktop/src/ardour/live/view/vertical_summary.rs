@@ -145,6 +145,9 @@ impl Rail {
         (fraction * f64::from(self.height - self.thumb)) as f32
     }
     fn shift(&self, start: f64, delta: f32) -> f64 {
+        // The viewport may have grown while the pointer was down. Move
+        // from the new end immediately instead of consuming the old excess.
+        let start = start.clamp(0., self.limit);
         let travel = self.height - self.thumb;
         if travel <= 0. {
             return start;
