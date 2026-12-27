@@ -4662,6 +4662,11 @@ def test_window():
                     assert script.wait(timeout=15)==0
                     print("PASS reopened recorded automation, Lua touch and cancel",flush=True)
                     return
+                if os.getenv("MIDI_ENSEMBLE")=="1":
+                    from runpy import run_path
+                    run_path("/midi_ensemble.py")["exercise"](
+                        call,key,control,wait_view,wait_for,children,click,width,app,launch,references,shot)
+                    return
                 if os.getenv("MIDI_RETURN")=="1":
                     from runpy import run_path
                     run_path("/midi_return.py")["exercise"](call,key,wait_view,wait_for,children)
@@ -17524,6 +17529,8 @@ def run():
     parser.add_argument("--fader-pass",action="store_true")
     parser.add_argument("--midi-grid",action="store_true")
     parser.add_argument("--midi-return",action="store_true")
+    parser.add_argument("--midi-gtk",type=Path,help="Studio test prefix for an independent GTK replay of --midi-ensemble")
+    parser.add_argument("--midi-ensemble",action="store_true",help="MIDI-01/02 three JACK inputs, native channel filters and replay")
     parser.add_argument("--midi-expression",action="store_true",help="MIDI-05 native expression, programs, channel isolation, SMF and piano lanes")
     parser.add_argument("--bindings",action="store_true")
     parser.add_argument("--cue-range",action="store_true")
@@ -17644,6 +17651,12 @@ def run():
         if not args.workspace or not args.launcher or args.dpi!=2:
             parser.error("--key-ports requires --workspace --launcher --dpi 2")
         args.parity=True
+    if args.midi_gtk and not args.midi_ensemble:
+        parser.error("--midi-gtk requires --midi-ensemble")
+    if args.midi_ensemble:
+        if not (args.workspace and args.launcher and args.dpi==2) or args.capture_run:
+            parser.error("--midi-ensemble requires independent --workspace --launcher --dpi 2")
+        args.parity=True
     if args.midi_expression:
         if not (args.workspace and args.launcher and args.dpi==2) or args.capture_run:
             parser.error("--midi-expression requires independent --workspace --launcher --dpi 2")
@@ -17679,7 +17692,7 @@ def run():
         (root / "exports").mkdir()
         config = root / "home/.config/pipewire/pipewire.conf.d"
         config.mkdir(parents=True)
-        settings=two_sinks(CONFIG).replace("QUANTUM", "1024" if args.fx_waves or args.capture_run or args.midi_return or args.port_insert else "512")
+        settings=two_sinks(CONFIG).replace("QUANTUM", "1024" if args.fx_waves or args.capture_run or args.midi_return or args.midi_ensemble or args.port_insert else "512")
         if args.stereo_take or args.group_take: settings=settings.replace("[ MONO ]","[ FL FR FC LFE RL RR SL SR ]" if args.eight_inputs or args.group_take else "[ FL FR ]")
         (config / "90-test.conf").write_text(settings)
         if args.montage:
@@ -17744,6 +17757,18 @@ def run():
             cmd += ["--ro-bind",root/"keyprobe","/keyprobe",
                     "--ro-bind",Path(__file__).with_name("test_key_ports.py").resolve(),"/key_ports.py",
                     "--setenv","KEY_PORTS","1"]
+        if args.midi_ensemble:
+            sp.run(["g++","-std=c++17","-O2",Path(__file__).with_name("test_midi_ensemble.cc"),
+                    "-ljack","-o",root/"trio"],check=True)
+            cmd += ["--ro-bind",root/"trio","/trio",
+                    "--ro-bind",Path(__file__).with_name("test_midi_ensemble.py").resolve(),"/midi_ensemble.py",
+                    "--setenv","MIDI_ENSEMBLE","1"]
+            if args.midi_gtk:
+                studio=args.midi_gtk.resolve(strict=True)
+                backends="lib/ardour9/backends"
+                (root/"jack-only").mkdir()
+                shutil.copyfile(studio/backends/"libjack_audiobackend.so",root/"jack-only/libjack_audiobackend.so")
+                cmd+=["--ro-bind",studio,"/gtk","--ro-bind",root/"jack-only","/gtk/"+backends]
         if args.midi_expression:
             cmd += ["--ro-bind",Path(__file__).with_name("test_midi_expression.py").resolve(),"/midi_expression.py",
                     "--setenv","MIDI_EXPRESSION","1"]
