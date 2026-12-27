@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use daw_cues::{MAX_CUES, actor_pattern, filter, parse, replace_text};
+use std::fmt::Write;
+
+#[test]
+fn leading_escaped_spaces_cannot_let_a_spoken_label_steal_the_voice() {
+    for space in [" ", "\u{a0}", "&nbsp;", "&#160;", "&#x20;", "&#32;&nbsp;"] {
+        let file = format!(
+            "1\r\n00:00:01,000 --> 00:00:03,000\r\n\
+             <i>{space}<v Ника>Ян: сюда</v></i>\r\n"
+        );
+        let report = parse(file.as_bytes()).unwrap();
+        let cue = &report.cues[0];
+        assert_eq!(cue.text, "Ян: сюда");
+        assert_eq!(cue.actor, "Ника", "leading space {space:?}");
+        let (raw, saved) = replace_text(file.as_bytes(), 0, "Ян: сюда", "Ян, сюда!").unwrap();
+        assert_eq!(raw, file.replace("Ян: сюда", "Ян, сюда!").as_bytes());
+        assert_eq!(saved.cues[0].actor, "Ника");
+    }
+}
+
+#[test]
+fn voice_entities_match_the_literal_ass_name_without_rewriting_the_source() {
+    let source = concat!(
+        "00:00:01,000 --> 00:00:02,000\n",
+        "<b><v &#x401;ж &amp; Лев [1]+>Раз &amp; два</v></b>\n\n",
+        "00:00:01,000 --> 00:00:02,000\n",
+        "<v &amp;amp; &lt; &unknown; &#0; &#10;>Три</v>\n\n",
+        "00:00:01,000 --> 00:00:02,000\n",
+        "&#1040;<v Другая>Чужой текст</v>\n",
+    );
+    let ass = concat!(
+        "[Events]\nFormat: Text, End, Name, Start\n",
+        "Dialogue: Раз, два,0:00:02.00,Ёж & Лев [1]+,0:00:01.00\n",
+        "Dialogue: Три,0:00:02.00,Ёж &amp; Лев [1]+,0:00:01.00\n",
+    );
+    let srt = parse(source.as_bytes()).unwrap();
+    let ass = parse(ass.as_bytes()).unwrap();
+    let actors: Vec<_> = srt
+        .cues
+        .iter()
+        .chain(&ass.cues)
+        .map(|row| row.actor.as_str())
+        .collect();
+    assert_eq!(actors[0], "Ёж & Лев [1]+");
+    assert_eq!(actors[1], "&amp; < &unknown; &#0; &#10;");
+    assert_eq!(actors[2], "");
+    assert_eq!(actors[4], "Ёж &amp; Лев [1]+");
+    assert_eq!(filter(&actor_pattern(actors[3]), &actors).unwrap(), [0, 3]);
+    assert_eq!(filter("^$", &actors).unwrap(), [2]);
+    assert_eq!(filter("", &actors).unwrap(), [0, 1, 2, 3, 4]);
+    let (raw, after) = replace_text(source.as_bytes(), 0, "Раз & два", "Уже & три").unwrap();
+    assert_eq!(
+        raw,
+        source.replace("Раз &amp; два", "Уже &amp; три").as_bytes()
+    );
+    assert_eq!(after.cues[0].actor, actors[0]);
+}
+
+#[test]
+fn an_empty_pattern_still_checks_the_actor_size_like_the_c_bridge() {
+    let valid = "ю".repeat(2048);
+    let invalid = format!("{valid}x");
+    for pattern in ["", "^$", "."] {
+        assert!(filter(pattern, &[&valid, ""]).is_ok());
+        assert!(filter(pattern, &["", &invalid]).is_err());
+    }
+}
+
+#[test]
+fn full_cast_keeps_equal_starts_original_ids_and_markup_through_an_edit() {
+    let mut source = String::from("[Events]\r\nFormat: X-Id, Actor, Text, End, Start, Style\r\n");
+    let cast = [
+        "Ян",
+        "Ника [1]+",
+        "",
+        "НИКА [1]+",
+        "Ника 1",
+        "Д'Артаньян",
+        "Ян",
+    ];
+    let mut expected = Vec::new();
+    for i in 0..MAX_CUES {
+        let name = cast[i % cast.len()];
+        let start = (i * 13) % 97;
+        let end = if i % 5 == 0 { 5900 } else { start + 1 };
+        writeln!(
+            source,
+            "Dialogue: {i},{name},{{\\i1}}Слово, {i}{{\\i0}}\\Nтут,0:00:{:02}.{:02},0:00:00.{start:02},База\r",
+            end / 100, end % 100
+        ).unwrap();
+        expected.push((start, i, name, end));
+    }
+    expected.sort_unstable();
+    let target = expected.iter().rposition(|r| r.2 == cast[1]).unwrap();
+    let id = expected[target].1;
+    let old = format!("Слово, {id}\nтут");
+    let new = format!("Слово, {id}\nтам");
+    let t = std::time::Instant::now();
+    let (raw, report) = replace_text(source.as_bytes(), target, &old, &new).unwrap();
+    eprintln!("100k unsorted ASS, replace and verify {:?}", t.elapsed());
+    let from = format!("Слово, {id}{{\\i0}}\\Nтут");
+    assert!(
+        raw == source
+            .replace(&from, &from.replace("тут", "там"))
+            .as_bytes()
+    );
+    assert_eq!(report.cues.len(), MAX_CUES);
+    assert_eq!(report.skipped, 0);
+    for (row, &(start, _, name, end)) in report.cues.iter().zip(&expected) {
+        assert_eq!(
+            (row.start_ms, row.end_ms),
+            (start as i64 * 10, end as i64 * 10)
+        );
+        assert_eq!(row.actor, name);
+    }
+    let names: Vec<_> = report.cues.iter().map(|r| r.actor.as_str()).collect();
+    for pattern in ["", "^$", r"(?i)^Ника \[1\]\+$", "^Ян$", "нет"] {
+        let regex = regex::Regex::new(pattern).unwrap();
+        let ids = filter(pattern, &names).unwrap();
+        assert!(
+            ids.into_iter().eq(expected
+                .iter()
+                .enumerate()
+                .filter_map(|(i, r)| regex.is_match(r.2).then_some(i)))
+        );
+    }
+    assert!(filter("(", &names).is_err());
+    let t = std::time::Instant::now();
+    for _ in 0..8 {
+        std::hint::black_box(filter(r"(?i)^Ника \[1\]\+$", &names).unwrap());
+    }
+    eprintln!("8 role filters, 100k {:?}", t.elapsed());
+}

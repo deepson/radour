@@ -11,12 +11,12 @@ pub(super) fn timing(line: &str) -> Option<(i64, i64)> {
 
 // SRT has no speaker field. Keep a visible "Name: ..." prefix intact in the
 // dialogue even when we can also offer it to the speaker filter.
-fn speaker<'a>(raw: &'a str, text: &'a str) -> &'a str {
+fn speaker(raw: &str, text: &str) -> String {
     if let Some(actor) = markup::voice(raw) {
         return actor;
     }
     let Some((label, rest)) = text.split_once(':') else {
-        return "";
+        return String::new();
     };
     let label = label.trim_start_matches(['-', '—', '–']).trim();
     if rest.starts_with(char::is_whitespace)
@@ -26,9 +26,9 @@ fn speaker<'a>(raw: &'a str, text: &'a str) -> &'a str {
             .chars()
             .all(|c| c.is_alphanumeric() || " ._-'’".contains(c))
     {
-        label
+        label.to_owned()
     } else {
-        ""
+        String::new()
     }
 }
 
@@ -83,7 +83,7 @@ pub(super) fn parse(
                 Cue {
                     start_ms,
                     end_ms,
-                    actor: speaker(raw, &text).into(),
+                    actor: speaker(raw, &text),
                     text,
                 }
             });

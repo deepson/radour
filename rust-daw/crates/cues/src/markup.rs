@@ -43,9 +43,15 @@ fn html_tag(tag: &str) -> Option<&'static str> {
 
 // Only leading formatting may precede the voice. A later <v> in a
 // conversation must not attribute the whole cue to the second speaker.
-pub(super) fn voice(mut source: &str) -> Option<&str> {
+pub(super) fn voice(mut source: &str) -> Option<String> {
     loop {
         source = source.trim_start();
+        if let Some((ch, tail)) = escaped(source)
+            && ch.is_whitespace()
+        {
+            source = tail;
+            continue;
+        }
         if source.starts_with("{\\") {
             source = enclosed(source, '{', '}')?.1;
             continue;
@@ -57,10 +63,40 @@ pub(super) fn voice(mut source: &str) -> Option<&str> {
         if let Some((name, actor)) = tag.split_once(char::is_whitespace)
             && name.eq_ignore_ascii_case("v")
         {
-            return Some(actor.trim());
+            return Some(voice_name(actor.trim()));
         }
         source = tail;
     }
+}
+
+// An annotation is a name, not a second run of subtitle markup. Decode
+// once, leaving unknown references and encoded controls literal. A Name
+// column in ASS is already literal and never passes through this path.
+fn voice_name(mut raw: &str) -> String {
+    if !raw.contains('&') || raw.len() > crate::MAX_ACTOR {
+        return raw.to_owned();
+    }
+    let mut name = String::with_capacity(raw.len());
+    while let Some(i) = raw.find('&') {
+        name.push_str(&raw[..i]);
+        raw = &raw[i..];
+        if let Some((ch, tail)) = escaped(raw)
+            && !ch.is_control()
+        {
+            name.push(ch);
+            raw = tail;
+        } else {
+            name.push('&');
+            raw = &raw[1..];
+        }
+    }
+    name.push_str(raw);
+    name.trim().to_owned()
+}
+
+fn escaped(source: &str) -> Option<(char, &str)> {
+    let (name, tail) = enclosed(source, '&', ';')?;
+    Some((entity(name)?, tail))
 }
 
 fn entity(source: &str) -> Option<char> {
@@ -147,8 +183,7 @@ pub(super) fn visit(
         }
         if !ass
             && c == '&'
-            && let Some((name, tail)) = enclosed(source, '&', ';')
-            && let Some(value) = entity(name)
+            && let Some((value, tail)) = escaped(source)
         {
             emit(value, start..total - tail.len());
             source = tail;

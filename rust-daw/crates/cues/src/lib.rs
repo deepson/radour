@@ -176,6 +176,9 @@ pub fn filter(pattern: &str, actors: &[&str]) -> Result<Vec<usize>, String> {
     if actors.len() > MAX_CUES {
         return Err(format!("В списке больше {MAX_CUES} реплик"));
     }
+    if actors.iter().any(|actor| actor.len() > MAX_ACTOR) {
+        return Err("Слишком длинное имя".into());
+    }
     if pattern.is_empty() {
         return Ok((0..actors.len()).collect());
     }
@@ -194,9 +197,6 @@ pub fn filter(pattern: &str, actors: &[&str]) -> Result<Vec<usize>, String> {
         })?;
     let mut matches = Vec::new();
     for (i, actor) in actors.iter().enumerate() {
-        if actor.len() > MAX_ACTOR {
-            return Err("Слишком длинное имя".into());
-        }
         if regex.is_match(actor) {
             matches.push(i);
         }
