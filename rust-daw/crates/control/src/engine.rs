@@ -190,8 +190,18 @@ pub struct SpectrumTrace {
     pub hz: Vec<f32>,
     pub tenths: std::collections::BTreeMap<String, Vec<i16>>,
 }
+/// Calls across all Windows slots in this worker. Several slots can skip the
+/// same period. Neither counter is a JACK xrun or a count of lost input frames.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+pub struct WindowsAudio {
+    pub late: u64,
+    pub skipped: u64,
+    pub failed: u32,
+}
 #[derive(Deserialize)]
 pub struct LiveMeter {
+    #[serde(default)]
+    pub windows_audio: Option<WindowsAudio>,
     #[serde(default)]
     pub windows_changed: bool,
     #[serde(default)]

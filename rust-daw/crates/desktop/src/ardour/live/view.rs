@@ -1301,6 +1301,10 @@ impl Live {
                     cx.notify();
                 }
                 Event::Meter(levels, observed_at) => {
+                    if self.host.audio != levels.windows_audio {
+                        self.host.audio = levels.windows_audio;
+                        cx.notify();
+                    }
                     if let Some(frame) = levels.spectrum_trace
                         && self.rta.receive(frame)
                     {

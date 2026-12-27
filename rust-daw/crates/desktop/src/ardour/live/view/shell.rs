@@ -343,6 +343,7 @@ impl Live {
                     INK,
                 ))
                 .child(self.xrun_readout(cx, s, false))
+                .when_some(self.host_audio_alert(false), |m, alert| m.child(alert))
             });
         frame.child(menu.when_some(compact_controls, |m, b| m.child(b)))
     }
@@ -2278,6 +2279,7 @@ impl Render for Live {
                             })))
                             .child(label(if self.offline { "Нет JACK" } else { "JACK" }, c.sub))
                             .when(width >= 1090., |b| b.child(self.xrun_readout(cx, s, true)))
+                            .when_some(self.host_audio_alert(true), |b, alert| b.child(alert))
                             .when(self.recorded > 0, |b| {
                                 b.child(label(format!("REC  {}", self.recorded), c.alert()))
                             })

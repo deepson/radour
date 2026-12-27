@@ -701,6 +701,11 @@ def private():
         faults.inject(pid, signal.SIGKILL)
         wait(lambda: "Сбой Windows VST" in call("workspace.status")["notice"])
         assert "Lab Click Probe" in call("workspace.status")["notice"]
+        def reported():
+            counts = call("workspace.status")["plugin_host"]["audio"]
+            return counts and counts["failed"] == 1 and counts["skipped"] > 0
+        wait(reported)
+        print("PASS GPUI DSP counters", call("workspace.status")["plugin_host"]["audio"], flush=True)
         assert windows()[0]["controls"][0]["display"] == "VST ERR"
         assert windows()[1]["controls"][0]["value"] == .5
         shot("fault")
