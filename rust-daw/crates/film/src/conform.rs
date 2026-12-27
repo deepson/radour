@@ -323,6 +323,24 @@ fn conform(s: &mut Session, p: &Value, rate: u64) -> Result<()> {
     let id = s.state.active_sequence.ok_or("Нет секвенции")?;
     let project = Arc::make_mut(&mut s.project);
     let mut q = project.sequence(id).ok_or("Нет секвенции")?.clone();
+    // FilmCraft rounds each absolute frame boundary up to a tick. The
+    // difference of two such boundaries is not a reusable frame duration.
+    // Rebase exact cuts in frames, leaving sub-frame audio and cues alone.
+    let fps = q.settings.frame_rate;
+    let integral = fps.frame_duration() == fps.tick_of(1);
+    let rebase = |t: Tick, origin: Tick, dest: Tick| {
+        if integral
+            || origin == dest
+            || t == origin
+            || fps.snap(t) != t
+            || fps.snap(origin) != origin
+            || fps.snap(dest) != dest
+        {
+            dest + (t - origin)
+        } else {
+            fps.tick_of(fps.frame_at(dest) + (fps.frame_at(t) - fps.frame_at(origin)))
+        }
+    };
     let mut links = BTreeMap::new();
     for tr in q.video_tracks.iter_mut().chain(&mut q.audio_tracks) {
         let old = std::mem::take(&mut tr.items);
@@ -332,9 +350,9 @@ fn conform(s: &mut Session, p: &Value, rate: u64) -> Result<()> {
             for c in old[from(a)..].iter().take_while(|c| c.start < b) {
                 let lo = c.start.max(a);
                 let mut piece = c.clone();
-                piece.start = dest + (lo - a);
-                piece.source_in = c.source_in + (lo - c.start);
-                piece.duration = c.end().min(b) - lo;
+                piece.start = rebase(lo, a, dest);
+                piece.source_in = rebase(lo, c.start, c.source_in);
+                piece.duration = rebase(c.end().min(b), a, dest) - piece.start;
                 if lo != c.start {
                     piece.id = ClipId(project.alloc_id());
                     // The host slices PCM at rounded absolute sample edges.
@@ -354,7 +372,7 @@ fn conform(s: &mut Session, p: &Value, rate: u64) -> Result<()> {
                 }
                 tr.items.push(piece);
             }
-            dest += b - a;
+            dest = rebase(b, a, dest);
         }
     }
     for tr in &mut q.caption_tracks {
@@ -365,14 +383,14 @@ fn conform(s: &mut Session, p: &Value, rate: u64) -> Result<()> {
             for c in old[from(a)..].iter().take_while(|c| c.start < b) {
                 let lo = c.start.max(a);
                 let mut piece = c.clone();
-                piece.start = dest + (lo - a);
-                piece.duration = c.end().min(b) - lo;
+                piece.start = rebase(lo, a, dest);
+                piece.duration = rebase(c.end().min(b), a, dest) - piece.start;
                 if lo != c.start {
                     piece.id = ClipId(project.alloc_id())
                 }
                 tr.captions.push(piece);
             }
-            dest += b - a;
+            dest = rebase(b, a, dest);
         }
     }
     // Cuts::edit validates the result in summary before publishing.
@@ -458,7 +476,7 @@ pub(super) fn include_last_frame(s: &mut Session, item: u64) -> Result<()> {
     let Some(media) = s.project.item(clip.item).and_then(|i| i.as_media()) else {
         return Ok(());
     };
-    if media.mark_out.is_some() || media.duration() <= clip.duration {
+    if media.mark_out.is_some() || media.duration() <= Tick::ZERO {
         return Ok(());
     }
     let rate = q.settings.frame_rate;
@@ -471,6 +489,11 @@ pub(super) fn include_last_frame(s: &mut Session, item: u64) -> Result<()> {
     let end = rate.tick_of(rate.frame_at(clip.start) + frames);
     if end > Tick::MAX {
         return Err("Длительность видео вне диапазона".into());
+    }
+    // Placement can also overshoot by one tick when adding the source
+    // duration to a rounded start. That tick would repeat the last frame.
+    if end == clip.end() || clip.end() > end + Tick(1) {
+        return Ok(());
     }
     let start = clip.start;
     let id = s.state.active_sequence.ok_or("Нет секвенции")?;
@@ -580,6 +603,7 @@ impl Cuts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod grid;
     mod lookup;
     mod validation;
     fn example() -> Session {
