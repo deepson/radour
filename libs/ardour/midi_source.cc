@@ -265,10 +265,7 @@ MidiSource::midi_read (const ReaderLock&                  lm,
 				time_samples = loop_range->squish (seb).samples();
 			}
 
-			const uint8_t status           = i->buffer()[0];
-			const bool    is_channel_event = (0x80 <= (status & 0xF0)) && (status <= 0xE0);
-
-			if (filter && is_channel_event) {
+			if (filter && i->is_channel_event ()) {
 				/* Copy event so the filter can modify the channel.  I'm not
 				 * sure if this is necessary here (channels are mapped later in
 				 * buffers anyway), but it preserves existing behaviour without
