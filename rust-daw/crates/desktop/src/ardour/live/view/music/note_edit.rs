@@ -443,6 +443,9 @@ impl Live {
         if !self.roll.enabled || self.menu.is_some() {
             return false;
         }
+        if self.roll.tuning.is_some() {
+            return self.tuning_key(k);
+        }
         if self.roll.seq.open {
             return self.sequence_key(k);
         }
@@ -500,7 +503,7 @@ impl Live {
             return Value::Null;
         };
         let drag = self.piano_drag(c);
-        json!({"clip":c.id,"notes":self.roll.picked(c),"step":self.roll.step,"step_entry":self.roll.step_status(),"sequence":self.roll.seq.status(),"page":self.roll.page,"bottom":self.roll.bottom,
+        json!({"clip":c.id,"notes":self.roll.picked(c),"step":self.roll.step,"step_entry":self.roll.step_status(),"sequence":self.roll.seq.status(),"tuning":self.roll.tuning,"page":self.roll.page,"bottom":self.roll.bottom,
             "mpe":self.roll.channels.zone,"solo_channel":self.roll.channels.solo,"channel_colors":self.roll.channels.color,
             "lanes":self.roll.lanes.info(),"midnam":self.roll.lanes.names_status(),"channel":if drums(c){9}else{self.roll.channel},
             "tools":self.roll.tools,"preview":drag.map(|d|&d.after),"copy":drag.is_some_and(|d|d.copy)})

@@ -215,6 +215,9 @@ impl Live {
         {
             return Err("Для пошагового ввода откройте F8 и остановите транспорт".into());
         }
+        if self.roll.tuning.is_some() {
+            return Err("Закройте таблицу строя для пошагового ввода".into());
+        }
         if self.roll.seq.open {
             return Err("Закройте паттерны для пошагового ввода".into());
         }

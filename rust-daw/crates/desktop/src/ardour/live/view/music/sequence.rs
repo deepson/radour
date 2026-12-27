@@ -140,6 +140,7 @@ impl Live {
                     v.status = "Для паттернов требуется новая версия движка".into();
                     return;
                 }
+                v.roll.tuning = None;
                 v.roll.seq.open = !v.roll.seq.open;
                 if v.roll.seq.open {
                     v.roll.seq.tick = base;
