@@ -1113,7 +1113,10 @@ def test_window():
                     shot("follow-undo")
                     click(239,38)
                     shot("follow-menu")
-                    key("End");key("Return")
+                    # Follow is above duplicate, active, remove and freeze.
+                    # End activates freeze in the expanded Track menu.
+                    click(300,340)
+                    wait_view(lambda _: not call("session.status")["follow_regions"])
                     assert not call("session.status")["follow_regions"]
                     call("edit.redo")
                     expect(214080,moved)
@@ -3149,8 +3152,12 @@ def test_window():
                     assert view()["properties"] is not None
                     key("Escape")
                     click(593,289,3)
+                    # Last two rows are Properties and the track action.
                     key("End")
+                    path(9)
                     key("Up")
+                    key("Up")
+                    path(7)
                     key("Return")
                     assert regions()[a]["muted"]
                     call("edit.undo")
