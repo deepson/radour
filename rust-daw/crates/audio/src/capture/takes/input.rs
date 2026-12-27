@@ -106,6 +106,8 @@ pub struct Input {
     queue: Producer<Sample>,
     shared: Arc<Shared>,
     next: i64,
+    physical_width: usize,
+    ports: [u16; 64],
 }
 
 pub(super) enum Block<'a> {
@@ -127,9 +129,19 @@ impl Input {
                 queue,
                 shared,
                 next: config.start,
+                physical_width: usize::from(config.channels),
+                ports: std::array::from_fn(|i| i as u16),
             },
             consumer,
         )
+    }
+
+    // Control thread only. Validated physical indices in packed order.
+    pub(super) fn select_ports(&mut self, width: u16, order: &[u16]) {
+        assert_eq!(order.len(), usize::from(self.plan.config.channels));
+        assert!(order.iter().all(|&port| port < width));
+        self.physical_width = usize::from(width);
+        self.ports[..order.len()].copy_from_slice(order);
     }
 
     fn enter(&self) -> Result<(), InputError> {
@@ -167,7 +179,8 @@ impl Input {
         Ok(())
     }
 
-    /// One equally long slice per input. The slice order is the file order.
+    /// One equally long slice per physical input. The slice order is the
+    /// file order unless a recording group has selected specific channels.
     /// `at` is the absolute position of frame 0, after latency compensation.
     /// Returns the packed frame count, possibly zero. A punched stream can
     /// consume more input than it stores. See next_frame().
@@ -188,7 +201,7 @@ impl Input {
     // After Ok, the producer must either skip, reject or push this block.
     pub(super) fn enter_block(&self, at: i64, block: &Block<'_>) -> Result<usize, InputError> {
         self.enter()?;
-        let width = usize::from(self.plan.config.channels);
+        let width = self.physical_width;
         let (n, valid) = match block {
             Block::Planar(planes) => {
                 let n = planes.first().map_or(0, |p| p.len());
@@ -251,9 +264,10 @@ impl Input {
             let frame =
                 skip + (self.plan.punch.position(first_sample + offset as u64) - at) as usize;
             for (channel, out) in row.iter_mut().enumerate() {
+                let port = usize::from(self.ports[channel]);
                 let x = match block {
-                    Block::Planar(p) => p[channel][frame],
-                    Block::Interleaved(data) => data[frame * width + channel],
+                    Block::Planar(p) => p[port][frame],
+                    Block::Interleaved(data) => data[frame * self.physical_width + port],
                 };
                 if !super::super::valid_sample(x) {
                     // Nothing reaches the consumer, including prior channels.
