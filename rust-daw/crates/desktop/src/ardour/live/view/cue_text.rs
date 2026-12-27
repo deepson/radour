@@ -80,6 +80,10 @@ impl Text {
         self.select(to, extend);
     }
 }
+const MAX_TEXT_BYTES: usize = 256 * 1024;
+const HISTORY_LIMIT: usize = 32;
+const INVALID_INSERT: &str = "Слишком длинная реплика или служебный символ";
+
 struct Editor {
     text: Text,
     undo: Vec<Text>,
@@ -103,6 +107,35 @@ impl Editor {
             to.push(std::mem::replace(&mut self.text, previous));
         }
     }
+    fn paste<'a>(
+        &mut self,
+        parts: impl Iterator<Item = &'a str> + Clone,
+    ) -> Result<(), &'static str> {
+        let retained = self.text.value.len() - self.text.range().len();
+        let limit = MAX_TEXT_BYTES.saturating_sub(retained);
+        // Only CRLF can shrink. Check borrowed entries before assembling
+        // text and handle even a CRLF split between clipboard entries.
+        let raw_len: usize = parts.clone().map(str::len).sum();
+        if raw_len > 2 * limit {
+            return Err(INVALID_INSERT);
+        }
+        let mut text = String::with_capacity(raw_len.min(limit));
+        let mut chars = parts.flat_map(str::chars).peekable();
+        while let Some(mut c) = chars.next() {
+            if c == '\r' {
+                chars.next_if_eq(&'\n');
+                c = '\n';
+            }
+            if c.len_utf8() > limit - text.len() {
+                return Err(INVALID_INSERT);
+            }
+            text.push(c);
+        }
+        if text.is_empty() {
+            return Ok(());
+        }
+        self.replace(&text, None)
+    }
     fn replace(&mut self, insert: &str, delete: Option<(&str, bool)>) -> Result<(), &'static str> {
         let mut next = self.text.clone();
         if let Some((dir, ctrl)) = delete
@@ -117,18 +150,21 @@ impl Editor {
             self.text.select(range.end, false);
             return Ok(());
         }
-        if next.value.len() - range.len() + insert.len() > 256 * 1024
+        let retained = next.value.len() - range.len();
+        if insert.len() > MAX_TEXT_BYTES.saturating_sub(retained)
             || insert.chars().any(|c| c.is_control() && c != '\n')
         {
-            return Err("Слишком длинная реплика или служебный символ");
+            return Err(INVALID_INSERT);
         }
-        let mut value = next.value.to_string();
-        let pos = range.start + insert.len();
-        value.replace_range(range, insert);
+        let mut value = String::with_capacity(retained + insert.len());
+        value.push_str(&next.value[..range.start]);
+        value.push_str(insert);
+        let pos = value.len();
+        value.push_str(&next.value[range.end..]);
         next.value = value.into();
         next.select(pos, false);
         self.redo.clear();
-        if self.undo.len() == 32 {
+        if self.undo.len() == HISTORY_LIMIT {
             self.undo.remove(0);
         }
         self.undo.push(std::mem::replace(&mut self.text, next));
@@ -634,10 +670,28 @@ impl Live {
                 }
             }
             "v" | "м" if ctrl => {
-                insert = cx
-                    .read_from_clipboard()
-                    .and_then(|i| i.text())
-                    .map(|s| s.replace("\r\n", "\n").replace('\r', "\n"))
+                let Some(item) = cx.read_from_clipboard() else {
+                    return true;
+                };
+                let mut parts = item
+                    .entries()
+                    .iter()
+                    .filter_map(|entry| match entry {
+                        gpui::ClipboardEntry::String(s) if !s.text.is_empty() => {
+                            Some(s.text.as_str())
+                        }
+                        _ => None,
+                    })
+                    .peekable();
+                let result = if parts.peek().is_some() {
+                    draft.paste(parts)
+                } else if let Some(paths) = item.text() {
+                    // Preserve GPUI's fallback for a file-only clipboard.
+                    draft.paste(std::iter::once(paths.as_str()))
+                } else {
+                    return true;
+                };
+                d.notice = result.err().unwrap_or_default().into();
             }
             "z" | "я" if ctrl => {
                 draft.history(shift);
@@ -773,5 +827,65 @@ mod tests {
         assert!(!edit.confirms_cue(&ids, "A", 9));
         assert!(!PendingEdit::Note.confirms_cue(&ids, "A", 11));
         assert!(edit.confirms_cue(&ids.clone(), "A", 11));
+    }
+
+    #[test]
+    fn paste_limits_normalized_bytes_without_changing_a_rejected_draft() {
+        use super::MAX_TEXT_BYTES;
+        let mut d = Editor::new("Ёж");
+        d.replace("Тест", None).unwrap();
+        d.history(false);
+        for bad in [
+            "я".repeat(MAX_TEXT_BYTES + 1),
+            "ё".repeat(MAX_TEXT_BYTES / 2 + 1),
+            "а\0б".into(),
+        ] {
+            assert!(d.paste([bad.as_str()].into_iter()).is_err());
+            assert_eq!(&*d.text.value, "Ёж");
+            assert_eq!(d.text.range(), 0.."Ёж".len());
+            assert!(d.undo.is_empty());
+            assert_eq!(d.redo.len(), 1);
+        }
+        let prefix = "ю".repeat(MAX_TEXT_BYTES / 2 - 2);
+        d.paste([prefix.as_str(), "\r", "\nс\r"].into_iter())
+            .unwrap();
+        assert_eq!(d.text.value.len(), MAX_TEXT_BYTES);
+        assert!(d.text.value.ends_with("\nс\n"));
+        assert!(d.redo.is_empty());
+        assert!(d.paste(["я"].into_iter()).is_err());
+        assert_eq!(d.undo.len(), 1);
+        d.text.move_to("left", false, true);
+        d.paste(["\r\n"].into_iter()).unwrap();
+        assert_eq!(d.text.range(), MAX_TEXT_BYTES..MAX_TEXT_BYTES);
+        assert_eq!(d.undo.len(), 1);
+        d.history(false);
+        assert_eq!(&*d.text.value, "Ёж");
+    }
+
+    #[test]
+    fn long_cue_history_has_one_bound_across_undo_redo_and_branching() {
+        use super::{HISTORY_LIMIT, MAX_TEXT_BYTES};
+        let prefix = "ф".repeat(MAX_TEXT_BYTES / 2 - 64);
+        let mut d = Editor::new(&prefix);
+        d.text.move_to("right", false, false);
+        for _ in 0..64 {
+            d.replace("я", None).unwrap();
+        }
+        assert_eq!(d.text.value.len(), MAX_TEXT_BYTES);
+        assert_eq!(d.undo.len(), HISTORY_LIMIT);
+        for _ in 0..HISTORY_LIMIT + 1 {
+            d.history(false);
+            assert_eq!(d.undo.len() + d.redo.len(), HISTORY_LIMIT);
+        }
+        assert_eq!(d.text.value.len(), MAX_TEXT_BYTES - HISTORY_LIMIT * 2);
+        for _ in 0..HISTORY_LIMIT {
+            d.history(true);
+        }
+        assert_eq!(d.text.value.len(), MAX_TEXT_BYTES);
+        d.history(false);
+        d.replace("б", None).unwrap();
+        assert!(d.redo.is_empty());
+        assert_eq!(d.undo.len(), HISTORY_LIMIT);
+        assert!(d.text.value.ends_with("яб"));
     }
 }
