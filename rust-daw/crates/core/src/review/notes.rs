@@ -237,9 +237,102 @@ impl Book {
     }
 }
 
+/// Read-only projection in book order. Keep the original row as an anchor
+/// even if resolving a note hides it. Hiding or removing an ID must never
+/// select the note which happens to take its place.
+#[derive(Clone, Copy)]
+pub struct NoteList<'a> {
+    rows: &'a [Note],
+    open_only: bool,
+    anchor: Option<usize>,
+}
+
+impl<'a> NoteList<'a> {
+    pub fn new(rows: &'a [Note], id: &str, open_only: bool) -> Self {
+        Self {
+            rows,
+            open_only,
+            anchor: rows.iter().position(|n| n.id == id),
+        }
+    }
+
+    pub fn visible(self) -> impl DoubleEndedIterator<Item = &'a Note> {
+        self.rows
+            .iter()
+            .filter(move |n| !self.open_only || !n.resolved)
+    }
+
+    /// Index into the original book, never the filtered page.
+    pub fn selected(self) -> Option<usize> {
+        self.anchor
+            .filter(|&i| !self.open_only || !self.rows[i].resolved)
+    }
+
+    fn before(self) -> usize {
+        let i = self.anchor.unwrap_or(0);
+        if self.open_only {
+            self.rows[..i].iter().filter(|n| !n.resolved).count()
+        } else {
+            i
+        }
+    }
+
+    pub fn page_start(self, size: usize) -> usize {
+        let i = self.before().min(self.visible().count().saturating_sub(1));
+        i / size.max(1) * size
+    }
+
+    /// Arrow keys move one row. A larger step moves one page, keeping the
+    /// relative row position when possible and stopping at either end.
+    pub fn step(self, by: isize) -> Option<&'a Note> {
+        let last = self.visible().count().checked_sub(1)?;
+        let step = by.unsigned_abs();
+        if step == 0 {
+            return None;
+        }
+        let before = self.before();
+        let next = if step == 1 && self.selected().is_none() {
+            match (self.anchor, by < 0) {
+                (None, true) => last,
+                (Some(_), true) => before.checked_sub(1)?,
+                (_, false) => before,
+            }
+        } else {
+            let at = before.min(last);
+            let next = at.saturating_add_signed(by).min(last);
+            if at / step == next / step {
+                return None;
+            }
+            next
+        };
+        self.visible().nth(next)
+    }
+
+    /// Search once around the current snapshot, excluding the current ID.
+    /// The caller checks current source coordinates only for open candidates.
+    pub fn find_open(
+        self,
+        forward: bool,
+        mut matches: impl FnMut(&Note) -> bool,
+    ) -> Option<&'a Note> {
+        let i = self.anchor.unwrap_or(0);
+        let before = &self.rows[..i];
+        let after = &self.rows[i + usize::from(self.anchor.is_some())..];
+        let mut candidates = after
+            .iter()
+            .chain(before)
+            .filter(|n| !n.resolved && matches(n));
+        if forward {
+            candidates.next()
+        } else {
+            candidates.next_back()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Book, Note, Target};
+    use super::{Book, Note, NoteList, Target};
     fn audio(a: u64, b: u64) -> Target {
         Target::Audio {
             start: a,
@@ -332,6 +425,86 @@ mod tests {
         assert!(mark.locate("12", &sources, 100, 40, 100).is_none());
         assert!(mark.locate("10", &["32".into()], 100, 40, 100).is_none());
         assert_eq!(mark.locate("10", &sources, 100, 40, 100), Some([150, 151]));
+    }
+
+    #[test]
+    fn open_pages_keep_exact_ids_and_leave_a_gap_after_resolution() {
+        let empty = Book::default();
+        let mut rows: Vec<_> = (0..20)
+            .map(|i| {
+                let mut n = empty.add("i", i, 48000, "Одинаково", audio(0, 1)).unwrap();
+                n.resolved = i % 3 == 1;
+                n
+            })
+            .collect();
+        let id = rows[9].id.clone();
+        let list = NoteList::new(&rows, &id, true);
+        assert_eq!(list.selected(), Some(9));
+        assert_eq!(list.page_start(6), 6);
+        assert_eq!(list.visible().count(), 13);
+        assert_eq!(list.step(-1), Some(&rows[8]));
+        assert_eq!(list.step(1), Some(&rows[11]));
+        assert_eq!(list.step(-6), Some(&rows[0]));
+        assert_eq!(list.step(6), Some(&rows[18]));
+        let last = NoteList::new(&rows, &rows[18].id, true);
+        assert_eq!(last.step(6), None);
+        assert_eq!(last.step(1), None);
+
+        rows[9].resolved = true;
+        let hidden = NoteList::new(&rows, &id, true);
+        assert_eq!(hidden.selected(), None);
+        assert_eq!(hidden.step(-1), Some(&rows[8]));
+        assert_eq!(hidden.step(1), Some(&rows[11]));
+        assert_eq!(NoteList::new(&rows, &id, false).selected(), Some(9));
+        rows[9].resolved = false;
+        assert_eq!(NoteList::new(&rows, &id, true).selected(), Some(9));
+
+        rows.remove(9);
+        let removed = NoteList::new(&rows, &id, true);
+        assert_eq!(removed.selected(), None);
+        assert_eq!(removed.step(1), Some(&rows[0]));
+        assert_eq!(removed.step(-1), Some(&rows[17]));
+    }
+
+    #[test]
+    fn only_open_candidates_are_checked_and_each_at_most_once() {
+        let empty = Book::default();
+        let mut rows: Vec<_> = (0..super::MAX_NOTES)
+            .map(|i| {
+                empty
+                    .add("i", i as u64, 48000, "Текст", Target::Text {})
+                    .unwrap()
+            })
+            .collect();
+        for n in &mut rows {
+            n.resolved = true;
+        }
+        let id = rows[511].id.clone();
+        let none = NoteList::new(&rows, &id, true);
+        assert_eq!(none.visible().count(), 0);
+        assert_eq!(none.page_start(6), 0);
+        assert_eq!(none.step(-1), None);
+        assert_eq!(none.find_open(true, |_| unreachable!()), None);
+        for i in [0, 130, 511] {
+            rows[i].resolved = false;
+        }
+        let all = NoteList::new(&rows, &id, false);
+        assert_eq!(all.find_open(true, |_| true), Some(&rows[0]));
+        assert_eq!(all.find_open(false, |_| true), Some(&rows[130]));
+        let mut checked = Vec::new();
+        assert_eq!(
+            all.find_open(false, |n| {
+                checked.push(n.revision);
+                false
+            }),
+            None
+        );
+        assert_eq!(checked, [130, 0]);
+        let missing = NoteList::new(&rows, "", true);
+        assert_eq!(missing.find_open(false, |_| true), Some(&rows[511]));
+        let last = NoteList::new(&rows, &id, true);
+        assert_eq!(last.step(6), None);
+        assert_eq!(last.find_open(false, |n| n.id == id), None);
     }
 
     #[test]

@@ -206,6 +206,53 @@ mod tests {
     }
 
     #[test]
+    fn open_list_uses_the_current_cut_after_transfer_split_move_and_undo() {
+        use super::super::notes::NoteList;
+        let original = note();
+        let data = copy(&original, &cut(48000, 0), 48000).unwrap();
+        let target = cut(44100, 54);
+        let empty = Book::default();
+        let (linked, at) = preview(&data, &target, 44100, 10, &empty).unwrap();
+        assert_eq!(at.frame, 46);
+        let mut closed = linked.clone();
+        closed.id = "b".repeat(32);
+        closed.resolved = true;
+        let text = empty.add("a", 11, 44100, "Текст", Target::Text {}).unwrap();
+        let rows = [text, closed, linked];
+        let list = NoteList::new(&rows, &rows[0].id, false);
+
+        // The right-hand piece now runs first. The same source frame
+        // belongs to a new insert at zero, not to the old output time.
+        let piece = |id, source: u64, first: u64, n: u64| {
+            json!({
+                "id":id, "source":57, "media_revision":"1".repeat(64),
+                "start":first*735, "end":(first+n)*735, "ticks":first*1000,
+                "in_ticks":source*1000, "duration_ticks":n*1000
+            })
+        };
+        let mut moved = target.clone();
+        moved["video"] = json!([piece(91, 100, 0, 20), piece(65, 54, 20, 46)]);
+        let locate = |film: &Value, n: &Note| match &n.target {
+            Target::Frame { mark } => mark.locate(film, n.rate),
+            _ => None,
+        };
+        let linked_note = |film: &Value| list.find_open(true, |n| locate(film, n).is_some());
+        assert_eq!(linked_note(&moved), Some(&rows[2]));
+        let p = locate(&moved, &rows[2]).unwrap();
+        assert_eq!((p.insert, p.frame, p.start, p.end), (91, 0, 0, 735));
+        assert_eq!(rows[2].id, original.id);
+        let mut lost = moved.clone();
+        lost["video"][0]["media_revision"] = json!("2".repeat(64));
+        assert_eq!(linked_note(&lost), None);
+        let missing = list.find_open(false, |n| {
+            matches!(n.target, Target::Frame { .. }) && locate(&lost, n).is_none()
+        });
+        assert_eq!(missing, Some(&rows[2]));
+        assert_eq!(linked_note(&target), Some(&rows[2]));
+        assert_eq!(locate(&target, &rows[2]), Some(at));
+    }
+
+    #[test]
     fn reject_a_target_when_the_cursor_would_display_another_source() {
         let n = note();
         let data = copy(&n, &cut(48000, 0), 48000).unwrap();
