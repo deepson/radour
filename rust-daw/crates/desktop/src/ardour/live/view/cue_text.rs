@@ -5,7 +5,24 @@ use super::super::cues::{Change, EditSnapshot, Sheet};
 use super::*;
 use daw_lab_core::review::notes::Target;
 use std::{cell::RefCell, ops::Range, rc::Rc};
-use unicode_segmentation::UnicodeSegmentation;
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
+
+// A hit may still be relative to the layout before a paste. Edits can also
+// join clusters across the cut. Use full context without walking every
+// preceding grapheme on each keystroke at the end of a long line.
+fn caret_boundary(value: &str, position: usize) -> usize {
+    let pos = value.floor_char_boundary(position.min(value.len()));
+    let mut cursor = GraphemeCursor::new(pos, value.len(), true);
+    if cursor.is_boundary(value, 0) == Ok(true) {
+        pos
+    } else {
+        cursor
+            .next_boundary(value, 0)
+            .ok()
+            .flatten()
+            .unwrap_or(value.len())
+    }
+}
 
 #[derive(Clone)]
 struct Text {
@@ -25,9 +42,7 @@ impl Text {
         self.start.min(self.end)..self.start.max(self.end)
     }
     fn select(&mut self, to: usize, extend: bool) {
-        // A queued mouse hit can still refer to the layout before a paste.
-        // Never slice a new string at a stale UTF-8 byte offset.
-        let to = self.value.floor_char_boundary(to.min(self.value.len()));
+        let to = caret_boundary(&self.value, to);
         self.end = to;
         if !extend {
             self.start = to;
@@ -97,6 +112,9 @@ impl Editor {
         }
         let range = next.range();
         if insert == &next.value[range.clone()] {
+            // Retyping selected text is still a completed insertion. Leaving
+            // it selected would let the next keystroke erase it.
+            self.text.select(range.end, false);
             return Ok(());
         }
         if next.value.len() - range.len() + insert.len() > 256 * 1024
@@ -107,11 +125,6 @@ impl Editor {
         let mut value = next.value.to_string();
         let pos = range.start + insert.len();
         value.replace_range(range, insert);
-        // Joining across the cut may itself form a new grapheme.
-        let pos = value
-            .grapheme_indices(true)
-            .find(|(i, _)| *i >= pos)
-            .map_or(value.len(), |(i, _)| i);
         next.value = value.into();
         next.select(pos, false);
         self.redo.clear();
@@ -670,5 +683,46 @@ mod tests {
         assert!(d.replace("bad\0line", None).is_err());
         assert_eq!(d.text.range(), 0.."первая".len());
         assert!(d.undo.is_empty());
+    }
+
+    #[test]
+    fn retyping_the_selection_advances_the_caret_without_an_undo_step() {
+        let mut d = Editor::new("Я");
+        d.replace("Я", None).unwrap();
+        assert!(d.undo.is_empty());
+        d.replace("!", None).unwrap();
+        assert_eq!(&*d.text.value, "Я!");
+        d.history(false);
+        assert_eq!(&*d.text.value, "Я");
+        assert_eq!(d.text.range(), 2..2);
+        d.history(true);
+        assert_eq!(&*d.text.value, "Я!");
+    }
+
+    #[test]
+    fn a_stale_offset_cannot_delete_part_of_a_cluster() {
+        for cluster in ["е\u{301}", "👩‍🔬", "🇷🇺", "✋🏾"] {
+            let mut d = Editor::new(&format!("А{cluster}Б"));
+            let inside = "А".len() + cluster.chars().next().unwrap().len_utf8();
+            d.text.select(inside, false);
+            d.replace("", Some(("left", false))).unwrap();
+            assert_eq!(&*d.text.value, "АБ");
+            d.history(false);
+            assert_eq!(&*d.text.value, format!("А{cluster}Б"));
+        }
+    }
+
+    #[test]
+    fn grapheme_after_a_cut_uses_both_sides_of_the_join() {
+        let mut d = Editor::new("а\n\u{301}б");
+        d.text.select("а".len(), false);
+        d.replace("", Some(("right", false))).unwrap();
+        assert_eq!(&*d.text.value, "а\u{301}б");
+        assert_eq!(d.text.end, "а\u{301}".len());
+        d.replace("!", None).unwrap();
+        assert_eq!(&*d.text.value, "а\u{301}!б");
+        d.history(false);
+        d.history(false);
+        assert_eq!(&*d.text.value, "а\n\u{301}б");
     }
 }
