@@ -7889,6 +7889,7 @@ def test_window():
                     shot("measure-open")
                     assert list(map(values,rows))==reference
                     assert all(t["integrated_source"]=="ardour" for t in rows)
+                    assert all(t["range_source"]=="ardour" for t in rows)
                     current=ready(1)
                     assert current["comparison"] is None
                     assert [s["track"] for s in current["rows"]]==ids
@@ -7917,6 +7918,7 @@ def test_window():
                     print("RESULT short LUFS-I",[(s["analyzed"],s["integrated_source"],s["integrated_lufs"]) for s in p],flush=True)
                     assert [s["analyzed"] for s in p]==[52800,129600]
                     assert all(s["integrated_source"]=="radour" for s in p)
+                    assert all(s["range_source"] is None and s["range_lu"] is None for s in p)
                     assert all(abs(s["integrated_lufs"]-level)<.001 for s,level in zip(p,(-32.398293,-33.437511)))
                     call("workspace.select_objects",regions=choices)
                     analysis_menu()
@@ -7976,6 +7978,38 @@ def test_window():
                     call("edit.undo")
                     assert {s["id"] for s in console()}==old
                     print("PASS true peak at 8191/8192/8193 frames including final two extrema",flush=True)
+                    # Alternate an early, smaller peak with a terminal pair
+                    # that also overshoots, then play two 3-second plateaus.
+                    # At 8192 samples an unflushed meter may still look valid.
+                    name="masked-peak-and-lra.wav"
+                    with wave.open(str(pool/name),"wb") as w:
+                        w.setparams((1,2,48000,0,"NONE",""))
+                        mask=bytearray(16384*2)
+                        for pos,level in [(1024,.65),(8190,-.8)]:
+                            struct.pack_into("<hh",mask,2*(2048+pos),*[round(level*32768)]*2)
+                        w.writeframes(mask)
+                        for level in (.1,.01):
+                            cycle=b"".join(struct.pack("<h",round(32768*level*math.sin(2*math.pi*i/48))) for i in range(48))
+                            w.writeframes(cycle*3000)
+                        w.writeframes(bytes(8192))
+                    call("clip.import",files=[name],track="new",at=0)
+                    tid,={s["id"] for s in console()}-old
+                    t,=measure([tid],ranges=[[2048,10240]],graphs=True)
+                    print("RESULT masked peak",t["true_dbtp"],t["true_peak_source"],t["overs"],flush=True)
+                    assert abs(t["true_dbtp"]-.142065)<.002 and t["true_peak_source"]=="ardour"
+                    assert len(t["overs"][0])==1 and 700<t["overs"][0][0]<800
+                    def lra(n):
+                        t,=measure([tid],ranges=[[16384,16384+n]])
+                        return t["range_lu"],t["range_source"]
+                    assert lra(143999)==(None,None)
+                    assert lra(144000)==(0.,"radour")
+                    for n,val in [(163200,.61473),(288000,10.89495)]:
+                        level,source=lra(n)
+                        print("RESULT LRA",n,level,source,flush=True)
+                        assert source=="radour" and abs(level-val)<.03
+                    call("edit.undo")
+                    assert {s["id"] for s in console()}==old
+                    print("PASS masked final true peak and short loudness range including null vs measured zero",flush=True)
                     tone="stereo-test.wav"
                     with wave.open(str(pool/tone),"wb") as w:
                         w.setparams((2,2,48000,0,"NONE",""))

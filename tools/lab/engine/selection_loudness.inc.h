@@ -74,7 +74,7 @@ struct SelectionLoudness {
         };
         analyze (ag,observe);
         auto const fallback = rust.finish ();
-        require (!std::isnan (fallback.integrated) && !std::isnan (fallback.true_peak), "analysis_failed");
+        require (!std::isnan (fallback.integrated) && !std::isnan (fallback.true_peak) && !std::isnan (fallback.range_lu), "analysis_failed");
 #else
         analyze (ag,nullptr);
 #endif
@@ -84,6 +84,7 @@ struct SelectionLoudness {
         auto row=encode (*entry.second);
         row["integrated_source"] = row["integrated_lufs"].is_null () ? Json (nullptr) : Json ("ardour");
         row["true_peak_source"] = row["true_dbtp"].is_null () ? Json (nullptr) : Json ("ardour");
+        row["range_source"] = row["range_lu"].is_null () ? Json (nullptr) : Json ("ardour");
 #ifdef RADOUR_RUST_ANALYSIS
         // Ardour's Vamp histogram deliberately needs 50 gated observations.
         // Leave its existing answers untouched. A short spoken line may still
@@ -92,7 +93,23 @@ struct SelectionLoudness {
             row["integrated_lufs"] = fallback.integrated;
             row["integrated_source"] = "radour";
         }
-        // The native true-peak filter may not flush the last few frames.
+        // Vamp returns 0 for an empty short-term histogram as well as a
+        // steady signal. It needs twenty observations, each ten 50 ms
+        // fragments apart. Padding can contribute a spurious last one.
+        // If a nonzero result exists on a long selection, keep it even
+        // when its observations are outside the 540 exported bins.
+        auto const enough = length >= 200 * (session.sample_rate () / 20);
+        int visible = 0;
+        if (entry.second->have_loudness) {
+            for (auto v : entry.second->loudness_hist) visible += v;
+        }
+        if (!enough || row["range_lu"].is_null () ||
+            (row["range_lu"] == 0. && visible < 20)) {
+            bool const measured = std::isfinite (fallback.range_lu);
+            row["range_lu"] = measured ? Json (fallback.range_lu) : Json (nullptr);
+            row["range_source"] = measured ? Json ("radour") : Json (nullptr);
+        }
+        // Older host libraries may not flush the last few frames.
         // A true peak below the sampled peak is impossible. Retain all
         // consistent native results, including normal, fully gated clips.
         if (std::isfinite (fallback.true_peak) &&

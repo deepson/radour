@@ -26,6 +26,8 @@ struct Source {
     integrated_source: Option<String>,
     #[serde(default)]
     true_peak_source: Option<String>,
+    #[serde(default)]
+    range_source: Option<String>,
     peaks: Vec<Vec<[f32; 2]>>,
     overs: Vec<Vec<usize>>,
     histogram: Vec<u32>,
@@ -97,7 +99,7 @@ impl Measurements {
             .map_or(Value::Null, |v| v.status());
         if let Some(r) = &self.report {
             o["stale"] = json!(r.revision != revision);
-            o["rows"]=json!(r.rows.iter().map(|t|json!({"track":t.track,"region":t.region,"start":t.start,"end":t.end,"name":t.name,"levels":t.levels,"integrated_source":t.integrated_source,"true_peak_source":t.true_peak_source,"channels":t.peaks.len(),"checks":export::checks(&t.levels)})).collect::<Vec<_>>());
+            o["rows"]=json!(r.rows.iter().map(|t|json!({"track":t.track,"region":t.region,"start":t.start,"end":t.end,"name":t.name,"levels":t.levels,"integrated_source":t.integrated_source,"true_peak_source":t.true_peak_source,"range_source":t.range_source,"channels":t.peaks.len(),"checks":export::checks(&t.levels)})).collect::<Vec<_>>());
         }
         o
     }
@@ -509,7 +511,11 @@ impl WindowReport {
                             "Средняя громкость"
                         },
                         display(levels.integrated_lufs, "LUFS"),
-                        "Диапазон громкости",
+                        if t.range_source.as_deref() == Some("radour") {
+                            "LRA · Radour"
+                        } else {
+                            "Диапазон громкости"
+                        },
                         display(levels.range_lu, "LU"),
                     )),
             );

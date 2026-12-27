@@ -97,11 +97,13 @@ pub unsafe extern "C" fn radour_lufs_push(
 pub struct FinalLevels {
     integrated: f64,
     true_peak: f64,
+    range_lu: f64,
 }
 impl FinalLevels {
     const INVALID: Self = Self {
         integrated: f64::NAN,
         true_peak: f64::NAN,
+        range_lu: f64::NAN,
     };
 }
 
@@ -117,7 +119,7 @@ pub unsafe extern "C" fn radour_lufs_end(handle: *mut Analysis) -> f64 {
 }
 
 /// Finish the interpolator, including peaks between the last input frames.
-/// Missing readings are negative infinity. Invalid input returns two NaNs.
+/// Missing readings are negative infinity. Invalid input returns NaN for every field.
 /// # Safety
 /// Consumes the single owning pointer returned by begin or a null pointer.
 /// Never call end or finish twice for the same owner.
@@ -139,6 +141,7 @@ pub unsafe extern "C" fn radour_lufs_finish(handle: *mut Analysis) -> FinalLevel
         FinalLevels {
             integrated: result.integrated_lufs.unwrap_or(f64::NEG_INFINITY),
             true_peak: result.true_peak_dbtp.unwrap_or(f64::NEG_INFINITY),
+            range_lu: result.range_lu.unwrap_or(f64::NEG_INFINITY),
         }
     })
     .unwrap_or(FinalLevels::INVALID)
@@ -194,6 +197,7 @@ mod tests {
                         report.true_peak
                     );
                     assert_eq!(report.integrated, f64::NEG_INFINITY);
+                    assert_eq!(report.range_lu, f64::NEG_INFINITY);
                 }
             }
         }

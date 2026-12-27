@@ -9,7 +9,7 @@ extern "C" {
     RadourLufs* radour_lufs_begin (uint32_t, uint16_t, uint64_t);
     bool radour_lufs_push (RadourLufs*, uint32_t, float const*, size_t);
     double radour_lufs_end (RadourLufs*);
-    struct RadourLevels { double integrated; double true_peak; };
+    struct RadourLevels { double integrated; double true_peak; double range_lu; };
     RadourLevels radour_lufs_finish (RadourLufs*);
 }
 
