@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Offline extraction for failed writes, including a partial stereo pair.
 //! Automatic, all-or-nothing recovery after a disconnect stays separate.
-use super::{DawResult, JOURNAL, Path, PathBuf, Value, fs, recover_lane};
+use super::{DawResult, JOURNAL, Journal, Mode, Path, PathBuf, Sources, Value, fs, recover_lane};
 use serde_json::json;
-use std::io::{Read, Write};
+use std::io::Write;
 
-fn load(file: &Path) -> DawResult<(PathBuf, Value)> {
+fn load(file: &Path) -> DawResult<(PathBuf, Value, Journal)> {
     let bad = "Укажите журнал .dawlab-recording.json или failed-take-*/capture.json";
     let dir = file.parent().ok_or(bad)?;
     let dir = if dir.as_os_str().is_empty() {
@@ -26,19 +26,12 @@ fn load(file: &Path) -> DawResult<(PathBuf, Value)> {
         }
         _ => return Err(bad.into()),
     };
-    if !file.symlink_metadata()?.is_file() {
-        return Err(bad.into());
-    }
-    let mut buf = Vec::new();
-    fs::File::open(file)?.take(32769).read_to_end(&mut buf)?;
-    if buf.len() > 32768 {
-        return Err("Журнал больше 32 КиБ".into());
-    }
-    Ok((session, serde_json::from_slice(&buf)?))
+    let (journal, info) = Journal::open(file, Mode::Manual)?;
+    Ok((session, info, journal))
 }
 
 pub(crate) fn extract(file: &Path, out: &Path) -> DawResult<(PathBuf, usize, usize)> {
-    let (session, info) = load(file)?;
+    let (session, info, journal) = load(file)?;
     let out = out.canonicalize()?;
     if out.starts_with(&session) {
         return Err("Выберите папку вне исходной сессии".into());
@@ -51,7 +44,7 @@ pub(crate) fn extract(file: &Path, out: &Path) -> DawResult<(PathBuf, usize, usi
     let folder = tempfile::Builder::new()
         .prefix("recovered-")
         .tempdir_in(&out)?;
-    let mut used = std::collections::HashSet::new();
+    let mut used = Sources::default();
     let mut report = vec![];
     let mut saved = 0;
     for (i, lane) in lanes.iter().enumerate() {
@@ -66,13 +59,23 @@ pub(crate) fn extract(file: &Path, out: &Path) -> DawResult<(PathBuf, usize, usi
             entry.insert("path".to_owned(), path.clone());
             let mut row = json!({"lane":i+1, "track":lane["track"], "channel":c+1,
                 "start":lane["start"], "rate":lane["rate"], "residual":lane["residual"]});
-            match recover_lane(&session, &mono, staging.path(), &mut used) {
+            match recover_lane(&session, &mono, staging.path(), &mut used, Mode::Manual).and_then(
+                |result| {
+                    result.verify()?;
+                    Ok(result)
+                },
+            ) {
                 Ok(result) => {
-                    let name = result.strip_prefix(staging.path())?;
+                    let name = result.path.strip_prefix(staging.path())?;
                     let relative = Path::new(&item).join(name);
-                    if lane["midi"] != true {
-                        row["frames"] = json!(hound::WavReader::open(&result)?.duration());
+                    if let Some(frames) = result.frames {
+                        row["frames"] = json!(frames);
                     }
+                    if let Some(warning) = result.warning {
+                        row["warning"] = json!(warning);
+                    }
+                    #[cfg(unix)]
+                    fs::File::open(staging.path())?.sync_all()?;
                     fs::rename(staging.path(), &dest)?;
                     row["output"] = json!(relative);
                     saved += 1;
@@ -86,13 +89,21 @@ pub(crate) fn extract(file: &Path, out: &Path) -> DawResult<(PathBuf, usize, usi
         }
     }
     let total = report.len();
-    let mut receipt = fs::File::create_new(folder.path().join("report.json"))?;
-    serde_json::to_writer_pretty(
-        &mut receipt,
-        &json!({"saved":saved,"total":total,"channels":report}),
-    )?;
-    receipt.write_all(b"\n")?;
+    let report_path = folder.path().join("report.json");
+    let mut receipt = fs::File::create_new(&report_path)?;
+    let mut bytes =
+        serde_json::to_vec_pretty(&json!({"saved":saved,"total":total,"channels":report}))?;
+    bytes.push(b'\n');
+    receipt.write_all(&bytes)?;
     receipt.sync_all()?;
+    drop(receipt);
+    if fs::read(report_path)? != bytes {
+        return Err("Не удалось проверить отчёт о восстановлении".into());
+    }
+    #[cfg(unix)]
+    fs::File::open(folder.path())?.sync_all()?;
+    used.verify()?;
+    journal.verify()?;
     Ok((folder.keep(), saved, total))
 }
 

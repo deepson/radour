@@ -3,27 +3,48 @@
 //! session snapshot, Ardour pending state or record log during salvage.
 use super::{DawResult, Path, PathBuf, Value, take};
 use std::fs;
+mod guard;
 mod manual;
+mod verify;
+use guard::{Journal, Sources};
 pub(crate) use manual::extract;
+use verify::Saved;
 
 pub(super) const JOURNAL: &str = ".dawlab-recording.json";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Automatic,
+    Manual,
+}
+
 pub(super) fn salvage(file: &Path) -> DawResult<Option<PathBuf>> {
+    salvage_with(file, |_| Ok(()))
+}
+
+fn salvage_with(
+    file: &Path,
+    before_verify: impl FnOnce(&Path) -> DawResult<()>,
+) -> DawResult<Option<PathBuf>> {
     let dir = file.parent().ok_or("Нет папки сессии")?;
-    let journal = dir.join(JOURNAL);
-    if !journal.try_exists()? {
-        return Ok(None);
+    let path = dir.join(JOURNAL);
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        result => {
+            result?;
+        }
     }
-    let metadata = journal.symlink_metadata()?;
-    if !metadata.is_file() || metadata.len() > 32768 {
-        return Err("Проверьте журнал записи".into());
-    }
-    let info: Value = serde_json::from_slice(&fs::read(&journal)?)?;
+    let (journal, info) = Journal::open(&path, Mode::Automatic)?;
     let folder = tempfile::Builder::new()
         .prefix("recovered-")
         .tempdir_in(dir)?;
-    let mut sources = std::collections::HashSet::new();
+    let mut sources = Sources::default();
+    let mut outputs = Vec::new();
     let saved = if let Some(batch) = info.get("captures") {
+        if info.as_object().is_none_or(|o| o.len() != 1) {
+            return Err("Неоднозначный журнал группового дубля".into());
+        }
+        let mut audio_span = None;
         let rows = batch
             .as_array()
             .filter(|v| (2..=9).contains(&v.len()))
@@ -42,13 +63,38 @@ pub(super) fn salvage(file: &Path) -> DawResult<Option<PathBuf>> {
             }
             let dest = folder.path().join(format!("{:02}", i + 1));
             fs::create_dir(&dest)?;
-            recover_lane(dir, lane, &dest, &mut sources)?;
+            let output = recover_lane(dir, lane, &dest, &mut sources, Mode::Automatic)?;
+            if let Some(frames) = output.frames {
+                let span = (frames, output.trim);
+                if audio_span.replace(span).is_some_and(|prev| prev != span) {
+                    return Err(
+                        "У дорожек записи разная длина или поправка. Журнал и исходники сохранены"
+                            .into(),
+                    );
+                }
+            }
+            outputs.push(output);
         }
         folder.path().to_owned()
     } else {
-        recover_lane(dir, &info, folder.path(), &mut sources)?
+        outputs.push(recover_lane(
+            dir,
+            &info,
+            folder.path(),
+            &mut sources,
+            Mode::Automatic,
+        )?);
+        outputs[0].path.clone()
     };
-    fs::rename(journal, folder.keep().join("capture.json"))?;
+    before_verify(folder.path())?;
+    sources.verify()?;
+    for output in &outputs {
+        output.verify()?;
+        #[cfg(unix)]
+        fs::File::open(output.path.parent().ok_or("Нет папки дубля")?)?.sync_all()?;
+    }
+    sources.verify()?;
+    journal.archive(folder)?;
     Ok(Some(saved))
 }
 fn channels(info: &Value) -> DawResult<&[Value]> {
@@ -69,8 +115,12 @@ fn recover_lane(
     dir: &Path,
     info: &Value,
     dest: &Path,
-    sources: &mut std::collections::HashSet<PathBuf>,
-) -> DawResult<PathBuf> {
+    sources: &mut Sources,
+    mode: Mode,
+) -> DawResult<Saved> {
+    if info.get("midi").is_some_and(|v| !v.is_boolean()) {
+        return Err("Неизвестный тип дорожки в журнале записи".into());
+    }
     let midi = info["midi"] == true;
     let paths = channels(info)?;
     let mut files = Vec::new();
@@ -89,54 +139,80 @@ fn recover_lane(
                 .all(|c| matches!(c, std::path::Component::Normal(_)))
             || src.canonicalize()? != src
             || !src.is_file()
-            || !sources.insert(src.clone())
         {
             return Err("Проверьте путь к источнику в журнале записи".into());
         }
 
+        sources.claim(&src)?;
         files.push(src)
     }
     let src = &files[0];
     let at = info["start"].as_u64().ok_or("Нет позиции записи")?;
     let trim = usize::try_from(info["residual"].as_u64().ok_or("Нет поправки")?)?;
     let rate = u32::try_from(info["rate"].as_u64().ok_or("Нет частоты записи")?)?;
+    if !(8000..=384000).contains(&rate) || at > i64::MAX as u64 {
+        return Err("Проверьте частоту и позицию в журнале записи".into());
+    }
     if midi {
         // A running SMF writer can leave an incomplete chunk or no MIDI file
         // at all. Never replace the original or silently accept a partial SMF.
         if trim != 0
-            || rate == 0
-            || src.metadata()?.len() > 64 * 1024 * 1024
+            || src.metadata()?.len() > daw_lab_core::midi::PianoRoll::MAX_BYTES as u64
             || src.extension().is_none_or(|x| x != "mid")
         {
             return Err("Проверьте журнал незавершённой записи MIDI".into());
         }
-        let bytes = fs::read(src)?;
-        let smf = daw_lab_core::midi::PianoRoll::read(&bytes).map_err(|_| {
-            format!(
-                "Незавершённый MIDI-файл оставлен без изменений в {}",
-                src.display()
-            )
-        })?;
-        let mut musical = false;
-        smf.visit_events(|_, _, data| {
-            musical |= data.first().is_some_and(|s| (0x80..0xf0).contains(s));
-        });
-        if !musical {
-            return Err(
-                "В незавершённом дубле нет MIDI-событий. Исходник и журнал сохранены".into(),
-            );
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        fs::File::open(src)?
+            .take(daw_lab_core::midi::PianoRoll::MAX_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        let warning = verify::midi(src, &bytes)?;
+        if mode == Mode::Automatic
+            && let Some(problem) = warning
+        {
+            return Err(problem.into());
         }
         let saved = dest.join("capture.mid");
         let mut archive = fs::File::create_new(&saved)?;
         std::io::Write::write_all(&mut archive, &bytes)?;
         archive.sync_all()?;
-        if fs::read(&saved)? != bytes {
-            return Err("Не удалось проверить сохранённый MIDI-дубль".into());
-        }
-        return Ok(saved);
+        return Ok(Saved {
+            path: saved,
+            inputs: files,
+            frames: None,
+            at,
+            rate,
+            trim,
+            warning,
+        });
     }
     let raw = crate::ardour::pcm::Reader::recording(src, rate)?.mono_length()?;
-    take::bwf::export_channels(&files, dest, at, rate, raw, trim)
+    let frames = raw
+        .checked_sub(trim)
+        .filter(|&n| n > 0 && n as u64 <= i64::MAX as u64 - at)
+        .ok_or("Проверьте конец записи и поправку")?;
+    let mut warning = None;
+    for file in &files {
+        if !verify::declared(file, raw, rate)? {
+            let problem =
+                "Размер файла не совпадает с заголовком. Проверьте вручную доступную часть";
+            if mode == Mode::Automatic {
+                return Err(problem.into());
+            }
+            warning = Some(problem);
+        }
+    }
+    let path = take::bwf::export_channels(&files, dest, at, rate, raw, trim)?;
+    Ok(Saved {
+        path,
+        inputs: files,
+        frames: Some(frames),
+        at,
+        rate,
+        trim,
+        warning,
+    })
 }
 
 #[cfg(test)]
@@ -278,3 +354,6 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod guard_tests;
