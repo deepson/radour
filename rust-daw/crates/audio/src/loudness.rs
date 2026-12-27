@@ -10,6 +10,7 @@
 //! See doc/lab/lanes/loudness-03.md for equations and differential tests.
 
 pub mod compare;
+pub mod edges;
 mod filter;
 mod gates;
 pub mod normalize;
