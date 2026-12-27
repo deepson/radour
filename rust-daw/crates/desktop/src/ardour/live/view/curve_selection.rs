@@ -52,8 +52,20 @@ impl Scale {
 
 fn edge(scale: Scale, x: Pixels, (a, b): (i64, i64)) -> Option<(i64, i64)> {
     let x = f32::from(x) - scale.left;
-    let left = (scale.x(a) - x).abs();
-    let right = (scale.x(b) - x).abs();
+    // A clipped border is not a handle. Test visibility in samples:
+    // neighbouring samples can round to the same pixel at low zoom.
+    let end = scale.start.saturating_add(scale.span);
+    if b <= scale.start || a >= end || a >= b {
+        return None;
+    }
+    let distance = |sample| {
+        if (scale.start..=end).contains(&sample) {
+            (scale.x(sample) - x).abs()
+        } else {
+            f32::INFINITY
+        }
+    };
+    let (left, right) = (distance(a), distance(b));
     // Hit areas overlap at low zoom. Keep the farther endpoint fixed.
     (left.min(right) < 3.).then_some(if left <= right { (a, b) } else { (b, a) })
 }
@@ -64,6 +76,12 @@ fn lift_delta(dy: f32, height: f32) -> f64 {
     }
     let travel = fx_lane::y(0., height) - fx_lane::y(1., height);
     f64::from(dy / travel).clamp(-1., 1.)
+}
+
+// Two fixed ends and two distinct inner knots. Only a ramp needs
+// this much room. A single-sample step or time selection remains legal.
+pub(super) fn ramp_fits((a, b): (i64, i64)) -> bool {
+    a >= 0 && b.saturating_sub(a) >= 3
 }
 
 // Audio-domain projection of edit_fx_lane in tools/lab/engine/fx_automation.inc.h.
@@ -77,11 +95,11 @@ pub(super) fn preview_range(
     step: bool,
     base: f64,
 ) {
-    if b - a < 3 {
+    if !ramp_fits((a, b)) {
         return;
     }
     let ramp = ((ms as i64 * i64::from(rate) + 500) / 1000).max(1);
-    let (left, right) = if a + ramp < b - ramp {
+    let (left, right) = if b - a > 2 * ramp {
         (a + ramp, b - ramp)
     } else {
         let middle = a + (b - a) / 2;
@@ -169,7 +187,7 @@ impl Sweep {
             v.send(Action::Seek(t));
         } else {
             v.status =
-                "Автоматизация   ·   Ctrl+C / Ctrl+X / Ctrl+V    ·    Тяните выделение ↕".into();
+                "Автоматизация   ·   Ctrl+C / Ctrl+X / Ctrl+V   ·   ↕ уровень   ·   Shift+↔ по точке — сдвиг группы".into();
         }
     }
 }
@@ -258,6 +276,42 @@ impl Live {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn clipped_selection_edges_do_not_steal_the_visible_handle() {
+        let scale = Scale {
+            dpi: 2.,
+            start: 100,
+            span: 200,
+            width: 200.,
+            left: 10.,
+        };
+        assert_eq!(edge(scale, px(10.), (50, 99)), None);
+        assert_eq!(edge(scale, px(210.), (301, 350)), None);
+        assert_eq!(edge(scale, px(10.), (99, 102)), Some((102, 99)));
+        assert_eq!(edge(scale, px(210.), (298, 301)), Some((298, 301)));
+        assert_eq!(edge(scale, px(10.), (100, 301)), Some((100, 301)));
+        assert_eq!(edge(scale, px(210.), (99, 300)), Some((300, 99)));
+        let wide = Scale {
+            span: 51_840_000_000,
+            ..scale
+        };
+        let end = wide.start + wide.span;
+        assert_eq!(wide.x(end), wide.x(end + 1));
+        assert_eq!(edge(wide, px(210.), (100, end + 1)), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn degenerate_ramps_do_not_replace_a_one_sample_step() {
+        let original = [(0, 0.), (9, 0.), (10, 1.), (11, 0.), (12, 0.5)];
+        for range in [(-1, 4), (11, 9), (9, 9), (9, 10), (9, 11)] {
+            assert!(!ramp_fits(range));
+            let mut points = original.to_vec();
+            preview_range(&mut points, range, 5, 48_000, 0.25, true, 0.);
+            assert_eq!(points, original);
+        }
+        assert!(ramp_fits((9, 12)));
+    }
 
     #[::core::prelude::v1::test]
     fn short_ranges_match_native_midpoint_and_leave_neighbours_alone() {
