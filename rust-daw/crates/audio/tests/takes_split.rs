@@ -385,3 +385,37 @@ fn restore_verified_prefix_to_separate_bwf_under_all_limits_then_split() {
         assert!(last.into_samples::<f32>().all(|x| x.unwrap() == 0.25));
     }
 }
+
+#[test]
+fn even_a_sealed_partial_requires_explicit_recovery_to_a_final_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let pending = interrupted(dir.path());
+    let original = fs::read(&pending).unwrap();
+    // A verified, sealed prefix is precisely the dangerous case. Testing
+    // only a torn WAV here would miss implicit acceptance of failed takes.
+    let prefix = PassTable::read(&pending).unwrap();
+    assert_eq!(prefix.frames(), 11);
+    let limits = PassLimits::default();
+    assert_eq!(
+        list_passes(&pending, limits).unwrap_err().kind(),
+        ErrorKind::InvalidInput
+    );
+    assert_no_output(&pending, &dir.path().join("split"), limits);
+    for name in [".partial", "backup.partial", "Запись.wav.partial"] {
+        let target = dir.path().join(name);
+        assert_eq!(
+            recover_passes(&pending, &target, limits)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidInput
+        );
+        assert!(!target.exists());
+    }
+    assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+    let saved = dir.path().join("saved.wav");
+    let info = recover_passes(&pending, &saved, limits).unwrap();
+    assert_eq!(info.passes, prefix);
+    assert_eq!(list_passes(&saved, limits).unwrap(), info);
+    assert_eq!(fs::read(&pending).unwrap(), original);
+    assert_eq!(dir.path().read_dir().unwrap().count(), 2);
+}

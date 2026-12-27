@@ -176,6 +176,14 @@ fn recover_reads_only_the_pending_prefix_and_preserves_both_files_on_retry() {
     let source = record(dir, false);
     let pending = record(dir, true);
     let partial = pending.file_name().unwrap().to_str().unwrap();
+    // Managed failures can leave a perfectly sealed prefix. Even before
+    // appending the torn tail it must be salvaged explicitly.
+    assert!(refused(dir, &["--list-passes", partial]).contains("--recover-passes"));
+    refused(dir, &["--split-passes", partial, "--out", OUT]);
+    assert!(
+        refused(dir, &["--recover-passes", partial, "--out", "copy.partial"]).contains(".partial")
+    );
+    assert_eq!(dir.read_dir().unwrap().count(), 2);
     let mut torn = fs::read(&pending).unwrap();
     torn.extend_from_slice(&[0x01, 0x02, 0x03]);
     fs::write(&pending, &torn).unwrap();

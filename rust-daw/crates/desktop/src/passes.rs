@@ -51,7 +51,9 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
             }
             ErrorKind::WouldBlock => "Файл занят. Дождитесь остановки записи",
             ErrorKind::NotFound => "Проверьте входной файл и родительский каталог результата",
-            ErrorKind::InvalidInput => "Проверьте пути. Для восстановления нужен файл .partial",
+            ErrorKind::InvalidInput => {
+                "Для .partial используйте --recover-passes и новое имя без суффикса .partial"
+            }
             ErrorKind::Unsupported => "Система не поддерживает запрошенную файловую операцию",
             _ => "Не удалось обработать запись",
         };
