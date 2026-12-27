@@ -21,6 +21,7 @@ from test_timing import pipe
 SIZE = 64 * 32
 NTSC = Fraction(30000, 1001)
 CUSTOM = Fraction(29321, 1000)
+SCALE = {NTSC: 254016000000, CUSTOM: 254016003559}
 # Alternate early/late pictures, with a hold every 31 pictures.
 VFR = "4*N+4*floor(N/31)+2*eq(mod(N,17),6)-2*eq(mod(N,17),12)"
 
@@ -91,6 +92,9 @@ def monitor(call, fps, indices, at):
                 continue
             header, raw = call("frame", frame=edge+delta, width=64)
             assert len(raw) == header["bytes"] == SIZE * 4
+            if not delta:
+                # The still monitor displays only the exact requested tick.
+                assert header["ticks"] * fps == i * SCALE[fps]
             expected = at(i-1 if delta == -1 else i)
             assert tag(raw, 4) == expected, (i, delta, tag(raw, 4), expected)
 
@@ -115,13 +119,23 @@ def custom_cut(binary, root):
     assert expected[71] == 105 and expected[70] == 192
     project = root / "swap.fcproj"
     with pipe(binary, path) as call:
-        call("conform", edit="split", frame=sample(5, CUSTOM))
+        first, _ = call("conform", edit="status")
+        period = first["frame_ticks"]
+        assert first["ticks_per_second"] == SCALE[CUSTOM] == period * CUSTOM
+        mark = first["video"][0]["media_revision"], 5 * period
+        split, _ = call("conform", edit="split", frame=sample(5, CUSTOM))
+        assert split["video"][1]["ticks"] == split["video"][1]["in_ticks"] == mark[1]
         call("conform", edit="split", frame=sample(29, CUSTOM))
         moved, _ = call("conform", edit="right", frame=sample(5, CUSTOM), path=str(project))
+        row = moved["video"][2]
+        assert row["ticks"] == 71 * period and row["duration_ticks"] == 24 * period
+        assert (row["media_revision"], row["in_ticks"]) == mark
         monitor(call, CUSTOM, reversed(range(n)), expected.__getitem__)
         result = exported(call, root / "swap.mp4", CUSTOM, expected)
         assert result["ticks"] == sum(c["duration_ticks"] for c in moved["video"])
     with pipe(binary, project) as call:
+        opened, _ = call("conform", edit="status")
+        assert opened["video"] == moved["video"]
         monitor(call, CUSTOM, [71, 0, 94, 70, 5], expected.__getitem__)
 
 
@@ -144,6 +158,7 @@ def shifted_join(binary, root):
     wanted = [right(i) for i in range(b)] + [left(i) for i in range(a)]
     with pipe(binary, first) as call:
         initial, _ = call("conform", edit="init", append=[dict(path=str(next_))])
+        assert initial["ticks_per_second"] == SCALE[NTSC]
         assert initial["video"][1]["start"] == sample(a, NTSC)
         call("conform", edit="left", frame=sample(a, NTSC))
         order = list(range(a+b))
