@@ -305,7 +305,7 @@ def run():
     ap.add_argument("--ace",action="store_true")
     ap.add_argument("--long",action="store_true")
     ap.add_argument("--series",action="store_true",help="24 short takes at one position with varying arm times")
-    ap.add_argument("--commit", choices=("rearm", "seekroll", "fail", "fail-only", "series"),
+    ap.add_argument("--commit", choices=("rearm", "seekroll", "fail", "fail-only", "fail-pending", "series"),
                     help="exact punch boundaries, failed writes or recording workload in a private graph")
     ap.add_argument("--takes", type=int, default=100)
     ap.add_argument("--regions", type=int, default=10000)
@@ -355,8 +355,9 @@ def run():
             args += ["--ro-bind", Path(__file__).resolve().with_name("capture_commit.py"), "/capture_commit.py"]
             if a.commit.startswith("fail"):
                 fault = work/"write-fault.so"
+                fixture = "test_pending_failure.cc" if a.commit == "fail-pending" else "test_capture_failure.cc"
                 sp.run(["g++", "-std=c++17", "-shared", "-fPIC",
-                        Path(__file__).resolve().with_name("test_capture_failure.cc"), "-o", fault, "-ldl"], check=True)
+                        Path(__file__).resolve().with_name(fixture), "-o", fault, "-ldl"], check=True)
                 args += ["--ro-bind", fault, "/write-fault.so"]
         sp.run(args+["--dev","/dev","--proc","/proc","--tmpfs","/tmp","--tmpfs","/run",
                      "--bind",stage,"/test","--ro-bind",a.host.resolve().parent,"/host",

@@ -149,7 +149,7 @@
 		return file.path ().parent_path () / ".dawlab-recording.json";
 	}
 
-	void prepare_recovery () {
+	bool prepare_recovery (struct stat& created) {
 		Json entries=Json::array ();
 		for (auto const& lane:take_lanes) {
 			auto audio=std::dynamic_pointer_cast<AudioTrack> (lane.track);
@@ -173,9 +173,11 @@
 		auto body=(entries.size ()==1 ? entries.at (0) : Json {{"captures",entries}}).dump ();
 		if (body.size ()>32768) throw std::runtime_error ("capture journal too large");
 		int fd = open (journal ().c_str (), O_CREAT | O_EXCL | O_CLOEXEC | O_WRONLY, 0600);
-		if (fd < 0) throw std::runtime_error ("cannot create recovery journal");
-		bool written = write (fd, body.data (), body.size ()) == static_cast<ssize_t> (body.size ()) && !fsync (fd);
-		if (close (fd) != 0 || !written) throw std::runtime_error ("cannot write recovery journal");
+		if (fd < 0) return false;
+		bool written = ::fstat (fd, &created) == 0 &&
+		               write (fd, body.data (), body.size ()) == static_cast<ssize_t> (body.size ()) &&
+		               !fsync (fd);
+		return close (fd) == 0 && written;
 	}
 
 	// Registration, routing and latency propagation can extend over several
@@ -452,6 +454,71 @@ void connect_click () {
 		}
 	}
 
+	void release_take_inputs (bool added_click, bool stop_at_end) {
+		lap_signal.disconnect ();
+		{
+			PBD::Mutex::Lock lock (session.engine ().process_lock ());
+			for (auto& lane:take_lanes)
+				if (auto writer=lane.writer.lock ()) writer->set_capture_previews ({});
+		}
+		traces.clear ();
+		session.disable_record (false, true);
+		for (auto& lane:take_lanes)
+			session.set_control (lane.track->rec_enable_control (),0,PBD::Controllable::NoGroup);
+		owner.await ([&] { return !armed (); }, "record disarm timeout");
+		if (temporary_input) {
+			auto io=capture->input ();
+			if (io->audio (0)->connected_to (source)) io->disconnect (io->audio (0), source);
+		}
+		for (auto& lane:take_lanes) {
+			auto monitor=lane.track->monitoring_control ();
+			if (track_take && monitor->monitoring_choice ()!=lane.monitor)
+				session.set_control (monitor,lane.monitor,PBD::Controllable::NoGroup);
+			lane.track->set_meter_point (track_take ? lane.meter : MeterPostFader);
+		}
+		if (added_click) {
+			auto click = session.click_io ();
+			for (auto const& sink : output) {
+				if (click->nth (0)->connected_to (sink))
+					require (!click->disconnect (click->nth (0), sink), "output_connect");
+			}
+		}
+		await_graph ();
+		Config->set_stop_at_session_end (stop_at_end);
+	}
+
+	void release_take_target () {
+		if (!track_take && take_lanes.front ().layers.empty ()) {
+			auto rows=std::make_shared<RouteList> ();
+			rows->push_back (capture);
+			session.remove_routes (rows);
+			tracks=session.get_tracks ();
+		}
+		capture.reset ();
+		native_audio.recording.store (false);
+		midi_writer.reset ();
+	}
+
+	// This rollback is only valid before libardour starts rolling. Never
+	// save or trim a playlist, discard a partial take or clear another
+	// process's journal to turn a failed preflight into a normal Stop.
+	void reject_take_start (struct stat const& created, bool added_click, bool stop_at_end, const char* error) {
+		if (!stopped () || session.get_record_enabled ()) {
+			throw std::runtime_error ("transport changed during record preflight");
+		}
+		release_take_inputs (added_click, stop_at_end);
+		release_take_target ();
+		take_lanes.clear ();
+		if (S_ISREG (created.st_mode)) {
+			struct stat current {};
+			auto const path = journal ();
+			require (::lstat (path.c_str (), &current) == 0 &&
+			         current.st_dev == created.st_dev && current.st_ino == created.st_ino &&
+			         ::unlink (path.c_str ()) == 0, "recovery_required");
+		}
+		throw Rejected {error};
+	}
+
 	void start_take (std::string const& input, std::string const& destination, bool loops, std::string const& lead) {
 		require (!capture && stopped () && !armed (), "stop_first");
 		bool const replace=session.config.get_record_mode ()==RecNonLayered;
@@ -487,6 +554,7 @@ void connect_click () {
 		take_write_errors = session.capture_write_errors ();
 		file.validate (session);
 		attach_master ();
+		bool const added_click = counting && session.click_io () && !session.click_io ()->connected ();
 		if (counting) connect_click ();
 		if (track_take) {
 			capture=take_lanes.front ().track;
@@ -530,20 +598,26 @@ void connect_click () {
 				if (!lane.track->rec_enable_control ()->get_value ()) return false;
 			return session.have_rec_enabled_track ();
 		}, "record arm timeout");
-		prepare_recovery ();
+		struct stat created {};
+		bool const stop_at_end = Config->get_stop_at_session_end ();
+		if (!prepare_recovery (created)) {
+			reject_take_start (created, added_click, stop_at_end, "record_journal_failed");
+		}
 		native_audio.recording.store (true);
 		Config->set_stop_at_session_end (out);
+		bool const armed_ok = counting ? session.try_count_in_record_with_pending () :
+		                      record_lead ? session.try_preroll_record_trim_with_pending (start, record_lead) :
+		                      session.try_enable_record_with_pending ();
+		if (!armed_ok) {
+			reject_take_start (created, added_click, stop_at_end, "record_checkpoint_failed");
+		}
 		if (counting || record_lead) {
-			// These two libardour commands enable record and write pending
-			// state themselves. Do not wait out the musical count on the UI.
-			if (counting) session.request_count_in_record ();
-			else session.request_preroll_record_trim (start,record_lead);
+			// Lead-in requests already scheduled transport after the checkpoint.
 			owner.await ([&] { return session.actively_recording () && session.transport_state_rolling (); }, "lead start timeout");
 			return;
 		}
-		session.maybe_enable_record ();
-		// Record enable writes the pending snapshot. Allow the armed disk writer
-		// to observe the new status at rest before the first rolling block.
+		// Allow the armed writer to observe the new status at rest before
+		// the first rolling block.
 		await_graph ();
 		if (loops) session.request_play_loop (true, true);
 		else session.request_roll ();
@@ -569,29 +643,7 @@ void connect_click () {
 		// Never disarm or inspect the playlist before the writer has finished.
 		owner.await ([&] { return stopped () && !session.butler ()->transport_work_requested (); }, "take flush timeout");
 		bool const write_failed = session.capture_write_errors () != take_write_errors;
-		lap_signal.disconnect ();
-		{
-			PBD::Mutex::Lock lock (session.engine ().process_lock ());
-			for (auto& lane:take_lanes)
-				if (auto writer=lane.writer.lock ()) writer->set_capture_previews ({});
-		}
-		traces.clear ();
-		session.disable_record (false, true);
-		for (auto& lane:take_lanes)
-			session.set_control (lane.track->rec_enable_control (),0,PBD::Controllable::NoGroup);
-		owner.await ([&] { return !armed (); }, "record disarm timeout");
-		if (temporary_input) {
-			auto io=capture->input ();
-			if (io->audio (0)->connected_to (source)) io->disconnect (io->audio (0), source);
-		}
-		for (auto& lane:take_lanes) {
-			auto monitor=lane.track->monitoring_control ();
-			if (track_take && monitor->monitoring_choice ()!=lane.monitor)
-				session.set_control (monitor,lane.monitor,PBD::Controllable::NoGroup);
-			lane.track->set_meter_point (track_take ? lane.meter : MeterPostFader);
-		}
-		await_graph ();
-		Config->set_stop_at_session_end (true);
+		release_take_inputs (false, true);
 		samplepos_t end=0;
 		bool const cancelled=early || (session.config.get_punch_in () && requested<=punch);
 		for (auto& lane:take_lanes) {
@@ -633,15 +685,7 @@ void connect_click () {
 				end=std::max (end,region->position_sample ()+region->length_samples ());
 			}
 		}
-		if (!track_take && take_lanes.front ().layers.empty ()) {
-			auto rows=std::make_shared<RouteList> ();
-			rows->push_back (capture);
-			session.remove_routes (rows);
-			tracks=session.get_tracks ();
-		}
-		capture.reset ();
-		native_audio.recording.store (false);
-		midi_writer.reset ();
+		release_take_target ();
 		if (end>0) extend_range (session.locations ()->session_range_location (),end);
 		file.save (session,true);
 		if (track_take && !write_failed) propose_take ();

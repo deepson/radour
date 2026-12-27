@@ -118,6 +118,72 @@ def by_id(rows):
     return sorted(rows, key=lambda row: row["id"])
 
 
+def checkpoint_failure(peer, folder, port):
+    """Refuse an unprotected start before rolling. Retry in the same process."""
+    call = peer.call
+    before = call("session.regions")
+    path = folder / "Base.ardour"
+    original = path.read_bytes()
+    journal = folder / ".dawlab-recording.json"
+    pending = folder / "Base.pending"
+    failed = Path("/test/reject-pending")
+    call("transport.seek", START)
+    snapshot = call("session.snapshot")
+    revision = peer.rev
+    for target in [port, {"input": port, "track": "", "lead": "count"},
+                   {"input": port, "track": "", "lead": "half"}]:
+        failed.touch(exist_ok=False)
+        try:
+            call("take.start", target, 0, error="record_checkpoint_failed")
+        finally:
+            assert not failed.exists(), "publication failure was not exercised"
+        status = call("transport.status")
+        assert status["stopped"] and not status["record_enabled"] and not status["recording"], status
+        assert status["sample"] == START and status["capture_xruns"] == 0
+        assert peer.rev == revision and call("session.regions") == before
+        assert call("session.snapshot")["tracks"] == snapshot["tracks"]
+        assert not journal.exists() and not pending.exists() and not (folder / "Base.tmp").exists()
+        assert path.read_bytes() == original
+    # A name collision must not cause the cleanup of somebody else's journal.
+    journal.symlink_to("missing-target")
+    call("take.start", port, 0, error="record_journal_failed")
+    assert journal.is_symlink() and os.readlink(journal) == "missing-target"
+    assert call("session.snapshot")["tracks"] == snapshot["tracks"]
+    assert path.read_bytes() == original and peer.rev == revision
+    journal.unlink()
+    assert call("take.start", port, 0)["transport"]["recording"]
+    assert pending.is_file() and journal.is_file()
+    time.sleep(.25)
+    result = call("take.finish")["transport"]
+    assert result["stopped"] and not result["record_enabled"] and not result["capture_xruns"]
+    rows = call("session.regions")
+    assert len(rows) == len(before) + 1 and not journal.exists() and not pending.exists()
+    fresh, = [r for r in rows if r not in before]
+    target = {"track": fresh["track_id"], "input": port}
+    # Refusal while reusing the armed track must not remove the good take
+    # or leave its temporary input, monitoring choice or meter changed.
+    call("transport.seek", START)
+    saved = path.read_bytes()
+    armed_before = call("session.snapshot")["tracks"]
+    revision = peer.rev
+    failed.touch(exist_ok=False)
+    call("take.start", target, 0, error="record_checkpoint_failed")
+    assert not failed.exists() and not pending.exists() and not journal.exists()
+    assert call("session.snapshot")["tracks"] == armed_before and peer.rev == revision
+    assert path.read_bytes() == saved and call("session.regions") == rows
+    assert not call("transport.status")["record_enabled"]
+    assert call("take.start", target, 0)["transport"]["recording"]
+    time.sleep(.25)
+    result = call("take.finish")["transport"]
+    assert result["stopped"] and not result["capture_xruns"]
+    after = call("session.regions")
+    assert len(after) == len(before) + 2 and not journal.exists() and not pending.exists()
+    assert sum(r["track_id"] == target["track"] for r in after) == 2
+    print("PASS pending publication rejected for normal, count-in, pre-roll and existing track, "
+          "unowned journal preserved, retry in same host", flush=True)
+    return after
+
+
 def exercise(peer, quantum):
     folder = Path("/test/Base")
     assert not Path("/dev/snd").exists() and os.environ["XDG_RUNTIME_DIR"] == "/test/runtime"
@@ -127,7 +193,9 @@ def exercise(peer, quantum):
     engine = peer(path, "--live", fault=mode.startswith("fail"))
     port, = engine.call("live.ports")["inputs"]
     assert engine.call("session.snapshot")["block_size"] == quantum
-    if mode == "series":
+    if mode == "fail-pending":
+        rows = checkpoint_failure(engine, folder, port)
+    elif mode == "series":
         rows = series(engine.call, port, count, regions)
     else:
         rows = record(engine.call, folder, mode, port)
