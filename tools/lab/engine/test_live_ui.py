@@ -8110,14 +8110,19 @@ def test_window():
                     assert view()["revision"]==rev
                     call("workspace.midi_clear")
                     drag(930,362,980,362)
+                    log(count=4)
                     print("RESULT glide",events(),flush=True)
                     assert [e[0] for e in events()]==[144,128,144,128]
                     assert events()[0][1]!=events()[2][1]
                     key("Right");key("F6")
                     key("a")
-                    assert events()[-2:]==[[144,72,64],[128,72,0]]
+                    # MIDI trace delivery follows the engine callback and
+                    # GPUI refresh. Synchronise on the journal, not key-up.
+                    log(count=6)
+                    assert events()[-2:]==[[144,72,64],[128,72,0]],events()
                     key("F1")
-                    assert events()[-2:]==[[224,0,0],[224,0,64]]
+                    log(count=8)
+                    assert events()[-2:]==[[224,0,0],[224,0,64]],events()
                     print("PASS virtual chord, panic, slide, velocity, octave and pitch spring",flush=True)
                     configure(channel=3,transpose=-5)
                     call("workspace.key",note=60,velocity=113)
@@ -10320,6 +10325,11 @@ def test_window():
                     time.sleep(.8);click(width-17,14)
                     assert script.wait(timeout=12)==0
                     print("PASS project key reopened and changed from Lua",flush=True)
+                    return
+                if os.getenv("NOTE_INSPECTOR")=="1":
+                    from runpy import run_path
+                    run_path("/note_inspector.py")["exercise"](
+                        call,view,key,click,control,drag,shot,app,children,launch,references,width,height)
                     return
                 if os.getenv("NOTE_EDIT")=="1":
                     key("F8")
@@ -17385,6 +17395,7 @@ def run():
     parser.add_argument("--midi-grid",action="store_true")
     parser.add_argument("--midi-return",action="store_true")
     parser.add_argument("--midi-gtk",type=Path,help="Studio test prefix for an independent GTK replay of --midi-ensemble")
+    parser.add_argument("--note-inspector",action="store_true",help="ROLL-04/05/07 note list, velocity ramp, strum and transforms")
     parser.add_argument("--mpe",action="store_true",help="MPE voice editing, channel picker, SMF and Lua")
     parser.add_argument("--midi-ensemble",action="store_true",help="MIDI-01/02 three JACK inputs, native channel filters and replay")
     parser.add_argument("--midi-expression",action="store_true",help="MIDI-05 native expression, programs, channel isolation, SMF and piano lanes")
@@ -17513,6 +17524,10 @@ def run():
         if not (args.workspace and args.launcher and args.dpi==2) or args.capture_run:
             parser.error("--midi-ensemble requires independent --workspace --launcher --dpi 2")
         args.parity=True
+    if args.note_inspector:
+        if not (args.workspace and args.launcher and args.dpi==2) or args.capture_run:
+            parser.error("--note-inspector requires independent --workspace --launcher --dpi 2")
+        args.parity=True
     if args.mpe:
         if not (args.workspace and args.launcher and args.dpi==2) or args.capture_run or args.midi_expression:
             parser.error("--mpe requires independent --workspace --launcher --dpi 2")
@@ -17629,6 +17644,9 @@ def run():
                 (root/"jack-only").mkdir()
                 shutil.copyfile(studio/backends/"libjack_audiobackend.so",root/"jack-only/libjack_audiobackend.so")
                 cmd+=["--ro-bind",studio,"/gtk","--ro-bind",root/"jack-only","/gtk/"+backends]
+        if args.note_inspector:
+            cmd += ["--ro-bind",Path(__file__).with_name("test_note_inspector.py").resolve(),"/note_inspector.py",
+                    "--setenv","NOTE_INSPECTOR","1"]
         if args.mpe:
             cmd += ["--ro-bind",Path(__file__).with_name("test_mpe.py").resolve(),"/mpe.py","--setenv","MPE","1"]
         if args.midi_expression:

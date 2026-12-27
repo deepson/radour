@@ -134,6 +134,7 @@ impl Roll {
         if notes.iter().any(|n| n[4] != self.channel) {
             self.channels.solo = false;
         }
+        self.list = None;
         self.tools.open = a["tools"] == true;
         self.set_notes(&notes);
         Ok(())

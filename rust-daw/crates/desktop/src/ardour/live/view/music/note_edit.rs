@@ -37,6 +37,7 @@ enum Motion {
     Start,
     End,
     Velocity,
+    Ramp(i64),
     Box,
     Draw,
 }
@@ -72,6 +73,26 @@ fn transform(notes: &[MusicNote], mode: Motion, dx: i64, dy: i64, end: i64) -> V
                 Motion::End => n[2] += dx,
                 Motion::Velocity => n[3] = (n[3] + dy).clamp(1, 127),
                 _ => (),
+            }
+            n
+        })
+        .collect()
+}
+
+pub(super) fn velocity_ramp(notes: &[MusicNote], a: (i64, i64), b: (i64, i64)) -> Vec<MusicNote> {
+    let ((start, first), (end, last)) = if a.0 <= b.0 { (a, b) } else { (b, a) };
+    let span = end - start;
+    notes
+        .iter()
+        .copied()
+        .map(|mut n| {
+            if (start..=end).contains(&n[0]) {
+                n[3] = if span == 0 {
+                    last
+                } else {
+                    ((end - n[0]) * first + (n[0] - start) * last + span / 2) / span
+                }
+                .clamp(1, 127);
             }
             n
         })
@@ -127,6 +148,28 @@ impl GridPos {
     fn tick(self, x: Pixels) -> i64 {
         self.base + ((f32::from(x) - SIDE_BAR - KEY) / self.scale).floor() as i64
     }
+    fn ramp_point(
+        self,
+        at: Point<Pixels>,
+        bottom: i64,
+        notes: &[MusicNote],
+        step: i64,
+    ) -> (i64, i64) {
+        let page = self.base..self.base + step * 16;
+        let tick = self.tick(at.x).clamp(page.start, page.end - 1);
+
+        let closest = notes
+            .iter()
+            .map(|n| n[0])
+            .filter(|t| page.contains(t))
+            .min_by_key(|t| (t - tick).abs())
+            .filter(|t| (self.left(*t) - f32::from(at.x)).abs() < 10.);
+        let velocity = ((bottom as f32 - f32::from(at.y)) / VELOCITY_SCALE).round() as i64;
+        (
+            closest.unwrap_or(tick).max(self.base),
+            velocity.clamp(1, 127),
+        )
+    }
     fn left(self, t: i64) -> f32 {
         SIDE_BAR + KEY + (t - self.base) as f32 * self.scale
     }
@@ -148,6 +191,16 @@ pub(crate) struct NoteDrag {
     cursor: Point<Pixels>,
 }
 impl NoteDrag {
+    pub(super) fn ramp(&self) -> Option<((i64, i64), (i64, i64))> {
+        let Motion::Ramp(bottom) = self.mode else {
+            return None;
+        };
+        Some((
+            self.anchor,
+            self.grid
+                .ramp_point(self.cursor, bottom, &self.before, self.step),
+        ))
+    }
     pub(super) fn lead(&self) -> Option<MusicNote> {
         self.after.first().copied()
     }
@@ -170,6 +223,14 @@ impl NoteDrag {
             0
         };
         match self.mode {
+            Motion::Ramp(bottom) => {
+                let b = self.grid.ramp_point(at, bottom, &self.before, self.step);
+                self.after = velocity_ramp(&self.before, self.anchor, b);
+                if finish && self.moved && self.after != self.before {
+                    v.commit_notes(self.clip.clone(), &self.before, &self.after, "change");
+                }
+                return;
+            }
             Motion::Box => {
                 self.after = if self.moved {
                     marquee(
@@ -386,7 +447,7 @@ impl Live {
             self.roll.channels.open = false;
             return true;
         }
-        if self.event_editor_key(k) {
+        if self.list_key(k) || self.event_editor_key(k) {
             return true;
         }
         if matches!(self.gesture, Some(Gesture::Note(_))) {
@@ -462,6 +523,34 @@ impl Live {
         self.menu = Some(22);
         self.menu_at = at;
         self.menu_sample = None;
+    }
+    pub(super) fn start_ramp(&mut self, at: Point<Pixels>, grid: GridPos, bottom: Pixels) {
+        let Some(s) = self.state.as_deref() else {
+            return;
+        };
+        let Some(c) = self.roll.clip(s) else { return };
+        let before = self.roll.picked(c);
+        if !self.note_editable(c) || before.is_empty() || before.len() > 1024 {
+            self.status = "Для линии Velocity выделите до 1024 нот и остановите транспорт".into();
+            return;
+        }
+        let bottom = f32::from(bottom).round() as i64;
+        let anchor = grid.ramp_point(at, bottom, &before, self.roll.step);
+        self.gesture = Some(Gesture::Note(Box::new(NoteDrag {
+            clip: c.id.clone(),
+            rev: s.snap.version.revision,
+            grid,
+            at,
+            cursor: at,
+            anchor,
+            mode: Motion::Ramp(bottom),
+            step: self.roll.step,
+            copy: false,
+            moved: false,
+            picked: self.roll.keys.clone(),
+            after: before.clone(),
+            before,
+        })));
     }
     pub(super) fn start_note(
         &mut self,
@@ -559,6 +648,17 @@ impl Live {
         if d.mode == Motion::Box || d.mode != Motion::Draw && (!d.moved || d.after == d.before) {
             return (Cow::Borrowed(&c.notes), keys);
         }
+        if matches!(d.mode, Motion::Velocity | Motion::Ramp(_)) {
+            // Keep each bar in its chord slot while previewing the drag.
+            let preview: std::collections::BTreeMap<_, _> =
+                d.after.iter().map(|n| (selected(*n), *n)).collect();
+            let notes = c
+                .notes
+                .iter()
+                .map(|n| *preview.get(&selected(*n)).unwrap_or(n))
+                .collect();
+            return (Cow::Owned(notes), keys);
+        }
         let notes = c
             .notes
             .iter()
@@ -628,7 +728,7 @@ fn conflicts(all: &[MusicNote], before: &[MusicNote], after: &[MusicNote], copy:
 }
 #[cfg(test)]
 mod tests {
-    use super::{Keys, Motion, MusicNote, conflicts, legato, marquee, transform};
+    use super::{Keys, Motion, MusicNote, conflicts, legato, marquee, transform, velocity_ramp};
     const A: MusicNote = [40, 60, 55, 96, 0, 23];
     const B: MusicNote = [100, 61, 40, 4, 0, 97];
     #[test]
@@ -642,6 +742,24 @@ mod tests {
         );
         assert_eq!(transform(&src, Motion::Velocity, 0, -10, 180)[1][3], 1);
         assert_eq!(transform(&src, Motion::Velocity, 0, 40, 180)[0][3], 127);
+    }
+    #[test]
+    fn ramp_interpolates_in_time_for_selected_onsets_only() {
+        let notes = [
+            [12, 63, 90, 88, 2, 53],
+            [60, 66, 100, 66, 1, 43],
+            [0, 71, 120, 59, 3, 78],
+            [12, 64, 96, 44, 1, 62],
+            [61, 60, 22, 17, 1, 92],
+        ];
+        let out = velocity_ramp(&notes, (60, 120), (0, 20));
+        assert_eq!(
+            out.iter().map(|n| n[3]).collect::<Vec<_>>(),
+            [40, 120, 20, 40, 17]
+        );
+        assert_eq!(out, velocity_ramp(&notes, (0, 20), (60, 120)));
+        assert_eq!(out[3], [12, 64, 96, 40, 1, 62]);
+        assert_eq!(velocity_ramp(&notes, (60, 50), (60, 21))[1][3], 21);
     }
     #[test]
     fn grips_preserve_opposite_edges() {

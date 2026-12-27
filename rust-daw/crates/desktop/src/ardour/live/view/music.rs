@@ -5,6 +5,7 @@ pub(super) mod note_edit;
 use daw_control::engine::{Clip, MusicNote};
 mod channels;
 mod lanes;
+mod note_list;
 mod tools;
 use note_edit::GridPos;
 use serde_json::{Value, json};
@@ -40,6 +41,7 @@ pub(super) struct Roll {
     selection: Option<(i64, i64, i64)>,
     lanes: lanes::Lanes,
     channels: channels::Channels,
+    list: Option<note_list::Draft>,
     velocity: i64,
     channel: i64,
 }
@@ -57,6 +59,7 @@ impl Default for Roll {
             selection: None,
             lanes: lanes::Lanes::default(),
             channels: channels::Channels::default(),
+            list: None,
             velocity: 96,
             channel: 0,
         }
@@ -87,6 +90,7 @@ impl Roll {
     pub(super) fn choose(&mut self, i: usize, c: &Clip) {
         self.lanes.editor = None;
         self.channels = channels::Channels::default();
+        self.list = None;
         self.clip = i;
         self.set_notes(&[]);
         self.page = 0;
@@ -364,6 +368,24 @@ impl Live {
     }
     fn inspector(&self, cx: &Context<Self>, c: &Clip) -> Div {
         let mut r = row().h(px(40.)).px_2().bg(rgb(BAR));
+        if !drums(c) {
+            r = r.child(
+                btn(
+                    cx,
+                    "note-list",
+                    "Ноты ▴",
+                    self.roll.list.is_some(),
+                    |v, _, _| v.open_note_list(),
+                )
+                .px_1(),
+            );
+        }
+        if let Some(((_, from), (_, to))) = self.piano_drag(c).and_then(|d| d.ramp()) {
+            return r.child(label(
+                format!("Velocity  {from} → {to}   ·   Esc — отменить"),
+                GOLD,
+            ));
+        }
         if let Some(n) = self
             .piano_drag(c)
             .and_then(|d| d.lead())
@@ -381,7 +403,7 @@ impl Live {
                     ),
                     GOLD,
                 )
-                .w(px(275.)),
+                .w(px(267.)),
             );
             for (i, text) in [
                 "←",
@@ -401,6 +423,19 @@ impl Live {
                 r = r.child(btn(cx, ("note", i), text, false, move |v, _, _| {
                     v.note_action(i);
                 }));
+            }
+            if self.roll.keys.len() > 1
+                && self
+                    .roll
+                    .lanes
+                    .rows()
+                    .any(|(_, kind)| kind == lanes::Lane::Velocity)
+            {
+                r = r.child(
+                    label("Alt + протяжка · линия Velocity", MUTED)
+                        .truncate()
+                        .text_size(px(11.)),
+                );
             }
         } else {
             r = r.child(label(
@@ -587,13 +622,51 @@ impl Live {
             if kind != lanes::Lane::Velocity {
                 dynamics = self.event_lane(cx, c, grid, index, dynamics);
             } else {
-                let mut offsets = std::collections::BTreeMap::<i64, usize>::new();
+                let geometry = std::rc::Rc::new(std::cell::Cell::new(Bounds::default()));
+                let target = geometry.clone();
+                let ramp = self.piano_drag(c).and_then(|d| d.ramp());
+                dynamics = dynamics
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, _| {
+                                target.set(bounds);
+                                if let Some((a, b)) = ramp {
+                                    let at = |(tick, value): (i64, i64)| {
+                                        point(
+                                            bounds.left() + px(x(tick)),
+                                            bounds.bottom() - px(value as f32 * VELOCITY_SCALE),
+                                        )
+                                    };
+                                    let mut path = PathBuilder::stroke(px(1.5));
+                                    path.move_to(at(a));
+                                    path.line_to(at(b));
+                                    if let Ok(p) = path.build() {
+                                        window.paint_path(p, rgb(GOLD));
+                                    }
+                                }
+                            },
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |v, e: &MouseDownEvent, _, cx| {
+                            if e.modifiers.alt {
+                                cx.stop_propagation();
+                                v.start_ramp(e.position, grid, geometry.get().bottom());
+                                cx.notify();
+                            }
+                        }),
+                    );
+                let mut labels = std::collections::BTreeMap::<i64, Vec<String>>::new();
                 for n in notes.iter().copied() {
                     if self.roll.shown(&n) && (base..base + span).contains(&n[0]) {
                         let on = keys.contains(&selected(n));
-                        let slot = offsets.entry(n[0]).or_default();
-                        let left = (x(n[0]) + 2. + 8. * (*slot as f32)).min(width - 7.);
-                        *slot += 1;
+                        let chord = labels.entry(n[0]).or_default();
+                        let left = (x(n[0]) + 2. + 8. * chord.len() as f32).min(width - 7.);
+                        chord.push(n[3].to_string());
                         dynamics = dynamics.child(
                             div()
                                 .absolute()
@@ -605,6 +678,9 @@ impl Live {
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(move |v, e: &MouseDownEvent, _, cx| {
+                                        if e.modifiers.alt {
+                                            return;
+                                        }
                                         cx.stop_propagation();
                                         v.start_note(e, Some(n), n[1], grid, true);
                                         cx.notify()
@@ -615,6 +691,21 @@ impl Live {
                                 } else {
                                     self.roll.note_color(n, CYAN)
                                 })),
+                        );
+                    }
+                }
+                let mut labels = labels.into_iter().peekable();
+                while let Some((tick, values)) = labels.next() {
+                    let left = x(tick) + 3. + 8. * values.len() as f32;
+                    let limit = labels.peek().map_or(width, |(t, _)| x(*t));
+                    let text = values.join("/");
+                    if left + text.len() as f32 * 6. + 4. <= limit {
+                        dynamics = dynamics.child(
+                            label(text, INK)
+                                .absolute()
+                                .top_0()
+                                .left(px(left))
+                                .text_size(px(11.)),
                         );
                     }
                 }
@@ -837,7 +928,8 @@ impl Live {
             .child(self.inspector(cx, c))
             .relative()
             .children(self.event_editor(cx, c))
-            .children(self.channel_panel(cx, c));
+            .children(self.channel_panel(cx, c))
+            .children(self.note_list(cx, c));
         div()
             .flex()
             .flex_1()
