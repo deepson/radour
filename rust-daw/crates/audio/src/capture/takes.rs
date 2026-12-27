@@ -9,6 +9,7 @@
 //! An implicit recorder drop aborts the take. An unexpected input drop
 //! latches a disconnect. Neither path publishes a file.
 
+mod aligned;
 mod bwf;
 mod disk;
 mod input;
@@ -20,6 +21,7 @@ mod split;
 #[cfg(test)]
 mod tests;
 
+pub use aligned::{AlignedInput, Alignment, LatencyUpdate, start_aligned};
 pub use disk::Recovery;
 pub use input::Input;
 use input::Shared;

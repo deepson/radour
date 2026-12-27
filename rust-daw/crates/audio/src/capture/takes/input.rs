@@ -108,7 +108,7 @@ pub struct Input {
     next: i64,
 }
 
-enum Block<'a> {
+pub(super) enum Block<'a> {
     Planar(&'a [&'a [f32]]),
     Interleaved(&'a [f32]),
 }
@@ -140,7 +140,7 @@ impl Input {
             .map_err(|_| InputError::Stopped)
     }
 
-    fn reject(&self, cause: InputError, at: i64, frames: usize) -> InputError {
+    pub(super) fn reject(&self, cause: InputError, at: i64, frames: usize) -> InputError {
         self.shared.rejected.store(frames, Relaxed);
         self.shared.observed.store(at, Relaxed);
         self.shared.fault.store(cause as u8, Release);
@@ -172,31 +172,54 @@ impl Input {
     /// Returns the packed frame count, possibly zero. A punched stream can
     /// consume more input than it stores. See next_frame().
     pub fn push_planar(&mut self, at: i64, planes: &[&[f32]]) -> Result<usize, InputError> {
-        self.enter()?;
-        let n = planes.first().map_or(0, |p| p.len());
-        if planes.len() != usize::from(self.plan.config.channels)
-            || planes.iter().any(|p| p.len() != n)
-        {
-            return Err(self.reject(InputError::Shape, at, n));
-        }
-        self.push(at, n, Block::Planar(planes))
+        let block = Block::Planar(planes);
+        let n = self.enter_block(at, &block)?;
+        self.push(at, n, block, 0)
     }
 
     /// Complete interleaved frames. Same timing and Stop rules as push_planar.
     pub fn push_interleaved(&mut self, at: i64, samples: &[f32]) -> Result<usize, InputError> {
-        self.enter()?;
-        let width = usize::from(self.plan.config.channels);
-        let n = samples.len() / width;
-        if !samples.len().is_multiple_of(width) {
-            return Err(self.reject(InputError::Shape, at, n));
-        }
-        self.push(at, n, Block::Interleaved(samples))
+        let block = Block::Interleaved(samples);
+        let n = self.enter_block(at, &block)?;
+        self.push(at, n, block, 0)
     }
 
-    fn push(&mut self, at: i64, n: usize, block: Block<'_>) -> Result<usize, InputError> {
-        if n == 0 || n > self.plan.config.max_block {
+    // Aligned pre-roll and ordinary capture share the same admission gate.
+    // After Ok, the producer must either skip, reject or push this block.
+    pub(super) fn enter_block(&self, at: i64, block: &Block<'_>) -> Result<usize, InputError> {
+        self.enter()?;
+        let width = usize::from(self.plan.config.channels);
+        let (n, valid) = match block {
+            Block::Planar(planes) => {
+                let n = planes.first().map_or(0, |p| p.len());
+                (
+                    n,
+                    planes.len() == width && planes.iter().all(|p| p.len() == n),
+                )
+            }
+            Block::Interleaved(data) => (data.len() / width, data.len().is_multiple_of(width)),
+        };
+        if !valid || n == 0 || n > self.plan.config.max_block {
             return Err(self.reject(InputError::Shape, at, n));
         }
+        Ok(n)
+    }
+
+    pub(super) fn skip(&self) {
+        self.shared.gate.fetch_and(!BUSY, Release);
+    }
+
+    pub(super) fn stopped(&self) -> bool {
+        self.shared.gate.load(Acquire) & STOP != 0
+    }
+
+    pub(super) fn push(
+        &mut self,
+        at: i64,
+        n: usize,
+        block: Block<'_>,
+        skip: usize,
+    ) -> Result<usize, InputError> {
         let consumed = self
             .plan
             .stop
@@ -225,7 +248,8 @@ impl Input {
             .chunks_exact_mut(width)
             .chain(second.chunks_exact_mut(width));
         for (offset, row) in frames.enumerate() {
-            let frame = (self.plan.punch.position(first_sample + offset as u64) - at) as usize;
+            let frame =
+                skip + (self.plan.punch.position(first_sample + offset as u64) - at) as usize;
             for (channel, out) in row.iter_mut().enumerate() {
                 let x = match block {
                     Block::Planar(p) => p[channel][frame],
@@ -290,7 +314,7 @@ mod tests {
         recorder.request_stop();
         recorder.shared.driver_failure(InputError::Xrun);
         recorder.shared.driver_failure(InputError::Disconnected);
-        assert_eq!(input.push(17, 1, Block::Interleaved(&[0.5, -1.])), Ok(1));
+        assert_eq!(input.push(17, 1, Block::Interleaved(&[0.5, -1.]), 0), Ok(1));
         let failure = recorder.finish().unwrap_err();
         assert_eq!(failure.progress.loss.unwrap().cause, InputError::Xrun);
         assert_eq!(failure.partial.unwrap().frames(), 1);
@@ -313,7 +337,7 @@ mod tests {
         input.enter().unwrap();
         recorder.request_stop();
         assert!(!recorder.shared.closed());
-        assert_eq!(input.push(17, 1, Block::Interleaved(&[0.5, -1.])), Ok(1));
+        assert_eq!(input.push(17, 1, Block::Interleaved(&[0.5, -1.]), 0), Ok(1));
         assert!(recorder.shared.closed());
         assert_eq!(
             input.push_interleaved(18, &[0., 0.]),
