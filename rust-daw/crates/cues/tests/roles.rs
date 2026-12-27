@@ -132,3 +132,59 @@ fn full_cast_keeps_equal_starts_original_ids_and_markup_through_an_edit() {
     }
     eprintln!("8 role filters, 100k {:?}", t.elapsed());
 }
+
+#[test]
+fn the_transition_to_a_large_cast_preserves_every_hit_in_file_order() {
+    let many: Vec<_> = (0..1000).map(|i| format!("Голос {i}")).collect();
+    let mut actors = vec![""; 321];
+    actors.extend(many.iter().map(String::as_str));
+    actors.extend(many.iter().rev().map(String::as_str));
+    actors.extend(["", "Голос 15", "Голос 16", "голос 16", ""]);
+    for pattern in [
+        "",
+        "^$",
+        "(?i)^голос 1$",
+        "^Голос 15$",
+        "^Голос 16$",
+        "(?i)^голос 16$",
+        r"\d+$",
+        ".*",
+        "^нет$",
+    ] {
+        let reference = regex::Regex::new(pattern).unwrap();
+        let hits = filter(pattern, &actors).unwrap();
+        assert!(
+            hits.into_iter().eq(actors
+                .iter()
+                .enumerate()
+                .filter_map(|(i, name)| reference.is_match(name).then_some(i)))
+        );
+    }
+}
+
+#[test]
+fn literal_shortcuts_cannot_change_user_regex_semantics() {
+    let names = [
+        "", "я", "Я", "Я\n", "a", "Б", "A|Б", "[1]+", "1", "$", "^$", "\\", r"\d", r"\n", "a.b",
+        "a?b", "()", "x{2}", "(?i)я", r"\A", "##&~-", "🎙",
+    ];
+    for (i, &name) in names.iter().enumerate() {
+        let pattern = actor_pattern(name);
+        assert_eq!(filter(&pattern, &names).unwrap(), [i], "{pattern:?}");
+    }
+    for p in [
+        r"^\d$", "^Я|Б$", "^.$", "^[^а]$", "^(?i)я$", r"^\x61$", r"^\$$", r"^\$", r"^\n$", r"^\A$",
+        "^\\", "^[$", r"^\k$", "^(?:)$", "^Я$",
+    ] {
+        let reference = regex::Regex::new(p);
+        let got = filter(p, &names);
+        if let Ok(re) = reference {
+            let expected: Vec<_> = (0..names.len())
+                .filter(|&i| re.is_match(names[i]))
+                .collect();
+            assert_eq!(got.unwrap(), expected, "{p:?}");
+        } else {
+            assert!(got.is_err(), "{p:?}");
+        }
+    }
+}
