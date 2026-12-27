@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <cstdint>
@@ -76,18 +77,49 @@ struct Budget {
     static_assert(std::atomic<int64_t>::is_always_lock_free);
     static constexpr int64_t offline_ns = 2000000000;
     const bool live = std::getenv("DAWLAB_HOST_LIVE") != nullptr;
-    // Configure on setup, not for individual automation slices. Reserve
-    // 10% of one period for the rest of the graph on a stalled exchange.
+    // Configure on setup, not for individual automation slices. During
+    // capture reserve 10% of one period for the rest of the graph.
     double rate = 48000;
     int64_t frames = 512;
     std::atomic<int64_t> period_ns{9600000};
     void configure(double hz, int64_t n) noexcept {
         if (hz >= 8000 && hz <= 768000) rate = hz;
         if (n > 0 && n <= 1048576) frames = n;
-        period_ns.store(static_cast<int64_t>(900000000.0 * frames / rate));
+        period_ns.store(std::min<int64_t>(50000000, 900000000.0 * frames / rate));
     }
     int64_t audio_ns(bool offline = false) const noexcept {
         return !live || offline ? offline_ns : period_ns.load();
+    }
+};
+
+// An IPC timeout used to replace a perfectly good block with the dry input,
+// even on playback. Distinguish a late *complete* reply from an absent reply.
+// Keep the capture limit for stopped transport, missing time info and punch.
+// Pure playback can absorb a scheduling stall up to the existing 1024/48k
+// allowance. This still counts as a late exchange. It can miss a JACK deadline.
+struct AudioWindow {
+    const int64_t soft, hard;
+    AudioWindow(const Budget& budget, bool offline, bool playing, bool recording) noexcept
+        : soft(budget.audio_ns(offline)),
+          hard(playing && !recording ? std::max<int64_t>(soft, 19200000) : soft) {}
+};
+
+// Private per native DSO, cumulative across slot removal. Only increment on
+// anomalies. Never format diagnostics, lock or call the UI in an audio thread.
+static_assert(std::atomic<uint64_t>::is_always_lock_free);
+inline std::atomic<uint64_t> late_replies{0}, skipped_calls{0};
+inline void skip_audio() noexcept {
+    skipped_calls.fetch_add(1, std::memory_order_relaxed);
+}
+struct AudioDeadline {
+    const int64_t started = monotonic_ns();
+    const int64_t target;
+    Deadline deadline;
+    explicit AudioDeadline(AudioWindow window) noexcept
+        : target(started + window.soft), deadline(window.hard) {}
+    void received() const noexcept {
+        if (monotonic_ns() > target)
+            late_replies.fetch_add(1, std::memory_order_relaxed);
     }
 };
 

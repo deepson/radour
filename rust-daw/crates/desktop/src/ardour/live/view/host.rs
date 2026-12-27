@@ -9,6 +9,41 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
 
+use daw_control::engine::WindowsAudio;
+
+fn audio_warning(a: WindowsAudio) -> Option<String> {
+    if a.failed > 0 {
+        Some(format!("VST сбой {}", a.failed))
+    } else if a.skipped > 0 {
+        Some(format!("VST обход {}", a.skipped))
+    } else if a.late > 0 {
+        Some(format!("VST поздно {}", a.late))
+    } else {
+        None
+    }
+}
+
+impl Live {
+    pub(super) fn host_audio_alert(&self, compact: bool) -> Option<Stateful<Div>> {
+        let a = self.host.audio?;
+        let text = audio_warning(a)?;
+        let ink = match (compact, a.failed > 0 || a.skipped > 0) {
+            (true, _) => self.colors().alert(),
+            (false, true) => RED,
+            (false, false) => GOLD,
+        };
+        let hint: SharedString = format!(
+            "Windows VST с запуска движка\nПоздних ответов со звуком  {}\nВызовов без обработки  {}\nСейчас отключено мостов  {}\nСчитаются вызовы всех вставок. Целостность записи проверяйте отдельно.",
+            a.late, a.skipped, a.failed
+        ).into();
+        Some(
+            label(text, ink)
+                .id(if compact { "vst-bottom" } else { "vst-top" })
+                .tooltip(move |_, app| app.new(|_| icons::Hint(hint.clone())).into()),
+        )
+    }
+}
+
 pub(super) fn host_dir() -> Option<PathBuf> {
     Some(
         std::env::current_exe()
@@ -473,6 +508,7 @@ impl Panel {
 }
 pub(super) struct Rack {
     owner: WindowHandle<Live>,
+    pub(super) audio: Option<WindowsAudio>,
     key_target: Rc<Cell<Option<u64>>>,
     pub settings: Settings,
     observed: std::sync::Weak<daw_control::engine::Music>,
@@ -492,6 +528,7 @@ impl Rack {
         let (updates, pictures) = mpsc::channel();
         Self {
             owner,
+            audio: None,
             key_target: Default::default(),
             updates,
             pictures,
@@ -556,6 +593,7 @@ impl Rack {
                 || json!({"target":null,"size":null,"bounds":null,"floating":false}),
             );
         status["private"] = json!(self.private());
+        status["audio"] = json!(self.audio);
         status["settings"] = json!(self.settings);
         status["editors"] = Value::Array(self.panels.iter().map(Panel::status).collect());
         status
@@ -1448,7 +1486,19 @@ impl Live {
 
 #[cfg(test)]
 mod tests {
-    use super::Settings;
+    use super::{Settings, WindowsAudio, audio_warning};
+
+    #[test]
+    fn distinguish_late_audio_from_bypassed_calls_and_current_faults() {
+        let mut a = WindowsAudio::default();
+        assert!(audio_warning(a).is_none());
+        a.late = 4;
+        assert_eq!(audio_warning(a).as_deref(), Some("VST поздно 4"));
+        a.skipped = 2;
+        assert_eq!(audio_warning(a).as_deref(), Some("VST обход 2"));
+        a.failed = 1;
+        assert_eq!(audio_warning(a).as_deref(), Some("VST сбой 1"));
+    }
 
     #[test]
     fn isolate_unless_explicitly_grouped() {

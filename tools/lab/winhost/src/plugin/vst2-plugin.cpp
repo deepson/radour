@@ -147,6 +147,11 @@ extern "C" YABRIDGE_EXPORT unsigned dawlab_v1_failed_instances() noexcept {
     return dawlab::failed_instances.load();
 }
 
+extern "C" YABRIDGE_EXPORT void dawlab_v1_audio_counts(uint64_t* late, uint64_t* skipped) noexcept {
+    if (late) *late = dawlab::late_replies.load(std::memory_order_relaxed);
+    if (skipped) *skipped = dawlab::skipped_calls.load(std::memory_order_relaxed);
+}
+
 // Cumulative successful SHM channel copies, queried outside the audio callback.
 extern "C" YABRIDGE_EXPORT uint64_t dawlab_v1_channel_copies(AEffect* fx) noexcept {
     return static_cast<Vst2PluginBridge*>(fx->ptr3)->copies_.load(std::memory_order_relaxed);

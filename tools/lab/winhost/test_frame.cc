@@ -121,13 +121,35 @@ int main() {
     // Budget the actual configured quantum. Verify uses a separate worker.
     setenv("DAWLAB_HOST_LIVE", "1", 1);
     dawlab::Budget audio;
-    for (auto block : {64, 128, 512, 1024, 2048}) {
+    for (auto block : {64, 128, 256, 512, 1024, 2048}) {
         audio.configure(48000, block);
         const auto limit = int64_t(block)*900000000/48000;
         assert(audio.audio_ns()==limit && audio.audio_ns(true)==audio.offline_ns);
+        for (bool playing : {false,true}) {
+            for (bool recording : {false,true}) {
+                dawlab::AudioWindow w(audio,false,playing,recording);
+                assert(w.soft==limit);
+                assert(w.hard==(playing && !recording ? std::max<int64_t>(limit,19200000) : limit));
+                assert(dawlab::AudioWindow(audio,true,playing,recording).hard==audio.offline_ns);
+            }
+        }
     }
     audio.configure(96000,0);
     assert(audio.audio_ns()==19200000);
+    audio.configure(8000,1048576);
+    assert(audio.audio_ns()==50000000);
+    audio.configure(48000,128);
+    {
+        dawlab::AudioDeadline call({audio,false,true,false});
+        assert(dawlab::deadline_ns >= call.started + 19200000);
+        std::this_thread::sleep_for(std::chrono::milliseconds(4));
+        call.received();
+        assert(dawlab::late_replies==1 && dawlab::skipped_calls==0);
+    }
+    assert(dawlab::deadline_ns==0);
+    dawlab::skip_audio();
+    assert(dawlab::skipped_calls==1 && dawlab::late_replies==1);
     unsetenv("DAWLAB_HOST_LIVE");
     assert(dawlab::Budget{}.audio_ns()==dawlab::Budget::offline_ns);
+    assert(dawlab::AudioWindow(dawlab::Budget{},false,true,false).hard==audio.offline_ns);
 }

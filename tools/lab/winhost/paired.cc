@@ -31,6 +31,8 @@ constexpr int rate = 48000, slots = 4, banks = 17;
 constexpr std::array<float, slots> levels{.5f, 1.f, .25f, .96875f};
 int block;
 bool native;
+bool record_flag;
+thread_local VstTimeInfo transport{};
 
 void check(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
@@ -41,6 +43,10 @@ intptr_t callback(AEffect*, int op, int, intptr_t, void*, float) {
         case audioMasterVersion: return 2400;
         case audioMasterGetSampleRate: return rate;
         case audioMasterGetBlockSize: return block;
+        case audioMasterGetTime:
+            transport.sampleRate = rate;
+            transport.flags = kVstTransportPlaying | (record_flag ? kVstTransportRecording : 0);
+            return reinterpret_cast<intptr_t>(&transport);
         case audioMasterGetCurrentProcessLevel: return 2;
         case audioMasterWillReplaceOrAccumulate: return 1;
         default: return 0;
@@ -126,7 +132,7 @@ struct Trial {
     Buffer a, b;
     std::vector<Tick> processing, finish;
     Scheduling before, after;
-    int warmup = rate / block, current = -warmup;
+    int warmup = (rate + block - 1) / block, current = -warmup;
     std::atomic<int> xruns{0};
     std::atomic<bool> done{false};
     int misses = 0, xruns_before = 0, measured_xruns = 0;
@@ -142,6 +148,10 @@ struct Trial {
     using Counter = uint64_t (*)(AEffect*);
     Counter counter = nullptr;
     uint64_t copies = 0;
+    using Counts = void (*)(uint64_t*, uint64_t*);
+    Counts counts = nullptr;
+    uint64_t late = 0, skipped = 0;
+    std::array<Tick, slots> last_calls{}, max_call{}, first_bad_calls{};
 
     uint64_t read_copies() {
         uint64_t sum = 0;
@@ -173,18 +183,25 @@ struct Trial {
             check(module, "missing loaded DSP");
             counter = reinterpret_cast<Counter>(dlsym(module, "dawlab_v1_channel_copies"));
             check(counter, "missing copy counter");
+            counts = reinterpret_cast<Counts>(dlsym(module, "dawlab_v1_audio_counts"));
+            check(counts, "missing audio counters");
             dlclose(module);
         }
     }
 
     Buffer& render(Buffer& input) {
         Buffer* from = &input;
+        auto start = now();
         for (int i = 0; i < slots; ++i) {
             auto* fx = chain[i]->fx;
             auto* to = i % 2 ? &b : &a;
             float* in[] = {from->data(), from->data() + block};
             float* out[] = {to->data(), to->data() + block};
             fx->processReplacing(fx, in, out, block);
+            const auto stop = now();
+            last_calls[i] = stop - start;
+            if (current >= 0) max_call[i] = std::max(max_call[i], last_calls[i]);
+            start = stop;
             from = to;
         }
         return *from;
@@ -201,6 +218,7 @@ struct Trial {
         if (current == 0) {
             xruns_before = xruns.load();
             copies = read_copies();
+            if (counts) counts(&late, &skipped);
             if (counter) for (int i = 0; i < slots; ++i)
                 initial_copies[i] = counter(chain[i]->fx);
         }
@@ -209,6 +227,7 @@ struct Trial {
         jack_time_t start_us, next_us;
         float period;
         const int rc = jack_get_cycle_times(client, &frame, &start_us, &next_us, &period);
+        transport.samplePos = double(current + warmup)*block;
         const Tick start = now();
         auto& result = render(source[bank]);
         const Tick end = now();
@@ -230,6 +249,7 @@ struct Trial {
             if (!mismatch_count++) {
                 first_bad = current;
                 first_bad_time = end - start;
+                first_bad_calls = last_calls;
                 for (int i = 0; i < block*2; ++i) {
                     if (std::memcmp(&result[i], &reference[bank][i], sizeof(float))) {
                         first_index = i;
@@ -245,6 +265,12 @@ struct Trial {
         }
         if (++current == int(processing.size())) {
             copies = read_copies() - copies;
+            if (counts) {
+                uint64_t l, s;
+                counts(&l, &s);
+                late = l - late;
+                skipped = s - skipped;
+            }
             measured_xruns = xruns.load() - xruns_before;
             after.read();
             done.store(true);
@@ -285,7 +311,10 @@ struct Trial {
     }
 
     void report(bool gui) {
-        Json row = {{"schema", 2}, {"sample_rate", rate}, {"block_size", block},
+        Json row = {{"schema", 3}, {"sample_rate", rate}, {"block_size", block},
+                    {"record_flag", record_flag}, {"max_call_ns_by_slot", max_call},
+                    {"late_replies", counts ? Json(late) : Json(nullptr)},
+                    {"skipped_calls", counts ? Json(skipped) : Json(nullptr)},
                     {"cycles", current}, {"warmup", warmup}, {"elapsed_ns", last - first},
                     {"seconds", double(current)*block/rate}, {"instances", slots}, {"gui", gui},
                     {"levels", levels}, {"shm_channel_copies", copies}, {"xruns", measured_xruns}, {"latency_samples", latency},
@@ -303,6 +332,7 @@ struct Trial {
             row.update(Json{{"reason", mismatch_count ? "pcm_mismatch" : "missing_copies"},
                 {"missing_exchanges_by_slot", missing}, {"mismatches", mismatch_count},
                 {"warmup_mismatches", bad_warmup}, {"first_bad_cycle", first_bad},
+                {"first_bad_calls_ns", first_bad_calls},
                 {"last_bad_cycle", last_bad}, {"first_bad_processing_ns", first_bad_time},
                 {"first_bad_sample", first_index}, {"expected", expected}, {"actual", actual},
                 {"copies_at_first_mismatch", first_copies}});
@@ -320,7 +350,8 @@ int main(int argc, char** argv) try {
     check(XInitThreads(), "XInitThreads");
     block = std::stoi(argv[1]);
     const int cycles = std::stoi(argv[2]);
-    check((block == 64 || block == 128) && cycles > 0 && cycles <= 1000000, "range");
+    check(block >= 64 && block <= 1024 && !(block & (block-1)) && cycles > 0 && cycles <= 1000000, "range");
+    record_flag = std::getenv("LAB_RECORD_FLAG") != nullptr;
     native = std::string(argv[3]) == "native";
     std::array<Entry, 2> entries{};
     for (int i = 0; i < 2; ++i) {

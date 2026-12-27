@@ -34,6 +34,8 @@ def run_fixture():
     parser.add_argument("--external", action="store_true", help="Switch from a populated catalog to an existing Wine prefix")
     parser.add_argument("--journey", action="store_true", help="cue, take, room, key send, VST failure and recovery in one project")
     parser.add_argument("--ui-fault", action="store_true", help="check GPUI warning and save after losing VST2")
+    parser.add_argument("--quantum", type=int, default=512, choices=(64, 128, 256, 512, 1024),
+                        help="private JACK quantum for --faults (default 512)")
     parser.add_argument("--faults", choices=["dry", "all", "v2-crash", "v2-hang", "v3-crash",
                                               "v3-hang", "group-crash", "group-hang"],
                         help="exercise capture and export directly in libardour")
@@ -46,6 +48,8 @@ def run_fixture():
         parser.error("--ui-fault requires --embedded")
     if opt.faults and (opt.embedded or opt.external or opt.discover_only):
         parser.error("run --faults separately from GUI checks")
+    if not opt.faults and opt.quantum != 512:
+        parser.error("--quantum requires --faults")
     client = opt.gpui.resolve()
     root = (opt.engine_root or HERE.parents[2]).resolve()
     with tempfile.TemporaryDirectory() as tmp:
@@ -77,7 +81,7 @@ def run_fixture():
         (folder/"runtime").mkdir(0o700)
         config = folder/"home/.config/pipewire/pipewire.conf.d"
         config.mkdir(parents=True)
-        (config/"test.conf").write_text(CONFIG.replace("QUANTUM", "512"))
+        (config/"test.conf").write_text(CONFIG.replace("QUANTUM", str(opt.quantum)))
         cmd = ["bwrap", "--die-with-parent", "--unshare-net", "--unshare-pid", "--clearenv",
                "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/run"]
         mounts = ["/usr", "/etc", "/bin", "/lib", "/lib64"]
@@ -93,7 +97,7 @@ def run_fixture():
         if opt.faults or opt.ui_fault:
             cmd.extend(["--ro-bind", HERE.parent/"winhost", "/winhost"])
         if opt.faults:
-            cmd.extend(["--setenv", "TEST_FAULTS", opt.faults])
+            cmd.extend(["--setenv", "TEST_FAULTS", opt.faults, "--setenv", "TEST_QUANTUM", str(opt.quantum)])
         if opt.journey:
             cmd.extend(["--setenv", "TEST_JOURNEY", "1"])
         if opt.ui_fault:
@@ -697,6 +701,11 @@ def private():
         faults.inject(pid, signal.SIGKILL)
         wait(lambda: "Сбой Windows VST" in call("workspace.status")["notice"])
         assert "Lab Click Probe" in call("workspace.status")["notice"]
+        def reported():
+            counts = call("workspace.status")["plugin_host"]["audio"]
+            return counts and counts["failed"] == 1 and counts["skipped"] > 0
+        wait(reported)
+        print("PASS GPUI DSP counters", call("workspace.status")["plugin_host"]["audio"], flush=True)
         assert windows()[0]["controls"][0]["display"] == "VST ERR"
         assert windows()[1]["controls"][0]["value"] == .5
         shot("fault")

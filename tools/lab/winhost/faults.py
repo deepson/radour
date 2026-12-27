@@ -191,12 +191,22 @@ def record(session, fault, grouped, source):
     time.sleep(.35)
     middle = p.call("transport.status")
     assert middle["recording"] and middle["sample"] > 0
+    if fault:
+        counts = middle["windows_audio"]
+        assert counts["failed"] == 0, counts
+    else:
+        assert "windows_audio" not in middle
     mid_xruns, mid_frame = position(source)
     if fault:
         inject(hosts[module], sig)
     time.sleep(.45)
     end = p.call("transport.status")
     assert end["recording"] and end["sample"] > middle["sample"] + 12000
+    if fault:
+        after = end["windows_audio"]
+        assert after["failed"] == (2 if grouped else 1), after
+        assert after["skipped"] > counts["skipped"] and after["late"] >= counts["late"], after
+        print("PASS visible during recording", after, flush=True)
     result = p.call("take.finish")
     last_xruns, last_frame = position(source)
     print("JACK source at injection/end", mid_frame-start_frame, last_frame-start_frame,
@@ -237,6 +247,8 @@ def record(session, fault, grouped, source):
     # state, then mute just the new take to compare to the pre-fault mix.
     reopened = open_peer(f, True)
     assert levels(reopened) == (LEVELS if fault else []), levels(reopened)
+    if fault:
+        assert reopened.call("transport.status")["windows_audio"]["failed"] == 0
     assert row in reopened.call("session.regions")
     reopened.call("mixer.mute", row["track_id"], True)
     reopened.call("session.save")
@@ -248,6 +260,10 @@ def exercise(directory, mode):
     if (Path(__file__) != Path("/winhost/faults.py") or Path.cwd() != Path("/test")
             or os.environ["HOME"] != "/test/home" or Path("/dev/snd").exists()):
         raise RuntimeError("private fixture only")
+    quantum = os.environ["TEST_QUANTUM"]
+    assert int(quantum) in (64, 128, 256, 512, 1024)
+    print("Private JACK quantum", quantum, flush=True)
+    (directory/"host.json").write_text('{"group":0,"realtime":false}')
     if mode == "dry":
         session = duplicate(Path("/examples/Studio/Studio.ardour"))
     else:
@@ -259,7 +275,7 @@ def exercise(directory, mode):
         if mode == "all":
             assert render(session, pause=True) == reference
             print("PASS offline 50 ms delay, live flag in parent, exact PCM", flush=True)
-    with sp.Popen(["/test/dry-input"], stdin=sp.PIPE, stdout=sp.PIPE, text=True) as source:
+    with sp.Popen(["/test/dry-input", quantum], stdin=sp.PIPE, stdout=sp.PIPE, text=True) as source:
         output = source.stdout.readline().strip()
         assert output == "dry-oracle:signal", output
         sp.run(["pw-link", output, "synthetic-input:input_MONO"], check=True, timeout=5)
@@ -269,7 +285,7 @@ def exercise(directory, mode):
                 return
             for grouped in (False, True):
                 if grouped:
-                    (directory/"host.json").write_text('{"group":2}')
+                    (directory/"host.json").write_text('{"group":2,"realtime":false}')
                 for module in MODULES[:1] if grouped else MODULES:
                     for sig in (signal.SIGKILL, signal.SIGSTOP):
                         name = ("group" if grouped else "v2" if module == MODULES[0] else "v3")

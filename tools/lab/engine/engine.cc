@@ -1192,6 +1192,7 @@ public:
 		}
 		if (op == "transport.status" || ui_read) {
 			auto result = transport ();
+			if (live) report_windows_audio (result);
 			if (live && !capture && !delivery && !fader_pass && windows_changed.exchange (false)) {
 				session.set_dirty ();
 				result["windows_changed"]=true;

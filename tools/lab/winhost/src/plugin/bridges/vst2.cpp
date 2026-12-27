@@ -648,6 +648,7 @@ void Vst2PluginBridge::do_process(T** inputs, T** outputs, int sample_frames) {
     // A dead child must never block the next cycle, overwrite the dry input,
     // or get its previous output mistaken for a newly processed block.
     auto bypass = [&] {
+        dawlab::skip_audio();
         if constexpr (replacing) {
             for (int ch = 0; ch < plugin_.numOutputs; ++ch) {
                 if (ch >= plugin_.numInputs)
@@ -744,7 +745,12 @@ void Vst2PluginBridge::do_process(T** inputs, T** outputs, int sample_frames) {
     // processing request parameters to the Wine plugin host so it can start
     // processing audio. This is why we don't need any explicit synchronisation.
     {
-        dawlab::Deadline timeout(budget_.audio_ns(request.current_process_level == 4));
+        // Ardour's vestige defines this flag. The bundled bridge header
+        // only exposes kVstTransportPlaying.
+        constexpr int recording = 1 << 3;
+        const int flags = request.current_time_info ? request.current_time_info->flags : 0;
+        dawlab::AudioDeadline timeout({budget_, request.current_process_level == 4,
+                                       bool(flags & kVstTransportPlaying), bool(flags & recording)});
         const bool live = budget_.live && request.current_process_level != 4;
         if (!sockets_.host_plugin_process_replacing_.exchange_ack(
                 request, live ? &pending_ack_ : nullptr)) {
@@ -756,6 +762,7 @@ void Vst2PluginBridge::do_process(T** inputs, T** outputs, int sample_frames) {
             }
             return bypass();
         }
+        timeout.received();
     }
     copies_.fetch_add(plugin_.numInputs + plugin_.numOutputs, std::memory_order_relaxed);
 
