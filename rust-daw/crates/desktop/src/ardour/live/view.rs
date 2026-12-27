@@ -300,6 +300,7 @@ pub(super) fn run(
                         old_images: Vec::new(),
                         displays: Default::default(),
                         seeking: None,
+                        marker_after_seek: MarkerAfterSeek::default(),
                         preferences: None,
                         manager: None,
                         chain_queue: None,
@@ -444,9 +445,42 @@ impl PlayStart {
     }
 }
 
+// A double click on an empty marker ruler first issues a seek on mouse-up.
+// The second press may arrive before the seek reply. Hold exactly one marker,
+// scoped to that seek and session revision, without queuing transport actions.
+#[derive(Default)]
+struct MarkerAfterSeek(Option<(u64, Value)>);
+
+impl MarkerAfterSeek {
+    fn finish(&mut self, revision: Option<u64>, success: bool) -> Option<Value> {
+        self.0
+            .take()
+            .and_then(|(expected, edit)| (success && revision == Some(expected)).then_some(edit))
+    }
+}
+
 #[cfg(test)]
 mod deferred_tests {
-    use super::{PlayStart, SavingTake};
+    use super::{MarkerAfterSeek, PlayStart, SavingTake, json};
+
+    #[test]
+    fn marker_waits_only_for_its_own_successful_seek() {
+        let marker = json!({"op":"location.section","start":243360});
+        for (current, ok) in [
+            (Some(3), true),
+            (Some(4), true),
+            (None, true),
+            (Some(3), false),
+        ] {
+            let mut pending = MarkerAfterSeek(Some((3, marker.clone())));
+            assert_eq!(
+                pending.finish(current, ok),
+                (ok && current == Some(3)).then_some(marker.clone())
+            );
+            assert!(pending.finish(Some(3), true).is_none());
+        }
+    }
+
     #[test]
     fn stop_during_cue_start_is_consumed_once() {
         let mut start = PlayStart::Idle;
@@ -524,6 +558,7 @@ struct Live {
     old_images: Vec<Arc<RenderImage>>,
     displays: displays::Displays,
     seeking: Option<i64>,
+    marker_after_seek: MarkerAfterSeek,
     preferences: Option<usize>,
     manager: Option<plugin_manager::Manager>,
     chain_queue: Option<insert_queue::Queue>,
@@ -1239,6 +1274,7 @@ impl Live {
                     self.offline = false;
                 }
                 Event::Offline(message) => {
+                    self.marker_after_seek = MarkerAfterSeek::default();
                     self.region_line = None;
                     self.observed.clear();
                     self.displays.reset(&mut self.old_images);
@@ -1441,6 +1477,10 @@ impl Live {
                     }
                 }
                 Event::Done(msg) | Event::TakeSaved(msg) => {
+                    let marker = self.marker_after_seek.finish(
+                        self.state.as_ref().map(|s| s.snap.version.revision),
+                        self.seeking.is_some() && msg.is_empty() && !take_saved,
+                    );
                     let step = self.saving_take.finish(take_saved);
                     self.finish_cue_text(&msg);
                     self.finish_queue(&msg);
@@ -1483,6 +1523,8 @@ impl Live {
                         && !self.offline
                     {
                         self.send(Action::Step(step));
+                    } else if let Some(edit) = marker {
+                        self.send(Action::Music(edit));
                     }
                 }
                 Event::Verified => {
@@ -1490,6 +1532,7 @@ impl Live {
                     return false;
                 }
                 Event::Failed(msg) => {
+                    self.marker_after_seek = MarkerAfterSeek::default();
                     self.saving_take = SavingTake::Idle;
                     self.play_start = PlayStart::Idle;
                     self.failed = true;

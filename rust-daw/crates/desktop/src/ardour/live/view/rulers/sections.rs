@@ -86,10 +86,15 @@ impl Live {
         if let Some(cue) = cue {
             edit["cue"] = json!(cue)
         }
+        let revision = s.snap.version.revision;
         if !self.views.current.timing.visible(row) {
             self.change(|p| p.timing.set(row, true))
         }
-        self.send(Action::Music(edit))
+        if self.waiting && self.seeking == Some(at) {
+            self.marker_after_seek.0 = Some((revision, edit));
+        } else {
+            self.send(Action::Music(edit))
+        }
     }
 
     pub(super) fn section_bands(
