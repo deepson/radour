@@ -37,9 +37,12 @@ const USAGE: &str = "Radour · Rust / GPUI
   daw-lab --list-takes FILE.ardour TRACK_ID
   daw-lab --analyze-playlist FILE.ardour TRACK_ID [--range START END] [--layout F,F,F,LFE,S,S] [--profile FILE.jsonl] [--edges strict|voice [--threshold-dbfs DB]]
   daw-lab --analyze-strip FILE.ardour TRACK_ID [--local-spline] [параметры --analyze-playlist]
+  daw-lab --analyze-mix FILE.ardour BUS_ID [--local-spline] [параметры --analyze-playlist]
   daw-lab --compare-takes FILE.ardour REGION_A REGION_B --fps 60/1 [--ceiling -1] [--out AB.wav]
   daw-lab --render-playlist FILE.ardour TRACK_ID --out FILE [--container wav|aiff|caf|w64] [--range START END] [--bwf] [--format f32|s16|s24] [--tpdf-seed N] [--normalize LUFS --ceiling DBTP [--layout F,F]]
   daw-lab --render-strip FILE.ardour TRACK_ID --out FILE [--local-spline] [те же параметры]
+  daw-lab --render-mix FILE.ardour BUS_ID --out FILE [--local-spline] [параметры --render-playlist]
+--render-mix и --analyze-mix обрабатывают внутренние соединения до выбранной шины или мастера. Идентификаторы шин показывает --list-playlists.
 --render-playlist сохраняет аудиорегионы до микшера. Границы в отсчётах, END не включён.
 --render-strip учитывает трим и фейдер (включая Play в AudioTime), полярность, заглушение и панораму дорожки. --local-spline вычисляет Curved на коротких локальных отрезках. Без мастера. Неподдерживаемая обработка вызывает ошибку.
   daw-lab --new NAME [--out DIR] [--mcp | --lua SCRIPT.lua]
@@ -107,7 +110,8 @@ fn run() -> media::Result<()> {
         return ardour::playlist::levels::list_takes(&path, &track);
     }
     use ardour::playlist::SignalPoint;
-    let analyze_strip = args.peek().is_some_and(|s| s == "--analyze-strip");
+    let analyze_mix = args.peek().is_some_and(|s| s == "--analyze-mix");
+    let analyze_strip = analyze_mix || args.peek().is_some_and(|s| s == "--analyze-strip");
     if analyze_strip || args.peek().is_some_and(|s| s == "--analyze-playlist") {
         args.next();
         let path = next(&mut args)?;
@@ -160,7 +164,9 @@ fn run() -> media::Result<()> {
             return Err("Порог --threshold-dbfs применим только вместе с --edges".into());
         }
         return ardour::playlist::levels::analyze(
-            if analyze_strip {
+            if analyze_mix {
+                SignalPoint::Mix { local_spline }
+            } else if analyze_strip {
                 SignalPoint::Strip { local_spline }
             } else {
                 SignalPoint::Playlist
@@ -202,7 +208,8 @@ fn run() -> media::Result<()> {
         }
         return ardour::playlist::levels::compare(&path, [&a, &b], fps, ceiling, out.as_deref());
     }
-    let after_strip = args.peek().is_some_and(|s| s == "--render-strip");
+    let render_mix = args.peek().is_some_and(|s| s == "--render-mix");
+    let after_strip = render_mix || args.peek().is_some_and(|s| s == "--render-strip");
     if after_strip || args.peek().is_some_and(|s| s == "--render-playlist") {
         args.next();
         let path = next(&mut args)?;
@@ -285,7 +292,9 @@ fn run() -> media::Result<()> {
             _ => return Err(USAGE.into()),
         };
         let format = ardour::playlist::Format {
-            point: if after_strip {
+            point: if render_mix {
+                SignalPoint::Mix { local_spline }
+            } else if after_strip {
                 SignalPoint::Strip { local_spline }
             } else {
                 SignalPoint::Playlist

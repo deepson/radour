@@ -103,6 +103,39 @@ def check(kit):
         print("PASS offline Rust playlist launch, range and WAV")
         def report(*cmd):
             return json.loads(subprocess.check_output([launcher, *cmd], cwd=dest, env=env, timeout=60))
+        # The Base fixture has one unity stereo track connected directly to
+        # the master. Both post-fader taps must agree, including on a seek.
+        base_before = base.read_bytes()
+        routes = report("--list-playlists", base)
+        source, = routes["tracks"]
+        master, = (r for r in routes["buses"] if r["master"])
+        interval = ("--range", "5", "72005")
+        strip = report("--analyze-strip", base, source["id"], *interval)
+        mix = report("--analyze-mix", base, master["id"], *interval)
+        if (strip["point"] != "strip" or strip["track"] != source["id"]
+                or mix["point"] != "mix" or mix["bus"] != master["id"]
+                or mix["start"] != 5 or mix["end"] != 72005 or mix["local_spline"]
+                or mix["levels"] != strip["levels"] or mix["levels"]["channels"] != 2
+                or mix["levels"]["frames"] != 72000 or mix["levels"]["integrated_lufs"] is None):
+            raise SystemExit("Incorrect strip or master analysis")
+        for tap, route in (("strip", source), ("mix", master)):
+            output = dest / (tap + ".wav")
+            result = report("--render-" + tap, base, route["id"], "--out", output, *interval,
+                            "--bwf", "--normalize", "-23", "--ceiling", "-1")
+            wav = output.read_bytes()
+            if (result["point"] != tap or result["frames"] != 72000 or b"bext" not in wav
+                    or len(wav) - wav.index(b"data") - 8 != 72000 * 2 * 4):
+                raise SystemExit("Incorrect post-fader normalized BWF")
+        if (dest / "strip.wav").read_bytes() != (dest / "mix.wav").read_bytes():
+            raise SystemExit("Unity master differs from its single input")
+        # Never pass off unprocessed material as the sound of the Studio chain.
+        blocked = dest / "unsupported.wav"
+        failure = subprocess.run([launcher, "--render-strip", session, track["id"], "--out", blocked],
+                                 cwd=dest, env=env, timeout=60, capture_output=True)
+        if (failure.returncode == 0 or b"lv2" not in failure.stderr.lower() or blocked.exists()
+                or base.read_bytes() != base_before or session.read_bytes() != before):
+            raise SystemExit("Unsafe post-fader render with an active plugin or changed session")
+        print("PASS offline Rust strip, master, gain verification and rejection of active plugins")
         takes = report("--list-takes", session, track["id"])["regions"]
         levels = report("--analyze-playlist", session, track["id"], "--range", "108000", "172800")["levels"]
         if levels["frames"] != 64800 or levels["integrated_lufs"] is None:

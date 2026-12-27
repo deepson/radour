@@ -109,15 +109,12 @@ pub(super) struct Delivery {
 }
 
 impl Delivery {
-    pub(super) fn from_route(
-        xml: &str,
-        id: &str,
-        channels: usize,
+    pub(super) fn from_state(
+        (strip, levels, pan): (Strip, Levels, PanLevels),
         rate: u32,
         clock: u64,
         local: bool,
     ) -> Result<Self> {
-        let (strip, levels, pan) = strip::with_pan(xml, id, channels)?;
         if rate == 0 || clock == 0 || !clock.is_multiple_of(u64::from(rate)) {
             return Err("Нужна целая шкала superclock для уровня дорожки".into());
         }
@@ -209,13 +206,7 @@ impl Delivery {
         self.strip.outputs
     }
 
-    pub(super) fn read(
-        &mut self,
-        disk: &mut DiskPlaylist<File>,
-        at: i64,
-        pcm: &mut [f32],
-    ) -> Result<()> {
-        let n = pcm.len() / self.channels();
+    pub(super) fn read(&mut self, disk: &mut DiskPlaylist<File>, at: i64, n: usize) -> Result<()> {
         for (c, data) in self
             .inputs
             .iter_mut()
@@ -225,11 +216,33 @@ impl Delivery {
             disk.read(c, at, &mut data[..n])
                 .map_err(|e| format!("Ошибка чтения на позиции {at} · {e:?}"))?;
         }
-        self.mix(at, pcm)
+        self.process(at, n)
     }
 
+    pub(super) fn input(&mut self, ch: usize, n: usize) -> &mut [f32] {
+        &mut self.inputs[ch][..n]
+    }
+
+    pub(super) fn output(&self, ch: usize, n: usize) -> &[f32] {
+        &self.outputs[ch][..n]
+    }
+
+    pub(super) fn interleave(&self, pcm: &mut [f32]) {
+        for (i, frame) in pcm.chunks_exact_mut(self.channels()).enumerate() {
+            for (to, from) in frame.iter_mut().zip(self.outputs.iter()) {
+                *to = from[i];
+            }
+        }
+    }
+
+    #[cfg(test)]
     fn mix(&mut self, at: i64, pcm: &mut [f32]) -> Result<()> {
-        let n = pcm.len() / self.channels();
+        self.process(at, pcm.len() / self.channels())?;
+        self.interleave(pcm);
+        Ok(())
+    }
+
+    pub(super) fn process(&mut self, at: i64, n: usize) -> Result<()> {
         let channels = self.strip.invert.len();
         let [l, r] = &mut self.inputs;
         let mut both = [&mut l[..n], &mut r[..n]];
@@ -247,7 +260,9 @@ impl Delivery {
         }
         self.gain.run(dry, at, self.unit)?;
         if self.strip.mute {
-            pcm.fill(0.);
+            for channel in self.outputs.iter_mut().take(self.strip.outputs) {
+                channel[..n].fill(0.);
+            }
             return Ok(());
         }
         let inputs = [&l[..n], &r[..n]];
@@ -269,12 +284,10 @@ impl Delivery {
         } else {
             copy_to_outputs(src, dst)?;
         }
-        for (i, frame) in pcm.chunks_exact_mut(dst.len()).enumerate() {
-            for (to, from) in frame.iter_mut().zip(dst.iter()) {
-                *to = from[i];
-            }
+        for plane in dst {
+            finite(plane)?;
         }
-        finite(pcm)
+        Ok(())
     }
 }
 

@@ -31,6 +31,8 @@ use std::path::Path;
 
 mod delivery;
 pub(crate) mod levels;
+mod mix;
+mod network;
 mod strip;
 
 const PAGE: usize = 4096;
@@ -267,8 +269,29 @@ mod portable {
     }
 }
 
+// Session::open has already enforced the session XML size limit.
+// Cap the node count and share the tree between routes, playlists and ports.
+fn parse_graph(xml: &str) -> Result<Document<'_>> {
+    Ok(Document::parse_with_options(
+        xml,
+        roxmltree::ParsingOptions {
+            nodes_limit: 1_000_000,
+            ..Default::default()
+        },
+    )?)
+}
+
+enum Source {
+    Playlist(Box<DiskPlaylist<File>>),
+    Graph(mix::Graph),
+}
 struct TrackReader {
-    delivery: Option<delivery::Delivery>,
+    source: Source,
+    sources: Vec<SourceVersion>,
+    channels: usize,
+    end: i64,
+}
+struct DiskTrack {
     disk: DiskPlaylist<File>,
     sources: Vec<SourceVersion>,
     channels: usize,
@@ -276,13 +299,27 @@ struct TrackReader {
 }
 
 fn reader(session: &Session, id: &str, isolate: Option<&str>) -> Result<TrackReader> {
+    let doc = Document::parse(&session.xml)?;
+    let raw = disk_track(session, doc.root_element(), id, isolate)?;
+    Ok(TrackReader {
+        source: Source::Playlist(Box::new(raw.disk)),
+        sources: raw.sources,
+        channels: raw.channels,
+        end: raw.end,
+    })
+}
+
+fn disk_track(
+    session: &Session,
+    root: Node<'_, '_>,
+    id: &str,
+    isolate: Option<&str>,
+) -> Result<DiskTrack> {
     let track = session
         .tracks
         .iter()
         .find(|t| t.id == id)
         .ok_or("Нет аудиодорожки с таким ID")?;
-    let doc = Document::parse(&session.xml)?;
-    let root = doc.root_element();
     let unit = session.clock / u64::from(session.rate);
     if !session.clock.is_multiple_of(u64::from(session.rate)) {
         return Err("Дробная шкала superclock не поддерживается".into());
@@ -377,8 +414,7 @@ fn reader(session: &Session, id: &str, isolate: Option<&str>) -> Result<TrackRea
     let plan = PreparedPlaylist::new(placements, MAX_SEGMENTS)?;
     let disk = DiskPlaylist::from_files(plan, files, inputs, session.rate, channels, PAGE)
         .map_err(|e| format!("Не удалось открыть звуковые источники · {e:?}"))?;
-    Ok(TrackReader {
-        delivery: None,
+    Ok(DiskTrack {
         disk,
         sources,
         channels,
@@ -396,32 +432,30 @@ impl TrackReader {
             return Err("Нужен непустой диапазон до 4294967295 отсчётов".into());
         }
         let mut channel = vec![0_f32; PAGE];
-        if let Some(strip) = &mut self.delivery {
-            strip.begin_pass()?;
+        if let Source::Graph(graph) = &mut self.source {
+            graph.begin_pass()?;
         }
         let mut pcm = vec![0_f32; PAGE * self.channels];
         let mut at = start;
         while at < end {
             let n = (end - at).min(PAGE as i64) as usize;
             let block = &mut pcm[..n * self.channels];
-            if let Some(strip) = &mut self.delivery {
-                strip.read(&mut self.disk, at, block)?;
-                sink(block)?;
-                at += n as i64;
-                continue;
-            }
-            for c in 0..self.channels {
-                self.disk
-                    .read(c, at, &mut channel[..n])
-                    .map_err(|e| format!("Ошибка чтения на позиции {at} · {e:?}"))?;
-                for (&value, frame) in channel[..n]
-                    .iter()
-                    .zip(block.chunks_exact_mut(self.channels))
-                {
-                    if !value.is_finite() {
-                        return Err("Недопустимый отсчёт".into());
+            match &mut self.source {
+                Source::Graph(graph) => graph.read(at, block)?,
+                Source::Playlist(disk) => {
+                    for c in 0..self.channels {
+                        disk.read(c, at, &mut channel[..n])
+                            .map_err(|e| format!("Ошибка чтения на позиции {at} · {e:?}"))?;
+                        for (&value, frame) in channel[..n]
+                            .iter()
+                            .zip(block.chunks_exact_mut(self.channels))
+                        {
+                            if !value.is_finite() {
+                                return Err("Недопустимый отсчёт".into());
+                            }
+                            frame[c] = value;
+                        }
                     }
-                    frame[c] = value;
                 }
             }
             sink(block)?;
@@ -450,9 +484,25 @@ pub(crate) fn list(path: &Path) -> Result<()> {
             })
         })
         .collect();
+    let doc = Document::parse(&s.xml)?;
+    let buses: Vec<_> = child(doc.root_element(), "Routes")?
+        .children()
+        .filter(|r| r.has_tag_name("Route"))
+        .filter_map(|r| {
+            let info = r.children().find(|p| p.has_tag_name("PresentationInfo"))?;
+            let flags = info.attribute("flags")?;
+            let master = flags.split(',').any(|f| f == "MasterOut");
+            if !master && !flags.split(',').any(|f| f == "AudioBus") {
+                return None;
+            }
+            Some(serde_json::json!({
+                "id": r.attribute("id")?, "name": r.attribute("name")?, "master": master
+            }))
+        })
+        .collect();
     println!(
         "{}",
-        serde_json::json!({"rate":s.rate,"recovery":s.recovery,"tracks":tracks})
+        serde_json::json!({"rate":s.rate,"recovery":s.recovery,"tracks":tracks,"buses":buses})
     );
     Ok(())
 }
@@ -503,31 +553,26 @@ fn destination(
 pub(crate) enum SignalPoint {
     Playlist,
     Strip { local_spline: bool },
+    Mix { local_spline: bool },
 }
 
 impl SignalPoint {
     fn reader(self, session: &Session, id: &str) -> Result<TrackReader> {
-        let mut track = reader(session, id, None)?;
-        if let Self::Strip { local_spline } = self {
-            let strip = delivery::Delivery::from_route(
-                &session.xml,
-                id,
-                track.channels,
-                session.rate,
-                session.clock,
-                local_spline,
-            )?;
-            track.channels = strip.channels();
-            track.delivery = Some(strip);
+        match self {
+            Self::Playlist => reader(session, id, None),
+            Self::Strip { local_spline } => mix::Graph::prepare(session, id, false, local_spline),
+            Self::Mix { local_spline } => mix::Graph::prepare(session, id, true, local_spline),
         }
-        Ok(track)
     }
 
     fn annotate(self, report: &mut serde_json::Value) {
-        if let Self::Strip { local_spline } = self {
-            report["point"] = "strip".into();
-            report["local_spline"] = local_spline.into();
-        }
+        let (point, local) = match self {
+            Self::Playlist => return,
+            Self::Strip { local_spline } => ("strip", local_spline),
+            Self::Mix { local_spline } => ("mix", local_spline),
+        };
+        report["point"] = point.into();
+        report["local_spline"] = local.into();
     }
 }
 
@@ -624,6 +669,10 @@ pub(crate) fn render(
         start,
         end,
         match format.point {
+            SignalPoint::Mix {
+                local_spline: false,
+            } => "выход шины",
+            SignalPoint::Mix { local_spline: true } => "выход шины · локальные сплайны",
             SignalPoint::Playlist => "до обработки дорожки",
             SignalPoint::Strip {
                 local_spline: false,

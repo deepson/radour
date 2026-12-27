@@ -2,7 +2,9 @@
 //! Read a track or bus from its disk or port input to the main output
 //! ports. Never instantiate plug-ins or follow port connections.
 //! State conventions: libs/ardour/{route,track,audio_track,delivery}.cc.
-use roxmltree::{Document, Node};
+#[cfg(test)]
+use roxmltree::Document;
+use roxmltree::Node;
 
 mod bus;
 mod chain;
@@ -189,6 +191,7 @@ pub(super) fn with_levels(xml: &str, id: &str, channels: usize) -> Result<(Strip
 }
 
 /// Accept the synchronized Play group written by Pannable in Ardour 7003.
+#[cfg(test)]
 pub(super) fn with_pan(
     xml: &str,
     id: &str,
@@ -197,6 +200,7 @@ pub(super) fn with_pan(
     read(xml, id, channels, true, true)
 }
 
+#[cfg(test)]
 fn read(
     xml: &str,
     id: &str,
@@ -214,6 +218,7 @@ fn read(
     )
 }
 
+#[cfg(test)]
 fn document(xml: &str) -> Check<Document<'_>> {
     Document::parse(xml).map_err(|e| format!("Ошибка XML сессии · {e}"))
 }
@@ -228,6 +233,7 @@ pub(super) fn with_pan_root(
 }
 
 /// The input count is the number of main audio input ports, before panning.
+#[cfg(test)]
 pub(super) fn with_bus(xml: &str, id: &str, channels: usize) -> Check<(Strip, Levels, PanLevels)> {
     with_bus_root(document(xml)?.root_element(), id, channels)
 }

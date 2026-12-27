@@ -7,7 +7,7 @@ mod ports;
 #[cfg(test)]
 mod tests;
 
-use roxmltree::{Document, Node as Xml, ParsingOptions};
+use roxmltree::Node as Xml;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Node {
@@ -152,24 +152,18 @@ impl Route<'_, '_> {
     }
 }
 
+#[cfg(test)]
+fn plan(xml: &str, target: &str) -> Result<Vec<Node>, String> {
+    let doc = super::parse_graph(xml).map_err(|e| e.to_string())?;
+    from_root(doc.root_element(), target)
+}
+
 /// Plan only the upstream closure of the requested bus. The caller must sum
 /// each nonempty channel by copying the first buffer, then adding in f32 order.
-pub(super) fn plan(xml: &str, target: &str) -> Result<Vec<Node>, String> {
+pub(super) fn from_root(root: Xml<'_, '_>, target: &str) -> Result<Vec<Node>, String> {
     if !valid_id(target) {
         return Err("Укажите числовой ID выходной шины".into());
     }
-    if xml.len() > 64 * 1024 * 1024 {
-        return Err("XML сессии больше 64 МиБ".into());
-    }
-    let doc = Document::parse_with_options(
-        xml,
-        ParsingOptions {
-            nodes_limit: 1_000_000,
-            ..Default::default()
-        },
-    )
-    .map_err(|e| format!("Ошибка XML сессии Ardour — {e}"))?;
-    let root = doc.root_element();
     if !root.has_tag_name("Session")
         || root.tag_name().namespace().is_some()
         || attr(root, "version")? != "7003"

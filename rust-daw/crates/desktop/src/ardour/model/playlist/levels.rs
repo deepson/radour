@@ -148,6 +148,10 @@ pub(crate) fn analyze(
     let report = meter.finish();
     let mut result = json!({"track":id,"start":span.0,"end":span.1,"point":"playlist","layout":layout,"levels":report});
     point.annotate(&mut result);
+    if matches!(point, SignalPoint::Mix { .. }) {
+        result.as_object_mut().unwrap().remove("track");
+        result["bus"] = id.into();
+    }
     if let (Some(edge_meter), Some((preset, _))) = (edge_meter, edges) {
         let edges = edge_meter.finish()?;
         let absolute = |start: u64, end: u64| -> Result<[u64; 2]> {
