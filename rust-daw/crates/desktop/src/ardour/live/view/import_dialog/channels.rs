@@ -11,6 +11,7 @@ impl Dialog {
     }
 
     pub(super) fn reset_channels(&mut self) {
+        self.width = Width::None;
         if self.channels != Channels::Native {
             self.channels = Channels::Native;
             self.note = RESET.into();
@@ -41,34 +42,53 @@ impl Dialog {
         self.lane.is_some() && self.midi() == self.lane_midi && self.channels != Channels::Split
     }
 
-    pub(super) fn channel_error(&self) -> Option<&'static str> {
-        if let Audio::Ready(p) = &self.audio {
-            let count = p.selected().channels;
-            return match self.channels {
-                Channels::Native if count > 16 || count > 2 && self.target != 2 => Some(
-                    "На дорожке до двух каналов. Разделите звук клавишей C или выберите один канал",
-                ),
-                Channels::Split if count > 16 => {
-                    Some("Для разделения доступно до 16 каналов. Выберите один канал")
+    pub(super) fn channels_ready(&self) -> bool {
+        self.channel_error().is_none()
+            && (self.channels == Channels::Native
+                || matches!(self.audio, Audio::Ready(_))
+                || matches!(self.width, Width::Ready(_)))
+    }
+
+    pub(super) fn channel_error(&self) -> Option<&str> {
+        let (min, max, total) = match (&self.audio, &self.width) {
+            (Audio::Ready(p), _) => {
+                let count = p.selected().channels;
+                (count, count, usize::from(count))
+            }
+            (_, Width::Ready(info)) => (info.min, info.max, info.total),
+            (_, Width::Error(message)) if self.channels != Channels::Native => {
+                return Some(message);
+            }
+            _ => {
+                if self.channels != Channels::Native
+                    && self
+                        .checked
+                        .iter()
+                        .filter_map(|i| self.choices.get(*i))
+                        .any(|p| !supported(p))
+                {
+                    return Some(
+                        "Для выбора каналов нужен PCM, FLAC или звук видео. Нажмите 0 для обычного импорта",
+                    );
                 }
-                Channels::Mono(c) if c > count => {
-                    Some("Такого канала нет. Выберите номер в пределах числа каналов")
-                }
-                _ => None,
-            };
+                return None;
+            }
+        };
+        match self.channels {
+            Channels::Native if max > 16 => {
+                Some("Слишком много каналов. Выберите один нужный канал")
+            }
+            Channels::Native if max > 2 && self.target != 2 => Some(
+                "На дорожке до двух каналов. Разделите звук клавишей C или выберите один канал",
+            ),
+            Channels::Split if total > 16 => Some(
+                "После разделения допускается до 16 монофайлов. Уменьшите набор или выберите канал",
+            ),
+            Channels::Mono(c) if c > min => {
+                Some("Выбранного канала нет хотя бы в одном файле. Уменьшите номер")
+            }
+            _ => None,
         }
-        if self.channels != Channels::Native
-            && self
-                .checked
-                .iter()
-                .filter_map(|i| self.choices.get(*i))
-                .any(|p| !supported(p))
-        {
-            return Some(
-                "Для выбора каналов нужен PCM, FLAC или звук видео. Нажмите 0 для обычного импорта",
-            );
-        }
-        None
     }
 
     fn adjust_channel(&mut self, delta: i16) {
@@ -102,7 +122,13 @@ impl Dialog {
             Channels::Mono(n) => Some(n),
             _ => None,
         };
-        let mut row = pack().child(label("Каналы", INK).w(px(116.)));
+        let header = match &self.width {
+            Width::Loading(_) => "Каналы · …".into(),
+            Width::Ready(p) if p.min == p.max => format!("Каналы · {}", p.min),
+            Width::Ready(p) => format!("Каналы · {}–{}", p.min, p.max),
+            _ => "Каналы".to_string(),
+        };
+        let mut row = pack().child(label(header, INK).w(px(116.)));
         for (i, title, mode, on) in [
             (
                 0usize,
@@ -152,5 +178,97 @@ impl Dialog {
             );
         }
         row.child(label("1–9", MUTED).pl_1())
+    }
+}
+
+pub(super) enum Width {
+    None,
+    Loading(Arc<Vec<PathBuf>>),
+    Ready(Arc<Preview>),
+    Error(String),
+}
+
+impl Width {
+    pub(super) fn status(&self) -> Value {
+        match self {
+            Self::None => Value::Null,
+            Self::Loading(_) => json!({"state":"loading"}),
+            Self::Error(e) => json!({"state":"error","error":e}),
+            Self::Ready(p) => json!({"state":"ready","min":p.min,"max":p.max,"total":p.total}),
+        }
+    }
+}
+
+impl Dialog {
+    pub(super) fn selected_paths(&self) -> Vec<PathBuf> {
+        self.choices
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| self.checked.contains(i))
+            .map(|(_, p)| p.clone())
+            .collect()
+    }
+    pub(super) fn plan_width(&mut self) {
+        if self.checked.is_empty() || self.audio.active() || !matches!(self.width, Width::None) {
+            return;
+        }
+        let paths = self.selected_paths();
+        if paths.iter().all(|p| supported(p)) {
+            self.width = Width::Loading(Arc::new(paths));
+        }
+    }
+    pub(super) fn finish_width(
+        &mut self,
+        token: &Arc<()>,
+        request: &Arc<Vec<PathBuf>>,
+        result: Result<Preview, String>,
+    ) -> bool {
+        if !Arc::ptr_eq(&self.token, token) {
+            return false;
+        }
+        self.checking_width = false;
+        if let Width::Loading(current) = &self.width
+            && Arc::ptr_eq(current, request)
+        {
+            self.width = match result {
+                Ok(info) => Width::Ready(Arc::new(info)),
+                Err(message) => Width::Error(message),
+            };
+        }
+        true
+    }
+}
+
+impl Live {
+    pub(super) fn refresh_width(&mut self, cx: &mut Context<Self>) {
+        let Some(d) = &mut self.import_dialog else {
+            return;
+        };
+        d.plan_width();
+        let Width::Loading(request) = &d.width else {
+            return;
+        };
+        if d.checking_width {
+            return;
+        }
+        d.checking_width = true;
+        let token = d.token.clone();
+        let request = request.clone();
+        let job = cx.background_spawn(async move {
+            let result = Preview::inspect(&request).map_err(|e| e.to_string());
+            (request, result)
+        });
+        cx.spawn(async move |this, cx| {
+            let (request, result) = job.await;
+            let _ = this.update(cx, |v, cx| {
+                if let Some(d) = &mut v.import_dialog
+                    && d.finish_width(&token, &request, result)
+                {
+                    v.refresh_width(cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 }

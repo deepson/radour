@@ -197,3 +197,30 @@ fn poly_flac_16_and_24_keep_physical_order_and_reject_corrupt_input() {
         assert!(!dir.join("bad-ch01.wav").exists());
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn copying_a_channel_uses_the_probed_inode_even_during_a_path_swap() {
+    use std::io::Read;
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let path = dir.join("poly.wav");
+    fixture(&path, 3, 48000, None);
+    let paths = [path.clone()];
+    let preview = Preview::inspect(&paths).unwrap();
+    preview.check(&paths).unwrap();
+    let expected = fs::read(&path).unwrap();
+    let replacement = dir.join("new");
+    fs::write(&replacement, vec![0; expected.len()]).unwrap();
+    fs::rename(&replacement, &path).unwrap();
+    let mut actual = vec![];
+    preview
+        .cursor(0, &path)
+        .unwrap()
+        .read_to_end(&mut actual)
+        .unwrap();
+    assert_eq!(actual, expected);
+    assert!(preview.cursor(0, &replacement).is_err());
+    assert!(preview.cursor(1, &path).is_err());
+    assert!(preview.check(&paths).is_err());
+}

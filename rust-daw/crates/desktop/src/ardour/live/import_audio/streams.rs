@@ -67,6 +67,9 @@ impl Pick {
 }
 
 #[cfg(target_os = "linux")]
+pub(super) use linux::Source;
+
+#[cfg(target_os = "linux")]
 mod linux {
     use super::*;
     use daw_lab_audio::wave::streams;
@@ -78,13 +81,13 @@ mod linux {
 
     const CHANGED: &str = "Файл или звуковая дорожка изменились. Выберите файл заново";
 
-    pub(super) struct Source {
+    pub(in super::super) struct Source {
         // Pin the inode, preventing reuse between the dialog and confirmation.
-        _file: File,
+        file: File,
         stamp: Metadata,
     }
     impl Source {
-        fn open(path: &Path) -> DawResult<Self> {
+        pub(in super::super) fn open(path: &Path) -> DawResult<Self> {
             let file: File = openat2(
                 CWD,
                 path,
@@ -97,9 +100,16 @@ mod linux {
             if !stamp.is_file() || !(12..=16 << 30).contains(&stamp.len()) {
                 return Err("Нужен обычный медиафайл до 16 ГиБ".into());
             }
-            Ok(Self { _file: file, stamp })
+            Ok(Self { file, stamp })
         }
-        fn check(&self, path: &Path) -> DawResult<()> {
+        pub(in super::super) fn cursor(&self) -> DawResult<File> {
+            use std::os::fd::AsRawFd;
+            Ok(File::open(format!(
+                "/proc/self/fd/{}",
+                self.file.as_raw_fd()
+            ))?)
+        }
+        pub(in super::super) fn check(&self, path: &Path) -> DawResult<()> {
             let a = &self.stamp;
             let b = Self::open(path).map_err(|_| CHANGED)?.stamp;
             if a.dev() != b.dev()

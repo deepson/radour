@@ -18,6 +18,7 @@ pub(super) struct Batch {
     pub stamped: bool,
     pub stream: Option<streams::Pick>,
     pub channels: Channels,
+    pub preview: Option<Arc<channels::Preview>>,
 }
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct MidiOptions {
@@ -198,6 +199,7 @@ impl Desk {
         Ok(Batch {
             stream: None,
             channels: Channels::Native,
+            preview: None,
             stamped,
             quality: match a.get("quality").and_then(Value::as_str) {
                 Some("standard") => Some(Quality::Standard),
@@ -261,6 +263,12 @@ impl Desk {
                 return Err("Выберите один контейнер и одну звуковую дорожку".into());
             }
             vec![stream.stage(&batch.files[0], tmp.path())?]
+        } else if batch.channels != Channels::Native {
+            let preview = batch.preview.as_ref().ok_or("Проверьте каналы заново")?;
+            preview.check(&batch.files)?;
+            let files = stage_inputs(tmp.path(), &batch.files, Some(preview))?;
+            preview.check(&batch.files)?;
+            files
         } else {
             stage(tmp.path(), &batch.files)?
         };
@@ -355,10 +363,18 @@ fn demuxer(name: &str) -> Option<&'static str> {
     }
 }
 fn stage(dir: &Path, files: &[PathBuf]) -> DawResult<Vec<String>> {
+    stage_inputs(dir, files, None)
+}
+
+fn stage_inputs(
+    dir: &Path,
+    files: &[PathBuf],
+    preview: Option<&channels::Preview>,
+) -> DawResult<Vec<String>> {
     use std::io::{self, Read};
     let mut total = 0u64;
     let mut names = vec![];
-    for path in files {
+    for (index, path) in files.iter().enumerate() {
         let name = path
             .file_name()
             .and_then(|p| p.to_str())
@@ -375,7 +391,12 @@ fn stage(dir: &Path, files: &[PathBuf]) -> DawResult<Vec<String>> {
         if !allowed(&leaf) {
             return Err("Слишком длинное имя".into());
         }
-        let mut input = fs::File::open(path)?;
+        // A selected channel belongs to the underlying object that was
+        // inspected. Never reopen an interchangeable path to copy its bytes.
+        let mut input = match preview {
+            Some(info) => info.cursor(index, path)?,
+            None => fs::File::open(path)?,
+        };
         if !input.metadata()?.is_file() {
             return Err("Источник недоступен".into());
         }

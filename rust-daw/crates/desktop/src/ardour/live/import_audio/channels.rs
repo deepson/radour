@@ -9,6 +9,9 @@ use daw_lab_audio::wave::{
 };
 use std::io;
 
+mod preview;
+pub use preview::Preview;
+
 const PAGE: usize = 4096;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -45,8 +48,7 @@ struct Input {
 }
 
 impl Input {
-    fn open(path: &Path) -> DawResult<Self> {
-        let mut file = fs::File::open(path)?;
+    fn inspect(path: &Path, mut file: fs::File) -> DawResult<Self> {
         #[cfg(unix)]
         if flac(path) {
             let audio = daw_lab_audio::wave::flac::FlacReader::open(&file)
@@ -186,7 +188,8 @@ pub fn prepare(
     let mut converted = 0;
     for (index, name) in names.iter().enumerate() {
         let path = dir.join(name);
-        let mut input = Input::open(&path).map_err(|e| format!("{name} · {e}"))?;
+        let mut input =
+            Input::inspect(&path, fs::File::open(&path)?).map_err(|e| format!("{name} · {e}"))?;
         let dst = if quality.is_some() { rate } else { input.rate };
         if mode == Channels::Native && dst == input.rate {
             output.push(name.clone());

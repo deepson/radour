@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use super::{Audio, Channels, Dialog, Pick};
+use super::{Audio, Channels, Dialog, Pick, Preview, Width};
 use crate::ardour::live::import_audio::MidiOptions;
 use daw_lab_audio::wave::resample::Quality;
 use serde_json::json;
@@ -25,6 +25,8 @@ fn dialog() -> Dialog {
         inspected: None,
         audio: Audio::None,
         channels: Channels::Native,
+        width: Width::None,
+        checking_width: false,
         probing: false,
         start: 0,
         head: 120000,
@@ -277,4 +279,113 @@ fn channel_keys_keep_destinations_explicit_and_never_reuse_a_stale_choice() {
     d.channel_key("c");
     assert_eq!(d.status()["channel_mode"], "native");
     assert!(!d.channel_controls());
+}
+
+fn plan(d: &mut Dialog) -> Arc<Vec<PathBuf>> {
+    d.plan_width();
+    let Width::Loading(paths) = &d.width else {
+        panic!("no channel preview")
+    };
+    d.checking_width = true;
+    paths.clone()
+}
+
+fn wave(path: &std::path::Path, channels: u16) {
+    let mut writer = hound::WavWriter::create(
+        path,
+        hound::WavSpec {
+            channels,
+            sample_rate: 48000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )
+    .unwrap();
+    for i in 0..channels * 32 {
+        writer.write_sample(i as i16).unwrap();
+    }
+    writer.finalize().unwrap();
+}
+
+#[test]
+fn channel_preview_tracks_selection_identity_and_keeps_rejected_choices_editable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = tmp.path().join("a.wav");
+    let b = tmp.path().join("b.wav");
+    wave(&a, 3);
+    wave(&b, 1);
+    let mut d = dialog();
+    let token = d.token.clone();
+    d.replace(vec![a.clone(), b.clone()], false);
+    d.mark(0);
+    let first = plan(&mut d);
+    assert!(
+        d.channels_ready(),
+        "ordinary imports never wait for the probe"
+    );
+    d.channel_key("c");
+    assert!(!d.channels_ready());
+    d.mark(1);
+    let both = plan(&mut d);
+    let pair = Preview::inspect(&both).unwrap();
+    assert_eq!((pair.min, pair.max, pair.total), (1, 3, 4));
+    assert!(pair.check(&[b.clone(), a.clone()]).is_err());
+    d.finish_width(&token, &first, Err("stale".into()));
+    assert_eq!(d.status()["channel_probe"]["state"], "loading");
+    d.channel_key("2");
+    d.finish_width(&token, &both, Ok(pair));
+    assert_eq!(d.status()["channel"], 2);
+    assert!(!d.channels_ready());
+    assert!(d.channel_error().is_some());
+    d.channel_key("1");
+    assert!(d.channels_ready());
+
+    d.replace(vec![a.clone()], true);
+    let old = plan(&mut d);
+    d.replace(vec![a.clone()], true);
+    let current = plan(&mut d);
+    assert!(!Arc::ptr_eq(&current, &old));
+    assert!(!d.finish_width(&dialog().token, &current, Err("closed".into())));
+    assert!(d.checking_width);
+    d.finish_width(&token, &old, Ok(Preview::inspect(&old).unwrap()));
+    assert_eq!(d.status()["channel_probe"]["state"], "loading");
+    d.finish_width(&token, &current, Ok(Preview::inspect(&current).unwrap()));
+    assert_eq!(
+        d.status()["channel_probe"],
+        json!({"state":"ready","min":3,"max":3,"total":3})
+    );
+    assert!(
+        !d.channels_ready(),
+        "three channels require a choice on the timeline"
+    );
+    d.target = 2;
+    assert!(d.channels_ready());
+    d.target = 0;
+    d.channel_key("4");
+    assert!(!d.channels_ready());
+    d.channel_key("c");
+    assert!(d.channels_ready());
+    let Width::Ready(preview) = &d.width else {
+        panic!("expected preview")
+    };
+    preview.check(&current).unwrap();
+    let copy = tmp.path().join("copy");
+    fs::copy(&a, &copy).unwrap();
+    fs::rename(copy, &a).unwrap();
+    assert!(preview.check(&current).is_err());
+}
+
+#[test]
+fn a_failed_preview_preserves_native_import_and_blocks_only_explicit_channel_conversion() {
+    let mut d = dialog();
+    let token = d.token.clone();
+    d.replace(vec!["broken.flac".into()], true);
+    let request = plan(&mut d);
+    d.finish_width(&token, &request, Err("FLAC unsupported".into()));
+    assert!(d.channels_ready());
+    d.channel_key("c");
+    assert!(!d.channels_ready());
+    assert_eq!(d.channel_error(), Some("FLAC unsupported"));
+    d.channel_key("0");
+    assert!(d.channels_ready());
 }
