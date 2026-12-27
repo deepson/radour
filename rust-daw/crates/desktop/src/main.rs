@@ -28,6 +28,8 @@ const USAGE: &str = "Radour · Rust / GPUI
   daw-lab --audio-streams FILE
   daw-lab --extract-stream FILE INDEX --out NEW.wav
   daw-lab --encode-set FILE.wav --out NEW_DIR --formats flac,opus,mp3,vorbis [--quality compact|standard|high]
+  daw-lab --list-group DIR
+  daw-lab --recover-group SPOOL --out NEW_DIR
   daw-lab --list-passes FILE.wav
   daw-lab --split-passes FILE.wav --out NEW_DIR
   daw-lab --recover-passes FILE.partial --out NEW.wav
@@ -62,11 +64,16 @@ fn text(p: &Path) -> media::Result<String> {
 }
 fn run() -> media::Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
-    if args
-        .peek()
-        .and_then(|a| a.to_str())
-        .is_some_and(|a| matches!(a, "--list-passes" | "--split-passes" | "--recover-passes"))
-    {
+    if args.peek().and_then(|a| a.to_str()).is_some_and(|a| {
+        matches!(
+            a,
+            "--list-passes"
+                | "--split-passes"
+                | "--recover-passes"
+                | "--list-group"
+                | "--recover-group"
+        )
+    }) {
         return passes::run(args);
     }
     if args
