@@ -214,6 +214,7 @@ tresult PLUGIN_API Vst3PluginProxyImpl::setProcessing(TBool state) {
 tresult PLUGIN_API
 Vst3PluginProxyImpl::process(Steinberg::Vst::ProcessData& data) {
     auto bypass = [&] {
+        dawlab::skip_audio();
         for (int bus = 0; bus < data.numOutputs; ++bus) {
             auto& out = data.outputs[bus];
             out.silenceFlags = 0;
@@ -268,10 +269,14 @@ Vst3PluginProxyImpl::process(Steinberg::Vst::ProcessData& data) {
     // We'll also receive the response into an existing object so we can also
     // avoid heap allocations there
     try {
-        dawlab::Deadline timeout(budget_.audio_ns(data.processMode == Steinberg::Vst::kOffline));
+        using Context = Steinberg::Vst::ProcessContext;
+        const auto flags = data.processContext ? data.processContext->state : 0;
+        dawlab::AudioDeadline timeout({budget_, data.processMode == Steinberg::Vst::kOffline,
+                                       bool(flags & Context::kPlaying), bool(flags & Context::kRecording)});
         bridge_.receive_audio_processor_message_into(
             MessageReference<YaAudioProcessor::Process>(process_request_),
             process_response_);
+        timeout.received();
     } catch (const std::exception&) {
         bridge_.health_.fail();
         return bypass();

@@ -12,3 +12,7 @@ state checkpoints in VST2 and VST3 clients, SHM copy telemetry, bounded
 individual worker shutdown and opt-in groups. See README.md and test_frame.cc.
 The paired fixture reuses the repository's GPL ClickProbe, gui_group.h
 and native Gain. No third-party SDK archive or Wine binary is included.
+
+Radour 0.3 host work, HOST-05/06/14/15. Native VST2/VST3 clients distinguish
+late playback replies from skipped DSP calls and use the transport recording
+flag to preserve the capture deadline. No wire or Wine scheduler changes.
