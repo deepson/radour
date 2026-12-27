@@ -46,6 +46,90 @@ fn measure(
     Ok(meter.finish())
 }
 
+enum LevelBlock<'a> {
+    Pcm(&'a [f32]),
+    Silence(u64),
+}
+
+// PreparedPlaylist only contributes inside a placement. Cover every region,
+// even muted or obscured ones. Round outwards to the actual reader grid
+// anchored at the requested start, never split a rendered page or realign
+// automation. None delegates small or invalid spans to TrackReader::blocks.
+fn covered_pages(
+    (start, end): (i64, i64),
+    regions: impl Iterator<Item = (u64, u64)>,
+) -> Option<Vec<(i64, i64)>> {
+    let frames = end.checked_sub(start)?;
+    if start < 0 || !(PAGE as i64..=i64::from(u32::MAX)).contains(&frames) {
+        return None;
+    }
+    let origin = start as u64;
+    let mut runs = Vec::new();
+    for (at, length) in regions {
+        let first = at.max(origin);
+        let last = at.checked_add(length)?.min(end as u64);
+        if first >= last {
+            continue;
+        }
+        let page = PAGE as u64;
+        let lo = (first - origin) / page * page;
+        let hi = ((last - origin).div_ceil(page) * page).min(frames as u64);
+        runs.push((start + lo as i64, start + hi as i64));
+    }
+    runs.sort_unstable();
+    // Merge overlapping or touching pages, leaving only wholly empty
+    // pages between runs. This also handles out-of-order placements.
+    runs.dedup_by(|next, previous| {
+        if next.0 > previous.1 {
+            return false;
+        }
+        previous.1 = previous.1.max(next.1);
+        true
+    });
+    Some(runs)
+}
+
+fn analysis_blocks(
+    input: &mut TrackReader,
+    session: &Session,
+    id: &str,
+    span: (i64, i64),
+    mut emit: impl FnMut(LevelBlock<'_>) -> Result<()>,
+) -> Result<()> {
+    // The full reader has already validated/opened the sources. A strip or
+    // bus graph must run its entire pass, including automation in gaps.
+    let runs = if matches!(input.source, Source::Playlist(_)) {
+        let track = session
+            .tracks
+            .iter()
+            .find(|t| t.id == id)
+            .ok_or("Нет аудиодорожки с таким ID")?;
+        covered_pages(
+            span,
+            session.regions[track.regions.clone()]
+                .iter()
+                .map(|r| (session.start(r), r.frames)),
+        )
+    } else {
+        None
+    };
+    let Some(runs) = runs else {
+        return input.blocks(span, |block| emit(LevelBlock::Pcm(block)));
+    };
+    let mut at = span.0;
+    for (lo, hi) in runs {
+        if lo > at {
+            emit(LevelBlock::Silence((lo - at) as u64))?;
+        }
+        input.blocks((lo, hi), |block| emit(LevelBlock::Pcm(block)))?;
+        at = hi;
+    }
+    if at < span.1 {
+        emit(LevelBlock::Silence((span.1 - at) as u64))?;
+    }
+    Ok(())
+}
+
 fn profile_line(output: &mut impl std::io::Write, p: ProfilePoint) -> std::io::Result<()> {
     writeln!(
         output,
@@ -89,10 +173,20 @@ pub(crate) fn analyze(
             )?)
         })
         .transpose()?;
-    let mut analyze_block = |block: &mut [f32]| -> Result<()> {
-        meter.push_interleaved(block)?;
-        if let Some(s) = edge_meter.as_mut() {
-            s.push_interleaved(block)?;
+    let mut analyze_block = |block: LevelBlock<'_>| -> Result<()> {
+        match block {
+            LevelBlock::Pcm(data) => {
+                meter.push_interleaved(data)?;
+                if let Some(s) = edge_meter.as_mut() {
+                    s.push_interleaved(data)?;
+                }
+            }
+            LevelBlock::Silence(frames) => {
+                meter.push_silence(frames)?;
+                if let Some(s) = edge_meter.as_mut() {
+                    s.push_silence(frames)?;
+                }
+            }
         }
         Ok(())
     };
@@ -120,8 +214,10 @@ pub(crate) fn analyze(
         {
             use std::io::{BufWriter, Write};
             let mut writer = BufWriter::new(temp.as_file_mut());
+            // The profile needs every interval, including silent ones and
+            // the partial tail. Keep its continuous PCM and error path.
             playlist.blocks(span, |block| {
-                analyze_block(block)?;
+                analyze_block(LevelBlock::Pcm(block))?;
                 let mut status = Ok(());
                 sampler.push_interleaved(block, |point| {
                     if status.is_ok() {
@@ -143,7 +239,7 @@ pub(crate) fn analyze(
         temp.as_file().sync_all()?;
         output = Some((temp, target));
     } else {
-        playlist.blocks(span, analyze_block)?;
+        analysis_blocks(&mut playlist, &s, id, span, analyze_block)?;
     }
     let report = meter.finish();
     let mut result = json!({"track":id,"start":span.0,"end":span.1,"point":"playlist","layout":layout,"levels":report});
@@ -408,5 +504,205 @@ impl Normalization {
             "encoded_target_error_lu":delta,"encoded_target_met":delta.abs()<=TARGET_TOLERANCE_LU,
             "encoded_headroom_db":self.plan.ceiling_dbtp-peak,"layout":self.layout}),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fmt::Write as _, fs};
+
+    fn session() -> (tempfile::TempDir, Session) {
+        let tmp = tempfile::tempdir().unwrap();
+        let audio = tmp.path().join("interchange/Voice/audiofiles");
+        fs::create_dir_all(&audio).unwrap();
+        let mut wav = hound::WavWriter::create(
+            audio.join("pair.wav"),
+            hound::WavSpec {
+                channels: 2,
+                sample_rate: 11025,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+        )
+        .unwrap();
+        for i in 0..10000 {
+            wav.write_sample(((i * 87) % 2117 - 1058) as i16).unwrap();
+            wav.write_sample(((i * 439) % 53000 - 26500) as i16)
+                .unwrap();
+        }
+        wav.finalize().unwrap();
+        let mut xml = String::from(
+            r#"<Session version="7003" name="Voice" sample-rate="11025">
+            <Config/><TempoMap superclocks-per-second="282240000"/>
+            <Sources><Source id="a" name="pair.wav" channel="1" type="audio" gain="0.5"/>
+            <Source id="b" name="pair.wav" channel="0" type="audio"/></Sources>
+            <Routes><Route name="Voice" id="R" audio-playlist="P"><PresentationInfo flags="AudioTrack"/></Route></Routes>
+            <Playlists><Playlist id="P">"#,
+        );
+        // Unsorted, overlapping and muted placements. The lower layer
+        // crosses a page boundary. Neither source starts at its first frame.
+        for (i, (at, n)) in [(107813, 8113), (28107, 7001), (29043, 282), (72710, 311)]
+            .into_iter()
+            .enumerate()
+        {
+            write!(
+                xml,
+                r#"<Region id="{i}" muted="{}" name="take" start="a435200"
+                length="a{}@a{}" layering-index="{i}" channels="2"
+                source-0="a" source-1="b" type="audio"/>"#,
+                u8::from(i == 3),
+                n * 25600_u64,
+                at * 25600_u64
+            )
+            .unwrap();
+        }
+        xml.push_str("</Playlist></Playlists></Session>");
+        let path = tmp.path().join("Voice.ardour");
+        fs::write(&path, xml).unwrap();
+        let session = Session::open(&path).unwrap();
+        (tmp, session)
+    }
+
+    #[test]
+    fn coverage_rounds_outward_from_range_start_even_near_i64_max() {
+        let p = PAGE as i64;
+        let end = i64::MAX;
+        let start = end - 31 * p - 77;
+        let at = |page| (start + page * p) as u64;
+        let placements = [
+            (at(31), 100),
+            (at(9) - 1, 2),
+            (at(7), PAGE as u64),
+            (at(8), 501),
+            (at(0) - 15, 16),
+        ];
+        assert_eq!(
+            covered_pages((start, end), [(at(2), 1), (at(0), 1)].into_iter()),
+            Some(vec![(start, start + p), (start + 2 * p, start + 3 * p)])
+        );
+        assert_eq!(
+            covered_pages((start, end), placements.into_iter()),
+            Some(vec![
+                (start, start + p),
+                (start + 7 * p, start + 10 * p),
+                (start + 31 * p, end)
+            ])
+        );
+    }
+
+    #[test]
+    fn gaps_expand_to_bit_exact_playlist_pcm_with_the_original_page_boundaries() {
+        let (_tmp, s) = session();
+        let mut input = reader(&s, "R", None).unwrap();
+        for span in [
+            (317, 131423),
+            (28600, 111001),
+            (33333, 86201),
+            (40123, 70001),
+        ] {
+            let mut reference = Vec::new();
+            input
+                .blocks(span, |block| {
+                    reference.extend(block.iter().map(|x| x.to_bits()));
+                    Ok(())
+                })
+                .unwrap();
+            let mut actual = Vec::new();
+            let mut skipped = 0;
+            analysis_blocks(&mut input, &s, "R", span, |part| {
+                match part {
+                    LevelBlock::Pcm(block) => {
+                        let at = actual.len() / 2;
+                        assert_eq!(at % PAGE, 0);
+                        assert_eq!(block.len() / 2, PAGE.min((span.1 - span.0) as usize - at));
+                        actual.extend(block.iter().map(|x| x.to_bits()));
+                    }
+                    LevelBlock::Silence(frames) => {
+                        skipped += frames;
+                        actual.resize(actual.len() + 2 * frames as usize, 0);
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+            assert!(skipped > 0);
+            assert_eq!(actual, reference);
+        }
+    }
+
+    #[test]
+    fn empty_ranges_still_validate_length_sources_and_recovery() {
+        let (_tmp, s) = session();
+        let mut input = reader(&s, "R", None).unwrap();
+        let start = 1_000_000;
+        let end = start + i64::from(u32::MAX);
+        let mut skips = 0;
+        analysis_blocks(&mut input, &s, "R", (start, end), |part| {
+            assert!(matches!(part,LevelBlock::Silence(n) if n==u64::from(u32::MAX)));
+            skips += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(skips, 1);
+        for span in [(-1, 50000), (start, start), (end, start), (start, end + 1)] {
+            assert!(
+                analysis_blocks(&mut input, &s, "R", span, |_| panic!("invalid span read"))
+                    .is_err()
+            );
+        }
+        let analyze_gap = || {
+            analyze(
+                SignalPoint::Playlist,
+                &s.file,
+                "R",
+                Some((start, end)),
+                None,
+                None,
+                None,
+            )
+        };
+        let pending = s.file.with_extension("pending");
+        fs::write(&pending, "pending").unwrap();
+        assert!(analyze_gap().is_err());
+        fs::remove_file(pending).unwrap();
+        fs::write(&s.regions[0].channels[0].file, b"broken").unwrap();
+        assert!(analyze_gap().is_err());
+    }
+
+    #[test]
+    fn profile_includes_each_silent_hop_and_partial_tail_without_overwrite() {
+        let (tmp, s) = session();
+        let span = (317, 131423);
+        let mut data = Vec::new();
+        reader(&s, "R", None)
+            .unwrap()
+            .blocks(span, |block| {
+                data.extend_from_slice(block);
+                Ok(())
+            })
+            .unwrap();
+        let mut expected = Vec::new();
+        let mut sampler = LoudnessProfile::new(s.rate, 2, span.0 as u64).unwrap();
+        let mut write = |p| profile_line(&mut expected, p).unwrap();
+        sampler.push_interleaved(&data, &mut write).unwrap();
+        let summary = sampler.finish(write);
+        assert_eq!(summary.end, span.1 as u64);
+        let profile = tmp.path().join("profile.jsonl");
+        let run = || {
+            analyze(
+                SignalPoint::Playlist,
+                &s.file,
+                "R",
+                Some(span),
+                None,
+                Some(&profile),
+                Some(("voice", None)),
+            )
+        };
+        run().unwrap();
+        assert_eq!(fs::read(&profile).unwrap(), expected);
+        assert!(run().is_err());
+        assert_eq!(fs::read(&profile).unwrap(), expected);
     }
 }
