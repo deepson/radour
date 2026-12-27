@@ -17,7 +17,7 @@ import time
 import xml.etree.ElementTree as ET
 
 
-def prepare(root, mode, count, size):
+def prepare(root, mode, count, size, settle=0):
     path = root / "Studio/Studio.ardour"
     xml = ET.parse(path)
     xml.find("Config/Option[@name='default-time-domain']").set("value", "AudioTime")
@@ -40,7 +40,7 @@ def prepare(root, mode, count, size):
         xml.getroot().set("id-counter", str(n + 1))
         xml.find("Locations/Location[@flags='IsSessionRange']").set("end", f"a{start * 5880}")
     xml.write(path, encoding="utf-8", xml_declaration=True)
-    (root / "capture.json").write_text(json.dumps([mode, count, size]))
+    (root / "capture.json").write_text(json.dumps([mode, count, size, settle]))
     here = Path(__file__).resolve().parent
     sp.run(["g++", "-std=c++17", "-O2", here/"test_capture_ramp.cc", "-o", root/"ramp", "-ljack"], check=True)
     args = ["--ro-bind", here/"capture_ui.py", "/capture_ui.py",
@@ -164,7 +164,7 @@ def check_waves(saved, document, regions, omit=0):
 def run(call, app, voice, send, close, tap):
     assert Path.cwd() == Path("/test") and not Path("/dev/snd").exists()
     assert os.environ["XDG_RUNTIME_DIR"] == "/test/runtime"
-    mode, count, size = json.loads(Path("capture.json").read_text())
+    mode, count, size, settle = json.loads(Path("capture.json").read_text())
     def read_tap():
         tap.stdin.write("\n")
         tap.stdin.flush()
@@ -268,6 +268,11 @@ def run(call, app, voice, send, close, tap):
         initial = sync()
         baseline = initial["xruns"]
         total = initial.get("capture_xruns_total")
+        # A controlled idle interval separates time since launch from the
+        # number of Stop/arm cycles. Never add waits to the measured loop.
+        if settle:
+            print("GPUI capture pre-arm idle seconds", settle, flush=True)
+            time.sleep(settle)
         time.sleep(.15)
         arm()
         for i in range(count):

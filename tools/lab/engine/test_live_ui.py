@@ -18335,6 +18335,8 @@ def run():
     parser.add_argument("--capture-takes", type=int, default=100)
     parser.add_argument("--capture-regions", type=int, default=10000)
     parser.add_argument("--capture-csv", type=Path)
+    parser.add_argument("--capture-settle", type=int, default=0,
+                        help="Idle seconds before arming the first series take (0..120)")
     args = parser.parse_args()
     if not 1<=args.region_line_cycles<=500 or (args.region_line_cycles>1 and not args.region_line):
         parser.error("--region-line-cycles needs --region-line and a count from 1 to 500")
@@ -18347,6 +18349,8 @@ def run():
         if not (args.workspace and args.launcher and args.dpi == 2 and 1 <= args.capture_takes <= 250):
             parser.error("--capture-run requires --workspace --launcher --dpi 2 and 1..250 takes")
         args.parity = True
+    if args.capture_settle and (args.capture_run != "series" or not 0 <= args.capture_settle <= 120):
+        parser.error("--capture-settle requires series and 0..120 seconds")
     if args.capture_csv and (args.capture_run != "series" or args.capture_csv.exists()):
         parser.error("--capture-csv requires series and a new file")
     if args.audio_return:
@@ -18601,7 +18605,8 @@ def run():
             import capture_ui
             if args.capture_run.endswith("jump"):
                 cmd += ["--ro-bind", args.fixture.resolve()/"Studio.ass", "/workspace/local/GPUI/examples/Studio.ass"]
-            cmd += capture_ui.prepare(root, args.capture_run, args.capture_takes, args.capture_regions)
+            cmd += capture_ui.prepare(root, args.capture_run, args.capture_takes,
+                                      args.capture_regions, args.capture_settle)
         if args.mesa_threads:
             cmd += ["--setenv", "LP_NUM_THREADS", str(args.mesa_threads)]
         if args.lavapipe:
@@ -18752,7 +18757,7 @@ def run():
         try:
             timeout=330 if args.lsp_vst or args.native_ui or args.response_bank else 210 if args.parity or args.plugins else (150 if args.workspace else 75)
             if args.capture_run == "series":
-                timeout += 30 * args.capture_takes
+                timeout += 30 * args.capture_takes + args.capture_settle
             if args.region_line:
                 timeout += 3 * (args.region_line_cycles-1)
             if args.pin_routing or args.pin_channels:
