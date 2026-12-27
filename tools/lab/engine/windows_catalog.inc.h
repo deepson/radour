@@ -13,6 +13,7 @@ static fs::path wine_data, wine_prefix, pinned_wine_prefix;
 // Never change Wine under a live instance or its undo history.
 static bool windows_used=false, windows_live=false;
 static std::string wine_generation;
+static std::string wine_runtime_identity;
 
 // Query only already-loaded libraries from the application directory. Older
 // clients do not expose this optional diagnostic and keep their original ABI.
@@ -105,6 +106,65 @@ static Json bridge_settings (fs::path const& data=wine_data) {
     } catch (...) {}
     return Json::object ();
 }
+// A portable Wine is authorized only by a local selection. Both the
+// profile and its executable files must still match that selection. Never
+// obtain an executable or a search directory from a session or command.
+static fs::path pinned_wine_file (Json const& pin, bool executable) {
+    auto text=pin.at ("path").get<std::string> ();
+    require (!text.empty () && text.front ()=='/' && text.find (':')==std::string::npos &&
+        text.find ('\0')==std::string::npos && fs::canonical (text)==fs::path (text),"wine_path");
+    struct stat s {};
+    require (!lstat (text.c_str (),&s) && S_ISREG (s.st_mode) && (s.st_uid==getuid () || !s.st_uid) &&
+        !(s.st_mode & 06022) && s.st_size>0 && s.st_size<=134217728 &&
+        (!executable || !access (text.c_str (),X_OK)),"wine_file");
+    std::ifstream input (text,std::ios::binary);
+    std::unique_ptr<GChecksum,decltype (&g_checksum_free)> sum (g_checksum_new (G_CHECKSUM_SHA256),g_checksum_free);
+    unsigned char buf[16384];
+    for (auto left=s.st_size;left>0;) {
+        auto bytes=std::min<off_t> (left,sizeof buf);
+        require (bool (input.read (reinterpret_cast<char*> (buf),bytes)),"wine_file");
+        g_checksum_update (sum.get (),buf,bytes);
+        left-=bytes;
+    }
+    require (input.peek ()==EOF && pin.at ("sha256")==g_checksum_get_string (sum.get ()),"wine_changed");
+    return text;
+}
+
+static std::string check_wine_bundle (Json const& info, fs::path const& prefix, fs::path& wine) {
+    auto const& runtime=info.at ("runtime");
+    auto const& env=info.at ("environment");
+    wine=pinned_wine_file (runtime.at ("loader"),true);
+    auto server=pinned_wine_file (runtime.at ("server"),true);
+    auto ntdll=pinned_wine_file (runtime.at ("ntdll"),false);
+    auto bin=wine.parent_path (), root=bin.parent_path ();
+    auto lib=ntdll.parent_path ();
+    if (lib.filename ()=="x86_64-unix") lib=lib.parent_path ();
+    auto valid=[&] (fs::path const& dir) { return dir==root/"lib64/wine" || dir==root/"lib/wine"; };
+    require (bin.filename ()=="bin" && (wine.filename ()=="wine" || wine.filename ()=="wine64") &&
+        server.parent_path ()==bin && (server.filename ()=="wineserver" || server.filename ()=="wineserver64") &&
+        (ntdll.filename ()=="ntdll.so" || ntdll.filename ()=="ntdll.dll.so") && valid (lib) &&
+        (root.string ()+"/").find (prefix.string ()+"/")!=0 &&
+        (prefix.string ()+"/").find (root.string ()+"/")!=0 &&
+        info.at ("wine")==wine.string () && env.at ("WINELOADER")==wine.string () &&
+        env.at ("WINESERVER")==server.string (),"wine_bundle");
+    std::string dirs;
+    if (runtime.at ("kind")=="proton") {
+        require (prefix.filename ()=="pfx" && (root.filename ()=="files" || root.filename ()=="dist") &&
+            pinned_wine_file (runtime.at ("script"),true)==root.parent_path ()/"proton" &&
+            pinned_wine_file (runtime.at ("version"),false)==prefix.parent_path ()/"version" &&
+            fs::canonical (prefix/"dosdevices/c:")==prefix/"drive_c","proton_bundle");
+        auto const& list=runtime.at ("dll_dirs");
+        require (list.is_array () && list.size ()>0 && list.size ()<=2,"proton_bundle");
+        for (auto const& entry:list) {
+            auto dir=entry.get<std::string> ();
+            require (valid (dir) && fs::canonical (dir)==fs::path (dir),"proton_bundle");
+            if (!dirs.empty ()) dirs+=":";
+            dirs+=dir;
+        }
+        require (env.at ("WINEDLLPATH")==dirs,"proton_bundle");
+    } else require (runtime.at ("kind")=="wine" && !env.contains ("WINEDLLPATH"),"wine_bundle");
+    return dirs;
+}
 static fs::path session_bridge (fs::path host, fs::path const& module, fs::path const& target,
                                 bool v3, PluginInfoPtr const& info, Json const& cfg) {
     auto entry=host/(v3 ? "dawlab-host-vst3.so":"dawlab-host-vst2.so");
@@ -146,10 +206,11 @@ static bool load_windows_catalog () {
         auto directory=wine_data/"dawlab9/windows";
         auto selection=directory/("gpui-"+wine_hash (box.string ())+".json");
         auto prefix=directory/"default/pfx";
+        Json config=Json::object ();
+        if (fs::exists (selection)) config=Json::parse (private_data (selection,1048576));
         if (!pinned_wine_prefix.empty ()) {
             prefix=pinned_wine_prefix;
-        } else if (fs::exists (selection)) {
-            auto config=Json::parse (private_data (selection,1048576));
+        } else if (!config.empty ()) {
             prefix=config.at ("prefix").get<std::string> ();
         }
         require (prefix.is_absolute () && prefix.string ().find ('\0')==std::string::npos);
@@ -157,7 +218,14 @@ static bool load_windows_catalog () {
         if (windows_used && prefix!=wine_prefix) return false;
         auto wine=box/"runtime/wine/bin/wine";
         auto bridge=host;
-        auto hash=wine_hash (box.string ()+'\0'+prefix.string ()+'\0'+wine.string ());
+        auto key=[&] { return wine_hash (box.string ()+'\0'+prefix.string ()+'\0'+wine.string ()); };
+        auto hash=key ();
+        bool custom=config.contains ("runtimes") && config["runtimes"].contains (prefix.string ());
+        if (custom) {
+            hash=config["runtimes"].at (prefix.string ()).at ("key").get<std::string> ();
+            require (prefix!=directory/"default/pfx" && hash.size ()==64 &&
+                hash.find_first_not_of ("0123456789abcdef")==std::string::npos,"wine_runtime");
+        }
         auto base=directory/"scan"/hash;
         if (!fs::exists (base/"gpui.json")) return false;
         require (fs::canonical (prefix)==prefix && fs::is_regular_file (prefix/"system.reg") &&
@@ -178,10 +246,20 @@ static bool load_windows_catalog () {
         }
         auto info=Json::parse (raw);
         auto const& env=info.at ("environment");
-        require (info.at ("root")==box.string () && env.at ("WINEPREFIX")==prefix.string () &&
-                 env.at ("WINELOADER")==fs::canonical (wine).string () &&
-                 env.at ("WINESERVER")==fs::canonical (wine.parent_path ()/"wineserver").string ());
+        require (info.at ("root")==box.string () && env.at ("WINEPREFIX")==prefix.string ());
+        std::string dll_path;
+        if (custom) {
+            require (own && info.at ("provider")=="dawlab-1" && info.at ("prefix")==prefix.string () &&
+                config["runtimes"].at (prefix.string ()).at ("sha256")==digest,"wine_runtime");
+            dll_path=check_wine_bundle (info,prefix,wine);
+            require (hash==key (),"wine_runtime");
+        } else {
+            require (!info.contains ("runtime") && env.at ("WINELOADER")==fs::canonical (wine).string () &&
+                env.at ("WINESERVER")==fs::canonical (wine.parent_path ()/"wineserver").string ());
+        }
         if (wine_generation==digest) return !windows_classes.empty ();
+        auto identity=custom ? wine_hash (info.at ("runtime").dump ()) : std::string ();
+        if (windows_used && identity!=wine_runtime_identity) return false;
         auto& pm=PluginManager::instance ();
         // Metadata can be replaced while no Windows code has run in this
         // worker. The same UID may exist in both prefixes.
@@ -191,8 +269,11 @@ static bool load_windows_catalog () {
             windows_classes.clear ();
             windows_modules.clear ();
             wine_generation.clear ();
+            wine_runtime_identity=identity;
             wine_prefix=prefix;
             unsetenv ("WINEDLLOVERRIDES");
+            unsetenv ("WINEDLLPATH");
+            if (!dll_path.empty ()) setenv ("WINEDLLPATH",dll_path.c_str (),1);
             for (auto k:{"WINEPREFIX","WINELOADER","WINESERVER","WINEDLLOVERRIDES"})
                 if (env.contains (k)) setenv (k,env.at (k).get<std::string> ().c_str (),1);
             setenv ("WINEDEBUG","-all",1);

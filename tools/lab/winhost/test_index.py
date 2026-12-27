@@ -60,7 +60,7 @@ class Fixture(unittest.TestCase):
             path.write_text(SCANNER)
             path.chmod(0o700)
 
-    def scan(self, retry=False, changed=False):
+    def scan(self, retry=False, changed=False, runtime=None):
         profile = Path(tempfile.mkdtemp(dir=self.store))
         dirs = {}
         targets = []
@@ -78,11 +78,28 @@ class Fixture(unittest.TestCase):
             peer.parent.mkdir(parents=True, exist_ok=True)
             peer.symlink_to(path)
         plan = dict(profile=str(profile), prefix=str(self.prefix), root=str(self.root),
-                    scan=dirs, targets=targets, wine=str(self.root/"wine"), sha256="before")
+                    scan=dirs, targets=targets, wine=str(self.root/"wine"), sha256="before", runtime=runtime)
         with patch.object(index, "SCAN_SECONDS", .65):
             return index.index_profile(self.root, {"EVENTS": str(self.events)}, plan,
                                        lambda: dict(sha256="after") if changed else plan,
                                        retry_failed=retry)
+
+    def test_runtime_changes_are_blocked_before_scanning(self):
+        (self.prefix/"Good.dll").write_text("1")
+        bundled = index.bundled_index(self.root/"windows", self.root, self.prefix)
+        bundled.parent.mkdir()
+        bundled.write_text('{"keys":{}}')
+        with self.assertRaisesRegex(ValueError, "комплектным Wine"):
+            self.scan(runtime={"kind": "wine"})
+        self.assertFalse(self.events.exists())
+        self.assertFalse(self.active.exists())
+        bundled.unlink()
+        self.scan(runtime={"kind": "wine"})
+        pinned = self.active.read_bytes()
+        with self.assertRaisesRegex(ValueError, "загрузчик Wine"):
+            self.scan()
+        self.assertEqual(self.events.read_text().splitlines(), ["Good"])
+        self.assertEqual(pinned, self.active.read_bytes())
 
     def test_quarantine_and_retry(self):
         good = self.prefix/"Тест.vst3"

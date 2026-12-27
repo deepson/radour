@@ -11,6 +11,7 @@ pub(super) struct Installer {
     token: Option<Arc<()>>,
     exe: Option<PathBuf>,
     prefix: Option<PathBuf>,
+    runtime: Option<ExternalRuntime>,
     pending: Option<PathBuf>,
     pub(super) busy: bool,
     can_sync: bool,
@@ -43,6 +44,39 @@ enum Job {
     Discover,
     Sync,
     Retry,
+}
+
+#[derive(Clone, Debug)]
+struct ExternalRuntime {
+    entry: PathBuf,
+    proton: bool,
+}
+
+impl ExternalRuntime {
+    fn select(entry: &Path) -> Result<Self, String> {
+        let proton = match entry.file_name().and_then(|n| n.to_str()) {
+            Some("wine" | "wine64") => false,
+            Some("proton") => true,
+            _ => return Err("Выберите bin/wine, bin/wine64 или файл proton.".into()),
+        };
+        if !entry.is_absolute() || !entry.is_file() || entry.to_str().is_none() {
+            return Err("Проверьте путь к загрузчику.".into());
+        }
+        Ok(Self {
+            entry: entry.to_owned(),
+            proton,
+        })
+    }
+
+    fn apply(&self, command: &mut Command, job: &Job, managed: bool) -> Result<(), String> {
+        if managed || matches!(job, Job::Install(_)) {
+            return Err("Для своего Wine выберите отдельный готовый префикс и поиск VST.".into());
+        }
+        command
+            .arg(if self.proton { "--proton" } else { "--wine" })
+            .arg(&self.entry);
+        Ok(())
+    }
 }
 
 fn kit(client: &Path) -> Option<PathBuf> {
@@ -93,6 +127,7 @@ impl Installer {
             return;
         }
         self.clear_choice();
+        self.runtime = None;
         let path = match choice {
             None => managed_prefix().ok_or_else(|| "Нет папки данных для Radour".to_string()),
             Some(path) => existing_prefix(path),
@@ -208,7 +243,12 @@ fn scan_native() -> Result<Vec<daw_control::engine::Effect>, String> {
     )?;
     serde_json::from_slice(&out).map_err(|_| "Нет ответа от нативного сканера".into())
 }
-fn run(job: Job, prefix: &Path, review: Option<String>) -> Result<ScanResult, String> {
+fn run(
+    job: Job,
+    prefix: &Path,
+    review: Option<String>,
+    runtime: Option<ExternalRuntime>,
+) -> Result<ScanResult, String> {
     let folder = std::env::current_exe()
         .ok()
         .and_then(|path| kit(&path))
@@ -218,6 +258,9 @@ fn run(job: Job, prefix: &Path, review: Option<String>) -> Result<ScanResult, St
         return Err("Папка префикса изменилась. Выберите её заново.".into());
     }
     let mut command = helper(&folder, &job, prefix, managed);
+    if let Some(loader) = &runtime {
+        loader.apply(&mut command, &job, managed)?;
+    }
     if matches!(job, Job::Install(_)) {
         // Keep a potentially long running installer's output out of the DAW's memory.
         let status = command
@@ -279,6 +322,13 @@ fn run(job: Job, prefix: &Path, review: Option<String>) -> Result<ScanResult, St
                 "В каталоге Windows VST · {}. Пропущено · {}. В карантине · {quarantined}. {problem}",
                 report["count"], report["skipped"]
             ),
+            files,
+            ..Default::default()
+        })
+    } else if report["needs_runtime"] == true {
+        Ok(ScanResult {
+            note: "Для этого префикса уже выбран свой Wine или Proton. Укажите его перед поиском."
+                .into(),
             files,
             ..Default::default()
         })
@@ -348,6 +398,10 @@ impl Live {
             d.note = "Сначала выберите префикс Wine.".into();
             return;
         }
+        if d.runtime.is_some() {
+            d.note = "Со своим Wine и Proton доступны поиск и активация в готовом префиксе.".into();
+            return;
+        }
         if let [file] = files
             && file.is_absolute()
             && file
@@ -362,6 +416,9 @@ impl Live {
         }
     }
     fn pick_install(&mut self, folder: bool, cx: &mut Context<Self>) {
+        self.pick_windows_file(folder, false, cx)
+    }
+    fn pick_windows_file(&mut self, folder: bool, runtime: bool, cx: &mut Context<Self>) {
         if self.installer.busy {
             return;
         }
@@ -375,6 +432,8 @@ impl Live {
             prompt: Some(
                 if folder {
                     "Выбрать префикс Wine"
+                } else if runtime {
+                    "Выбрать bin/wine, bin/wine64 или proton"
                 } else {
                     "Выбрать установщик Windows"
                 }
@@ -391,8 +450,21 @@ impl Live {
                 {
                     v.installer.token = None;
                     match files {
+                        Ok(Ok(Some(files))) if runtime => {
+                            let d = &mut v.installer;
+                            if let [path] = files.as_slice() {
+                                match ExternalRuntime::select(path) {
+                                    Ok(loader) => {
+                                        d.note = "Проверьте загрузчик и префикс. Поиск не запускает Wine.".into();
+                                        d.runtime = Some(loader);
+                                    }
+                                    Err(e) => d.note = e,
+                                }
+                            }
+                        }
                         Ok(Ok(Some(files))) => v.choose_install(&files),
                         Ok(Ok(None)) => (),
+                        _ if runtime => v.installer.note = "Не удалось открыть выбор загрузчика.".into(),
                         _ => {
                             v.installer.note =
                                 "Перетащите сюда папку префикса или установщик EXE.".into()
@@ -427,6 +499,7 @@ impl Live {
             return;
         };
         d.busy = true;
+        let runtime = d.runtime.clone();
         let review = d.review.take();
         d.clear_choice();
         d.note = match job {
@@ -440,7 +513,7 @@ impl Live {
         let search = matches!(job, Job::Discover);
         let task = cx.background_spawn(async move {
             let native = (!matches!(job, Job::Install(_))).then(|| std::thread::spawn(scan_native));
-            let result = run(job, &prefix, review);
+            let result = run(job, &prefix, review, runtime);
             let scan = native.map(|t| {
                 t.join()
                     .unwrap_or_else(|_| Err("Сбой нативного сканера".into()))
@@ -521,9 +594,16 @@ impl Live {
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "Выберите папку префикса Wine".into());
         let path = d
-            .exe
+            .runtime
             .as_ref()
-            .map(|p| p.to_string_lossy().to_string())
+            .map(|r| {
+                format!(
+                    "{} · {}",
+                    if r.proton { "Wine из Proton" } else { "Wine" },
+                    r.entry.display()
+                )
+            })
+            .or_else(|| d.exe.as_ref().map(|p| p.to_string_lossy().to_string()))
             .unwrap_or_else(|| {
                 "Перетащите сюда папку префикса или установщик Windows (.exe)".into()
             });
@@ -574,21 +654,31 @@ impl Live {
                     }
                     cx.notify();
                 }))
-                .child(tool(cx, "win-folder", "Другая папка…", d.prefix.is_some() && !managed && !home, |v, _, cx| v.pick_install(true, cx))))
+                .child(tool(cx, "win-folder", "Другая папка…", d.prefix.is_some() && !managed && !home, |v, _, cx| v.pick_install(true, cx)))
+                .when(d.prefix.is_some() && !managed, |b| b.child(div().flex_1())
+                    .child(tool(cx, "win-runtime", "Wine / Proton…", d.runtime.is_some(), |v, _, cx| v.pick_windows_file(false, true, cx)))))
             .child(path_label("prefix-path", selected))
             .child(label(if managed {
                 "При поиске файлы читаются. При создании префикса Radour установит DXVK и VKD3D."
             } else {
                 "Активация и запуск EXE могут изменить префикс Wine. Заранее сделайте копию."
             }, GOLD).text_size(px(12.)))
-            .child(label("Запускайте только доверенные EXE и плагины. У них есть доступ к вашим файлам Linux.", INK).text_size(px(12.)))
+            .child(label("Загрузчик, EXE и плагины получают доступ к файлам Linux. Проверяйте их источник.", INK).text_size(px(12.)))
             .child(div().p_2().bg(rgb(surface(BLACK))).border_1()
                 .border_color(rgb(if cinema { c.edge } else { MUTED }))
                 .when(cinema, |b| b.rounded(px(4.)))
                 .child(path_label("installer-path", path)))
             // Keep the search target stationary. A double-click cannot become confirmation.
             .child(pack()
-                .child(tool(cx, "win-pick", "Выбрать EXE…", false, |v, _, cx| v.pick_install(false, cx)))
+                .when(d.runtime.is_none(), |b| b.child(tool(cx, "win-pick", "Выбрать EXE…", false, |v, _, cx| v.pick_install(false, cx))))
+                .when(d.runtime.is_some(), |b| b.child(tool(cx, "win-reset-loader", "Wine из комплекта", false, |v, _, cx| {
+                    if !v.installer.busy {
+                        v.installer.clear_choice();
+                        v.installer.runtime = None;
+                        v.installer.note = "Повторите поиск.".into();
+                        cx.notify();
+                    }
+                })))
                 .when(d.exe.is_some(), |b| b.child(tool(cx, "win-install", "Запустить этот EXE", true, |v, _, cx| {
                     if let Some(file) = v.installer.exe.clone() {
                         v.start_installer(Job::Install(file), cx)
@@ -715,6 +805,29 @@ impl Live {
 #[cfg(test)]
 mod tests {
     use super::{Arc, Installer, Job, Path, helper, kit};
+    #[test]
+    fn portable_runtime_is_only_for_an_explicit_existing_prefix() {
+        use super::{Command, ExternalRuntime};
+        assert!(ExternalRuntime::select(Path::new("/usr/bin/true")).is_err());
+        for (proton, flag) in [(false, "--wine"), (true, "--proton")] {
+            let loader = ExternalRuntime {
+                entry: Path::new("/test bundle/bin/wine").to_owned(),
+                proton,
+            };
+            let mut command = Command::new("dawlab-windows");
+            assert!(loader.apply(&mut command, &Job::Sync, true).is_err());
+            assert!(
+                loader
+                    .apply(&mut command, &Job::Install("/setup.exe".into()), false)
+                    .is_err()
+            );
+            assert_eq!(command.get_args().count(), 0);
+            loader.apply(&mut command, &Job::Discover, false).unwrap();
+            let mut args = command.get_args();
+            assert_eq!(args.next().unwrap(), flag);
+            assert_eq!(args.next().unwrap(), loader.entry);
+        }
+    }
     #[test]
     #[cfg(target_os = "linux")]
     fn bound_native_scanner_time_output_and_exit() {
