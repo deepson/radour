@@ -20,15 +20,18 @@ pub(super) struct PlayClock {
 
 impl PlayClock {
     pub fn report(&mut self, time: Instant, sample: i64, rate: u32, block: u32, speed: f64) {
-        let previous = self.anchor.replace((time, sample));
-        let phase = self.phase.take();
-        let prior = std::mem::replace(&mut self.speed, speed);
-        if let Some((then, prev)) = previous
-            && prior == speed
+        if let Some((then, prev)) = self.anchor
+            && self.speed == speed
             && speed.is_finite()
             && speed != 0.
         {
             let dt = time.saturating_duration_since(then);
+            // The UI can poll more often than one engine period. Keep the
+            // original observation time on a duplicate, so the display neither
+            // jumps back to that block nor extends its prediction horizon.
+            if sample == prev && dt <= HORIZON * 2 && frames(dt, rate, 1.) <= i64::from(block) {
+                return;
+            }
             let elapsed = frames(dt, rate, speed);
             let diff = sample.saturating_sub(prev);
             // Reject stale packets, loops, stalls, and discontinuous seeks.
@@ -41,14 +44,18 @@ impl PlayClock {
                 && diff != 0
                 && diff.abs_diff(elapsed) <= tolerance as u64
             {
-                let predicted = phase.unwrap_or(prev).saturating_add(elapsed);
+                let predicted = self.phase.unwrap_or(prev).saturating_add(elapsed);
                 let error = predicted
                     .saturating_sub(sample)
                     .clamp(-tolerance, tolerance);
+                self.anchor = Some((time, sample));
                 self.phase = Some(sample.saturating_add(error * 3 / 4));
                 return;
             }
         }
+        self.anchor = Some((time, sample));
+        self.phase = None;
+        self.speed = speed;
         self.last_drawn = sample;
     }
 
@@ -75,7 +82,7 @@ impl PlayClock {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Duration, Instant, PlayClock};
     #[test]
     fn advances_at_display_cadence_without_cruising_past_stale_reports() {
         let mut roll = PlayClock::default();
@@ -128,6 +135,32 @@ mod tests {
                 roll.position(t(ms + 10), sample, 48000, 50000),
                 (sample, false)
             );
+        }
+    }
+
+    #[test]
+    fn one_block_seen_twice_does_not_rewind_the_visible_cursor() {
+        let now = Instant::now();
+        let t = |n| now + Duration::from_millis(n);
+        // A 2048-sample block at 48 kHz takes 42.7 ms. Two polls
+        // 33 ms apart can legitimately see the very same block.
+        for direction in [-1, 1] {
+            let at = |n| 24000 + direction * n * 2048;
+            let mut clock = PlayClock::default();
+            let speed = direction as f64;
+            clock.report(now, at(0), 48000, 2048, speed);
+            clock.report(t(33), at(1), 48000, 2048, speed);
+            let before = clock.position(t(65), at(1), 48000, 48000).0;
+            clock.report(t(66), at(1), 48000, 2048, speed);
+            let after = clock.position(t(67), at(1), 48000, 48000).0;
+            assert!(direction * (after - before) >= 0, "{before} -> {after}");
+            // Seeing the same block must not buy another 65 ms of motion.
+            assert!(!clock.position(t(98), at(1), 48000, 48000).1);
+            clock.report(t(99), at(2), 48000, 2048, speed);
+            let resumed = clock.position(t(100), at(2), 48000, 48000).0;
+            assert!(direction * (resumed - after) >= 0);
+            clock.report(t(165), at(2), 48000, 2048, speed);
+            assert_eq!(clock.position(t(166), at(2), 48000, 48000), (at(2), false));
         }
     }
 }
