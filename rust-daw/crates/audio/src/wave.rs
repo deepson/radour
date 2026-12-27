@@ -12,6 +12,7 @@ mod aiff;
 mod caf;
 pub mod resample;
 mod riff;
+pub mod writer;
 
 const MAX_CHUNKS: usize = 4096;
 
