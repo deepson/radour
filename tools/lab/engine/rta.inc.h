@@ -153,10 +153,10 @@ Json rta_frame () const {
 #ifdef RADOUR_RUST_ANALYSIS
     for (auto const& tap:rta) {
         auto const& meter=*tap.meter;
-        if (!meter.bins ()) continue;
         if (hz.empty ()) {
-            for (size_t i=0;i<meter.bins ();++i) hz.push_back (meter.hz (i));
+            for (size_t i=0;i<meter.frequencies ();++i) hz.push_back (meter.hz (i));
         }
+        if (!meter.bins ()) continue;
         auto& points=rows[tap.id]=Json::array ();
         for (size_t i=0;i<meter.bins ();++i) points.push_back (meter.tenths (i));
     }

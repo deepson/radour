@@ -24,7 +24,8 @@ extern "C" {
 class RtaMeter {
     std::vector<float> input;
     RadourRtaOutput output {};
-    size_t length = 0;
+    size_t grid = 0;
+    bool measured = false;
     RadourRta* state;
 
 public:
@@ -39,11 +40,17 @@ public:
 
     bool valid () const { return state != nullptr; }
     float* channel (size_t c) { return input.data () + c * step; }
+    // A transition from a measured row to missing data must also publish
+    // a change. The frequency grid is fixed for this handle's lifetime.
     bool process (bool complete) {
-        length = radour_rta_process (state, input.data (), complete ? input.size () : 0, &output);
-        return length > 0;
+        bool const previous = measured;
+        auto const n = radour_rta_process (state, input.data (), complete ? input.size () : 0, &output);
+        measured = n > 0;
+        if (measured) grid = n;
+        return measured || previous;
     }
-    size_t bins () const { return length; }
+    size_t frequencies () const { return grid; }
+    size_t bins () const { return measured ? grid : 0; }
     float hz (size_t i) const { return output.hz[i]; }
     int16_t tenths (size_t i) const { return output.tenths[i]; }
 };

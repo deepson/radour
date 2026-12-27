@@ -13,7 +13,8 @@ pub struct RtaState {
     failed: bool,
 }
 
-/// Storage belongs to the caller. Only the returned prefix is valid.
+/// Storage belongs to the caller. On success only the returned prefix is
+/// valid. A failed call leaves the handle's fixed frequency grid intact.
 #[repr(C)]
 pub struct RtaOutput {
     pub hz: [f32; MAX_BINS],
@@ -80,7 +81,7 @@ impl RtaState {
 }
 
 /// Process exactly one common 2048-frame step, planes laid out consecutively.
-/// A zero return invalidates the entire output. Missing or non-finite data
+/// A zero return invalidates all levels. Missing or non-finite data
 /// breaks signal continuity, so the next valid step starts with clean state.
 /// # Safety
 /// The handle is null or exclusively owned between begin and end. For a

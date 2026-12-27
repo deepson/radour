@@ -246,16 +246,33 @@ void rejected_steps_and_rollback () {
     h.feed (1, 2048, 0);
     auto first = poll (h);
     assert (first["tenths"].size () == 2);
-    h.feed (0, 2048, 2048);
     h.feed (1, 2048, 2048, true);
     auto valid = poll (h);
     assert (valid["tenths"].size () == 1 && valid["tenths"].contains ("0"));
     assert (h.rta[1].meter->bins () == 0);
+    // Losing the last valid row clears old curves, even if no other tap
+    // has fresh data. Neither continued damage nor starvation replays it.
+    h.feed (0, 2048, 2048, true);
+    auto blank = poll (h);
+    assert (blank["token"] == 21 && blank["hz"] == first["hz"]);
+    assert (blank["tenths"].is_object () && blank["tenths"].empty ());
+    h.feed (0, 2048, 4096, true);
+    assert (poll (h).is_null ());
+    assert (poll (h).is_null ());
     h.feed (1, 2048, 0);
     auto clean = poll (h);
+    assert (clean["tenths"].size () == 1);
     assert (first["tenths"]["1"] == clean["tenths"]["1"]);
+    h.feed (0, 2048, 0);
+    assert (poll (h) == first);
     assert (h.observe_rta (nullptr) == true);
     assert (poll (h).is_null ());
+    assert (h.observe_rta (config (2, 0, 25, 1)) == true);
+    h.feed (0, 2048, 0, true);
+    assert (poll (h).is_null ());
+    h.feed (0, 2048, 0);
+    assert (poll (h)["token"] == 25);
+    assert (h.observe_rta (nullptr) == true);
 }
 
 int main () {
