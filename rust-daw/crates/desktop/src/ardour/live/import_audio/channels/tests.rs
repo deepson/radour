@@ -226,3 +226,33 @@ fn copying_a_channel_uses_the_probed_inode_even_during_a_path_swap() {
 }
 
 mod failures;
+
+#[test]
+fn preview_origins_match_reopened_wavs_after_rate_conversion_and_split() {
+    use crate::ardour::live::import_audio::stage_inputs;
+    let original = tempfile::tempdir().unwrap();
+    let first = original.path().join("poly.wav");
+    let second = original.path().join("mono.wav");
+    fixture(&first, 3, 44100, Some(110250));
+    fixture(&second, 1, 48000, Some(0));
+    let paths = [first, second];
+    let preview = Preview::inspect(&paths, 48000, 0, 500000).unwrap();
+    assert_eq!(
+        preview.expected_origins(Channels::Native).unwrap(),
+        [120000, 0]
+    );
+    assert_eq!(
+        preview.expected_origins(Channels::Mono(1)).unwrap(),
+        [120000, 0]
+    );
+    let expected = preview.expected_origins(Channels::Split).unwrap();
+    assert_eq!(expected, [120000, 120000, 120000, 0]);
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let staged = stage_inputs(dir, &paths, Some(&preview)).unwrap();
+    preview.check(&paths).unwrap();
+    let (outputs, n) = prepare(dir, &staged, 48000, Some(Quality::High), Channels::Split).unwrap();
+    assert_eq!(n, 1);
+    assert_eq!(origins(dir, &outputs, 48000, 0, 500000).unwrap(), expected);
+    assert!(origins(dir, &outputs, 48000, 1, 500000).is_err());
+}

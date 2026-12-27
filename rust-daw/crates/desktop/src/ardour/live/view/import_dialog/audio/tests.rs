@@ -438,3 +438,5 @@ fn rapid_four_movie_switches_keep_only_the_running_and_latest_requests() {
     assert!(latest.upgrade().is_none());
     assert!(previous.upgrade().is_none());
 }
+
+mod bwf;
