@@ -3,9 +3,75 @@
 //! Never opened on the realtime callback.
 use super::model::Source;
 type Result<T> = std::result::Result<T, String>;
+#[cfg(all(test, target_os = "linux"))]
+mod parity;
 pub(super) const BLOCK: u64 = 32768;
+use daw_lab_audio::wave::WaveLayout;
 pub(super) use decoder::Reader;
+
+/// Only for waveform jobs. Capture recovery continues to use the independent
+/// recording checks below, including full container and mono validation.
+pub(super) enum WaveReader {
+    Pcm {
+        file: std::fs::File,
+        layout: WaveLayout,
+        channel: u16,
+        scratch: Vec<u8>,
+    },
+    Other(Reader),
+}
+
+impl WaveReader {
+    pub fn open(src: &Source, rate: u32) -> Result<Self> {
+        use std::io::Seek;
+        let mut file = std::fs::File::open(&src.file).map_err(|e| e.to_string())?;
+        if let Ok(layout) = WaveLayout::inspect(&mut file) {
+            if layout.rate() != rate || src.channel >= layout.channels() {
+                return Err("Частота или канал источника".into());
+            }
+            return Ok(Self::Pcm {
+                file,
+                layout,
+                channel: src.channel,
+                scratch: Vec::new(),
+            });
+        }
+        // Give the same file descriptor back, even if an import moved or
+        // replaced the path while we read the header.
+        file.rewind().map_err(|e| e.to_string())?;
+        Reader::open_file(src, rate, file).map(Self::Other)
+    }
+    pub fn read(&mut self, at: u64) -> Result<Vec<f32>> {
+        match self {
+            Self::Other(other) => other.read(at),
+            Self::Pcm {
+                file,
+                layout,
+                channel,
+                scratch,
+            } => {
+                let count = layout.frames().saturating_sub(at).min(BLOCK) as usize;
+                if count == 0 {
+                    return Err("Нет данных источника".into());
+                }
+                let bytes = layout.scratch_bytes(count).ok_or("Размер PCM")?;
+                if scratch.len() < bytes {
+                    scratch.resize(bytes, 0)
+                }
+                let mut out = vec![0.; count];
+                layout
+                    .read_channel(file, *channel, at, &mut out, scratch)
+                    .map_err(|e| e.to_string())?;
+                Ok(out)
+            }
+        }
+    }
+}
 impl Reader {
+    fn open(src: &Source, rate: u32) -> Result<Self> {
+        let file = std::fs::File::open(&src.file).map_err(|e| e.to_string())?;
+        Self::open_file(src, rate, file)
+    }
     pub fn recording(path: &std::path::Path, rate: u32) -> Result<Self> {
         let r = Self::open(
             &Source {
@@ -59,8 +125,7 @@ mod decoder {
         }
     }
     impl Reader {
-        pub fn open(src: &Source, rate: u32) -> Result<Self> {
-            let file = std::fs::File::open(&src.file).map_err(|e| e.to_string())?;
+        pub(super) fn open_file(src: &Source, rate: u32, file: std::fs::File) -> Result<Self> {
             let mut info = Info::default();
             // SAFETY: SFM_READ. Valid writable SF_INFO and borrowed fd, close_desc = 0.
             let handle = NonNull::new(unsafe { sf_open_fd(file.as_raw_fd(), 0x10, &mut info, 0) })
@@ -152,8 +217,9 @@ mod decoder {
     use super::*;
     pub(crate) struct Reader(hound::WavReader<std::io::BufReader<std::fs::File>>, usize);
     impl Reader {
-        pub fn open(src: &Source, rate: u32) -> Result<Self> {
-            let reader = hound::WavReader::open(&src.file).map_err(|e| e.to_string())?;
+        pub(super) fn open_file(src: &Source, rate: u32, file: std::fs::File) -> Result<Self> {
+            let reader =
+                hound::WavReader::new(std::io::BufReader::new(file)).map_err(|e| e.to_string())?;
             if reader.spec().sample_rate != rate || reader.spec().channels <= src.channel {
                 return Err("Частота или канал".into());
             }

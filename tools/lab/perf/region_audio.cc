@@ -2,6 +2,7 @@
 // Private comparator for the Rust region reader. The driver creates a fresh
 // 48 kHz stereo session and a private profile. No user sessions are opened.
 #include "ardour/audio_track.h"
+#include "ardour/audiofilesource.h"
 #include "ardour/audioplaylist.h"
 #include "ardour/region_factory.h"
 #include "ardour/audioregion.h"
@@ -149,6 +150,9 @@ void playlist_reads (Session& session, ostream& meta, ostream& pcm) {
     for (int i = 1; i < 8; ++i) {
         auto r = RegionFactory::create (seed, true);
         r->set_length (Temporal::timecnt_t (samplecnt_t (1200 + i * 480)));
+        r->set_start (Temporal::timepos_t (samplepos_t (i * 29)));
+        if (r->start_sample () != i * 29)
+            throw runtime_error ("source offset");
         playlist->add_region (r, Temporal::timepos_t (starts[i]));
     }
     const auto ticks = Temporal::timepos_t (samplepos_t (1)).val ();
@@ -157,7 +161,15 @@ void playlist_reads (Session& session, ostream& meta, ostream& pcm) {
         auto regions = playlist->region_list ();
         if (regions->size () != 8)
             throw runtime_error ("playlist changed");
-        meta << "plan " << mode << ' ' << regions->size () << ' ' << ticks << '\n';
+        const float input[2] = {mode & 1 ? 0.673f : 1.f, mode & 2 ? 1.127f : 1.f};
+        for (int ch = 0; ch < 2; ++ch) {
+            auto source = dynamic_pointer_cast<AudioFileSource> (seed->audio_source (ch));
+            if (!source)
+                throw runtime_error ("expected PCM file");
+            source->set_gain (input[ch], true);
+        }
+        meta << "plan " << mode << ' ' << regions->size () << ' ' << ticks << ' '
+             << input[0] << ' ' << input[1] << '\n';
         int i = -1;
         for (auto& entry : *regions) {
             ++i;
@@ -171,7 +183,7 @@ void playlist_reads (Session& session, ostream& meta, ostream& pcm) {
             r->set_fade_out (shapes[(i + mode * 3) % 5], 183 + 49 * i);
             r->set_fade_in_active ((i + mode) % 4 != 0);
             r->set_fade_out_active ((i + mode) % 5 != 0);
-            meta << r->position_sample () << ' ' << length << ' ' << r->layer () << ' '
+            meta << r->position_sample () << ' ' << length << ' ' << r->start_sample () << ' ' << r->layer () << ' '
                  << r->muted () << ' ' << r->opaque () << ' ' << r->scale_amplitude () << ' '
                  << r->fade_in ()->back ()->when.samples () << ' '
                  << r->fade_out ()->back ()->when.samples () << '\n';

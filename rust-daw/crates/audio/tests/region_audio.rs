@@ -1,6 +1,63 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Native fixture driver: tools/lab/perf/region_audio.py.
 use daw_lab_audio::automation::Curve;
+use daw_lab_audio::wave::WaveLayout;
+
+struct Disk {
+    file: std::fs::File,
+    layout: WaveLayout,
+    scratch: Vec<u8>,
+}
+impl Disk {
+    fn open(root: &std::path::Path) -> Self {
+        let mut file =
+            std::fs::File::open(root.join("test/Base/interchange/Base/audiofiles/Signal.wav"))
+                .unwrap();
+        let layout = WaveLayout::inspect(&mut file).unwrap();
+        assert_eq!(
+            (layout.rate(), layout.channels(), layout.frames()),
+            (48000, 2, 96037)
+        );
+        Self {
+            file,
+            layout,
+            scratch: vec![0; layout.scratch_bytes(4800).unwrap()],
+        }
+    }
+    fn load(
+        &mut self,
+        channel: usize,
+        at: u64,
+        gain: f32,
+        buf: &mut [f32],
+    ) -> std::io::Result<usize> {
+        self.layout.read_channel(
+            &mut self.file,
+            channel.try_into().unwrap(),
+            at,
+            buf,
+            &mut self.scratch,
+        )?;
+        if gain != 1.0 {
+            for y in &mut *buf {
+                *y *= gain;
+            }
+        }
+        Ok(buf.len())
+    }
+    fn check(&mut self, ch: usize, at: u64, gain: f32, reference: Vec<f32>) -> Vec<f32> {
+        let mut buf = vec![f32::NAN; reference.len()];
+        self.load(ch, at, gain, &mut buf).unwrap();
+        for (i, (a, b)) in buf.iter().zip(reference).enumerate() {
+            assert_eq!(
+                a.to_bits(),
+                b.to_bits(),
+                "ch {ch} source gain {gain} at {at}+{i}"
+            );
+        }
+        buf
+    }
+}
 use daw_lab_audio::region::{Fade, PreparedRegion, RegionControls};
 use std::io::{BufReader, Read};
 use std::path::PathBuf;
@@ -53,6 +110,7 @@ fn compare_native_read_at() {
     let mut pcm = BufReader::new(std::fs::File::open(dir.join("blocks.f32")).unwrap());
     let meta = std::fs::read_to_string(dir.join("regions.txt")).unwrap();
     let mut tokens = meta.split_whitespace();
+    let mut disk = Disk::open(&dir);
     let mut current = None;
     let (mut profiles, mut reads, mut frames) = (0, 0, 0);
     let mut diffs = std::collections::BTreeMap::new();
@@ -92,7 +150,7 @@ fn compare_native_read_at() {
                 let ch: u8 = number(&mut tokens);
                 let at = number(&mut tokens);
                 let n = number(&mut tokens);
-                let mut src = samples(&mut pcm, n);
+                let mut src = disk.check(usize::from(ch), at as u64, 1., samples(&mut pcm, n));
                 let mut dst = samples(&mut pcm, n);
                 let reference = samples(&mut pcm, n);
                 let mut gain = vec![f32::NAN; n];
@@ -129,7 +187,9 @@ fn compare_playlist() {
     let mut pcm = BufReader::new(std::fs::File::open(dir.join("playlist.f32")).unwrap());
     let meta = std::fs::read_to_string(dir.join("playlist.txt")).unwrap();
     let mut tokens = meta.split_whitespace();
-    let mut sources = Vec::<[Vec<f32>; 2]>::new();
+    let mut disk = Disk::open(&dir);
+    let mut offsets = Vec::<u64>::new();
+    let mut gains = [1f32; 2];
     let mut plan = None;
     let (mut profiles, mut frames, mut reads, mut loads) = (0, 0usize, 0, 0usize);
     let mut diffs = std::collections::BTreeMap::new();
@@ -142,11 +202,13 @@ fn compare_playlist() {
                 profiles += 1;
                 let count: usize = number(&mut tokens);
                 let ticks = number(&mut tokens);
-                sources.clear();
+                gains = [number(&mut tokens), number(&mut tokens)];
+                offsets.clear();
                 let mut entries = Vec::new();
                 for _ in 0..count {
                     let start = number(&mut tokens);
                     let length = number(&mut tokens);
+                    let offset = number(&mut tokens);
                     let layer = number(&mut tokens);
                     let audible = number::<u8>(&mut tokens) == 0;
                     let opaque = number::<u8>(&mut tokens) != 0;
@@ -177,7 +239,10 @@ fn compare_playlist() {
                         fades,
                         region,
                     });
-                    sources.push(std::array::from_fn(|_| samples(&mut pcm, length as usize)));
+                    offsets.push(offset);
+                    for (ch, &gain) in gains.iter().enumerate() {
+                        disk.check(ch, offset, gain, samples(&mut pcm, length as usize));
+                    }
                 }
                 plan = Some(PreparedPlaylist::new(entries, 1024).unwrap());
             }
@@ -192,10 +257,13 @@ fn compare_playlist() {
                 plan.as_ref()
                     .unwrap()
                     .read(at, &mut output, &mut source, &mut gain, |i, start, buf| {
-                        let first = start as usize;
-                        buf.copy_from_slice(&sources[i][ch][first..first + buf.len()]);
                         loads += 1;
-                        Ok::<_, ()>(buf.len())
+                        disk.load(
+                            ch,
+                            offsets[i] + u64::try_from(start).unwrap(),
+                            gains[ch],
+                            buf,
+                        )
                     })
                     .unwrap();
                 for (i, (&y, &x)) in output.iter().zip(&reference).enumerate() {

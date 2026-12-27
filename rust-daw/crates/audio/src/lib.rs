@@ -8,6 +8,7 @@ pub mod library;
 pub mod media;
 pub mod region;
 pub mod routing;
+pub mod wave;
 use daw_lab_core::{Edit, Param, Span};
 use std::sync::Arc;
 pub type Pcm = Arc<[f32]>;

@@ -222,7 +222,7 @@ impl Cache {
     fn get(
         &mut self,
         job: &Job,
-        reader: &mut Option<decoder::Reader>,
+        reader: &mut Option<decoder::WaveReader>,
         at: u64,
         origin: u64,
         j: usize,
@@ -236,7 +236,7 @@ impl Cache {
             self.blocks.push_front(hit);
         } else {
             if reader.is_none() {
-                *reader = Some(decoder::Reader::open(src, job.rate)?)
+                *reader = Some(decoder::WaveReader::open(src, job.rate)?)
             }
             let raw = Block::new(reader.as_mut().unwrap().read(origin)?)?;
             let entry = prepared::SourceBlock {
