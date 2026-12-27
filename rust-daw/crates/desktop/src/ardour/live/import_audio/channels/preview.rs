@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Header inspection on the worker. Pin the exact source set until staging
 //! finishes, including while the import command is waiting in the queue.
+use super::super::placement::{self, Stamp};
 #[cfg(target_os = "linux")]
 use super::super::streams::Source;
 use super::{Channels, DawResult, Input, LIMIT, supported};
@@ -10,8 +11,11 @@ pub struct Preview {
     pub min: u16,
     pub max: u16,
     pub total: usize,
-    pub origins: Result<Vec<i64>, String>,
-    sources: Vec<(PathBuf, Source, u16)>,
+    stamps: Result<Vec<Stamp>, String>,
+    rate: u32,
+    start: i64,
+    end: i64,
+    sources: Vec<(PathBuf, Source)>,
 }
 
 impl Preview {
@@ -24,7 +28,10 @@ impl Preview {
             min: u16::MAX,
             max: 0,
             total: 0,
-            origins: Ok(vec![]),
+            stamps: Ok(vec![]),
+            rate,
+            start,
+            end,
             sources: vec![],
         };
         for path in paths {
@@ -45,31 +52,40 @@ impl Preview {
             let mut input = Input::inspect(path, file).map_err(|e| format!("{name} · {e}"))?;
             // A missing or malformed stamp must never invalidate a usable
             // channel preview or ordinary placement at the playhead.
-            if let Ok(positions) = &mut result.origins {
-                match super::super::origin(name, input.reference(), input.rate, rate, start, end) {
-                    Ok(at) => positions.push(at),
-                    Err(message) => result.origins = Err(message),
+            if let Ok(stamps) = &mut result.stamps {
+                match Stamp::new(
+                    name,
+                    input.reference(),
+                    input.rate,
+                    input.width,
+                    input.frames,
+                ) {
+                    Ok(stamp) => stamps.push(stamp),
+                    Err(message) => result.stamps = Err(message),
                 }
             }
             result.min = result.min.min(input.width);
             result.max = result.max.max(input.width);
             result.total += usize::from(input.width);
-            result.sources.push((path.clone(), source, input.width));
+            result.sources.push((path.clone(), source));
         }
         result.check(paths)?;
         Ok(result)
     }
 
-    pub(in super::super) fn expected_origins(&self, mode: Channels) -> DawResult<Vec<i64>> {
-        let origins = self.origins.as_ref().map_err(|e| e.to_owned())?;
-        if mode != Channels::Split {
-            return Ok(origins.clone());
-        }
-        Ok(origins
-            .iter()
-            .zip(&self.sources)
-            .flat_map(|(&at, (_, _, width))| std::iter::repeat_n(at, usize::from(*width)))
-            .collect())
+    pub fn expected_origins(
+        &self,
+        mode: Channels,
+        anchor: Option<i64>,
+    ) -> Result<Vec<i64>, String> {
+        placement::positions(
+            self.stamps.as_ref().map_err(Clone::clone)?,
+            self.rate,
+            self.start,
+            self.end,
+            anchor,
+            mode,
+        )
     }
 
     pub(in super::super) fn cursor(
@@ -78,10 +94,10 @@ impl Preview {
         path: &std::path::Path,
     ) -> DawResult<std::fs::File> {
         use std::io::Seek;
-        let (_, source, _) = self
+        let (_, source) = self
             .sources
             .get(index)
-            .filter(|(original, _, _)| original == path)
+            .filter(|(original, _)| original == path)
             .ok_or("Порядок файлов изменился")?;
         let mut input = source.cursor()?;
         input.rewind()?;
@@ -92,7 +108,7 @@ impl Preview {
         if self.sources.len() != paths.len() {
             return Err("Набор файлов изменился".into());
         }
-        for ((original, source, _), path) in self.sources.iter().zip(paths) {
+        for ((original, source), path) in self.sources.iter().zip(paths) {
             if path != original {
                 return Err("Порядок файлов изменился".into());
             }

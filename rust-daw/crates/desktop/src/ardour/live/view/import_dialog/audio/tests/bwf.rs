@@ -187,3 +187,79 @@ fn range_limits_and_late_error_do_not_replace_the_current_preview() {
     assert!(!d.placement().can_submit());
     assert!(d.placement().hint(&d.note).unwrap().contains("unknown.mp3"));
 }
+
+#[test]
+fn drop_anchor_stays_on_the_actual_lane_and_switches_without_a_second_probe() {
+    let dir = tempfile::tempdir().unwrap();
+    // Two clock domains. All absolute times round to 1, but the
+    // earliest file starts half a session frame before the other two.
+    let paths = vec![
+        stamp(&dir.path().join("late.wav"), 48000, Some(1)),
+        stamp(&dir.path().join("first.wav"), 96000, Some(1)),
+        stamp(&dir.path().join("same.wav"), 96000, Some(2)),
+    ];
+    let mut d = dialog();
+    d.receive_drop(paths.clone(), Some(("other".into(), "Voice".into())), 808);
+    let status = d.status();
+    assert_eq!(status["from_drop"], true);
+    assert_eq!(status["track"], "other");
+    assert_eq!(status["at"], 808);
+    assert_eq!(status["bwf"], false);
+    assert_eq!(d.selected_paths(), paths);
+    let request = plan(&mut d);
+    assert!(!d.channels_ready());
+    d.toggle_bwf(true);
+    assert!(!d.placement().can_submit());
+    let token = d.token.clone();
+    let preview = Preview::inspect(&request, d.rate, d.start, d.end).unwrap();
+    d.finish_width(&token, &request, Ok(preview));
+    assert!(d.channels_ready() && d.placement().can_submit());
+    let status = d.status();
+    assert_eq!(status["bwf_relative"], true);
+    assert_eq!(status["bwf_anchor"], 808);
+    assert_eq!(status["bwf_preview"]["positions"], json!([809, 808, 809]));
+    d.set_point(true);
+    assert_eq!(d.status()["bwf_preview"]["positions"], json!([1, 0, 1]));
+    d.toggle_bwf(false);
+    assert_eq!(d.status()["bwf_preview"]["positions"], json!([1, 1, 1]));
+    assert!(d.status()["bwf_anchor"].is_null());
+    d.set_point(false);
+    assert!(!d.stamped());
+    assert_eq!(d.status()["at"], 808);
+    d.toggle_bwf(true);
+    d.toggle_bwf(true);
+    assert!(!d.stamped());
+}
+
+#[test]
+fn outside_session_origins_can_move_together_but_invalid_groups_never_become_ready() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = dialog();
+    d.start = 100;
+    let offset = 1u64 << 36;
+    let paths = vec![
+        stamp(&dir.path().join("late.wav"), 48000, Some(offset + 17)),
+        stamp(&dir.path().join("early.wav"), 48000, Some(offset)),
+    ];
+    inspect(&mut d, paths);
+    assert!(!d.placement().can_submit());
+    d.toggle_bwf(true);
+    assert_eq!(
+        d.status()["bwf_preview"]["positions"],
+        json!([120017, 120000])
+    );
+    d.set_point(true);
+    assert_eq!(d.status()["bwf_preview"]["positions"], json!([117, 100]));
+    d.mark(1);
+    assert!(!d.placement().can_submit());
+    d.receive_drop(vec!["bad.wav".into(), "other.wav".into()], None, 100);
+    assert_eq!(d.dest(), "new");
+    let request = plan(&mut d);
+    let token = d.token.clone();
+    d.finish_width(&token, &request, Err("bad.wav".into()));
+    assert!(!d.channels_ready());
+    assert_eq!(d.channel_error(), Some("bad.wav"));
+    d.receive_drop(vec!["ok.wav".into(), "notes.mid".into()], None, 100);
+    assert!(!d.channels_ready());
+    assert!(d.channel_error().unwrap().contains("MIDI"));
+}

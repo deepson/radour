@@ -1,20 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Surface only a complete BWF batch, in the same source order used at
 //! confirmation. Range endpoints are chronological, irrespective of order.
-use super::{Dialog, Value, Width, json, supported};
+use super::{Channels, Dialog, Value, Width, json, supported};
 
-pub(super) enum Placement<'a> {
+pub(super) enum Placement {
     Off,
     Loading,
     Error(String),
     Ready {
-        positions: &'a [i64],
+        positions: Vec<i64>,
+        relative: bool,
         first: i64,
         last: i64,
     },
 }
 
-impl Placement<'_> {
+impl Placement {
     pub(super) fn can_submit(&self) -> bool {
         matches!(self, Self::Off | Self::Ready { .. })
     }
@@ -27,6 +28,7 @@ impl Placement<'_> {
                 positions,
                 first,
                 last,
+                ..
             } => json!({
                 "state":"ready","count":positions.len(),"positions":positions,
                 "first":first,"last":last,"error":null,
@@ -53,6 +55,7 @@ impl Placement<'_> {
                 positions,
                 first,
                 last,
+                relative,
             } => {
                 let range = if first == last {
                     first.to_string()
@@ -61,11 +64,17 @@ impl Placement<'_> {
                 };
                 let action = match note {
                     super::channels::RESET => "Каналы снова как в файле",
+                    "" if *relative => "Shift+B отключает сдвиг",
                     "" => "B отключает метки",
                     message => return Some(message.to_owned()),
                 };
+                let mode = if *relative {
+                    "BWF от точки"
+                } else {
+                    "Метки BWF"
+                };
                 Some(format!(
-                    "Метки BWF · {}   Начало в сэмплах · {range}   {action}",
+                    "{mode} · {}   Начало в сэмплах · {range}   {action}",
                     positions.len()
                 ))
             }
@@ -74,23 +83,35 @@ impl Placement<'_> {
 }
 
 impl Dialog {
-    pub(super) fn placement(&self) -> Placement<'_> {
+    pub(super) fn anchor(&self) -> Option<i64> {
+        (self.stamped() && self.relative).then(|| self.at())
+    }
+    pub(super) fn toggle_bwf(&mut self, relative: bool) {
+        self.stamped = !self.stamped || self.relative != relative;
+        self.relative = self.stamped && relative;
+    }
+    pub(super) fn set_point(&mut self, origin: bool) {
+        self.stamped = self.anchor().is_some();
+        self.origin = origin;
+    }
+    pub(super) fn placement(&self) -> Placement {
         if !self.stamped() {
             return Placement::Off;
         }
         match &self.width {
             Width::Loading(_) => Placement::Loading,
             Width::Error(e) => Placement::Error(e.clone()),
-            Width::Ready(p) => match &p.origins {
+            Width::Ready(p) => match p.expected_origins(Channels::Native, self.anchor()) {
                 Ok(positions) => match positions.iter().min().zip(positions.iter().max()) {
                     Some((&first, &last)) => Placement::Ready {
                         positions,
+                        relative: self.relative,
                         first,
                         last,
                     },
                     None => Placement::Error("Отметьте файл с меткой BWF".into()),
                 },
-                Err(message) => Placement::Error(message.clone()),
+                Err(message) => Placement::Error(message),
             },
             Width::None => {
                 if let Some(path) = self

@@ -47,6 +47,36 @@ pub fn time_reference(at: u64, src_hz: u32, dst_hz: u32) -> io::Result<i64> {
     i64::try_from(output_frames(at, src_hz, dst_hz)?).map_err(|_| ErrorKind::InvalidInput.into())
 }
 
+/// Place a nonempty group of BWF (TimeReference, Hz) pairs relative to
+/// the earliest instant, preserving input order and equal timestamps.
+/// Subtract on the original clocks *before* rounding half up to whole
+/// destination frames. Subtracting separately rounded origins can lose
+/// a sample, even for two files recorded at the same rate.
+pub fn time_offsets(references: &[(u64, u32)], dst_hz: u32) -> io::Result<Vec<i64>> {
+    for &(at, hz) in references {
+        rates(hz, dst_hz)?;
+        if at > i64::MAX as u64 {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+    }
+    let &(first, base) = references
+        .iter()
+        .min_by(|&&(a, ahz), &&(b, bhz)| {
+            (u128::from(a) * u128::from(bhz)).cmp(&(u128::from(b) * u128::from(ahz)))
+        })
+        .ok_or(ErrorKind::InvalidInput)?;
+    references
+        .iter()
+        .map(|&(at, hz)| {
+            // At most 63 + 19 + 19 bits after scaling into dst_hz.
+            let span = u128::from(at) * u128::from(base) - u128::from(first) * u128::from(hz);
+            let denominator = u128::from(hz) * u128::from(base);
+            let frames = (span * u128::from(dst_hz) + denominator / 2) / denominator;
+            i64::try_from(frames).map_err(|_| ErrorKind::InvalidInput.into())
+        })
+        .collect()
+}
+
 /// Single-use converter. Supply complete frames of finite samples in physical
 /// channel order. Output chunks never exceed 1024 frames. The caller should
 /// publish staged output only after finish succeeds. An error poisons the
@@ -334,4 +364,41 @@ fn i0(x: f64) -> f64 {
         }
     }
     sum
+}
+
+#[cfg(test)]
+mod offsets {
+    use super::{time_offsets, time_reference};
+
+    #[test]
+    fn subtract_before_rounding_on_each_clock() {
+        // 1/96k and 2/96k each map onto frame 1 in an absolute 48k timeline.
+        assert_eq!(time_reference(1, 96000, 48000).unwrap(), 1);
+        assert_eq!(time_reference(2, 96000, 48000).unwrap(), 1);
+        assert_eq!(
+            time_offsets(&[(2, 96000), (1, 96000), (1, 48000)], 48000).unwrap(),
+            [1, 0, 1]
+        );
+        // First in time need not be first in the batch or the smallest count.
+        let group = [
+            (44101, 44100),
+            (96000, 96000),
+            (88200, 44100),
+            (48000, 48000),
+        ];
+        assert_eq!(time_offsets(&group, 48000).unwrap(), [1, 0, 48000, 0]);
+        assert_eq!(time_offsets(&[(0, 44100)], 48000).unwrap(), [0]);
+    }
+
+    #[test]
+    fn high_bits_are_preserved_and_invalid_clocks_cannot_hide_behind_an_offset() {
+        let late = i64::MAX as u64;
+        let values = [(late, 96000), (late - 3, 96000), (late - 1, 96000)];
+        assert_eq!(time_offsets(&values, 48000).unwrap(), [2, 0, 1]);
+        assert!(time_offsets(&[], 44100).is_err());
+        assert!(time_offsets(&[(0, 48000)], 1).is_err());
+        assert!(time_offsets(&[(0, 48000), (1, 0)], 48000).is_err());
+        assert!(time_offsets(&[(late + 1, 96000)], 48000).is_err());
+        assert!(time_offsets(&[(0, 48000), (late, 8000)], 384000).is_err());
+    }
 }
