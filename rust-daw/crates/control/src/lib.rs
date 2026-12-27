@@ -91,6 +91,16 @@ impl Surface {
                     json!({}),
                 ),
                 (
+                    "music.source",
+                    "Inspect the full MIDI source while stopped. Ticks start at the source origin. Bounds and allowed are half-open [first,last). Notes match music.snapshot, events are [tick,kind,number,value,channel], bank/program for program, byte count only for sysex. Inspecting does not reveal events to playback.",
+                    json!({"clip":id}),
+                ),
+                (
+                    "music.crop",
+                    "Trim or reveal a MIDI source range at both ends as one undoable edit while stopped. Use clip, source, start and exact bounds as before from music.source. After is [first,last) in source ticks within allowed. Does not move, change, or delete source events.",
+                    json!({"clip":id,"source":id,"start":int(0,1000000000),"before":times,"after":times}),
+                ),
+                (
                     "music.midnam",
                     "List installed MIDI device names on stopped transport. Use empty model and mode, bank=-1 and program=-1 for models. Select a model, channel 0..15 and mode (empty for first). Read banks, programs, controls and notes as [number,name], patches across banks as [bank,program,name,group]. Bank=MSB*128+LSB. Use -1 for first bank/program. This never sends MIDI.",
                     json!({"model":{"type":"string","minLength":0,"maxLength":256},"mode":{"type":"string","minLength":0,"maxLength":256},
@@ -2069,6 +2079,7 @@ impl Surface {
                             | "workspace.response_frame"
                             | "workspace.bindings"
                             | "music.snapshot"
+                            | "music.source"
                             | "music.midnam"
                             | "session.recent"
                             | "session.versions"
@@ -2356,7 +2367,7 @@ mod live_catalog {
     #[test]
     fn no_remote_arming_and_strict_live_values() {
         let tools = Surface::Live.catalog();
-        assert_eq!(tools.len(), 395);
+        assert_eq!(tools.len(), 397);
         let bits = json!({"type":"integer","enum":[16,24,32]});
         assert!(Tool::valid_field(&bits, &json!(24)));
         for invalid in [json!(17), json!("24"), json!(24.5)] {
@@ -2470,6 +2481,14 @@ mod live_catalog {
         let mode = get("transport.record_mode");
         assert!(mode.validate(&json!({"mode":"replace"})).is_ok());
         assert!(mode.validate(&json!({"mode":"destructive"})).is_err());
+        assert!(get("music.source").read_only);
+        let crop = get("music.crop");
+        assert!(!crop.read_only);
+        let mut edges =
+            json!({"clip":"13","source":"17","start":0,"before":[0,7680],"after":[1920,5760]});
+        assert!(crop.validate(&edges).is_ok());
+        edges["after"] = json!([1920]);
+        assert!(crop.validate(&edges).is_err());
         let names = get("music.midnam");
         assert!(names.read_only);
         let mut query = json!({"model":"","mode":"","channel":0,"bank":-1,"program":-1});

@@ -7,6 +7,7 @@ mod channels;
 mod lanes;
 mod note_list;
 mod sequence;
+mod source;
 mod step_entry;
 mod tools;
 mod tuning;
@@ -38,6 +39,7 @@ pub(super) struct Roll {
     entry: Option<step_entry::Entry>,
     seq: sequence::Sequence,
     tuning: Option<tuning::Editor>,
+    source: Option<source::Editor>,
     pub(super) enabled: bool,
     clip: usize,
     page: i64,
@@ -59,6 +61,7 @@ impl Default for Roll {
             entry: None,
             seq: Default::default(),
             tuning: None,
+            source: None,
             enabled: true,
             clip: 0,
             page: 0,
@@ -100,6 +103,7 @@ impl Roll {
         self.lanes.editor = None;
         self.channels = channels::Channels::default();
         self.list = None;
+        self.source = None;
         self.clip = i;
         self.set_notes(&[]);
         self.page = 0;
@@ -456,6 +460,9 @@ impl Live {
     }
     pub(super) fn piano(&self, cx: &Context<Self>, s: &State, w: &Window) -> Div {
         let c = self.roll.clip(s).unwrap();
+        if let Some(editor) = &self.roll.source {
+            return self.source_view(cx, s, w, editor);
+        }
         let step = self.roll.step;
         let span = step * 16;
         let base = (self.roll.page * span).min((c.length - 1).max(0) / span * span);
@@ -551,6 +558,7 @@ impl Live {
         }
         top = top
             .child(self.tuning_button(cx, s))
+            .child(self.source_button(cx))
             .child(div().flex_1())
             .child(self.sequence_button(cx, base))
             .child(self.step_button(cx, c, base, at))

@@ -5637,7 +5637,7 @@ def test_window():
                     run_path("/smf.py")["exercise"](
                         call,invoke,key,view,wait_view,children,click,width,app,launch,references,shot,control)
                     return
-                if os.getenv("MIDI_EXPORT")=="1" or os.getenv("MIDNAM")=="1" or os.getenv("MIDI_EXPRESSION")=="1" or os.getenv("MPE")=="1" or os.getenv("MIDI_CURVE")=="1" or os.getenv("TUNING")=="1":
+                if os.getenv("MIDI_EXPORT")=="1" or os.getenv("MIDNAM")=="1" or os.getenv("MIDI_EXPRESSION")=="1" or os.getenv("MPE")=="1" or os.getenv("MIDI_CURVE")=="1" or os.getenv("TUNING")=="1" or os.getenv("MIDI_SOURCE")=="1":
                     def status():return call("session.status")
                     def completed():
                         for _ in range(160):
@@ -5685,9 +5685,9 @@ def test_window():
                                 events.append((round(tick*1920/ppqn),command,*message))
                         print("RESULT PPQN",ppqn,len(events),events[:15],events[-3:],flush=True)
                         return events
-                    if os.getenv("MIDI_EXPRESSION")=="1" or os.getenv("MIDNAM")=="1" or os.getenv("MPE")=="1" or os.getenv("MIDI_CURVE")=="1" or os.getenv("TUNING")=="1":
+                    if os.getenv("MIDI_EXPRESSION")=="1" or os.getenv("MIDNAM")=="1" or os.getenv("MPE")=="1" or os.getenv("MIDI_CURVE")=="1" or os.getenv("TUNING")=="1" or os.getenv("MIDI_SOURCE")=="1":
                         from runpy import run_path
-                        scenario=next("/"+name.lower()+".py" for name in ("MPE","MIDNAM","MIDI_EXPRESSION","MIDI_CURVE","TUNING") if os.getenv(name)=="1")
+                        scenario=next("/"+name.lower()+".py" for name in ("MPE","MIDNAM","MIDI_EXPRESSION","MIDI_CURVE","TUNING","MIDI_SOURCE") if os.getenv(name)=="1")
                         run_path(scenario)["exercise"](
                             call,invoke,view,wait_for,completed,smf,key,click,control,shot,
                             app,children,launch,references,width,height)
@@ -17520,7 +17520,7 @@ def run():
     parser.add_argument("--midi-scenes",action="store_true",help="MIDI-08 marker editing, locate and native Scene out")
     parser.add_argument("--midi-sysex",action="store_true",help="MIDI-07 private SysEx capture, wire replay and trace filters")
     parser.add_argument("--midi-chase",action="store_true",help="MIDI-04 locate with active notes, sustain and Panic")
-    parser.add_argument("--midi-gtk",type=Path,help="Studio test prefix for an independent GTK replay of --midi-ensemble, --midi-sysex, --midi-replace, --step-entry, --sequencer, --soundfont, --reasonable, --midi-curve or --midi-scenes")
+    parser.add_argument("--midi-gtk",type=Path,help="Studio test prefix for an independent GTK replay of --midi-ensemble, --midi-sysex, --midi-replace, --step-entry, --sequencer, --soundfont, --reasonable, --midi-curve, --midi-source or --midi-scenes")
     parser.add_argument("--note-inspector",action="store_true",help="ROLL-04/05/07 note list, velocity ramp, strum and transforms")
     parser.add_argument("--reasonable",action="store_true",help="Blank project, ACE Reasonable Synth, velocity and CC64 with GTK playback")
     parser.add_argument("--soundfont",action="store_true",help="ACE Fluid Synth, local banks, MIDI programs and sixteen-channel playback")
@@ -17540,6 +17540,7 @@ def run():
     parser.add_argument("--ace-ducking",action="store_true",help="Voice bus, aux reverb and external key with bundled ACE effects")
     parser.add_argument("--midi-export",action="store_true")
     parser.add_argument("--tuning",action="store_true",help="F8 Scala SCL/KBM table and project key with identical note and controller output")
+    parser.add_argument("--midi-source",action="store_true",help="ROLL-10 full MIDI source, both crop edges, hidden notes and GTK replay")
     parser.add_argument("--midi-curve",action="store_true",help="F8 MIDI controller interpolation and discrete performance events")
     parser.add_argument("--smf",action="store_true",help="SMF 0/1 exchange, PPQN and session tempo/meter maps")
     parser.add_argument("--overview",action="store_true")
@@ -17651,13 +17652,13 @@ def run():
         if not args.workspace or not args.launcher or args.dpi!=2:
             parser.error("--key-ports requires --workspace --launcher --dpi 2")
         args.parity=True
-    wire_cases=[name for name in ("midi_sysex","midi_chase","midi_ensemble","midi_scenes","midnam","midi_replace","step_entry","sequencer","soundfont","reasonable","midi_curve") if getattr(args,name)]
+    wire_cases=[name for name in ("midi_sysex","midi_chase","midi_ensemble","midi_scenes","midnam","midi_replace","step_entry","sequencer","soundfont","reasonable","midi_curve","midi_source") if getattr(args,name)]
     if wire_cases:
         if not (args.workspace and args.launcher and args.dpi==2) or args.capture_run or len(wire_cases)>1:
             parser.error("Choose one MIDI wire test and --workspace --launcher --dpi 2")
         args.parity=True
-    if args.midi_gtk and not (args.midi_ensemble or args.midi_sysex or args.midi_scenes or args.midi_replace or args.step_entry or args.sequencer or args.soundfont or args.reasonable or args.midi_curve):
-        parser.error("--midi-gtk requires --midi-ensemble, --midi-sysex, --midi-replace, --step-entry, --sequencer, --soundfont, --reasonable, --midi-curve or --midi-scenes")
+    if args.midi_gtk and not (args.midi_ensemble or args.midi_sysex or args.midi_scenes or args.midi_replace or args.step_entry or args.sequencer or args.soundfont or args.reasonable or args.midi_curve or args.midi_source):
+        parser.error("--midi-gtk requires --midi-ensemble, --midi-sysex, --midi-replace, --step-entry, --sequencer, --soundfont, --reasonable, --midi-curve, --midi-source or --midi-scenes")
     if args.tuning or args.note_inspector:
         if not (args.workspace and args.launcher and args.dpi==2) or args.capture_run:
             parser.error("--tuning or --note-inspector requires independent --workspace --launcher --dpi 2")
@@ -17779,7 +17780,7 @@ def run():
                     "--ro-bind",Path(__file__).with_name("test_"+scenario+".py").resolve(),"/"+scenario+".py",
                     "--setenv",scenario.upper(),"1"]
             if args.midi_gtk:
-                if args.midi_sysex or args.midi_scenes or args.midi_replace or args.step_entry or args.sequencer or args.soundfont or args.reasonable or args.midi_curve:
+                if args.midi_sysex or args.midi_scenes or args.midi_replace or args.step_entry or args.sequencer or args.soundfont or args.reasonable or args.midi_curve or args.midi_source:
                     cmd+=["--ro-bind",Path(__file__).with_name("test_midi_ensemble.py").resolve(),"/midi_ensemble.py"]
                 studio=args.midi_gtk.resolve(strict=True)
                 backends="lib/ardour9/backends"
@@ -18043,7 +18044,7 @@ def run():
                 timeout += 30 * args.capture_takes
             if args.pin_routing or args.pin_channels:
                 timeout = 150
-            if args.tuning or args.smf or args.midi_export or args.ducking:
+            if args.tuning or args.midi_source or args.smf or args.midi_export or args.ducking:
                 proc=sp.run(cmd,stderr=sp.STDOUT,stdout=sp.PIPE,timeout=timeout)
                 sys.stdout.buffer.write(proc.stdout)
                 sys.stdout.flush()
