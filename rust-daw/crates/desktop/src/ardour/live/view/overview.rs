@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! UX-07/08. Two separate navigation widgets. See Ardour MiniTimeline
 //! (gtk2_ardour/mini_timeline.cc) and EditorSummary (editor_summary.cc).
+mod bands;
+
 use super::*;
 use std::{
     cell::{Cell, RefCell},
@@ -399,7 +401,7 @@ impl Live {
             return bar;
         }
         let summary_bounds = self.summary_bounds.clone();
-        let bands = summary(s, &self.lane_ids(s), &self.edit);
+        let bands = bands::Summary::new(s, self.lane_ids(s), &self.edit);
         let a = self.camera.start;
         let z = a + self.camera.span();
         let first = s.music.origin;
@@ -417,35 +419,7 @@ impl Live {
                     let scale = map.scale(w.scale_factor(), 0, full);
                     let px1 = 1. / w.scale_factor();
                     let height = f32::from(b.size.height);
-                    let n = bands.len().max(1) as f32;
-                    for (i, row) in bands.iter().enumerate() {
-                        let y = (height / px1 * i as f32 / n).round() * px1;
-                        let next = (height / px1 * (i + 1) as f32 / n).round() * px1;
-                        let h = (next - y).max(px1);
-                        if h > 4. * px1 {
-                            column(b, w, 0., y, scale.width, h - px1, 0x343434ff);
-                        }
-                        let mut right = -1.;
-                        for r in row {
-                            let left = scale.x(r.0);
-                            let end = scale.x(r.1);
-                            if !r.2 && end < right {
-                                continue;
-                            }
-                            right = end;
-                            let len = (end - left - if end - left > 4. * px1 { px1 } else { 0. })
-                                .max(px1);
-                            column(
-                                b,
-                                w,
-                                left,
-                                y,
-                                len,
-                                (h * 0.8).max(px1),
-                                if r.2 { 0xd83736ff } else { r.3 },
-                            );
-                        }
-                    }
+                    bands.paint(b, w, scale);
                     column(b, w, scale.x(first), 0., px1, height, 0x54a65eff);
                     column(b, w, scale.width - px1, 0., px1, height, 0x54a65eff);
                     let x = scale.x(a);
@@ -464,37 +438,6 @@ impl Live {
             .size_full(),
         )
     }
-}
-
-type Band = (i64, i64, bool, u32);
-fn summary(s: &State, ids: &[String], edit: &edit::Editor) -> Vec<Vec<Band>> {
-    let mut rows = vec![Vec::new(); ids.len()];
-    let names: HashMap<_, _> = ids.iter().enumerate().map(|(i, id)| (id, i)).collect();
-    let mut colors = vec![0x939393ff; ids.len()];
-    for r in &s.music.console {
-        if let Some(&i) = names.get(&r.id) {
-            colors[i] = (tint(Live::route_tint(s, r), 0x848484, 58) << 8) | 255;
-        }
-    }
-    for r in s.regions.iter() {
-        if let Some(&i) = names.get(&r.track_id) {
-            rows[i].push((
-                r.start,
-                r.start + r.length,
-                edit.selected(&r.id),
-                if r.muted { 0x535353ff } else { colors[i] },
-            ));
-        }
-    }
-    for c in &s.music.clips {
-        if let Some(&i) = names.get(&c.track) {
-            rows[i].push((c.frame, c.end_frame, false, colors[i]));
-        }
-    }
-    for row in &mut rows {
-        row.sort_unstable_by_key(|r| (r.2, r.0, r.1));
-    }
-    rows
 }
 
 // Keep one edge fixed. No session commands while adjusting the viewport.
