@@ -27,6 +27,7 @@ mod recovery;
 pub(crate) use recovery::extract as extract_take;
 mod region_index;
 mod startup;
+mod tuning_file;
 pub(crate) use startup::{Source, valid_name};
 mod versions;
 mod view;
@@ -39,6 +40,7 @@ enum Action {
     FxWave(fx_wave::Request),
     Import(import_audio::Batch),
     SoundFont(PathBuf, String, String),
+    TuningFile(Option<PathBuf>),
     Subtitles(cues::Change),
     Branch(String, bool),
     Sample(Audition),
@@ -1190,6 +1192,22 @@ impl Desk {
                 self.update_disk()?;
                 msg = "Рабочая копия сохранена".into();
             }
+            Action::TuningFile(file) => {
+                if !self
+                    .engine
+                    .hello()
+                    .ops
+                    .iter()
+                    .any(|op| op == "music.tuning")
+                {
+                    return Err("Для чтения Scala обновите движок".into());
+                }
+                if let Some(path) = file {
+                    let name = tuning_file::stage(&self.state.model.file, &path)?;
+                    msg = format!("{name} в Import · выберите файл и примените строй");
+                }
+                self.state.music = Arc::new(self.engine.music(ver)?);
+            }
             Action::Ports => {
                 self.state.ports = self.engine.live_ports()?;
                 // JACK clients can change wiring or disappear outside this window.
@@ -1555,6 +1573,7 @@ impl Desk {
                 | "music.meter"
                 | "music.cc"
                 | "music.expression"
+                | "music.tuning"
                 | "music.interpolation"
                 | "music.program"
                 | "music.clock"
@@ -1966,6 +1985,9 @@ fn edit_hint(code: &str) -> Option<&'static str> {
         "mpe_occupied" => "В этом месте канал MPE занят другой нотой или её событиями",
         "mpe_resolution" => "Две точки MPE попадут в один тик. Увеличьте длину ноты",
         "note_conflict" | "ambiguous_note" => "Исходная нота изменилась. Выберите её заново",
+        "tuning_conflict" => "Таблица строя изменилась или сохранена в другом формате",
+        "invalid_tuning" => "Проверьте ступени SCL и назначение опорной клавиши в KBM",
+        "missing_tuning" => "Файл строя недоступен в папке Import этого проекта",
         "pattern_conflict" => "Паттерн изменился или сохранён в другом формате",
         "missing_fluidsynth" => "Эта сборка движка не поддерживает ACE Fluid Synth",
         "soundfont_missing" => {

@@ -994,7 +994,20 @@ pub struct SessionProperties {
 pub type Pattern = Vec<Vec<u16>>;
 
 #[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
+pub struct Tuning {
+    pub id: String,
+    pub scl: String,
+    pub kbm: String,
+    /// Per MIDI key: highlight (-1 unmapped, 0 outside, 1 member, 2 root), degree, microhertz.
+    pub keys: Vec<[i64; 3]>,
+}
+
+#[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
 pub struct Music {
+    #[serde(default)]
+    pub tuning: Option<Tuning>,
+    #[serde(default)]
+    pub tunings: Vec<String>,
     #[serde(default)]
     pub soundfonts: Vec<String>,
     /// Eight session banks, None means stored in an unsupported format.
@@ -1171,6 +1184,7 @@ impl Music {
             && self.meter == b.meter
             && self.simple == b.simple
             && self.scenes == b.scenes
+            && self.tuning == b.tuning
             && self.patterns == b.patterns
             && self.clips == b.clips
             && self.buses.len() == b.buses.len()
@@ -1776,6 +1790,7 @@ impl Engine {
         if let Some(
             op @ ("location.midi_scene"
             | "music.expression"
+            | "music.tuning"
             | "music.interpolation"
             | "music.pattern_store"
             | "music.sequence"
@@ -2256,6 +2271,7 @@ fi
                 for op in [
                     "location.midi_scene",
                     "music.expression",
+                    "music.tuning",
                     "music.interpolation",
                     "music.pattern_store",
                     "music.sequence",

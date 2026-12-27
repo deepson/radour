@@ -5637,7 +5637,7 @@ def test_window():
                     run_path("/smf.py")["exercise"](
                         call,invoke,key,view,wait_view,children,click,width,app,launch,references,shot,control)
                     return
-                if os.getenv("MIDI_EXPORT")=="1" or os.getenv("MIDNAM")=="1" or os.getenv("MIDI_EXPRESSION")=="1" or os.getenv("MPE")=="1" or os.getenv("MIDI_CURVE")=="1":
+                if os.getenv("MIDI_EXPORT")=="1" or os.getenv("MIDNAM")=="1" or os.getenv("MIDI_EXPRESSION")=="1" or os.getenv("MPE")=="1" or os.getenv("MIDI_CURVE")=="1" or os.getenv("TUNING")=="1":
                     def status():return call("session.status")
                     def completed():
                         for _ in range(160):
@@ -5685,9 +5685,9 @@ def test_window():
                                 events.append((round(tick*1920/ppqn),command,*message))
                         print("RESULT PPQN",ppqn,len(events),events[:15],events[-3:],flush=True)
                         return events
-                    if os.getenv("MIDI_EXPRESSION")=="1" or os.getenv("MIDNAM")=="1" or os.getenv("MPE")=="1" or os.getenv("MIDI_CURVE")=="1":
+                    if os.getenv("MIDI_EXPRESSION")=="1" or os.getenv("MIDNAM")=="1" or os.getenv("MPE")=="1" or os.getenv("MIDI_CURVE")=="1" or os.getenv("TUNING")=="1":
                         from runpy import run_path
-                        scenario=next("/"+name.lower()+".py" for name in ("MPE","MIDNAM","MIDI_EXPRESSION","MIDI_CURVE") if os.getenv(name)=="1")
+                        scenario=next("/"+name.lower()+".py" for name in ("MPE","MIDNAM","MIDI_EXPRESSION","MIDI_CURVE","TUNING") if os.getenv(name)=="1")
                         run_path(scenario)["exercise"](
                             call,invoke,view,wait_for,completed,smf,key,click,control,shot,
                             app,children,launch,references,width,height)
@@ -17539,6 +17539,7 @@ def run():
     parser.add_argument("--aux-pan",action="store_true",help="Independent stereo sends and pre/post stem levels")
     parser.add_argument("--ace-ducking",action="store_true",help="Voice bus, aux reverb and external key with bundled ACE effects")
     parser.add_argument("--midi-export",action="store_true")
+    parser.add_argument("--tuning",action="store_true",help="F8 Scala SCL/KBM table and project key with identical note and controller output")
     parser.add_argument("--midi-curve",action="store_true",help="F8 MIDI controller interpolation and discrete performance events")
     parser.add_argument("--smf",action="store_true",help="SMF 0/1 exchange, PPQN and session tempo/meter maps")
     parser.add_argument("--overview",action="store_true")
@@ -17657,9 +17658,9 @@ def run():
         args.parity=True
     if args.midi_gtk and not (args.midi_ensemble or args.midi_sysex or args.midi_scenes or args.midi_replace or args.step_entry or args.sequencer or args.soundfont or args.reasonable or args.midi_curve):
         parser.error("--midi-gtk requires --midi-ensemble, --midi-sysex, --midi-replace, --step-entry, --sequencer, --soundfont, --reasonable, --midi-curve or --midi-scenes")
-    if args.note_inspector:
+    if args.tuning or args.note_inspector:
         if not (args.workspace and args.launcher and args.dpi==2) or args.capture_run:
-            parser.error("--note-inspector requires independent --workspace --launcher --dpi 2")
+            parser.error("--tuning or --note-inspector requires independent --workspace --launcher --dpi 2")
         args.parity=True
     if args.mpe:
         if not (args.workspace and args.launcher and args.dpi==2) or args.capture_run or args.midi_expression:
@@ -17789,6 +17790,9 @@ def run():
             assert args.workspace and args.dpi==2
             cmd += ["--ro-bind",Path(__file__).with_name("test_smf.py").resolve(),"/smf.py",
                     "--setenv","SMF","1"]
+        if args.tuning:
+            cmd += ["--ro-bind",Path(__file__).with_name("test_tuning.py").resolve(),"/tuning.py",
+                    "--setenv","TUNING","1"]
         if args.note_inspector:
             cmd += ["--ro-bind",Path(__file__).with_name("test_note_inspector.py").resolve(),"/note_inspector.py",
                     "--setenv","NOTE_INSPECTOR","1"]
@@ -18039,7 +18043,7 @@ def run():
                 timeout += 30 * args.capture_takes
             if args.pin_routing or args.pin_channels:
                 timeout = 150
-            if args.smf or args.midi_export or args.ducking:
+            if args.tuning or args.smf or args.midi_export or args.ducking:
                 proc=sp.run(cmd,stderr=sp.STDOUT,stdout=sp.PIPE,timeout=timeout)
                 sys.stdout.buffer.write(proc.stdout)
                 sys.stdout.flush()

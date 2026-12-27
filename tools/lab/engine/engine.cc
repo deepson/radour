@@ -8,6 +8,7 @@
 #include <csignal>
 #include <filesystem>
 #include <string_view>
+#include <sstream>
 #include <libxml/xmlreader.h>
 #include "midi++/midnam_patch.h"
 #include <fstream>
@@ -1535,6 +1536,7 @@ public:
 			ops.push_back ("location.midi_scene");
 			ops.push_back ("music.expression");
 			ops.push_back ("music.interpolation");
+			ops.push_back ("music.tuning");
 			ops.push_back ("music.pattern_store");
 			ops.push_back ("music.sequence");
 			ops.push_back ("music.note_insert");

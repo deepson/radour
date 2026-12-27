@@ -9,6 +9,7 @@ mod note_list;
 mod sequence;
 mod step_entry;
 mod tools;
+mod tuning;
 use note_edit::GridPos;
 use serde_json::{Value, json};
 
@@ -36,6 +37,7 @@ pub(super) struct Roll {
     pending: Option<tools::Pending>,
     entry: Option<step_entry::Entry>,
     seq: sequence::Sequence,
+    tuning: Option<tuning::Editor>,
     pub(super) enabled: bool,
     clip: usize,
     page: i64,
@@ -56,6 +58,7 @@ impl Default for Roll {
             pending: None,
             entry: None,
             seq: Default::default(),
+            tuning: None,
             enabled: true,
             clip: 0,
             page: 0,
@@ -547,6 +550,7 @@ impl Live {
             }));
         }
         top = top
+            .child(self.tuning_button(cx, s))
             .child(div().flex_1())
             .child(self.sequence_button(cx, base))
             .child(self.step_button(cx, c, base, at))
@@ -583,6 +587,9 @@ impl Live {
                 .child(btn(cx, "higher", "+8va", false, |v, _, _| {
                     v.roll.bottom = (v.roll.bottom + 12).min(103)
                 }));
+        }
+        if let Some(editor) = &self.roll.tuning {
+            return self.tuning_view(cx, s, top, editor, f32::from(w.viewport_size().width));
         }
         if self.roll.seq.open {
             return self.sequence_view(cx, s, c, top, linked);
@@ -750,9 +757,26 @@ impl Live {
             .as_ref()
             .and_then(|p| p.key.as_ref())
             .filter(|_| !drum);
+        let scala = s
+            .music
+            .tuning
+            .as_ref()
+            .filter(|t| !drum && !t.scl.is_empty());
         for (key, title) in rows {
-            let tonic = tonality.is_some_and(|k| i64::from(k.root) == key % 12);
-            let outside = tonality.is_some_and(|k| !k.contains(key as u8));
+            let mapped = scala.and_then(|t| t.keys.get(key as usize));
+            let tonic = mapped.map_or_else(
+                || tonality.is_some_and(|k| i64::from(k.root) == key % 12),
+                |r| r[0] == 2,
+            );
+            let outside = mapped.map_or_else(
+                || tonality.is_some_and(|k| !k.contains(key as u8)),
+                |r| r[0] < 0,
+            );
+            let title = match mapped {
+                Some(_) if outside => format!("{title}  ×"),
+                Some(r) => format!("{title}  {:+}", r[1]),
+                None => title,
+            };
             let black = !drum && matches!(key % 12, 1 | 3 | 6 | 8 | 10);
             let pos =
                 move |p: Pixels| base + ((f32::from(p) - SIDE_BAR - KEY) / scale).floor() as i64;
@@ -919,6 +943,8 @@ impl Live {
                         .text_size(px(if h < 16. { 10. } else { 12. }))
                         .bg(rgb(if tonic {
                             0x91bc87
+                        } else if mapped.is_some() && outside {
+                            if black { 0x41464a } else { 0x868c90 }
                         } else if black {
                             0x15181b
                         } else if drum {

@@ -212,6 +212,11 @@ impl Surface {
                     json!({"clip":id,"zone":zone,"mode":{"type":"string","enum":["change","copy","remove","insert"]},"before":chord(0),"after":chord(0)}),
                 ),
                 (
+                    "music.tuning",
+                    "Display a Scala keyboard tuning from session Import. Use before=music.snapshot.tuning.id, scl and optional kbm filenames from music.snapshot.tunings. Pass empty kbm for a linear map (middle C4, A4=440), empty scl and kbm to restore session.key. The table affects the piano roll only. No synth or hardware changes.",
+                    json!({"before":id,"scl":{"type":"string","minLength":0,"maxLength":200},"kbm":{"type":"string","minLength":0,"maxLength":200}}),
+                ),
+                (
                     "music.pattern_store",
                     "Save or clear one session pattern bank (0..7). Supply the exact current music.snapshot.patterns[bank] as before. Each of up to 8 rows is [key,channel,size,step,v0,g0,a0,...,v15,g15,a15]. Key 0..127, channel 0..15, cycle size 1..16, step in ticks (120/240/480/960/1920). Cell velocity 0..127 (0 rest), gate 1..100 percent, accent 0..127 added to velocity. Short cycles retain hidden cells.",
                     json!({"bank":int(0,7),"before":pattern,"after":pattern}),
@@ -2351,7 +2356,7 @@ mod live_catalog {
     #[test]
     fn no_remote_arming_and_strict_live_values() {
         let tools = Surface::Live.catalog();
-        assert_eq!(tools.len(), 394);
+        assert_eq!(tools.len(), 395);
         let bits = json!({"type":"integer","enum":[16,24,32]});
         assert!(Tool::valid_field(&bits, &json!(24)));
         for invalid in [json!(17), json!("24"), json!(24.5)] {
@@ -2385,6 +2390,19 @@ mod live_catalog {
                 .is_ok()
         );
         assert!(chase.validate(&json!({"route":"42","enabled":1})).is_err());
+        let tuning = get("music.tuning");
+        for (scl, kbm) in [("", ""), ("Five.scl", ""), ("Five.scl", "Map.KBM")] {
+            assert!(
+                tuning
+                    .validate(&json!({"before":"default","scl":scl,"kbm":kbm}))
+                    .is_ok()
+            );
+        }
+        assert!(
+            tuning
+                .validate(&json!({"before":"","scl":"","kbm":""}))
+                .is_err()
+        );
         let store = get("music.pattern_store");
         let mut lane = vec![36, 9, 16, 480];
         lane.extend([0, 75, 0].repeat(16));
