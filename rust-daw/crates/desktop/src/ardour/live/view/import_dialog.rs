@@ -2,9 +2,9 @@
 //! Audio import uses session-relative files only when invoked remotely.
 //! The picker and native DnD are local capabilities.
 use super::super::import_audio::{
-    Batch, MidiOptions, MidiPreview,
+    Batch, MidiOptions, MidiPreview, allowed as importable,
     channels::{Channels, Preview, supported},
-    midi_info, midi_path, streams,
+    midi_info, midi_path, pcm_path, streams,
 };
 use super::*;
 
@@ -44,6 +44,8 @@ pub(super) struct Dialog {
     context: bool,
     origin: bool,
     stamped: bool,
+    relative: bool,
+    from_drop: bool,
     note: String,
 }
 
@@ -85,6 +87,7 @@ impl Dialog {
         };
         json!({
             "files": self.choices.len(), "checked": self.checked.len(), "track": self.dest(),
+            "bwf_relative": self.anchor().is_some(), "bwf_anchor": self.anchor(), "from_drop": self.from_drop,
             "bwf_preview": self.placement().status(), "bwf": self.stamped(), "at": (!self.stamped()).then(|| self.at()),
             "midi": self.midi(), "stream": self.audio.status(), "quality": quality,
             "channel_mode": mode, "channel": channel, "channel_error": self.channel_error(),
@@ -188,7 +191,13 @@ impl Dialog {
             "Новые дорожки".to_string(),
             self.lane
                 .as_ref()
-                .map(|(_, n)| format!("Подряд · {n}"))
+                .map(|(_, n)| {
+                    if self.stamped() {
+                        format!("По меткам · {n}")
+                    } else {
+                        format!("Подряд · {n}")
+                    }
+                })
                 .unwrap_or_default(),
             "Только источники".into(),
         ]
@@ -342,12 +351,11 @@ impl Dialog {
                         .child(tool(
                             cx,
                             "import-session",
-                            "В начало сессии",
-                            self.origin && !self.stamped(),
+                            "С начала",
+                            self.origin && (!self.stamped() || self.relative),
                             |v, _, _| {
                                 if let Some(d) = &mut v.import_dialog {
-                                    d.stamped = false;
-                                    d.origin = true
+                                    d.set_point(true)
                                 }
                             },
                         ))
@@ -355,19 +363,18 @@ impl Dialog {
                             cx,
                             "import-head",
                             format!(
-                                "{}  ·  {} сэмплов",
+                                "{} · {}",
                                 if self.context {
-                                    "В точку щелчка"
+                                    "Точка"
                                 } else {
-                                    "К головке"
+                                    "Головка"
                                 },
                                 self.head
                             ),
-                            !self.origin && !self.stamped(),
+                            !self.origin && (!self.stamped() || self.relative),
                             |v, _, _| {
                                 if let Some(d) = &mut v.import_dialog {
-                                    d.stamped = false;
-                                    d.origin = false
+                                    d.set_point(false)
                                 }
                             },
                         ))
@@ -375,11 +382,22 @@ impl Dialog {
                             b.child(tool(
                                 cx,
                                 "import-bwf",
-                                "Метка BWF · B",
-                                self.stamped(),
+                                "BWF · B",
+                                self.stamped() && !self.relative,
                                 |v, _, _| {
                                     if let Some(d) = &mut v.import_dialog {
-                                        d.stamped = true;
+                                        d.toggle_bwf(false);
+                                    }
+                                },
+                            ))
+                            .child(tool(
+                                cx,
+                                "import-bwf-offset",
+                                "BWF от точки · Shift+B",
+                                self.anchor().is_some(),
+                                |v, _, _| {
+                                    if let Some(d) = &mut v.import_dialog {
+                                        d.toggle_bwf(true);
                                     }
                                 },
                             ))
@@ -460,6 +478,20 @@ impl Dialog {
             .take_if(|pending| Arc::ptr_eq(pending, ticket))
             .is_some()
     }
+    fn receive_drop(&mut self, paths: Vec<PathBuf>, lane: Option<(String, String)>, at: i64) {
+        self.replace(paths, true);
+        self.from_drop = true;
+        self.context = true;
+        self.head = at;
+        self.origin = false;
+        self.stamped = false;
+        self.relative = false;
+        self.target = usize::from(lane.is_some());
+        if lane.is_some() {
+            self.lane = lane;
+            self.lane_midi = false;
+        }
+    }
     fn replace(&mut self, paths: Vec<PathBuf>, select: bool) {
         self.picking = None;
         self.inspected = None;
@@ -518,6 +550,9 @@ impl Live {
         }
     }
     pub(super) fn open_import(&mut self, cx: &mut Context<Self>) {
+        self.show_import(true, cx);
+    }
+    fn show_import(&mut self, inbox: bool, cx: &mut Context<Self>) {
         self.reset_modal();
         if !self.can_import() {
             self.status = "Завершите запись, экспорт или правку перед импортом".into();
@@ -557,8 +592,13 @@ impl Live {
             context: false,
             origin: true,
             stamped: false,
+            relative: false,
+            from_drop: false,
             note: String::new(),
         });
+        if !inbox {
+            return;
+        }
         let file = s.model.file.clone();
         let task =
             cx.background_spawn(async move { streams::inbox(&file).map_err(|e| e.to_string()) });
@@ -611,14 +651,48 @@ impl Live {
         })
         .detach()
     }
-    pub(super) fn drop_audio(&mut self, paths: &[PathBuf], track: String, at: i64) {
-        if let [file] = paths
-            && file
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(super::super::cues::allowed)
-        {
+    fn subtitles(paths: &[PathBuf]) -> bool {
+        matches!(paths, [file] if file.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(super::super::cues::allowed))
+    }
+    pub(super) fn drop_audio(
+        &mut self,
+        paths: &[PathBuf],
+        track: String,
+        at: i64,
+        cx: &mut Context<Self>,
+    ) {
+        if Self::subtitles(paths) {
             self.stage_subtitles(paths);
+            return;
+        }
+        if !(1..=16).contains(&paths.len()) {
+            self.status = "Перетащите от 1 до 16 файлов за раз".into();
+            return;
+        }
+        if paths.len() > 1 && !paths.iter().all(|p| midi_path(p)) {
+            let lane = self.state.as_ref().and_then(|s| {
+                s.music
+                    .console
+                    .iter()
+                    .find(|r| {
+                        r.id == track
+                            && !r.midi_track
+                            && s.model.tracks.iter().any(|t| t.id == r.id)
+                    })
+                    .map(|r| (r.id.clone(), r.name.clone()))
+            });
+            if track != "new" && lane.is_none() {
+                self.status = "Дорожка недоступна для импорта аудио".into();
+                return;
+            }
+            self.show_import(false, cx);
+            if let Some(d) = &mut self.import_dialog {
+                d.receive_drop(paths.to_vec(), lane, at);
+                self.refresh_import(cx);
+                cx.notify();
+            }
             return;
         }
         if !self.can_import() {
@@ -628,6 +702,7 @@ impl Live {
         self.import_files(Batch {
             files: paths.to_vec(),
             stamped: false,
+            relative: false,
             quality: None,
             midi: None,
             midi_views: Vec::new(),
@@ -660,8 +735,9 @@ impl Live {
         let at = d.at();
         let files = d.selected_paths();
         let stamped = d.stamped();
-        // Preserve the inspected object even for ordinary placement. An
-        // unfinished probe never delays a native import at the playhead.
+        let relative = d.anchor().is_some();
+        // Preserve the inspected object even for ordinary placement.
+        // A pending probe need not delay a plain Ctrl+I import.
         let preview = d.width.confirmed();
         let midi = d.midi().then_some(d.options);
         let midi_views = d.chosen_midi(&files);
@@ -675,28 +751,23 @@ impl Live {
             return;
         }
         self.import_dialog = None;
-        if midi.is_some()
-            || quality.is_some()
-            || stamped
-            || stream.is_some()
-            || preview.is_some()
-            || channels != Channels::Native
-        {
-            self.import_files(Batch {
-                files,
-                track,
-                at,
-                midi,
-                midi_views,
-                quality,
-                stamped,
-                stream,
-                channels,
-                preview,
-            });
-        } else {
-            self.drop_audio(&files, track, at);
+        if Self::subtitles(&files) {
+            self.stage_subtitles(&files);
+            return;
         }
+        self.import_files(Batch {
+            files,
+            track,
+            at,
+            midi,
+            midi_views,
+            quality,
+            stamped,
+            relative,
+            stream,
+            channels,
+            preview,
+        });
     }
     pub(super) fn import_key(&mut self, k: &Keystroke, cx: &mut Context<Self>) -> bool {
         let Some(d) = &mut self.import_dialog else {
@@ -721,13 +792,7 @@ impl Live {
             }
             "s" | "ы" if d.midi() => d.options.split = !d.options.split,
             "i" | "ш" if d.midi() && d.target == 0 => d.options.bare = !d.options.bare,
-            "b" | "и" if d.pcm() && !k.modifiers.control && d.target != 2 => {
-                d.stamped = !d.stamped
-            }
-            "left" | "right" => {
-                d.stamped = false;
-                d.origin = !d.origin;
-            }
+            "left" | "right" => d.set_point(!d.origin),
             "tab" => {
                 let step = if k.modifiers.shift { 2 } else { 1 };
                 d.target = (d.target + step) % 3;
@@ -737,7 +802,7 @@ impl Live {
             }
             "enter" => self.confirm_import(cx),
             "o" | "щ" if k.modifiers.control => self.pick_audio(cx),
-            key if !k.modifiers.control && !k.modifiers.alt => d.channel_key(key),
+            key if !k.modifiers.control && !k.modifiers.alt => d.audio_key(key, k.modifiers.shift),
             _ => (),
         }
         self.refresh_import(cx);

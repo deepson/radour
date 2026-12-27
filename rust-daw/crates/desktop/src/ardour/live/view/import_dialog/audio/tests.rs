@@ -38,6 +38,8 @@ fn dialog() -> Dialog {
         context: false,
         origin: false,
         stamped: true,
+        relative: false,
+        from_drop: false,
         note: String::new(),
     }
 }

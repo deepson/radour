@@ -1600,6 +1600,7 @@ impl Engine {
                         q["op"].as_str(),
                         Some(
                             "clip.import_batch"
+                                | "clip.import_stamped"
                                 | "clip.normalize"
                                 | "clip.strip_silence"
                                 | "clip.split_onsets"

@@ -377,7 +377,7 @@ impl Live {
                                 } else {
                                     external.clone()
                                 };
-                                v.drop_audio(item.paths(), destination, at);
+                                v.drop_audio(item.paths(), destination, at, cx);
                                 cx.notify();
                             }))
                             .drag_over::<browser::Material>(|b, _, _, _| b.bg(rgb(0x405e4b)))
@@ -1239,7 +1239,7 @@ impl Live {
                 cx.stop_propagation();
                 let at =
                     v.drop_position(scale, w.mouse_position().x, w.modifiers().alt, item.paths());
-                v.drop_audio(item.paths(), "new".into(), at);
+                v.drop_audio(item.paths(), "new".into(), at, cx);
                 cx.notify()
             }))
             .when(self.cinema(), |b| b.bg(rgb(self.colors().base)))

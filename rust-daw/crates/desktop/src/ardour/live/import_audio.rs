@@ -5,6 +5,7 @@ use super::*;
 use daw_lab_audio::wave::resample::Quality;
 use std::fs;
 pub(super) mod channels;
+mod placement;
 mod staging;
 pub(super) mod streams;
 use channels::Channels;
@@ -18,6 +19,7 @@ pub(super) struct Batch {
     pub midi_views: Vec<Arc<MidiPreview>>,
     pub quality: Option<Quality>,
     pub stamped: bool,
+    pub relative: bool,
     pub stream: Option<streams::Pick>,
     pub channels: Channels,
     pub preview: Option<Arc<channels::Preview>>,
@@ -28,7 +30,7 @@ pub(super) struct MidiOptions {
     pub bare: bool,
 }
 
-fn pcm_path(path: &Path) -> bool {
+pub(super) fn pcm_path(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|ext| {
@@ -107,7 +109,7 @@ fn short_name(name: &str) -> bool {
         && !name.starts_with('.')
         && !name.chars().any(|c| c.is_control() || "/\\:".contains(c))
 }
-fn allowed(name: &str) -> bool {
+pub(super) fn allowed(name: &str) -> bool {
     short_name(name)
         && Path::new(name)
             .extension()
@@ -235,6 +237,7 @@ impl Desk {
             channels: Channels::Native,
             preview: None,
             stamped,
+            relative: false,
             quality: match a.get("quality").and_then(Value::as_str) {
                 Some("standard") => Some(Quality::Standard),
                 Some("high") => Some(Quality::High),
@@ -279,7 +282,12 @@ impl Desk {
             .parent()
             .ok_or("Нет папки сессии")?
             .to_owned();
-        let result = with_stage(&root, |dir| self.import_from_stage(batch, dir));
+        let (rate, start, end) = (session.rate, session.start, session.end);
+        let result = with_stage(&root, |dir| {
+            let (command, message) = batch.prepare(dir, rate, start, end)?;
+            self.execute(Action::Clip(command))?;
+            Ok(message)
+        });
         if let Err(error) = &result
             && let Some(io) = error.downcast_ref::<std::io::Error>()
         {
@@ -296,9 +304,12 @@ impl Desk {
         }
         result
     }
+}
 
-    fn import_from_stage(&mut self, mut batch: Batch, dir: &Path) -> DawResult<String> {
-        let session = &self.state.snap.session;
+impl Batch {
+    // All copies, conversions and validation finish before one undoable edit.
+    fn prepare(self, dir: &Path, rate: u32, start: i64, end: i64) -> DawResult<(Value, String)> {
+        let mut batch = self;
         let n = batch.files.len();
         if batch.channels != Channels::Native {
             if batch.midi.is_some()
@@ -316,6 +327,10 @@ impl Desk {
                 "Для этого формата выберите режим Ardour. Пересчёт в Rust доступен для PCM".into(),
             );
         }
+        if batch.relative && (!batch.stamped || batch.preview.is_none()) {
+            return Err("Для размещения от точки проверьте метки BWF заново".into());
+        }
+        let anchor = batch.relative.then_some(batch.at);
         let mut expected = None;
         let mut files = if let Some(stream) = &batch.stream {
             if n != 1 || batch.midi.is_some() || batch.quality.is_some() || batch.stamped {
@@ -326,7 +341,7 @@ impl Desk {
             // Release pinned source descriptors before opening the derived WAVs.
             let preview = batch.preview.take().ok_or("Проверьте каналы заново")?;
             if batch.stamped {
-                expected = Some(preview.expected_origins(batch.channels)?);
+                expected = Some(preview.expected_origins(batch.channels, anchor, batch.quality)?);
             }
             stage_inputs(dir, &batch.files, Some(&preview))?
         } else {
@@ -339,27 +354,42 @@ impl Desk {
             }
             staged
         };
-        let mut converted = 0;
-        if batch.channels != Channels::Native {
-            (files, converted) =
-                channels::prepare(dir, &files, session.rate, batch.quality, batch.channels)?;
-        }
-        let positions = if batch.stamped {
+        let placement = if batch.stamped {
             if batch.track == "sources" || batch.midi.is_some() {
                 return Err("Для меток BWF выберите аудиодорожку или новые дорожки".into());
             }
-            let actual = origins(dir, &files, session.rate, session.start, session.end)?;
-            if expected.is_some_and(|shown| shown != actual) {
+            // Resolve every original clock before either splitting or SRC.
+            let stamps = placement::read(dir, &files)?;
+            if batch.channels == Channels::Native && stamps.iter().any(|s| s.width > 2) {
+                return Err(
+                    "Для BWF с тремя и более каналами разделите звук или выберите канал".into(),
+                );
+            }
+            let positions = placement::positions(
+                &stamps,
+                rate,
+                start,
+                end,
+                anchor,
+                batch.channels,
+                batch.quality,
+            )?;
+            if expected.is_some_and(|shown| shown != positions) {
                 return Err("Метки BWF изменились. Проверьте позиции заново".into());
             }
-            Some(actual)
+            Some((stamps, positions))
         } else {
             None
         };
-        if batch.channels == Channels::Native
-            && let Some(q) = batch.quality
-        {
-            converted = convert(dir, &mut files, session.rate, q)?;
+        let mut converted = 0;
+        if batch.channels != Channels::Native {
+            (files, converted) =
+                channels::prepare(dir, &files, rate, batch.quality, batch.channels)?;
+        } else if let Some(q) = batch.quality {
+            converted = convert(dir, &mut files, rate, q)?;
+        }
+        if let Some((stamps, _)) = &placement {
+            placement::verify(stamps, dir, &files, rate, batch.quality, batch.channels)?;
         }
         let midi = files.iter().any(|name| midi_path(Path::new(name)));
         let options = batch.midi.unwrap_or_default();
@@ -385,12 +415,11 @@ impl Desk {
             }
         }
         let mut command = json!({"op":"clip.import_batch","directory":dir.file_name().and_then(|f|f.to_str()),"files":files,"track":batch.track,"at":batch.at,"midi":midi,"synth":!options.bare,"split":options.split});
-        if let Some(positions) = positions {
+        if let Some((_, positions)) = placement {
             command["op"] = json!("clip.import_stamped");
             command["at"] = json!(positions[0]);
             command["positions"] = json!(positions);
         }
-        self.execute(Action::Clip(command))?;
         let mut extra = if let Some(stream) = batch.stream {
             format!("   ·   Звук #{}", stream.selected().index)
         } else if converted > 0 {
@@ -403,8 +432,9 @@ impl Desk {
             Channels::Mono(c) => extra.push_str(&format!("   ·   Только канал {c}")),
             Channels::Native => (),
         }
-        Ok(format!(
-            "Импортировано файлов · {n}{extra}   ·   Ctrl+Z отменяет всю вставку"
+        Ok((
+            command,
+            format!("Импортировано файлов · {n}{extra}   ·   Ctrl+Z отменяет всю вставку"),
         ))
     }
 }
@@ -549,48 +579,17 @@ fn stage_inputs(
     }
     Ok(names)
 }
-// Keep the preview and final staged-file validation in the same time domain.
-fn origin(
-    name: &str,
-    raw: std::io::Result<Option<u64>>,
-    source_rate: u32,
-    rate: u32,
-    start: i64,
-    end: i64,
-) -> Result<i64, String> {
-    use daw_lab_audio::wave::resample::time_reference;
-    let raw = raw
-        .map_err(|_| format!("{name} · неоднозначная или повреждённая метка BWF"))?
-        .ok_or_else(|| format!("{name} · нет метки BWF"))?;
-    let at = time_reference(raw, source_rate, rate)
-        .map_err(|_| format!("{name} · неверная позиция BWF"))?;
-    let limit = end.saturating_add(i64::from(rate) * 86400).min(1i64 << 48);
-    if at < start || at > limit {
-        return Err(format!("{name} · позиция BWF вне допустимых границ сессии"));
-    }
-    Ok(at)
-}
-
-// Never substitute the playhead for a missing timestamp. Read the staged
-// copy again instead of trusting paths or metadata supplied by a client.
+#[cfg(test)]
 fn origins(dir: &Path, names: &[String], rate: u32, start: i64, end: i64) -> DawResult<Vec<i64>> {
-    use daw_lab_audio::wave::WaveLayout;
-    names
-        .iter()
-        .map(|name| {
-            let mut file = fs::File::open(dir.join(name))?;
-            let layout = WaveLayout::inspect(&mut file)
-                .map_err(|_| format!("{name} · нужен WAV или RF64 с меткой BWF"))?;
-            Ok(origin(
-                name,
-                layout.time_reference(&mut file),
-                layout.rate(),
-                rate,
-                start,
-                end,
-            )?)
-        })
-        .collect()
+    Ok(placement::positions(
+        &placement::read(dir, names)?,
+        rate,
+        start,
+        end,
+        None,
+        Channels::Native,
+        None,
+    )?)
 }
 
 // An explicit import option only. The default continues to hand originals

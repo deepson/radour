@@ -44,19 +44,52 @@ impl Dialog {
 
     pub(super) fn channels_ready(&self) -> bool {
         self.channel_error().is_none()
+            && !(self.from_drop && matches!(self.width, Width::Loading(_)))
             && (self.channels == Channels::Native
                 || matches!(self.audio, Audio::Ready(_))
                 || matches!(self.width, Width::Ready(_)))
     }
 
     pub(super) fn channel_error(&self) -> Option<&str> {
+        if !self.midi()
+            && self
+                .checked
+                .iter()
+                .any(|&i| super::midi_path(&self.choices[i]))
+        {
+            return Some("Выберите отдельно MIDI или аудио");
+        }
+        if self.from_drop
+            && self.checked.len() > 1
+            && !self.audio.active()
+            && self.checked.iter().any(|&i| {
+                !self.choices[i]
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(importable)
+            })
+        {
+            return Some(
+                "Проверьте форматы и имена файлов в наборе. Допускается до 128 байт на имя",
+            );
+        }
+        if self.quality.is_some()
+            && self.pcm()
+            && !self.stamped()
+            && self.channels == Channels::Native
+            && self.checked.iter().any(|&i| !pcm_path(&self.choices[i]))
+        {
+            return Some(
+                "Пересчёт в Rust для целого файла доступен для PCM. Выберите Ardour клавишей Q",
+            );
+        }
         let (min, max, total) = match (&self.audio, &self.width) {
             (Audio::Ready(p), _) => {
                 let count = p.selected().channels;
                 (count, count, usize::from(count))
             }
             (_, Width::Ready(info)) => (info.min, info.max, info.total),
-            (_, Width::Error(message)) if self.channels != Channels::Native => {
+            (_, Width::Error(message)) if self.channels != Channels::Native || self.from_drop => {
                 return Some(message);
             }
             _ => {
