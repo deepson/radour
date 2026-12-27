@@ -8,6 +8,7 @@ type Knot = (i64, f64);
 
 #[derive(Clone, Default)]
 pub(super) struct Stroke {
+    anchor: Option<Knot>,
     points: Vec<Knot>,
     straight: bool,
 }
@@ -20,6 +21,9 @@ impl Stroke {
     }
 
     pub fn push(&mut self, start: Knot, now: Knot) -> bool {
+        // A later viewport may map the press pixel to a different sample.
+        // Keep the grab even if a straight line returns to a single point.
+        let start = *self.anchor.get_or_insert(start);
         if self.points.is_empty() {
             if start.0 == now.0 {
                 return false;
@@ -41,22 +45,34 @@ impl Stroke {
             return true;
         }
         if self.points.len() == LIMIT {
-            // Keep endpoints and local extrema for long strokes. Remove the
-            // interior sample closest to its two-neighbour interpolation.
-            let error = |s: &[Knot]| {
-                let t = (s[1].0 - s[0].0) as f64 / (s[2].0 - s[0].0) as f64;
-                (s[1].1 - s[0].1 - (s[2].1 - s[0].1) * t).abs()
-            };
-            let (i, _) = self
-                .points
-                .windows(3)
-                .enumerate()
-                .min_by(|a, b| error(a.1).total_cmp(&error(b.1)))
-                .unwrap();
-            self.points.remove(i + 1);
+            let i = self.removable();
+            self.points.remove(i);
         }
         self.points.push(now);
         true
+    }
+
+    // Prefer a redundant knot nearest the tip, so a long straight run
+    // moves only the endpoint. Otherwise preserve turns and step edges
+    // while there are still samples on monotone slopes to simplify.
+    fn removable(&self) -> usize {
+        let mut best = (true, f64::INFINITY);
+        let mut index = 1;
+        for (i, w) in self.points.windows(3).enumerate().rev() {
+            let (a, b, c) = (w[0], w[1], w[2]);
+            let t = (b.0 - a.0) as f64 / (c.0 - a.0) as f64;
+            let error = (b.1 - a.1 - (c.1 - a.1) * t).abs();
+            if error == 0. {
+                return i + 1;
+            }
+            let monotone = (a.1 < b.1 && b.1 < c.1) || (a.1 > b.1 && b.1 > c.1);
+            let cost = (!monotone, error);
+            if cost < best {
+                best = cost;
+                index = i + 1;
+            }
+        }
+        index
     }
 
     pub fn len(&self) -> usize {
@@ -172,5 +188,66 @@ mod tests {
         assert_eq!(s.points[0], a);
         assert_eq!(s.points.last(), Some(&(2200, 1.)));
         assert!(s.points.contains(&(1140, 0.)));
+    }
+
+    #[test]
+    fn the_first_grab_survives_viewport_changes_and_crossings() {
+        let start = (100, 0.25);
+        let shifted = (200, 0.75);
+        let mut free = Stroke::default();
+        assert!(free.push(start, (130, 0.5)));
+        for time in [120, 100, 80, 0] {
+            assert!(free.push(shifted, (time, 0.)));
+            assert_eq!(free.points, [start, (130, 0.5)]);
+        }
+        assert!(free.push(shifted, (130, 1.)));
+        assert!(free.push(shifted, (160, 0.)));
+        assert_eq!(free.points, [start, (130, 1.), (160, 0.)]);
+
+        let mut straight = Stroke::new(true);
+        assert!(straight.push(start, (140, 1.)));
+        assert!(!straight.push(shifted, (100, 0.5)));
+        assert_eq!(straight.len(), 0);
+        assert!(straight.push(shifted, (0, 0.)));
+        assert_eq!(straight.ordered().collect::<Vec<_>>(), [(0, 0.), start]);
+        assert!(straight.push(shifted, (200, 1.)));
+        assert_eq!(straight.ordered().collect::<Vec<_>>(), [start, (200, 1.)]);
+    }
+
+    #[test]
+    fn long_strokes_keep_one_sample_turns_and_both_endpoints() {
+        let base = 51_840_000_000;
+        for direction in [-1, 1] {
+            let at = |i: i64| base + direction * i;
+            let mut s = Stroke::default();
+            let start = (at(0), 0.);
+            for i in 1..=1400 {
+                let value = match i {
+                    63 | 65 => 0.5,
+                    64 => 0.53125,
+                    _ => [0., 0.375, 0.625, 1.][i as usize % 4],
+                };
+                assert!(s.push(start, (at(i), value)));
+                assert!(s.len() <= LIMIT);
+            }
+            assert!(s.push(start, (at(1400), 0.125)));
+            assert_eq!(s.points[0], start);
+            assert_eq!(s.points.last(), Some(&(at(1400), 0.125)));
+            assert!(
+                s.points
+                    .windows(3)
+                    .any(|p| p == [(at(63), 0.5), (at(64), 0.53125), (at(65), 0.5)])
+            );
+            let ordered: Vec<_> = s.ordered().collect();
+            assert!(ordered.windows(2).all(|p| p[0].0 < p[1].0));
+            let cmd = s.command("clip.fx_curve_draw");
+            assert_eq!(cmd["op"], "clip.fx_curve_draw");
+            assert_eq!(cmd["times"].as_array().unwrap().len(), ordered.len());
+            assert_eq!(cmd["values"].as_array().unwrap().len(), ordered.len());
+            for (i, (t, v)) in ordered.into_iter().enumerate() {
+                assert_eq!(cmd["times"][i], t);
+                assert_eq!(cmd["values"][i], v);
+            }
+        }
     }
 }
