@@ -70,6 +70,15 @@ impl KWeight {
         }
     }
 
+    pub fn reset(&mut self) {
+        self.shelf.z = [0.0; 2];
+        self.high_pass.z = [0.0; 2];
+    }
+
+    pub fn at_rest(&self) -> bool {
+        self.shelf.z == [0.0; 2] && self.high_pass.z == [0.0; 2]
+    }
+
     pub fn apply(&mut self, x: f64) -> f64 {
         self.high_pass.apply(self.shelf.apply(x))
     }
@@ -149,12 +158,18 @@ impl Peaks {
         self.interpolated = self.interpolated.max(a.abs()).max(b.abs()).max(c.abs());
     }
 
-    pub fn finish(mut self, filter: &Interpolator) -> (f64, f64) {
-        // Zero-extension resolves peaks around the last sample without
-        // contributing any frames to the loudness windows.
-        while self.pending > 0 {
+    pub fn silence(&mut self, frames: u64, filter: &Interpolator) {
+        // Once the last nonzero tap leaves, push(0) is a no-op. Never
+        // discard a contribution across a short gap or a block boundary.
+        for _ in 0..frames.min(self.pending as u64) {
             self.push(0.0, filter);
         }
+    }
+
+    pub fn finish(&mut self, filter: &Interpolator) -> (f64, f64) {
+        // Zero-extension resolves peaks around the last sample without
+        // contributing any frames to the loudness windows.
+        self.silence(self.pending as u64, filter);
         (self.sample, self.sample.max(self.interpolated))
     }
 }

@@ -32,6 +32,12 @@ pub(super) struct Window {
 }
 
 impl Window {
+    fn reset(&mut self) {
+        self.last = 0.0;
+        self.max = 0.0;
+        self.powers.clear();
+    }
+
     fn measure(&mut self, power: f64, threshold: f64) {
         self.last = power;
         self.max = self.max.max(self.last);
@@ -65,23 +71,30 @@ impl Window {
         loudness(above(gate.max(relative))?)
     }
 
-    pub fn range(self) -> Option<f64> {
+    pub fn range(&mut self) -> Option<f64> {
         // Short-term history already excludes windows at or below -70 LUFS.
-        let mut powers = self.powers;
+        let powers = &mut self.powers;
         if powers.is_empty() {
             return None;
         }
-        let threshold = mean(&powers) / 100.0;
+        let threshold = mean(powers) / 100.0;
         powers.retain(|&x| x > threshold);
-        powers.sort_unstable_by(f64::total_cmp);
         // Nearest cumulative count, as in the FFmpeg histogram. A tiny
         // sample can round down to rank zero. Use the first actual value
         // there, never the (unobserved) relative threshold.
-        let at = |q: f64| {
+        let rank = |q: f64| {
             let count = (powers.len() as f64 * q).round() as usize;
-            powers[count.saturating_sub(1)]
+            count.saturating_sub(1)
         };
-        Some(10.0 * (at(0.95) / at(0.10)).log10())
+        // Exact order statistics in linear time. The integrated gate and
+        // normalization use a different history that stays in input order.
+        let (low, high) = (rank(0.10), rank(0.95));
+        if low == high {
+            return Some(0.0);
+        }
+        let (prefix, hi, _) = powers.select_nth_unstable_by(high, f64::total_cmp);
+        let (_, lo, _) = prefix.select_nth_unstable_by(low, f64::total_cmp);
+        Some(10.0 * (*hi / *lo).log10())
     }
 }
 
@@ -98,15 +111,41 @@ pub(super) struct Rolling {
     recent: VecDeque<Segment>,
 }
 
+// Round absolute 100 ms boundaries to the nearest frame without
+// multiplying the stream length by its sample rate or losing time.
+fn next_hop(rate: u32, remainder: &mut u32) -> u32 {
+    let rounded = rate + *remainder;
+    *remainder = rounded % 10;
+    rounded / 10
+}
+
 impl Rolling {
     pub fn new(rate: u32) -> Self {
+        let mut remainder = 5;
         Self {
             rate,
-            remainder: (rate + 5) % 10,
-            next: (rate + 5) / 10,
+            next: next_hop(rate, &mut remainder),
+            remainder,
             current: Segment::default(),
             recent: VecDeque::with_capacity(SHORT_TERM),
         }
+    }
+
+    fn reset(&mut self) {
+        self.remainder = 5;
+        self.next = next_hop(self.rate, &mut self.remainder);
+        self.current = Segment::default();
+        self.recent.clear();
+    }
+
+    fn remaining(&self) -> u32 {
+        self.next - self.current.frames
+    }
+
+    // Inverse of floor((index * rate + 5) / 10). Up to u64::MAX frames,
+    // the count fits in u64, but the intermediate product need not.
+    fn completed(&self, frames: u64) -> u64 {
+        ((u128::from(frames) * 10 + 4) / u128::from(self.rate)) as u64
     }
 
     pub fn power(&self, width: usize) -> f64 {
@@ -130,11 +169,7 @@ impl Rolling {
         if self.current.frames < self.next {
             return false;
         }
-        // Round each absolute 100 ms boundary to the nearest frame without
-        // multiplying the stream length by its sample rate or losing time.
-        let rounded = self.rate + self.remainder;
-        self.next = rounded / 10;
-        self.remainder = rounded % 10;
+        self.next = next_hop(self.rate, &mut self.remainder);
         if self.recent.len() == SHORT_TERM {
             self.recent.pop_front();
         }
@@ -160,17 +195,87 @@ impl Windows {
         }
     }
 
-    // Reserve before consuming any part of the block. The first interval
-    // might already be nearly complete, all others span >= floor(rate/10).
-    pub fn reserve(&mut self, frames: usize) -> Result<(), LoudnessError> {
-        let additional = frames / (self.rolling.rate / 10) as usize + 1;
-        for window in [&mut self.momentary, &mut self.short_term] {
+    pub fn reset(&mut self) {
+        self.rolling.reset();
+        self.momentary.reset();
+        self.short_term.reset();
+    }
+
+    pub fn remaining(&self) -> u32 {
+        self.rolling.remaining()
+    }
+
+    // Interval lengths for a non-mutating check of IIR decay. Match
+    // Rolling::push, starting partway through the current interval.
+    pub fn hop_lengths(&self) -> impl Iterator<Item = u32> {
+        let rate = self.rolling.rate;
+        let mut phase = self.rolling.remainder;
+        std::iter::once(self.remaining())
+            .chain(std::iter::repeat_with(move || next_hop(rate, &mut phase)))
+    }
+
+    pub fn has_energy(&self) -> bool {
+        self.rolling.current.sum != 0.0 || self.rolling.recent.iter().any(|s| s.sum != 0.0)
+    }
+
+    // A window of width w first exists at hop w. Reserving by completed
+    // windows avoids allocating both histories on the very first sample.
+    fn counts(&self, frames: u64) -> [u64; 2] {
+        let n = self.rolling.completed(frames);
+        [MOMENTARY, SHORT_TERM].map(|width| n.saturating_sub(width as u64 - 1))
+    }
+
+    pub fn preallocate(&mut self, frames: u64) -> Result<(), LoudnessError> {
+        let counts = self.counts(frames);
+        for (window, total) in [&mut self.momentary, &mut self.short_term]
+            .into_iter()
+            .zip(counts)
+        {
+            let n = usize::try_from(total).map_err(|_| LoudnessError::HistoryFull)?;
             window
                 .powers
-                .try_reserve(additional)
+                .try_reserve_exact(n.saturating_sub(window.powers.len()))
                 .map_err(|_| LoudnessError::HistoryFull)?;
         }
         Ok(())
+    }
+
+    // Reserve before consuming any part of the block. The number of
+    // populated windows can be smaller than the number of grid positions.
+    pub fn reserve(&mut self, start: u64, end: u64) -> Result<(), LoudnessError> {
+        let [m0, s0] = self.counts(start);
+        let [m1, s1] = self.counts(end);
+        for (window, n) in [
+            (&mut self.momentary, m1 - m0),
+            (&mut self.short_term, s1 - s0),
+        ] {
+            let n = usize::try_from(n).map_err(|_| LoudnessError::HistoryFull)?;
+            window
+                .powers
+                .try_reserve(n)
+                .map_err(|_| LoudnessError::HistoryFull)?;
+        }
+        Ok(())
+    }
+
+    // Four seconds replace even a partial hop plus every entry of the
+    // 30-hop ring. The pending IIR decay is handled separately.
+    pub fn clear_frames(&self) -> u64 {
+        (SHORT_TERM as u64 / 10 + 1) * u64::from(self.rolling.rate)
+    }
+
+    // Only valid once the K filters are exactly at rest. After the ring
+    // is clear a whole second is a no-op: ten empty hops of the same
+    // lengths, in the same order, including for fractional clocks.
+    pub fn silence(&mut self, mut frames: u64) {
+        let rate = u64::from(self.rolling.rate);
+        frames = frames.min(self.clear_frames() + frames % rate);
+        while frames > 0 {
+            let n = frames.min(u64::from(self.remaining())) as u32;
+            self.rolling.current.frames += n - 1;
+            self.push(0.0);
+            frames -= u64::from(n);
+        }
     }
 
     pub fn push(&mut self, power: f64) -> bool {
@@ -224,11 +329,56 @@ mod tests {
 
     #[test]
     fn range_uses_the_cumulative_count_at_each_percentile() {
-        let powers = Window {
+        let mut powers = Window {
             powers: (1..=20).rev().map(f64::from).collect(),
             ..Window::default()
         };
         assert_eq!(powers.range(), Some(10.0 * (19.0_f64 / 2.0).log10()));
+    }
+
+    #[test]
+    fn exact_range_matches_sort_including_ties_and_gate_transitions() {
+        for n in (1..=241).chain([800, 35971, 107971]) {
+            let mut powers: Vec<_> = (0..n)
+                .map(|i| match i % 7 {
+                    0 => 0.0001,
+                    1 | 2 => 0.25,
+                    3 => 1.0,
+                    _ => f64::from((103 * i + 97) % 719 + 1) / 720.0,
+                })
+                .collect();
+            let mut window = Window {
+                powers: powers.clone(),
+                ..Window::default()
+            };
+            let threshold = mean(&powers) / 100.0;
+            powers.retain(|&x| x > threshold);
+            powers.sort_unstable_by(f64::total_cmp);
+            let at = |q: f64| {
+                let count = (powers.len() as f64 * q).round() as usize;
+                powers[count.saturating_sub(1)]
+            };
+            let expected = 10.0 * (at(0.95) / at(0.10)).log10();
+            assert_eq!(
+                window.range().unwrap().to_bits(),
+                expected.to_bits(),
+                "n={n}"
+            );
+        }
+    }
+
+    #[test]
+    fn capacity_counts_include_exactly_the_completed_windows() {
+        for rate in [8000, 8001, 11025, 44100, 47999, 96000, 384000] {
+            let windows = Windows::new(rate);
+            for tick in (1..=80u64).chain([36000, 864000]) {
+                let boundary = (tick * u64::from(rate) + 5) / 10;
+                let at = |n: u64| [n.saturating_sub(3), n.saturating_sub(29)];
+                assert_eq!(windows.counts(boundary - 1), at(tick - 1));
+                assert_eq!(windows.counts(boundary), at(tick));
+                assert_eq!(windows.counts(boundary + 1), at(tick));
+            }
+        }
     }
 
     #[test]
