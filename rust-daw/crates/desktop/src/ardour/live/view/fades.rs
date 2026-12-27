@@ -4,6 +4,35 @@ use std::sync::Arc;
 
 use daw_lab_audio::region::fades::{Points, preset, resize};
 
+// AudioRegion::set_fade_{in,out}_length extends the inverse only if
+// ControlList::extend_to changed the primary. A trim can leave their
+// ends different, including when a short anchored edit rounds up to 64.
+fn keep(
+    curve: &mut Arc<clips::Curve>,
+    inverse: &mut Option<Arc<clips::Curve>>,
+    len: i64,
+    clock: u64,
+    rate: u32,
+) -> Result<(), &'static str> {
+    let scaled = |c: &clips::Curve| {
+        let mut next = c.clone();
+        resize(&mut next, len, clock, rate)?;
+        // Compare native positions, not just the floored sample.
+        let end = next.points.len() - 1;
+        Ok::<_, &'static str>((c.x(end) != next.x(end)).then_some(next))
+    };
+    let Some(next) = scaled(curve)? else {
+        return Ok(());
+    };
+    if let Some(inv) = inverse
+        && let Some(other) = scaled(inv)?
+    {
+        *inv = Arc::new(other);
+    }
+    *curve = Arc::new(next);
+    Ok(())
+}
+
 pub(super) fn project(
     shape: &mut clips::Shape,
     input: bool,
@@ -30,18 +59,9 @@ pub(super) fn project(
     if kind == "keep" {
         // Keep the entire old pair on a malformed import. A native edit
         // is still confirmed by the next authoritative engine snapshot.
-        let scaled = |c: &clips::Curve| {
-            let mut scaled = c.clone();
-            resize(&mut scaled, len, clock, rate)?;
-            Ok::<_, &'static str>(scaled)
-        };
-        let Ok(next) = scaled(curve) else { return };
-        if let Some(inv) = &mut shape.inverse[edge] {
-            let Ok(other) = scaled(inv) else { return };
-            *inv = Arc::new(other);
+        if keep(curve, &mut shape.inverse[edge], len, clock, rate).is_ok() {
+            *enabled = true;
         }
-        *curve = Arc::new(next);
-        *enabled = true;
         return;
     }
     let Ok((main, inverse)) = preset(len, kind, input) else {
@@ -66,6 +86,38 @@ pub(super) fn trim(shape: &mut clips::Shape, len: i64, clock: u64, rate: u32) {
     for curve in [&mut shape.fade_in, &mut shape.fade_out] {
         if curve.len() > len {
             let _ = resize(Arc::make_mut(curve), len, clock, rate);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unchanged_fade_end_keeps_the_inverse_left_by_trim() {
+        let clock = 282_240_000;
+        for rate in [44_100, 48_000, 96_000] {
+            let mut main = clips::Curve {
+                points: vec![(0, 0.), (48, 0.6), (96, 1.)],
+                knots: vec![],
+                mode: "spline".into(),
+                upper: 1.,
+            };
+            let old = Arc::new(main.clone());
+            let mut inverse = Some(old.clone());
+            // Region 128 -> 64 samples, original fade 96 -> requested 32.
+            resize(&mut main, 64, clock, rate).unwrap();
+            let trimmed = Arc::new(main);
+            let mut primary = trimmed.clone();
+            keep(&mut primary, &mut inverse, 32, clock, rate).unwrap();
+            assert!(Arc::ptr_eq(&primary, &trimmed));
+            assert!(Arc::ptr_eq(inverse.as_ref().unwrap(), &old));
+            // A fractional last knot still needs an edit at the same sample.
+            Arc::make_mut(&mut primary).knots[2] = 64.5;
+            keep(&mut primary, &mut inverse, 64, clock, rate).unwrap();
+            assert_eq!(primary.x(2), 64.);
+            assert_eq!(inverse.as_ref().unwrap().len(), 64);
         }
     }
 }
