@@ -3538,6 +3538,28 @@ def test_window():
                     key("a",alt=True,shift=True)
                     assert view()["connections"] is None
                     print("PASS port refresh, physical bank and Alt+Shift+A",flush=True)
+                    # Replace just the first output. Leave the second unchanged
+                    # and render the resulting graph, not the original insert order.
+                    dest=call("workspace.connections",**dict(args,targets="buses",column=0))["connections"]
+                    master=dest["target"]["route"]
+                    moved=sorted([[0,master,1],[1,master,1]])
+                    assert dest["connected"] and sorted(before)==[[0,master,0],[1,master,1]]
+                    call("transport.seek",frame=0)
+                    call("transport.play",playing=True)
+                    wait_for(playing=True)
+                    key("Return",alt=True)
+                    wait_view(lambda v: (v["connections"] or {}).get("replace_from"))
+                    key("Right")
+                    key("Return",alt=True)
+                    wait_view(lambda v:v["connections"] and not v["busy"] and v["connections"]["connected"])
+                    assert sorted(voice()["patch"])==moved and call("session.status")["playing"]
+                    call("edit.undo")
+                    assert voice()["patch"]==before and call("session.status")["playing"]
+                    call("edit.redo")
+                    assert sorted(voice()["patch"])==moved and call("session.status")["playing"]
+                    call("transport.play",playing=False)
+                    wait_for(playing=False)
+                    print("PASS matrix Alt+Enter, live branch replacement, undo and redo",flush=True)
                     click(width-17,14)
                     assert app.wait(timeout=12)==0
                     return
@@ -16812,7 +16834,7 @@ def test_window():
         x.XCloseDisplay(display)
 
 
-def check_workspace(root, report, edits=False, plugins=False, sends=False, lanes=False, levels=False, pins=False, strokes=False, exports=False, dense=False, region_fx=False, region_line=False, fx_slices=False, vcas=False, loudness=False, insert_pass=False, insert_bank=False, gain_strip=False, import_midi=False, insert_chain=False, vst_bank=False, host=None, track_freeze=False, lsp_vst=False, grips=False, io_plug=False):
+def check_workspace(root, report, edits=False, plugins=False, sends=False, lanes=False, levels=False, pins=False, strokes=False, exports=False, dense=False, region_fx=False, region_line=False, fx_slices=False, vcas=False, loudness=False, insert_pass=False, insert_bank=False, gain_strip=False, import_midi=False, insert_chain=False, vst_bank=False, host=None, track_freeze=False, lsp_vst=False, grips=False, io_plug=False, matrix=False):
     """Match the edited copy to stock Ardour, then isolate the audible effect of order."""
     import hashlib
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
@@ -16822,7 +16844,23 @@ def check_workspace(root, report, edits=False, plugins=False, sends=False, lanes
         return [r.get("name") for r in ET.parse(f).findall(
             "Routes/Route[@name='Ника']/Processor[@type='lv2']")]
     files=list(report.glob("dawlab-*/Studio/Studio.ardour"))
-    if track_freeze:
+    if matrix:
+        def destinations(path):
+            tree=ET.parse(path)
+            outputs=tree.findall("Routes/Route[@name='Ника']/IO[@direction='Output']/Port")
+            inputs=tree.findall("Routes/Route[@name='Master']/IO[@direction='Input']/Port")
+            assert len(inputs)==len(outputs)==2
+            # Verify both directions of Ardour's saved graph independently.
+            ports=[c.get("other") for out in outputs for c in out.findall("Connection")]
+            for inp in inputs:
+                actual=sorted(c.get("other") for c in inp.findall("Connection") if c.get("other").startswith("Ника/"))
+                assert actual==sorted(o.get("name") for o in outputs
+                                      if any(c.get("other")==inp.get("name") for c in o.findall("Connection")))
+            return ports
+        assert len(files)==2,files
+        original,=[p for p in files if destinations(p)==["Master/audio_in 1","Master/audio_in 2"]]
+        edited,=[p for p in files if destinations(p)==["Master/audio_in 2"]*2]
+    elif track_freeze:
         matches=[f for f in files if ET.parse(f).find("Routes/Route[@name='Ника']/freeze-info") is not None]
         assert len(matches)==2,matches
         edited=matches[0]
@@ -17094,6 +17132,14 @@ def check_workspace(root, report, edits=False, plugins=False, sends=False, lanes
                 sp.run([system/"utils/ardour9-export",*args],check=True,env=env,timeout=90,capture_output=True)
             return payload(out,"float",768000)
         stock=reference("stock")
+        if matrix:
+            assert stock==data,"matrix master differs from stock"
+            edited=original
+            baseline=reference("stereo")
+            delta=max(abs(a-b) for a,b in zip(array.array("f",data),array.array("f",baseline),strict=True))
+            assert delta>.0001,delta
+            print("PASS 768000 stereo frames equal to Ardour after live matrix change, peak difference from original",delta,flush=True)
+            return
         if io_plug:
             assert stock==data,"port FX saved graph differs from stock"
             assert reference("unplug",dry="unplug")==stock,"isolated monitoring tap leaked to master"
@@ -17952,7 +17998,7 @@ def run():
                 from video_test import verify
                 verify(args.tree.resolve(), args.fixture.resolve().parent/"bin/daw-video", root)
             if args.pcm:
-                check_workspace(args.tree.resolve(),root/"exports",args.edits,args.plugins,args.sends,args.strip_lanes or args.strip_pass,args.levels,args.pins,args.strokes,args.exports,args.dense,args.region_fx,args.region_line,args.fx_slices,args.vcas,args.loudness,args.insert_pass,args.insert_bank,args.gain_strip,args.import_midi,args.insert_chain,args.vst_bank,args.host.resolve(),args.track_freeze,args.lsp_vst,grips=args.grips,io_plug=args.io_plug)
+                check_workspace(args.tree.resolve(),root/"exports",args.edits,args.plugins,args.sends,args.strip_lanes or args.strip_pass,args.levels,args.pins,args.strokes,args.exports,args.dense,args.region_fx,args.region_line,args.fx_slices,args.vcas,args.loudness,args.insert_pass,args.insert_bank,args.gain_strip,args.import_midi,args.insert_chain,args.vst_bank,args.host.resolve(),args.track_freeze,args.lsp_vst,grips=args.grips,io_plug=args.io_plug,matrix=args.matrix)
         finally:
             if args.report:
                 shutil.copytree(root/"exports",args.report)
