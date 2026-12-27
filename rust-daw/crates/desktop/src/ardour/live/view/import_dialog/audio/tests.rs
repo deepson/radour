@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use super::*;
-use std::fs;
+use super::{Audio, Dialog, Pick};
+use crate::ardour::live::import_audio::MidiOptions;
+use daw_lab_audio::wave::resample::Quality;
+use serde_json::json;
+use std::{collections::HashSet, fs, path::PathBuf, process::Command, sync::Arc};
 
 fn dialog() -> Dialog {
     Dialog {
@@ -86,12 +89,30 @@ fn webm_cannot_fall_back_to_the_first_track_after_a_stale_or_failed_probe() {
     assert!(d.status()["stream"].is_null());
 }
 
+fn fd_input(program: &str) -> bool {
+    Command::new(program)
+        .env_clear()
+        .args(["-hide_banner", "-protocols"])
+        .output()
+        .is_ok_and(|list| {
+            list.status.success()
+                && String::from_utf8_lossy(&list.stdout)
+                    .lines()
+                    .take_while(|line| line.trim() != "Output:")
+                    .any(|line| line.trim() == "fd")
+        })
+}
+
 #[test]
 fn explicit_delayed_track_is_staged_at_the_cursor_and_bound_to_the_probed_source() {
+    if !fd_input("/usr/bin/ffmpeg") || !fd_input("/usr/bin/ffprobe") {
+        eprintln!("Skipping the external soundtrack fixture without FFmpeg and ffprobe fd input");
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("00-streams.mkv");
     assert!(
-        std::process::Command::new("/usr/bin/ffmpeg")
+        Command::new("/usr/bin/ffmpeg")
             .env_clear()
             .args([
                 "-nostdin",
