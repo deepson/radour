@@ -145,6 +145,59 @@ class StripAudioTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             lab.check_signal(Path("trim-point"), bytes(4) + plane[:-4], 1)
 
+    def test_empty_pan_half_uses_native_defaults(self):
+        for name, pos, width in (("pan-position", .125, 0.), ("pan-width", .5, -.625), ("pan-empty", .5, 0.)):
+            case = self.case / name
+            case.mkdir()
+            for parameter, value in (("position", pos), ("width", width)):
+                (case / f"seek-{parameter}.f32").write_bytes(struct.pack("<f", value) * lab.PAGE)
+            lab.check_vectors(case, "seek", 19)
+            manual = "width" if name == "pan-position" else "position"
+            (case / f"seek-{manual}.f32").write_bytes(struct.pack("<f", .4375) * lab.PAGE)
+            with self.assertRaisesRegex(ValueError, "empty Play list"):
+                lab.check_vectors(case, "seek", 19)
+
+    def test_pan_vectors_reject_hidden_width_and_bad_position(self):
+        case = self.case / "pan-mono"
+        case.mkdir()
+        pos = case / "edge-position.f32"
+        for value in (1.01, -.125, float("nan")):
+            pos.write_bytes(struct.pack("<f", value) * lab.PAGE)
+            with self.assertRaisesRegex(ValueError, "in-range"):
+                lab.check_vectors(case, "edge", 1)
+        pos.write_bytes(struct.pack("<f", .5) * lab.PAGE)
+        (case / "edge-width.f32").write_bytes(bytes(lab.PAGE * 4))
+        with self.assertRaisesRegex(ValueError, "unexpectedly consumed width"):
+            lab.check_vectors(case, "edge", 1)
+
+    def test_pan_refusal_requires_clean_exit_and_no_file(self):
+        out = self.case / "client"
+        out.mkdir()
+        (out / "profile").mkdir()
+        refused = subprocess.CompletedProcess([], 1, "", "Radour: invalid panner")
+        lab.check_refusal(refused, out, "mixed")
+        for code, error in ((0, ""), (1, ""), (1, "bwrap: launcher error"), (1, "thread panicked"), (-9, "error")):
+            with self.assertRaisesRegex(ValueError, "expected refusal"):
+                lab.check_refusal(subprocess.CompletedProcess([], code, "", error), out, "mixed")
+        (out / "test.wav.partial").touch()
+        with self.assertRaisesRegex(ValueError, "partial"):
+            lab.check_refusal(refused, out, "mixed")
+
+    def test_pan_faults_are_distinct(self):
+        fixture = b"""<Session><Routes><Route id="119"><Pannable><Automation>
+          <AutomationList automation-id="pan-azimuth" state="Play"><events>a0 0.2</events></AutomationList>
+          <AutomationList automation-id="pan-width" state="Play"><events>a0 -0.5</events></AutomationList>
+          <AutomationList automation-id="pan-elevation" state="Play"/>
+          </Automation></Pannable><Processor type="main-outs"><PannerShell bypassed="0"/></Processor>
+          </Route></Routes></Session>"""
+        observed = {lab.ET.tostring(lab.ET.fromstring(fixture))}
+        for fault in lab.PAN_REJECTIONS["pan-pair"]:
+            root = lab.ET.fromstring(fixture)
+            lab.mutate_pan(root, "119", fault)
+            sample = lab.ET.tostring(root)
+            self.assertNotIn(sample, observed)
+            observed.add(sample)
+
     def test_client_error_is_not_a_pass(self):
         failed = subprocess.CompletedProcess([], 3, "", "unsupported strip")
         with patch.object(lab.subprocess, "run", return_value=failed):

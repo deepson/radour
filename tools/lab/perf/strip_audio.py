@@ -8,13 +8,17 @@ AudioTrack::export_stuff against Ardour's regular track-port WAV export.
 Use --client PATH for the standalone CLI and --keep-under DIR to retain fixtures.
 
 By default, compare eight static strips. --automated selects twelve AudioTime
-Play profiles with no latency preroll. Each seek has an independent WAV export.
+gain/trim Play profiles, --pan selects twelve Pannable Play profiles. Both
+suites require zero latency preroll and a separate WAV export for each seek.
 Ardour reads both endpoints of the automation vector over a complete 4096-frame
 cycle. Only the audio delivered to the file is shortened at the final boundary.
 Changing the cycle size or cropping a longer render can change the samples.
+With --pan --client the runner also checks that invalid XML copies are refused
+without leaving an output, after verifying the same serialization unmodified.
 """
 import argparse
 import ast
+import copy
 import hashlib
 import math
 import os
@@ -43,8 +47,12 @@ PLAY_CONTROLS = {
     "trim-empty": ("trim",),
 }
 AUTOMATED = tuple(PLAY_CONTROLS)
+PAN = ("pan-mono", "pan-balance", "pan-pair", "pan-position", "pan-width", "pan-empty",
+       "pan-point", "pan-late", "pan-levels", "pan-curved", "pan-mono-empty", "pan-balance-empty")
+PLAY_CASES = AUTOMATED + PAN
+PAN_STEREO = {"pan-pair", "pan-position", "pan-width", "pan-point", "pan-empty", "pan-levels"}
 MONO_OUT = {"direct", "trim-point", "step-gain", "gain-empty", "trim-empty"}
-MONO_IN = MONO_OUT | {"mono", "gain-point"}
+MONO_IN = MONO_OUT | {"mono", "gain-point", "pan-mono", "pan-mono-empty", "pan-late"}
 PAGE = 4096
 FRAMES = 16384
 PLAY_RANGES = {"export": (0, FRAMES), "seek": (2817, 12547), "edge": (4089, 8366), "jump": (4096, 8192)}
@@ -133,9 +141,9 @@ def run_stage(work, prefix, case, stage):
         raise ValueError(f"{case.name} missing unique track id")
     if stage == "render":
         ranges = tuple(tuple(map(int, line.split()[1:])) for line in output.splitlines() if line.startswith("RANGE "))
-        if ranges != (tuple(PLAY_RANGES.values()) if case.name in AUTOMATED else RANGES):
+        if ranges != (tuple(PLAY_RANGES.values()) if case.name in PLAY_CASES else RANGES):
             raise ValueError(f"{case.name} incomplete native ranges")
-    if case.name in AUTOMATED and stage in PLAY_RANGES:
+    if case.name in PLAY_CASES and stage in PLAY_RANGES:
         # Nonzero preroll would change the first block and shift Evoral's grid.
         if output.splitlines().count("LATENCY 0 0 0 0") != 1:
             raise ValueError(f"{case.name} nonzero export latency\n{output}")
@@ -209,7 +217,7 @@ def check_signal(case, pcm, channels):
     values = [value for value, in struct.iter_unpack("<f", pcm)]
     if not all(map(math.isfinite, values)) or len(values) != FRAMES * channels:
         raise ValueError(f"{case.name} invalid PCM")
-    begin = 0 if case.name in AUTOMATED else 13
+    begin = 0 if case.name in PLAY_CASES else 13
     end = begin + 16000
     for c in range(channels):
         plane = values[c::channels]
@@ -225,8 +233,10 @@ def check_signal(case, pcm, channels):
             source = wave(case / f"Base/interchange/Base/audiofiles/probe{c}.wav", FRAMES, 1)
             raw = b"".join(pcm[i:i+4] for i in range(4*c, len(pcm), channels*4))
             compare("unity source", raw[13*4:16013*4], source[7*4:16007*4], 1, 13)
-    if channels == 2 and case.name != "muted" and values[::2] == values[1::2]:
-        raise ValueError(f"{case.name} duplicate channels")
+    if channels == 2 and case.name != "muted":
+        centered = case.name in ("pan-empty", "pan-mono-empty")
+        if (values[::2] == values[1::2]) != centered:
+            raise ValueError(f"{case.name} unexpected channel equality")
     peak = max(map(abs, values))
     if case.name == "bypass" and peak <= 1:
         raise ValueError("float headroom lost")
@@ -264,6 +274,50 @@ def differences(actual, expected):
     return sum(a != b for a, b in zip(left, right))
 
 
+def check_pan_vectors(case, name, count):
+    # Re-read by Evoral after each native process cycle. The scratch buffers
+    # inside PannerShell now hold coefficients, not raw positions.
+    stereo = case.name in PAN_STEREO
+    for control in ("position", "width"):
+        path = case / f"{name}-{control}.f32"
+        if control == "width" and not stereo:
+            if path.exists():
+                raise ValueError(f"{case.name} unexpectedly consumed width")
+            continue
+        vector = components(path.read_bytes())
+        lower = -1. if control == "width" else 0.
+        if len(vector) != count or not all(lower <= value <= 1. for value in vector):
+            raise ValueError(f"{path} expected {count} in-range values")
+        default = .5 if control == "position" else 0.
+        empty = (case.name.endswith("-empty")
+                 or case.name == "pan-position" and control == "width"
+                 or case.name == "pan-width" and control == "position")
+        if empty and set(vector) != {default}:
+            raise ValueError(f"{path} empty Play list used a manual value")
+        if case.name == "pan-point" and set(vector) != {-.375 if control == "width" else .625}:
+            raise ValueError(f"{path} single pan point did not cover entire span")
+        if name == "ports" and not empty and case.name != "pan-point":
+            if min(vector) == max(vector) or (control == "width" and not min(vector) < 0 < max(vector)):
+                raise ValueError(f"{path} missing pan motion")
+        if name == "ports" and case.name == "pan-balance":
+            if [vector[i] for i in (0, 502, 503, 4094, 4095, 4096)] != [
+                    .3125, .3125, .8125, .15625, .1875, .1875]:
+                raise ValueError("unexpected balance step at the cycle boundary")
+
+
+def check_balance_step(case, data):
+    # The balance change at 503 is audible immediately. Inputs and gains
+    # are exact binary fractions.
+    pcm = components(data)
+    for channel in (0, 1):
+        src = wave(case / f"Base/interchange/Base/audiofiles/probe{channel}.wav", FRAMES, 1)
+        samples = components(src)[7:]
+        for frame, multipliers in ((502, (1., .625)), (503, (.375, 1.))):
+            expected = samples[frame] * .875 * 1.125 * multipliers[channel]
+            if pcm[frame * 2 + channel] != expected:
+                raise ValueError(f"wrong balance change at frame {frame} channel {channel}")
+
+
 def check_vectors(case, name, frames):
     # These are the actual vectors consumed by native Amp::run, not a second
     # implementation of the interpolator. Even short tails consume a full cycle.
@@ -287,7 +341,12 @@ def check_vectors(case, name, frames):
             if [vector[i] for i in (0, 502, 503, 4094, 4095, 4096)] != [
                     0.3125, 0.3125, 1.125, 0.25, 1.625, 1.625]:
                 raise ValueError("unexpected discrete automation at block boundary")
-    if tuple(active) != PLAY_CONTROLS[case.name]:
+    if case.name in PAN:
+        check_pan_vectors(case, name, count)
+        expected = ("gain", "trim") if case.name == "pan-levels" else ()
+    else:
+        expected = PLAY_CONTROLS[case.name]
+    if tuple(active) != expected:
         raise ValueError(f"{case.name} missing automation vectors")
 
 
@@ -320,7 +379,9 @@ def check_play(case, channels):
         raise ValueError(f"{case.name} inconsistent Play behavior")
     if case.name == "gain-play" and not tails:
         raise ValueError("short-tail negative control failed")
-    if case.name.endswith("-empty") or case.name == "step-gain":
+    if case.name == "pan-balance":
+        check_balance_step(case, full)
+    if case.name in ("gain-empty", "trim-empty", "step-gain"):
         raw = wave(case / "Base/interchange/Base/audiofiles/probe0.wav", FRAMES, 1)
         if case.name.endswith("-empty"):
             compare("empty Play unity", full, raw[7*4:16007*4] + bytes((FRAMES - 16000) * 4), 1, 0, bitwise=True)
@@ -339,7 +400,7 @@ def check_play(case, channels):
     return references, zeros
 
 
-def render_client(client, case, track, full, channels, references=None):
+def client_command(client, case, track):
     # The client sees no native reference, installed engine, external profile,
     # session outside this case, or writable source. Only WAV output is writable.
     out = case / "client"
@@ -348,6 +409,11 @@ def render_client(client, case, track, full, channels, references=None):
     cmd += ["--ro-bind", client, "/client", "--ro-bind", case / "Base", "/session/Base",
             "--bind", out, "/output", "--chdir", "/output",
             "--", "/client", "--render-strip", "/session/Base/Base.ardour", track]
+    return cmd, out
+
+
+def render_client(client, case, track, full, channels, references=None):
+    cmd, out = client_command(client, case, track)
     stride = channels * 4
     total = zeros = 0
     bitwise = references is not None
@@ -365,12 +431,88 @@ def render_client(client, case, track, full, channels, references=None):
     return total, zeros
 
 
+# These are deliberately inconsistent edits of fresh synthetic copies. Never
+# ask the native engine to load them or modify a reference session in place.
+PAN_REJECTIONS = {
+    "pan-mono": ("hidden-width",),
+    "pan-balance": ("hidden-width",),
+    "pan-pair": ("mixed", "write", "beats", "hidden-elevation", "bad-width", "bad-position",
+                 "duplicate-list", "duplicate-automation", "empty-events", "bypass"),
+}
+
+
+def mutate_pan(root, track, fault):
+    route = root.find(f"Routes/Route[@id='{track}']")
+    pan = route.find("Pannable")
+    group = pan.find("Automation")
+    lists = {node.get("automation-id"): node for node in group.findall("AutomationList")}
+    width = lists["pan-width"]
+    position = lists["pan-azimuth"]
+    if fault == "hidden-width":
+        ET.SubElement(width, "events").text = "a0 0.25\n"
+    elif fault == "mixed":
+        width.set("state", "Off")
+    elif fault == "write":
+        position.set("state", "Write")
+    elif fault == "beats":
+        position.set("time-domain", "BeatTime")
+    elif fault == "hidden-elevation":
+        ET.SubElement(lists["pan-elevation"], "events").text = "a0 0.75\n"
+    elif fault == "bad-width":
+        width.find("events").text = "a0 -1.01\n"
+    elif fault == "bad-position":
+        position.find("events").text = "a0 1.01\n"
+    elif fault == "duplicate-list":
+        group.append(copy.deepcopy(position))
+    elif fault == "duplicate-automation":
+        pan.append(copy.deepcopy(group))
+    elif fault == "empty-events":
+        width.find("events").text = None
+    elif fault == "bypass":
+        route.find("Processor[@type='main-outs']/PannerShell").set("bypassed", "1")
+    else:
+        raise ValueError(f"unknown pan fault {fault}")
+
+
+def check_refusal(result, out, fault):
+    leftovers = [path.name for path in out.iterdir() if path.name != "profile"]
+    # A launcher failure or a crashing parser must not count as a clean refusal.
+    if (result.returncode != 1 or not result.stderr.strip() or "panicked" in result.stderr
+            or "bwrap:" in result.stderr or leftovers):
+        raise ValueError(f"{fault} expected refusal, exit={result.returncode} files={leftovers}\n{result.stderr}")
+
+
+def reject_pan(client, case, track, full):
+    faults = PAN_REJECTIONS.get(case.name, ())
+    if not faults:
+        return 0
+    source = case / "Base"
+    for fault in ("control", *faults):
+        test = case / "checks" / fault
+        tree = ET.parse(source / "Base.ardour")
+        if fault != "control":
+            mutate_pan(tree.getroot(), track, fault)
+        shutil.copytree(source, test / "Base")
+        tree.write(test / "Base/Base.ardour", encoding="utf-8", xml_declaration=True)
+        cmd, out = client_command(client, test, track)
+        result = subprocess.run([*cmd, "--out", "/output/test.wav", "--range", "0", str(FRAMES)],
+                                capture_output=True, text=True, timeout=30)
+        if fault == "control":
+            # Roundtrip the identical XML through the same serializer first.
+            if result.returncode:
+                raise RuntimeError(f"{case.name} reserialized control failed\n{result.stderr}")
+            compare("reserialized control", wave(out / "test.wav", FRAMES), full, 2, 0, bitwise=True)
+        else:
+            check_refusal(result, out, fault)
+    return len(faults)
+
+
 def digest(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def run(root, work, client, compile_only, automated):
+def run(root, work, client, compile_only, automated, pan):
     print(f"workspace={work}", flush=True)
     prefix = build(root, work)
     revision = root / "REVISION.local"
@@ -384,12 +526,14 @@ def run(root, work, client, compile_only, automated):
         print(f"{name}_sha256={digest(prefix / 'lib/ardour9/panners' / (name + '.so'))}")
     if compile_only:
         return
-    cases = AUTOMATED if automated else CASES
+    cases = PAN if pan else (AUTOMATED if automated else CASES)
+    automated = automated or pan
     ranges = tuple(PLAY_RANGES.values()) if automated else (*RANGES, (0, FRAMES))
     print(f"XML 7003 Dummy 48000 Hz block={PAGE if automated else 1024} track=1 region=1 inserts=0 "
           "bounce_warmup=8 repeats=1 discarded=0")
     print(f"ranges={ranges} client={client or 'skipped'}", flush=True)
     native_samples = export_samples = native_zeros = client_samples = client_zeros = 0
+    refused = 0
     inputs = {}
     for name in cases:
         case = work / name
@@ -431,6 +575,8 @@ def run(root, work, client, compile_only, automated):
             count, signed = render_client(client, case, track, full, channels, references)
             client_samples += count
             client_zeros += signed
+            if pan:
+                refused += reject_pan(client, case, track, full)
         if any(digest(path) != value for path, value in original.items()):
             raise ValueError(f"{name} session or PCM source changed")
         print(f"PASS {name} track={track} channels={channels} peak={peak:.9g} "
@@ -442,13 +588,18 @@ def run(root, work, client, compile_only, automated):
     if client:
         print(f"PASS {len(cases) * len(ranges)} client WAVs, {client_samples} {agreement} samples "
               f"({client_zeros} signed zeros)")
+        if pan:
+            print(f"PASS {refused} inconsistent pan XMLs refused with no output, "
+                  f"{len(PAN_REJECTIONS)} reserialized controls bit-identical")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-root", type=Path, default=HERE.parents[2], help="configured Waf checkout")
     parser.add_argument("--keep-under", type=Path, help="retain the new workspace here for inspection")
-    parser.add_argument("--automated", action="store_true", help="run AudioTime Play profiles on 4096-frame cycles")
+    suite = parser.add_mutually_exclusive_group()
+    suite.add_argument("--automated", action="store_true", help="run gain/trim Play profiles on 4096-frame cycles")
+    suite.add_argument("--pan", action="store_true", help="run panner Play profiles on 4096-frame cycles")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--client", type=Path, help="also compare this executable's --render-strip WAVs")
     action.add_argument("--compile-only", action="store_true", help="only compile the standalone observer")
@@ -461,10 +612,10 @@ def main():
         parser.error("--client must be an executable file")
     if args.keep_under:
         work = Path(tempfile.mkdtemp(prefix="strip-audio-", dir=args.keep_under.resolve(strict=True)))
-        run(root, work, client, args.compile_only, args.automated)
+        run(root, work, client, args.compile_only, args.automated, args.pan)
     else:
         with tempfile.TemporaryDirectory(prefix="strip-audio-") as directory:
-            run(root, Path(directory), client, args.compile_only, args.automated)
+            run(root, Path(directory), client, args.compile_only, args.automated, args.pan)
 
 
 if __name__ == "__main__":

@@ -12,6 +12,7 @@
 
 #include "common.h"
 #include "pbd/unwind.h"
+#include "evoral/Curve.h"
 #include "ardour/audio_buffer.h"
 #include "ardour/audio_track.h"
 #include "ardour/audioengine.h"
@@ -27,6 +28,7 @@
 #include "ardour/export_timespan.h"
 #include "ardour/gain_control.h"
 #include "ardour/midi_state_tracker.h"
+#include "ardour/pannable.h"
 #include "ardour/panner.h"
 #include "ardour/panner_shell.h"
 #include "ardour/phase_control.h"
@@ -73,9 +75,26 @@ struct Strip {
 	Curve gain_curve = Curve::Off;
 	Curve trim_curve = Curve::Off;
 
-	bool automated () const { return gain_curve != Curve::Off || trim_curve != Curve::Off; }
+	Curve position_curve = Curve::Off;
+	Curve width_curve = Curve::Off;
+
+	bool pan_play () const { return position_curve != Curve::Off || width_curve != Curve::Off; }
+	bool automated () const { return gain_curve != Curve::Off || trim_curve != Curve::Off || pan_play (); }
 	unsigned block_size () const { return automated () ? play_block : static_block; }
 };
+
+Strip pan_case (string name, string panner, Curve position, Curve width = Curve::Empty,
+                Curve gain = Curve::Off, Curve trim = Curve::Off)
+{
+	// Saved manual values are deliberately different from both descriptor
+	// defaults, even when only one automation list contains points.
+	Strip strip {name, panner == "1in2out" ? 1u : 2u, 2, panner, .4375, -.625, .875, 1.125, -1};
+	strip.position_curve = position;
+	strip.width_curve = width;
+	strip.gain_curve = gain;
+	strip.trim_curve = trim;
+	return strip;
+}
 
 const Strip strips[] = {
 	{"mono", 1, 2, "1in2out", .3125, 0, 1.25, .625, 0},
@@ -98,6 +117,18 @@ const Strip strips[] = {
 	{"trim-empty", 1, 1, "", 0, 0, .4375, 1., -1, false, false, false, Curve::Off, Curve::Empty},
 	{"late-play", 2, 2, "balance", .375, 0, .875, 1., -1, false, false, false, Curve::Late, Curve::Late},
 	{"spline-play", 2, 2, "balance", .75, 0, .875, 1., -1, false, false, false, Curve::Spline, Curve::Spline},
+	pan_case ("pan-mono", "1in2out", Curve::Linear),
+	pan_case ("pan-balance", "balance", Curve::Step),
+	pan_case ("pan-pair", "2in2out", Curve::Linear, Curve::Linear),
+	pan_case ("pan-position", "2in2out", Curve::Linear),
+	pan_case ("pan-width", "2in2out", Curve::Empty, Curve::Linear),
+	pan_case ("pan-empty", "2in2out", Curve::Empty),
+	pan_case ("pan-point", "2in2out", Curve::Point, Curve::Point),
+	pan_case ("pan-late", "1in2out", Curve::Late),
+	pan_case ("pan-levels", "2in2out", Curve::Linear, Curve::Step, Curve::Native, Curve::Native),
+	pan_case ("pan-curved", "balance", Curve::Spline),
+	pan_case ("pan-mono-empty", "1in2out", Curve::Empty),
+	pan_case ("pan-balance-empty", "balance", Curve::Empty),
 };
 
 string uri (const Strip& strip)
@@ -141,6 +172,34 @@ void automate (shared_ptr<GainControl> control, Curve curve, bool trim)
 		}
 	}
 	control->set_automation_state (Play);
+}
+
+Style pan_style (Curve curve)
+{
+	switch (curve) {
+		case Curve::Step: return Style::Discrete;
+		case Curve::Spline: return Style::Curved;
+		default: return Style::Linear;
+	}
+}
+
+void pan_points (shared_ptr<AutomationControl> control, Curve curve, bool width)
+{
+	auto list = control->alist ();
+	check (list && list->empty () && list->set_interpolation (pan_style (curve)), "Invalid pan list");
+	if (curve == Curve::Point) {
+		list->fast_simple_add (timepos_t (5000), width ? -.375 : .625);
+	} else if (curve == Curve::Late) {
+		list->fast_simple_add (timepos_t::from_superclock (1749301), .23719);
+		list->fast_simple_add (timepos_t::from_superclock (66337717), .93751);
+	} else if (curve != Curve::Empty) {
+		struct Point { int at; double position; double width; };
+		for (auto p : {Point {0, .3125, .375}, {503, .8125, -.75}, {2497, .15625, .8125},
+		               {4095, .8125, -1.}, {4096, .1875, 1.}, {6171, .9375, -.9375},
+		               {8192, .03125, .5}, {12345, .6875, .75}, {15020, .4375, -.625}}) {
+			list->fast_simple_add (timepos_t (p.at), width ? p.width : p.position);
+		}
+	}
 }
 
 void create (Session& s, const Strip& strip)
@@ -218,6 +277,12 @@ void create (Session& s, const Strip& strip)
 	check (track.muted () == strip.muted, "Mute did not settle");
 	automate (track.gain_control (), strip.gain_curve, false);
 	automate (track.trim_control (), strip.trim_curve, true);
+	if (strip.pan_play ()) {
+		auto pan = track.pannable ();
+		pan_points (pan->pan_azimuth_control, strip.position_curve, false);
+		pan_points (pan->pan_width_control, strip.width_curve, true);
+		pan->set_automation_state (Play);
+	}
 	check (!s.save_state (""), "Cannot save session");
 	cout << "TRACK " << track.id ().to_s () << endl;
 }
@@ -248,13 +313,8 @@ const Span spans[] = {
 	{"jump", "jump", 4096, 8192},
 };
 
-void check_control (shared_ptr<GainControl> control, Curve curve, double manual, bool trim)
+void check_list (shared_ptr<AutomationControl> control, Curve curve, Style mode)
 {
-	if (curve == Curve::Off) {
-		// PBD::Controllable::set_state reads the XML text into a float.
-		check (!control->automation_playback () && control->get_value () == float (manual), "Unexpected manual level");
-		return;
-	}
 	auto list = control->alist ();
 	unsigned expected = 9;
 	switch (curve) {
@@ -264,8 +324,29 @@ void check_control (shared_ptr<GainControl> control, Curve curve, double manual,
 		default: break;
 	}
 	check (control->automation_playback () && list && list->automation_state () == Play
-	       && list->time_domain () == AudioTime && list->interpolation () == interpolation (curve, trim)
+	       && list->time_domain () == AudioTime && list->interpolation () == mode
 	       && list->size () == expected, "Unexpected saved automation");
+}
+
+void check_control (shared_ptr<GainControl> control, Curve curve, double manual, bool trim)
+{
+	if (curve == Curve::Off) {
+		// PBD::Controllable::set_state reads the XML text into a float.
+		check (!control->automation_playback () && control->get_value () == float (manual), "Unexpected manual level");
+		return;
+	}
+	check_list (control, curve, interpolation (curve, trim));
+}
+
+void check_pan (AudioTrack& track, const Strip& strip)
+{
+	auto p = track.pannable ();
+	check (p->automation_state () == Play, "Pannable was not restored in Play");
+	check_list (p->pan_azimuth_control, strip.position_curve, pan_style (strip.position_curve));
+	check_list (p->pan_width_control, strip.width_curve, pan_style (strip.width_curve));
+	for (auto c : {p->pan_elevation_control, p->pan_frontback_control, p->pan_lfe_control}) {
+		check_list (c, Curve::Empty, Style::Linear);
+	}
 }
 
 ofstream binary (const string& name)
@@ -274,6 +355,17 @@ ofstream binary (const string& name)
 	stream.exceptions (ios::badbit | ios::failbit);
 	stream.open (name + ".f32", ios::binary);
 	return stream;
+}
+
+// The panner overwrites its scratch vectors with coefficients. For
+// diagnostics, request the same vector again from each reopened Evoral list.
+// The independent port exporter does not make these additional reads.
+void trace_pan (ofstream& out, shared_ptr<AutomationControl> control, unsigned start, unsigned count)
+{
+	array<pan_t, play_block> samples;
+	check (count <= samples.size () && control->list ()->curve ().rt_safe_get_vector (
+	           timepos_t (start), timepos_t (start + count), samples.data (), count), "No pan vector");
+	out.write (reinterpret_cast<const char*> (samples.data ()), count * sizeof (pan_t));
 }
 
 template <typename Process>
@@ -286,7 +378,13 @@ void play (Session& s, AudioTrack& track, const Strip& strip, Process process)
 	PBD::Unwinder<bool> bounce (s._bounce_processing_active, true);
 	auto capture = [&] (const Span& span, const string& name, unsigned block, bool padded, bool trace) {
 		auto out = binary (name);
-		ofstream gain, trim;
+		ofstream gain, trim, position, width;
+		if (trace && strip.pan_play ()) {
+			position = binary (name + "-position");
+			if (strip.panner == "2in2out") {
+				width = binary (name + "-width");
+			}
+		}
 		if (trace && strip.gain_curve != Curve::Off) {
 			gain = binary (name + "-gain");
 		}
@@ -297,6 +395,12 @@ void play (Session& s, AudioTrack& track, const Strip& strip, Process process)
 			unsigned keep = min (block, span.end - pos);
 			unsigned count = padded ? block : keep;
 			process (pos, count, &out, keep);
+			if (position.is_open ()) {
+				trace_pan (position, track.pannable ()->pan_azimuth_control, pos, count);
+			}
+			if (width.is_open ()) {
+				trace_pan (width, track.pannable ()->pan_width_control, pos, count);
+			}
 			if (gain.is_open ()) {
 				gain.write (reinterpret_cast<const char*> (s.gain_automation_buffer ()), count * sizeof (gain_t));
 			}
@@ -305,11 +409,10 @@ void play (Session& s, AudioTrack& track, const Strip& strip, Process process)
 			}
 		}
 		out.close ();
-		if (gain.is_open ()) {
-			gain.close ();
-		}
-		if (trim.is_open ()) {
-			trim.close ();
+		for (auto f : {&gain, &trim, &position, &width}) {
+			if (f->is_open ()) {
+				f->close ();
+			}
 		}
 	};
 	for (auto const& span : spans) {
@@ -329,6 +432,14 @@ void play (Session& s, AudioTrack& track, const Strip& strip, Process process)
 		control->set_automation_state (Off);
 		control->set_value (value, PBD::Controllable::NoGroup);
 	};
+	if (strip.pan_play ()) {
+		track.pannable ()->set_automation_state (Off);
+		if (strip.panner == "2in2out") {
+			track.panner ()->set_position (.5);
+			track.panner ()->set_width (strip.width);
+		}
+		track.panner ()->set_position (strip.position);
+	}
 	manual (track.gain_control (), strip.fader);
 	manual (track.trim_control (), strip.trim);
 	for (int i = 0; i < 8; ++i) {
@@ -340,6 +451,10 @@ void play (Session& s, AudioTrack& track, const Strip& strip, Process process)
 	}
 	if (strip.trim_curve != Curve::Off) {
 		track.trim_control ()->set_automation_state (Play);
+	}
+	if (strip.pan_play ()) {
+		track.pannable ()->set_automation_state (Play);
+		check_pan (track, strip);
 	}
 	capture (spans[0], "again", play_block, true, false);
 }
@@ -411,9 +526,13 @@ void render (Session& s, const Strip& strip, const Span* ports)
 		auto shell = track->panner_shell ();
 		auto pan = track->panner ();
 		check (pan && shell->current_panner_uri () == uri (strip) && shell->bypassed () == strip.bypass
-		       && shell->user_selected_panner_uri ().empty () == strip.use_default
-		       && pan->position () == float (strip.position)
-		       && (strip.panner != "2in2out" || pan->width () == float (strip.width)), "Unexpected saved panner");
+		       && shell->user_selected_panner_uri ().empty () == strip.use_default, "Unexpected saved panner");
+		if (strip.pan_play ()) {
+			check_pan (*track, strip);
+		} else {
+			check (pan->position () == float (strip.position)
+			       && (strip.panner != "2in2out" || pan->width () == float (strip.width)), "Unexpected manual pan");
+		}
 	} else {
 		check (!track->panner (), "Unexpected mono panner");
 	}
