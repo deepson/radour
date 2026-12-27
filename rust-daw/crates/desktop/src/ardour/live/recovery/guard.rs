@@ -112,13 +112,25 @@ impl Sources {
     }
 }
 
+// Closing one fd does not release a Unix advisory lock while another
+// descriptor (including a concurrent fork before exec) still refers to
+// this open file description. Unlock explicitly on all exit paths.
+struct JournalFile(fs::File);
+
+#[cfg(unix)]
+impl Drop for JournalFile {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 pub(super) struct Journal {
     path: PathBuf,
     stamp: Stamp,
     bytes: Vec<u8>,
     // Keep the original open, including its advisory lock. Both automatic
     // and manual recoveries use the same lock on the original inode.
-    _file: fs::File,
+    _file: JournalFile,
 }
 
 fn read_log(file: &fs::File) -> DawResult<Vec<u8>> {
@@ -149,10 +161,11 @@ impl Journal {
                 format!("Журнал проверяется другим процессом или недоступен для блокировки ({e})")
             })?;
         }
-        if Stamp::new(file.metadata()?)? != stamp {
+        let file = JournalFile(file);
+        if Stamp::new(file.0.metadata()?)? != stamp {
             return Err("Журнал записи изменился при открытии".into());
         }
-        let bytes = read_log(&file)?;
+        let bytes = read_log(&file.0)?;
         let Entry(info) = serde_json::from_slice(&bytes)?;
         let journal = Self {
             path: path.to_owned(),
@@ -239,4 +252,24 @@ impl Journal {
         }
         Ok(())
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn retry_does_not_wait_for_an_inherited_descriptor() -> DawResult<()> {
+    for mode in [Mode::Automatic, Mode::Manual] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("journal.json");
+        fs::write(&path, b"{}")?;
+        let (owner, _) = Journal::open(&path, mode)?;
+        let inherited = owner._file.0.try_clone()?;
+        assert!(Journal::open(&path, Mode::Automatic).is_err());
+        drop(owner);
+        let (next, _) = Journal::open(&path, Mode::Automatic)?;
+        drop(inherited);
+        assert!(Journal::open(&path, Mode::Manual).is_err());
+        drop(next);
+        Journal::open(&path, Mode::Manual)?;
+    }
+    Ok(())
 }
