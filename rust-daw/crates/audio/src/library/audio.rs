@@ -1,7 +1,9 @@
 use super::scan::Progress;
+use crate::wave::flac::Source;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
-use std::io::{self, Error, ErrorKind};
+use std::io::{self, Error, ErrorKind, Seek};
+use std::ops::Range;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 use symphonia::core::{
@@ -69,6 +71,11 @@ pub(crate) struct Reader {
     demux: Box<dyn FormatReader>,
     decoder: Box<dyn AudioDecoder>,
     info: Metadata,
+    // Catalog zoom and native FLAC share one decoded packet, even across gaps.
+    // None forces a clean seek if a decoder or continuity check failed.
+    cached: Option<Range<u64>>,
+    packet: Vec<f32>,
+    source: Option<Source>,
 }
 
 impl Reader {
@@ -83,20 +90,40 @@ impl Reader {
         {
             return Err(invalid("unexpected audio header"));
         }
-        let stream = MediaSourceStream::new(Box::new(file.try_clone()?), Default::default());
-        Self::from_stream(stream, format)
+        let mut input = file.try_clone()?;
+        let expected = match format {
+            Format::Wav => crate::wave::catalog_wave_frames(&mut input)?,
+            Format::Flac => None,
+        };
+        input.rewind()?;
+        let stream = MediaSourceStream::new(Box::new(input), Default::default());
+        let reader = Self::from_stream(stream, format, None)?;
+        if expected.is_some_and(|frames| frames != reader.info.frames) {
+            return Err(invalid("inconsistent WAV frame count"));
+        }
+        Ok(reader)
     }
 
-    pub(crate) fn from_stream(
-        stream: MediaSourceStream<'static>,
-        format: Format,
-    ) -> io::Result<Self> {
+    pub(crate) fn flac(file: &File) -> io::Result<Self> {
+        let source = Source::new(file)?;
+        Self::from_stream(source.stream(), Format::Flac, Some(source))
+    }
+
+    fn probe(stream: MediaSourceStream<'static>) -> io::Result<Box<dyn FormatReader>> {
         let options = MetadataOptions::default()
             .limit_tag_bytes(Limit::Maximum(65536))
             .limit_visual_bytes(Limit::Maximum(0));
-        let mut demux = symphonia::default::get_probe()
+        symphonia::default::get_probe()
             .probe(&Hint::new(), stream, Default::default(), options)
-            .map_err(invalid)?;
+            .map_err(invalid)
+    }
+
+    fn from_stream(
+        stream: MediaSourceStream<'static>,
+        format: Format,
+        source: Option<Source>,
+    ) -> io::Result<Self> {
+        let mut demux = Self::probe(stream)?;
         let track = demux
             .default_track(TrackType::Audio)
             .ok_or_else(|| invalid("no track"))?;
@@ -156,11 +183,19 @@ impl Reader {
             demux,
             decoder,
             info,
+            cached: Some(0..0),
+            packet: Vec::new(),
+            source,
         })
     }
 
     pub(super) fn checked(file: &File, info: &Metadata) -> io::Result<Self> {
-        let reader = Reader::open(file, info.format)?;
+        // The scan reads tags once. Random access ignores pictures and untrusted
+        // seek tables, and can restart from the pinned descriptor after a seek.
+        let reader = match info.format {
+            Format::Flac => Self::flac(file)?,
+            Format::Wav => Self::open(file, Format::Wav)?,
+        };
         let channels = reader.info.channels;
         let rate = reader.info.rate;
         if reader.info.frames != info.frames || channels != info.channels || rate != info.rate {
@@ -173,13 +208,12 @@ impl Reader {
         &self.info
     }
 
-    pub(crate) fn seek(&mut self, start: u64) -> io::Result<u64> {
+    fn seek_to(demux: &mut dyn FormatReader, start: u64) -> io::Result<u64> {
         let target = SeekTo::Timestamp {
             ts: Timestamp::new(i64::try_from(start).map_err(invalid)?),
             track_id: 0,
         };
-        let pos = self
-            .demux
+        let pos = demux
             .seek(SeekMode::Accurate, target)
             .map_err(invalid)?
             .actual_ts
@@ -187,11 +221,34 @@ impl Reader {
         if pos > start {
             return Err(invalid("seek overshot"));
         }
-        self.decoder.reset();
         Ok(pos)
     }
 
-    pub(crate) fn packet(&mut self, pos: u64, buffer: &mut Vec<f32>) -> io::Result<u64> {
+    fn seek(&mut self, at: u64) -> io::Result<u64> {
+        self.decoder.reset();
+        let Some(source) = &self.source else {
+            return Self::seek_to(self.demux.as_mut(), at);
+        };
+        // Symphonia 0.6.1 may retain the prior FLAC sequence number on a
+        // backward seek. Start with a clean parser. A byte bisection can land
+        // in a large final packet with no following sync. Try progressively
+        // earlier positions, then decode forward with continuity checks.
+        let mut back = source.max_block();
+        let mut target = at;
+        loop {
+            self.demux = Self::probe(source.stream())?;
+            if target == 0 {
+                return Ok(0);
+            }
+            if let Ok(pos) = Self::seek_to(self.demux.as_mut(), target) {
+                return Ok(pos);
+            }
+            target = target.saturating_sub(back);
+            back *= 2;
+        }
+    }
+
+    fn decode(&mut self, pos: u64) -> io::Result<u64> {
         let channels = self.info.channels;
         let packet = self
             .demux
@@ -211,38 +268,59 @@ impl Reader {
         {
             return Err(invalid("invalid audio packet"));
         }
-        buffer.resize(decoded.samples_interleaved(), 0.);
-        decoded.copy_to_slice_interleaved(buffer);
-        Ok(n)
-    }
-
-    pub(crate) fn check_end(&mut self) -> io::Result<()> {
-        if self.demux.next_packet().map_err(invalid)?.is_some() {
+        self.packet.resize(decoded.samples_interleaved(), 0.);
+        decoded.copy_to_slice_interleaved(&mut self.packet);
+        let end = pos + n;
+        if end == self.info.frames && self.demux.next_packet().map_err(invalid)?.is_some() {
             return Err(invalid("audio beyond declared length"));
         }
-        Ok(())
+        Ok(end)
     }
 
-    /// Keep a single reusable packet buffer. Packet seeks can land before start.
-    pub(super) fn read(
+    /// Borrow the tail of the decoded packet containing `at`, starting exactly
+    /// at that frame. Do not publish a packet until its extent is validated.
+    pub(crate) fn packet_from(&mut self, at: u64) -> io::Result<&[f32]> {
+        if at >= self.info.frames {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        if self.cached.as_ref().is_none_or(|span| !span.contains(&at)) {
+            let mut pos = match self.cached.take() {
+                Some(span) if span.end == at => at,
+                _ => self.seek(at)?,
+            };
+            loop {
+                let end = self.decode(pos)?;
+                if at < end {
+                    self.cached = Some(pos..end);
+                    break;
+                }
+                pos = end;
+            }
+        }
+        let offset = (at - self.cached.as_ref().unwrap().start) as usize * self.info.channels;
+        Ok(&self.packet[offset..])
+    }
+
+    pub(crate) fn read(
         &mut self,
-        start: u64,
+        mut start: u64,
         end: u64,
         mut visit: impl FnMut(&[f32]) -> io::Result<()>,
     ) -> io::Result<()> {
-        let mut pos = if start == 0 { 0 } else { self.seek(start)? };
-        let mut buffer = Vec::<f32>::new();
+        if start > end || end > self.info.frames {
+            return Err(ErrorKind::InvalidInput.into());
+        }
         let channels = self.info.channels;
-        while pos < end {
-            let n = self.packet(pos, &mut buffer)?;
-            let take = n.min(end - pos);
-            let skip = take.min(start.saturating_sub(pos));
-            let pcm = &buffer[skip as usize * channels..take as usize * channels];
-            if pcm.iter().any(|s| !s.is_finite()) {
+        let check_float = self.info.format == Format::Wav;
+        while start < end {
+            let packet = self.packet_from(start)?;
+            let take = (end - start).min((packet.len() / channels) as u64);
+            let pcm = &packet[..take as usize * channels];
+            if check_float && pcm.iter().any(|s| !s.is_finite()) {
                 return Err(invalid("non-finite sample"));
             }
             visit(pcm)?;
-            pos += take;
+            start += take;
         }
         Ok(())
     }

@@ -16,6 +16,8 @@ pub mod delivery;
 pub mod flac;
 pub mod resample;
 mod riff;
+#[cfg(unix)]
+pub(crate) use riff::catalog_wave_frames;
 #[cfg(target_os = "linux")]
 pub mod streams;
 pub mod writer;
