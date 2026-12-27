@@ -4,9 +4,17 @@
 //! open handle for inspection and reads. No conversion of the sample rate,
 //! clipping, source gain, summing or channel reordering happens here.
 //!
-//! Only accept an unambiguous single data chunk. Unknown layouts (including
-//! compressed WAV) are left to the caller's general-purpose decoder.
+//! Only accept an unambiguous single span of interleaved samples. Unknown
+//! layouts and compressed audio are left to the caller's general decoder.
 use std::io::{self, Read, Seek, SeekFrom};
+
+mod aiff;
+mod caf;
+pub mod resample;
+mod riff;
+pub mod writer;
+
+const MAX_CHUNKS: usize = 4096;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Encoding {
@@ -14,14 +22,83 @@ pub enum Encoding {
     I24,
     I32,
     F32,
+    I8,
+    U8,
+    F64,
 }
 impl Encoding {
     fn width(self) -> usize {
         match self {
+            Self::I8 | Self::U8 => 1,
             Self::I16 => 2,
             Self::I24 => 3,
             Self::I32 | Self::F32 => 4,
+            Self::F64 => 8,
         }
+    }
+
+    fn signed(bits: u32) -> io::Result<Self> {
+        match bits {
+            8 => Ok(Self::I8),
+            16 => Ok(Self::I16),
+            24 => Ok(Self::I24),
+            32 => Ok(Self::I32),
+            _ => Err(invalid()),
+        }
+    }
+
+    fn float(bits: u32) -> io::Result<Self> {
+        match bits {
+            32 => Ok(Self::F32),
+            64 => Ok(Self::F64),
+            _ => Err(invalid()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Endian {
+    Little,
+    Big,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Format {
+    rate: u32,
+    channels: u16,
+    encoding: Encoding,
+    endian: Endian,
+}
+
+impl Format {
+    fn new(rate: u32, channels: u32, encoding: Encoding, endian: Endian) -> io::Result<Self> {
+        if !(1..=64).contains(&channels) || !(8000..=384000).contains(&rate) {
+            return Err(invalid());
+        }
+        Ok(Self {
+            rate,
+            channels: channels as u16,
+            encoding,
+            endian,
+        })
+    }
+
+    fn stride(self) -> usize {
+        usize::from(self.channels) * self.encoding.width()
+    }
+
+    fn layout(self, offset: u64, bytes: u64, count: Option<u64>) -> io::Result<WaveLayout> {
+        let stride = self.stride() as u64;
+        let frames = bytes / stride;
+        if frames == 0 || !bytes.is_multiple_of(stride) || count.is_some_and(|n| n != frames) {
+            return Err(invalid());
+        }
+        Ok(WaveLayout {
+            offset,
+            frames,
+            format: self,
+            bext: riff::Bext::Absent,
+        })
     }
 }
 
@@ -29,173 +106,80 @@ impl Encoding {
 pub struct WaveLayout {
     offset: u64,
     frames: u64,
-    rate: u32,
-    channels: u16,
-    encoding: Encoding,
+    format: Format,
+    bext: riff::Bext,
 }
 
 fn invalid() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
-        "Unsupported or incomplete WAVE file",
+        "Unsupported or incomplete PCM file",
     )
 }
+
 fn read<const N: usize>(input: &mut impl Read) -> io::Result<[u8; N]> {
     let mut bytes = [0; N];
     input.read_exact(&mut bytes)?;
     Ok(bytes)
 }
-fn word(input: &mut impl Read) -> io::Result<u16> {
-    Ok(u16::from_le_bytes(read(input)?))
-}
-fn dword(input: &mut impl Read) -> io::Result<u32> {
-    Ok(u32::from_le_bytes(read(input)?))
-}
-fn size(input: &mut impl Read) -> io::Result<u64> {
-    Ok(u64::from_le_bytes(read(input)?))
+
+// Each parser checks both bounds before interpreting a chunk's payload.
+// Seek across metadata, even if it is many GiB, without allocating for it.
+fn chunk_start(input: &mut impl Seek, cursor: u64, header: u64, end: u64) -> io::Result<u64> {
+    let start = cursor
+        .checked_add(header)
+        .filter(|&x| x <= end)
+        .ok_or_else(invalid)?;
+    input.seek(SeekFrom::Start(cursor))?;
+    Ok(start)
 }
 
-fn format(input: &mut impl Read, len: u64) -> io::Result<(u32, u16, Encoding)> {
-    if !matches!(len, 16 | 18 | 40) {
-        return Err(invalid());
-    }
-    let mut tag = word(input)?;
-    let channels = word(input)?;
-    let rate = dword(input)?;
-    let bytes_per_second = dword(input)?;
-    let align = word(input)?;
-    let bits = word(input)?;
-    match (tag, len) {
-        (0xfffe, 40) => {
-            if word(input)? != 22 || word(input)? != bits {
-                return Err(invalid());
-            }
-            // WAVEFORMATEXTENSIBLE. The mask names speakers, it does not
-            // change which channel the source's physical ordinal denotes.
-            let mask = dword(input)?;
-            if mask != 0 && mask.count_ones() != u32::from(channels) {
-                return Err(invalid());
-            }
-            tag = word(input)?;
-            if read::<14>(input)? != [0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71] {
-                return Err(invalid());
-            }
-        }
-        (_, 16) => {}
-        (_, 18) if word(input)? == 0 => {}
-        _ => return Err(invalid()),
-    }
-    let encoding = match (tag, bits) {
-        (1, 16) => Encoding::I16,
-        (1, 24) => Encoding::I24,
-        (1, 32) => Encoding::I32,
-        (3, 32) => Encoding::F32,
-        _ => return Err(invalid()),
-    };
-    if !(1..=64).contains(&channels)
-        || !(8000..=384000).contains(&rate)
-        || usize::from(align) != encoding.width() * usize::from(channels)
-        || bytes_per_second != u32::from(align) * rate
-    {
-        return Err(invalid());
-    }
-    Ok((rate, channels, encoding))
+fn chunk_end(start: u64, bytes: u64, alignment: u64, end: u64) -> io::Result<u64> {
+    start
+        .checked_add(bytes)
+        .and_then(|next| next.checked_next_multiple_of(alignment))
+        .filter(|&next| next <= end)
+        .ok_or_else(invalid)
 }
 
 impl WaveLayout {
-    /// RIFF, BWF and RF64 with no 64-bit overflow table. Skip metadata
-    /// without buffering it, including bext, iXML, peak and padding chunks.
+    /// Inspect RIFF/BWF, RF64 without an overflow table, Wave64, AIFF,
+    /// uncompressed AIFC or CAF LPCM. Rates must be integral Hz.
     pub fn inspect(input: &mut (impl Read + Seek)) -> io::Result<Self> {
         let end = input.seek(SeekFrom::End(0))?;
         input.rewind()?;
-        let container = read::<4>(input)?;
-        let len = dword(input)?;
-        if read::<4>(input)? != *b"WAVE" {
-            return Err(invalid());
+        match &read::<4>(input)? {
+            container @ (b"RIFF" | b"RF64") => riff::inspect(input, end, container == b"RF64"),
+            b"riff" => riff::wave64(input, end),
+            b"FORM" => aiff::inspect(input, end),
+            b"caff" => caf::inspect(input, end),
+            _ => Err(invalid()),
         }
-        let (mut cursor, rf) = match &container {
-            b"RIFF" if u64::from(len) + 8 == end => (12u64, None),
-            b"RF64" if len == u32::MAX => {
-                if read::<4>(input)? != *b"ds64"
-                    || dword(input)? != 28
-                    || size(input)?.checked_add(8) != Some(end)
-                {
-                    return Err(invalid());
-                }
-                let data = size(input)?;
-                let samples = size(input)?;
-                if dword(input)? != 0 {
-                    return Err(invalid());
-                }
-                (48, Some((data, samples)))
-            }
-            _ => return Err(invalid()),
-        };
-        let mut fmt = None;
-        let mut data = None;
-        for _ in 0..4096 {
-            if cursor == end {
-                break;
-            }
-            let start = cursor
-                .checked_add(8)
-                .filter(|&x| x <= end)
-                .ok_or_else(invalid)?;
-            input.seek(SeekFrom::Start(cursor))?;
-            let key = read::<4>(input)?;
-            let raw = dword(input)?;
-            let bytes = match (&key, rf, raw) {
-                (b"data", Some((payload, _)), u32::MAX) => payload,
-                (b"data", Some(_), _) | (_, _, u32::MAX) => return Err(invalid()),
-                _ => u64::from(raw),
-            };
-            cursor = start
-                .checked_add(bytes)
-                .and_then(|x| x.checked_add(bytes & 1))
-                .filter(|&x| x <= end)
-                .ok_or_else(invalid)?;
-            match &key {
-                b"fmt " if fmt.is_none() => fmt = Some(format(input, bytes)?),
-                b"data" if data.is_none() && fmt.is_some() => data = Some((start, bytes)),
-                b"fmt " | b"data" | b"ds64" | b"wavl" => return Err(invalid()),
-                b"LIST" if bytes >= 4 && read::<4>(input)? == *b"wavl" => return Err(invalid()),
-                _ => {}
-            }
-        }
-        let (rate, channels, encoding) = fmt.ok_or_else(invalid)?;
-        let (offset, bytes) = data.ok_or_else(invalid)?;
-        let stride = u64::from(channels) * encoding.width() as u64;
-        let frames = bytes / stride;
-        if cursor != end
-            || frames == 0
-            || bytes % stride != 0
-            || rf.is_some_and(|(_, n)| n != 0 && n != frames)
-        {
-            return Err(invalid());
-        }
-        Ok(Self {
-            offset,
-            frames,
-            rate,
-            channels,
-            encoding,
-        })
+    }
+
+    /// Read BWF v0, v1 or v2 TimeReference in **source frames** from the
+    /// same open, unchanged RIFF/RF64 file used for inspection. No bext
+    /// returns None. A timestamp of zero is Some(0). Ambiguous or malformed
+    /// metadata is an error here, without preventing ordinary sample reads.
+    /// This operation may seek. Use resample::time_reference to map rates.
+    pub fn time_reference(self, input: &mut (impl Read + Seek)) -> io::Result<Option<u64>> {
+        self.bext.time_reference(input)
     }
 
     pub fn rate(self) -> u32 {
-        self.rate
+        self.format.rate
     }
     pub fn channels(self) -> u16 {
-        self.channels
+        self.format.channels
     }
     pub fn frames(self) -> u64 {
         self.frames
     }
     pub fn encoding(self) -> Encoding {
-        self.encoding
+        self.format.encoding
     }
     pub fn scratch_bytes(self, frames: usize) -> Option<usize> {
-        frames.checked_mul(usize::from(self.channels) * self.encoding.width())
+        frames.checked_mul(self.format.stride())
     }
 
     /// Read exactly [at, at + out.len()). A seek failure, a short read,
@@ -208,47 +192,101 @@ impl WaveLayout {
         out: &mut [f32],
         scratch: &mut [u8],
     ) -> io::Result<()> {
-        if channel >= self.channels || at > self.frames || out.len() as u64 > self.frames - at {
+        if channel >= self.channels() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        if out.is_empty() {
-            return Ok(());
+        let bytes = self.read_span(input, at, out.len(), scratch)?;
+        let first = usize::from(channel) * self.encoding().width();
+        let rows = bytes
+            .chunks_exact(self.format.stride())
+            .map(|row| &row[first..]);
+        self.decode_rows(rows, out);
+        Ok(())
+    }
+
+    /// Read all channels in physical frame order in a single pass. `at` is a
+    /// frame number. Pass one complete frame per group of channels() samples,
+    /// and scratch_bytes(frame_count) bytes of reusable storage. On an error
+    /// the output remains unchanged, just as for read_channel.
+    pub fn read_interleaved(
+        self,
+        input: &mut (impl Read + Seek),
+        at: u64,
+        out: &mut [f32],
+        scratch: &mut [u8],
+    ) -> io::Result<()> {
+        let channels = usize::from(self.channels());
+        if !out.len().is_multiple_of(channels) {
+            return Err(io::ErrorKind::InvalidInput.into());
         }
-        let width = self.encoding.width();
-        let stride = usize::from(self.channels) * width;
-        let first = usize::from(channel) * width;
+        let bytes = self.read_span(input, at, out.len() / channels, scratch)?;
+        self.decode_rows(bytes.chunks_exact(self.encoding().width()), out);
+        Ok(())
+    }
+
+    fn read_span<'a>(
+        self,
+        input: &mut (impl Read + Seek),
+        at: u64,
+        frames: usize,
+        scratch: &'a mut [u8],
+    ) -> io::Result<&'a [u8]> {
+        if at > self.frames || frames as u64 > self.frames - at {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        if frames == 0 {
+            return Ok(&[]);
+        }
         let bytes = self
-            .scratch_bytes(out.len())
+            .scratch_bytes(frames)
             .and_then(|n| scratch.get_mut(..n))
             .ok_or(io::ErrorKind::InvalidInput)?;
         // inspect bounded the entire payload by the actual file length.
-        input.seek(SeekFrom::Start(self.offset + at * stride as u64))?;
+        input.seek(SeekFrom::Start(
+            self.offset + at * self.format.stride() as u64,
+        ))?;
         input.read_exact(bytes)?;
-        let samples = bytes
-            .chunks_exact(stride)
-            .map(|row| &row[first..first + width]);
-        match self.encoding {
-            Encoding::I16 => {
-                for (y, x) in out.iter_mut().zip(samples) {
-                    *y = f32::from(i16::from_le_bytes([x[0], x[1]])) * (1. / 32768.);
-                }
+        Ok(bytes)
+    }
+
+    fn decode_rows<'a>(self, rows: impl Iterator<Item = &'a [u8]>, out: &mut [f32]) {
+        match (self.encoding(), self.format.endian) {
+            (Encoding::I8, _) => decode(rows, out, |[x]| f32::from(x as i8) / 128.),
+            (Encoding::U8, _) => decode(rows, out, |[x]| (f32::from(x) - 128.) / 128.),
+            (Encoding::I16, Endian::Little) => {
+                decode(rows, out, |x| f32::from(i16::from_le_bytes(x)) / 32768.)
             }
-            Encoding::I24 => {
-                for (y, x) in out.iter_mut().zip(samples) {
-                    *y = i32::from_le_bytes([0, x[0], x[1], x[2]]) as f32 * (1. / 2147483648.);
-                }
+            (Encoding::I16, Endian::Big) => {
+                decode(rows, out, |x| f32::from(i16::from_be_bytes(x)) / 32768.)
             }
-            Encoding::I32 => {
-                for (y, x) in out.iter_mut().zip(samples) {
-                    *y = i32::from_le_bytes([x[0], x[1], x[2], x[3]]) as f32 * (1. / 2147483648.);
-                }
+            // Left-align in i32 to keep the sign bit and all 24 significant bits.
+            (Encoding::I24, Endian::Little) => decode(rows, out, |[a, b, c]| {
+                i32::from_le_bytes([0, a, b, c]) as f32 / 2147483648.
+            }),
+            (Encoding::I24, Endian::Big) => decode(rows, out, |[a, b, c]| {
+                i32::from_be_bytes([a, b, c, 0]) as f32 / 2147483648.
+            }),
+            (Encoding::I32, Endian::Little) => {
+                decode(rows, out, |x| i32::from_le_bytes(x) as f32 / 2147483648.)
             }
-            Encoding::F32 => {
-                for (y, x) in out.iter_mut().zip(samples) {
-                    *y = f32::from_le_bytes([x[0], x[1], x[2], x[3]]);
-                }
+            (Encoding::I32, Endian::Big) => {
+                decode(rows, out, |x| i32::from_be_bytes(x) as f32 / 2147483648.)
             }
+            (Encoding::F32, Endian::Little) => decode(rows, out, f32::from_le_bytes),
+            (Encoding::F32, Endian::Big) => decode(rows, out, f32::from_be_bytes),
+            (Encoding::F64, Endian::Little) => decode(rows, out, |x| f64::from_le_bytes(x) as f32),
+            (Encoding::F64, Endian::Big) => decode(rows, out, |x| f64::from_be_bytes(x) as f32),
         }
-        Ok(())
+    }
+}
+
+fn decode<'a, const WIDTH: usize>(
+    rows: impl Iterator<Item = &'a [u8]>,
+    out: &mut [f32],
+    sample: impl Fn([u8; WIDTH]) -> f32,
+) {
+    for (y, row) in out.iter_mut().zip(rows) {
+        // A complete frame and a checked channel always contain WIDTH bytes.
+        *y = sample(row[..WIDTH].try_into().unwrap());
     }
 }
