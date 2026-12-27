@@ -10,6 +10,7 @@ mod probe_test;
 mod projection_test;
 #[cfg(test)]
 mod request_test;
+mod slice;
 mod tiles;
 use super::*;
 use crate::ardour::model::{Region, Source};
@@ -343,7 +344,7 @@ type Answer = (LaneKey, Guard, Result<Arc<[Column]>>);
 enum Projection {
     // No queue slot yet. Keep the last drawing, but never its measurements.
     Deferred,
-    Pending(Guard),
+    Pending(slice::Pending),
     Ready(Result<Arc<[Column]>>),
 }
 struct Entry {
@@ -384,8 +385,8 @@ impl Entry {
 }
 impl Drop for Entry {
     fn drop(&mut self) {
-        if let Projection::Pending(guard) = &self.projection {
-            guard.store(true, Ordering::Relaxed);
+        if let Projection::Pending(job) = &self.projection {
+            job.guard.store(true, Ordering::Relaxed);
         }
     }
 }
@@ -570,13 +571,17 @@ impl Pool {
             dirty |= self.deferred > 0;
             if let Some(e) = self.entries.get_mut(&id)
                 && let Projection::Pending(pending) = &e.projection
-                && Arc::ptr_eq(&guard, pending)
+                && Arc::ptr_eq(&guard, &pending.guard)
             {
-                if let Err(message) = &result {
+                dirty = true;
+                e.projection = pending.finish(e.grid, result);
+                if matches!(e.projection, Projection::Deferred) {
+                    self.deferred += 1;
+                    continue;
+                }
+                if let Projection::Ready(Err(message)) = &e.projection {
                     eprintln!("Волна · {} · канал {} · {message}", id.0, id.1 + 1)
                 }
-                dirty = true;
-                e.projection = Projection::Ready(result);
                 e.preview = None;
                 self.overviews.remember(&id, e);
             }
@@ -678,17 +683,10 @@ impl Pool {
         mut preview: Option<(Grid, Arc<[Column]>)>,
     ) -> Option<&Entry> {
         let (rate, shape) = sound;
-        let current = self.entries.get(key).is_some_and(|e| {
-            !matches!(e.projection, Projection::Deferred)
-                && (e.grid == grid
-                    || (!matches!(e.projection, Projection::Ready(Err(_)))
-                        && e.grid.same_projection(grid)))
-                && e.rate == rate
-                && e.source.file == source.file
-                && e.source.channel == source.channel
-                && e.source.gain == source.gain
-                && grid.same_gain(e.shape.as_ref(), shape.as_ref())
-        });
+        let current = self
+            .entries
+            .get_mut(key)
+            .is_some_and(|e| e.reuse_projection(source, rate, shape.as_ref(), grid));
         if current {
             let e = self.entries.get_mut(key)?;
             e.grid = grid;
@@ -711,11 +709,12 @@ impl Pool {
                 shape: shape.clone(),
                 rate,
                 grid,
-                guard: guard.clone(),
+                guard,
             };
+            let pending = slice::Pending::new(&job);
             if self.jobs.try_send(job).is_ok() {
                 self.submitted += 1;
-                Projection::Pending(guard)
+                Projection::Pending(pending)
             } else {
                 self.deferred += 1;
                 if preview.is_none() {
@@ -922,6 +921,10 @@ fn paint_plot(
     if width < 1. || height < 1. || data.is_empty() {
         return;
     }
+    let visible = preview.map_or(0..data.len(), |dest| grid.preview_columns(dest));
+    let Some(columns) = data.get(visible.clone()).filter(|c| !c.is_empty()) else {
+        return;
+    };
     let origin = point(
         px((f32::from(b.origin.x) * dpi).round() / dpi),
         px((f32::from(b.origin.y) * dpi).round() / dpi),
@@ -946,10 +949,14 @@ fn paint_plot(
     };
     let dx = width / (grid.last - grid.first) as f32;
     // Shift by source position and account for clipping at both viewport edges.
-    let (dx, shift) = if let Some(dest) = preview {
-        grid.transform(dest)
-    } else {
-        (dx, 0.)
+    let (dx, shift) = match preview {
+        Some(_) if grid.trace() => (1., 0.),
+        Some(dest) => Grid {
+            first: grid.first + visible.start,
+            ..grid
+        }
+        .transform(dest),
+        None => (dx, 0.),
     };
     let base = style.ink;
     let inner = tint(base, 0xfff9ea, 60);
@@ -983,12 +990,19 @@ fn paint_plot(
     }
     if !grid.trace()
         && let Some(bank) = tiles
-        && let Some(bitmap) = bank.get(&data, height as usize, dpi, style)
+        && let Some(bitmap) = bank.group(
+            &data,
+            visible.clone(),
+            std::iter::empty(),
+            (columns.len(), height as usize),
+            dpi,
+            style,
+        )
     {
         let area = Bounds::new(
             at(shift, 0.),
             size(
-                px((data.len() as f32 * dx).round().max(1.) / dpi),
+                px((columns.len() as f32 * dx).round().max(1.) / dpi),
                 px(height / dpi),
             ),
         );
@@ -1010,10 +1024,15 @@ fn paint_plot(
     }
     let mut path = PathBuilder::stroke(px((1.45 / dpi).max(0.85)));
     if grid.trace() {
-        let first = grid.range().start;
-        let dots = grid.width as f32 / grid.span as f32 >= 4. * dpi;
-        for (i, c) in data.iter().enumerate() {
-            let x = shift + grid.x(first + i as u64) * dx;
+        // Map each sample directly onto the destination. Rounding the old
+        // origin before scaling shifts a fractional zoom by up to half a pixel.
+        let dest = preview.unwrap_or(grid);
+        let first =
+            (i128::from(grid.range().start) + visible.start as i128 + i128::from(grid.offset)
+                - i128::from(dest.offset)) as u64;
+        let dots = dest.width as f32 / dest.span as f32 >= 4. * dpi;
+        for (i, c) in columns.iter().enumerate() {
+            let x = dest.x(first + i as u64) * dx;
             let v = c.hi * style.gain;
             let tip = at(x, y(v));
             if i == 0 {
@@ -1021,7 +1040,7 @@ fn paint_plot(
             } else {
                 path.line_to(tip)
             }
-            if dots || data.len() == 1 {
+            if dots || columns.len() == 1 {
                 let d = (dpi * 3.).round();
                 rect(w, x - d / 2., y(v) - d / 2., d, d, base);
             }
@@ -1032,7 +1051,7 @@ fn paint_plot(
         }
     } else {
         let mut last: Option<(f32, f32)> = None;
-        for (i, col) in data.iter().enumerate() {
+        for (i, col) in columns.iter().enumerate() {
             let x = (i as f32 * dx).round();
             let width = (((i + 1) as f32 * dx).round() - x).max(1.);
             let x = x + shift;
@@ -1153,11 +1172,11 @@ impl MiniWave {
         let h = height / n;
         let mut images = Vec::with_capacity(n);
         for (i, c) in self.columns.iter().enumerate() {
-            let rest: Vec<_> = others.clone().map(|wave| wave.columns[i].clone()).collect();
-            if c.len() + rest.iter().map(|a| a.len()).sum::<usize>() != width {
-                return false;
-            }
-            let Some(tile) = self.tiles.group(c, &rest, h, dpi, self.style) else {
+            let rest = others.clone().map(|wave| &wave.columns[i]);
+            let Some(tile) = self
+                .tiles
+                .group(c, 0..c.len(), rest, (width, h), dpi, self.style)
+            else {
                 return false;
             };
             images.push(tile);

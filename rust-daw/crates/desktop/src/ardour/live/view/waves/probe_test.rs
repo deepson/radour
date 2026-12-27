@@ -44,7 +44,8 @@ fn stationary_probe_uses_current_columns_and_never_a_drag_preview() {
     assert_eq!(next.low, -first.high / 2.);
     assert_eq!(next.rms, first.rms / 2.);
     pool.entries.get_mut(&j.key).unwrap().preview = Some((grid, data));
-    pool.entries.get_mut(&j.key).unwrap().projection = Projection::Pending(j.guard.clone());
+    pool.entries.get_mut(&j.key).unwrap().projection =
+        Projection::Pending(super::slice::Pending::new(&j));
     assert!(pool.probe().is_none());
     j.source.gain = 0.25;
     pool.entries.get_mut(&j.key).unwrap().projection = Projection::Ready(cache.project(&j));
