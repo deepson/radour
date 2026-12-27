@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Saved Ardour 7003 audio playlists. Never serialize a lossy model back over
 //! a session. Only patch the numeric attributes of explicitly edited regions.
+pub(crate) mod playlist;
 mod xruns;
 use daw_lab_audio::media::Result;
 use roxmltree::{Document, Node};

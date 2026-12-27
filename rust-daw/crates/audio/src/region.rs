@@ -14,6 +14,7 @@ use crate::automation::{Curve, PreparedCurve, SampleClock};
 
 pub mod disk;
 pub mod fades;
+pub mod layers;
 pub mod playlist;
 
 /// Active fade and optional second curve applied to lower opaque layers.

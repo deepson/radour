@@ -23,6 +23,9 @@ const VERSION: &str = include_str!("../../../../VERSION");
 const USAGE: &str = "Radour · Rust / GPUI
   daw-lab --version
   daw-lab --recover-take JOURNAL --out DIR
+  daw-lab --list-playlists FILE.ardour
+  daw-lab --render-playlist FILE.ardour TRACK_ID --out FILE.wav [--range START END]
+--render-playlist сохраняет аудиорегионы до микшера. Границы в отсчётах, END не включён.
   daw-lab --new NAME [--out DIR] [--mcp | --lua SCRIPT.lua]
   daw-lab --ardour FILE.ardour --live [--video VIDEO [--montage] [--append-video VIDEO [--append-subs FILE]]...] [--subs FILE.ass|FILE.srt] [--speaker REGEX] [--lead-ms N] [--latency-frames N] [--out DIR] [--mcp | --lua SCRIPT.lua]
   daw-lab --ardour FILE.ardour [--out DIR] [--backend NAME] [--render DRY.wav | --take MONO_OR_STEREO.wav | --mic [--bwf] | --overdub [--bwf] [--latency-frames N]]
@@ -48,6 +51,42 @@ fn text(p: &Path) -> media::Result<String> {
 }
 fn run() -> media::Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
+    if args.peek().is_some_and(|s| s == "--list-playlists") {
+        args.next();
+        let path = next(&mut args)?;
+        if args.next().is_some() {
+            return Err(USAGE.into());
+        }
+        return ardour::playlist::list(&path);
+    }
+    if args.peek().is_some_and(|s| s == "--render-playlist") {
+        args.next();
+        let path = next(&mut args)?;
+        let track = args
+            .next()
+            .and_then(|s| s.into_string().ok())
+            .ok_or(USAGE)?;
+        if args.next().as_deref() != Some(std::ffi::OsStr::new("--out")) {
+            return Err(USAGE.into());
+        }
+        let out = next(&mut args)?;
+        let range = match args.next() {
+            None => None,
+            Some(flag) if flag == "--range" => {
+                let mut sample = || {
+                    args.next()
+                        .and_then(|s| s.to_str()?.parse::<i64>().ok())
+                        .ok_or(USAGE)
+                };
+                Some((sample()?, sample()?))
+            }
+            _ => return Err(USAGE.into()),
+        };
+        if args.next().is_some() {
+            return Err(USAGE.into());
+        }
+        return ardour::playlist::render(&path, &track, &out, range);
+    }
     if args.peek().is_some_and(|s| s == "--recover-take") {
         args.next();
         let log = next(&mut args)?;

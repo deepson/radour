@@ -73,6 +73,22 @@ def check(kit):
         if run("daw-lab", "--version").decode().strip() != "Radour " + version:
             raise SystemExit("Unexpected Radour version")
         rescue(kit, dest, env)
+        # Exercise the actual launcher. Offline commands cannot inherit the UI
+        # defaults for --samples or --out, require JACK, or touch the XML.
+        session = examples / "Studio/Studio.ardour"
+        before = session.read_bytes()
+        launcher = kit / "start.sh"
+        catalog = json.loads(subprocess.check_output([launcher, "--list-playlists", session],
+                                                     cwd=dest, env=env, timeout=30))
+        track = next(t for t in catalog["tracks"] if t["name"] == "Ника")
+        raw = dest / "playlist.wav"
+        subprocess.run([launcher, "--render-playlist", session, track["id"], "--out", raw,
+                        "--range", "108000", "172800"], cwd=dest, env=env, timeout=60, check=True)
+        data = raw.read_bytes()
+        start = data.index(b"data") + 8
+        if session.read_bytes() != before or len(data) - start != 64800 * 4 or not any(data[start:]):
+            raise SystemExit("Incorrect offline Studio playlist or changed project")
+        print("PASS offline Rust playlist launch, range and WAV")
         source = base.read_bytes()
         run("engine", kit / "host/dawlab-engine", base, dest)
         if base.read_bytes() != source or len(list(dest.glob("*/Base/Base.ardour"))) != 1:

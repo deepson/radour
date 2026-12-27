@@ -149,6 +149,46 @@ fn compare_native_fade_gestures() {
     assert!(shifted > 100 && max_error.into_iter().all(|err| err < 2e-6));
 }
 
+#[test]
+#[ignore = "uses the Waf test prefix and a disposable libardour session"]
+fn compare_native_layer_assignments() {
+    use daw_lab_audio::region::layers::{Order, Span, assign};
+    let root = PathBuf::from(std::env::var_os("RADOUR_REGIONS").unwrap());
+    let meta = std::fs::read_to_string(root.join("layers.txt")).unwrap();
+    let mut tokens = meta.split_whitespace();
+    for order in [Order::Manual, Order::LaterHigher] {
+        let mut combinations = std::collections::BTreeSet::new();
+        for step in 0..32 {
+            assert_eq!(
+                number::<i64>(&mut tokens),
+                i64::from(order == Order::Manual)
+            );
+            let count = number::<usize>(&mut tokens);
+            assert_eq!(count, 8);
+            let mut rows = vec![];
+            let mut layers = vec![];
+            for _ in 0..count {
+                rows.push(Span {
+                    start: number(&mut tokens),
+                    length: number(&mut tokens),
+                    index: number(&mut tokens),
+                });
+                layers.push(number::<u32>(&mut tokens));
+            }
+            assert_eq!(assign(&rows, order).unwrap(), layers, "{order:?} {step}");
+            combinations.insert(layers);
+        }
+        if order == Order::Manual {
+            assert!(combinations.len() >= 8);
+        }
+        println!(
+            "{order:?} 256 native layer positions, {} different arrangements",
+            combinations.len()
+        );
+    }
+    assert!(tokens.next().is_none());
+}
+
 fn samples(r: &mut impl Read, n: usize) -> Vec<f32> {
     let mut buf = vec![0; 4 * n];
     r.read_exact(&mut buf).unwrap();

@@ -11,6 +11,7 @@ mod view;
 use audio::Audio;
 use daw_lab_audio::media::{self, Result};
 use model::Session;
+pub(crate) use model::playlist;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 

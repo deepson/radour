@@ -5,6 +5,7 @@
 #include "ardour/audiofilesource.h"
 #include "ardour/audioplaylist.h"
 #include "ardour/region_factory.h"
+#include "ardour/rc_configuration.h"
 #include "ardour/audioregion.h"
 #include "ardour/automation_list.h"
 #include "ardour/playlist.h"
@@ -255,10 +256,79 @@ void playlist_reads (Session& session, ostream& meta, ostream& pcm) {
         }
     }
 }
+// Compare the native relayer after actual moves through the stack, including
+// the hidden/muted takes. Layer numbers are output only, not inputs to Rust.
+void layer_order (Session &session) {
+    auto track = dynamic_pointer_cast<AudioTrack> (session.route_by_name ("Anna"));
+    auto p = dynamic_pointer_cast<AudioPlaylist> (track->playlist ());
+    ofstream output ("layers.txt");
+    auto list = p->region_list ();
+    vector<shared_ptr<Region>> rows (list->begin (), list->end ());
+    auto old = Config->get_layer_model ();
+    for (auto order : {Manual, LaterHigher}) {
+        Config->set_layer_model (order);
+        for (size_t step = 0; step < 32; ++step) {
+            auto r = rows[(step * 5 + step / 8) % rows.size ()];
+            switch (step % 4) {
+                case 0: p->raise_region_to_top (r); break;
+                case 1: p->lower_region (r); break;
+                case 2: p->raise_region (r); break;
+                case 3: p->lower_region_to_bottom (r); break;
+            }
+            output << int (order == Manual) << ' ' << rows.size () << '\n';
+            for (auto const& item : rows) {
+                output << item->position_sample () << ' ' << item->length_samples () << ' '
+                       << item->layering_index () << ' ' << item->layer () << '\n';
+            }
+        }
+    }
+    Config->set_layer_model (old);
+    if (!output.flush ()) throw runtime_error ("layer positions");
+}
+// Save the layered fixture once. A second process reopens the XML, so
+// the reference covers the actual serialized control values and sources.
+void save_layers (Session& session) {
+    auto track = dynamic_pointer_cast<AudioTrack> (session.route_by_name ("Anna"));
+    auto p = dynamic_pointer_cast<AudioPlaylist> (track->playlist ());
+    auto list = p->region_list ();
+    size_t i = 0;
+    for (auto const& item : *list) {
+        auto r = dynamic_pointer_cast<AudioRegion> (item);
+        r->set_muted (i == 2);
+        r->set_fade_in_length (107 + i * 19);
+        r->set_fade_out_length (213 + i * 45);
+        ++i;
+    }
+    p->raise_region_to_top (list->front ());
+    if (session.save_state ("") != 0) throw runtime_error ("save");
+}
+
+void from_snapshot (Session &session, ostream &meta, ostream &audio) {
+    auto track = dynamic_pointer_cast<AudioTrack> (session.route_by_name ("Anna"));
+    auto p = dynamic_pointer_cast<AudioPlaylist> (track->playlist ());
+    if (p->region_list ()->size () != 8) throw runtime_error ("snapshot count");
+    meta << track->id ().to_s () << '\n';
+    for (auto bounds : {make_pair (0, 13000), make_pair (3327, 11119), make_pair (4922, 4923)}) {
+        meta << bounds.first << ' ' << bounds.second << '\n';
+        for (auto at = bounds.first; at < bounds.second;) {
+            const int n = min (4096, bounds.second - at);
+            vector<float> mix (n), gain (n), interleaved (n * 2);
+            for (int ch = 0; ch < 2; ++ch) {
+                vector<float> out (n, 123.f);
+                auto done = p->read (out.data (), mix.data (), gain.data (),
+                    Temporal::timepos_t (samplepos_t (at)), Temporal::timecnt_t (samplecnt_t (n)), ch);
+                if (done.samples () != n) throw runtime_error ("snapshot read");
+                for (int j = 0; j < n; ++j) interleaved[j * 2 + ch] = out[j];
+            }
+            audio.write (reinterpret_cast<char const*> (interleaved.data ()), n * sizeof (float) * 2);
+            at += n;
+        }
+    }
+}
 } // namespace
 
 int main (int argc, char **argv) {
-    if (argc != 4 || !ifstream (string (argv[1]) + "/.dawlab-stop-probe"))
+    if ((argc != 4 && argc != 5) || !ifstream (string (argv[1]) + "/.dawlab-stop-probe"))
         return 2;
     ofstream meta (argv[2]), pcm (argv[3], ios::binary);
     if (!meta || !pcm)
@@ -269,11 +339,17 @@ int main (int argc, char **argv) {
         return 4;
     int rc = 0;
     try {
-        exercise (*session, meta, pcm);
-        ofstream plans ("playlist.txt"), audio ("playlist.f32", ios::binary);
-        playlist_reads (*session, plans, audio);
-        if (!meta.flush () || !pcm.flush () || !plans.flush () || !audio.flush ())
-            throw runtime_error ("write");
+        if (argc == 5 && string (argv[4]) == "read") {
+            from_snapshot (*session, meta, pcm);
+        } else {
+            exercise (*session, meta, pcm);
+            ofstream plans ("playlist.txt"), audio ("playlist.f32", ios::binary);
+            playlist_reads (*session, plans, audio);
+            layer_order (*session);
+            if (argc == 5 && string (argv[4]) == "save") save_layers (*session);
+            if (!plans.flush () || !audio.flush ()) throw runtime_error ("playlist write");
+        }
+        if (!meta.flush () || !pcm.flush ()) throw runtime_error ("write");
     } catch (const exception &e) {
         cerr << e.what () << endl;
         rc = 1;

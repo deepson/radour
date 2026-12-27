@@ -1,0 +1,411 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Independent, read-only rendering of one saved audio playlist. Never run
+//! session code or instantiate processors. Reject unknown audio semantics.
+//! AudioRegion::_set_state and get_state in libs/ardour/audioregion.cc,
+//! Playlist::relayer in libs/ardour/playlist.cc and the session model
+//! supply the source conventions. See CREDITS.md and the layer/fade ports.
+use super::{Region, Session, attr, child, ticks};
+use daw_lab_audio::{
+    automation::Curve,
+    media::Result,
+    region::{
+        Fade, PreparedRegion, RegionControls,
+        disk::{Channel, DiskPlaylist},
+        fades,
+        layers::{self, Order, Span},
+        playlist::{Placement, PreparedPlaylist},
+    },
+};
+use roxmltree::{Document, Node};
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::BufWriter;
+use std::path::Path;
+
+const PAGE: usize = 4096;
+const MAX_SEGMENTS: usize = 1 << 20;
+const MAX_EVENTS: usize = 1 << 20;
+
+fn flag(value: Option<&str>, default: bool) -> Result<bool> {
+    match value {
+        None => Ok(default),
+        Some("1" | "yes" | "true") => Ok(true),
+        Some("0" | "no" | "false") => Ok(false),
+        _ => Err("Неизвестный формат переключателя Ardour".into()),
+    }
+}
+
+fn one<'a, 'b>(n: Node<'a, 'b>, name: &str) -> Result<Option<Node<'a, 'b>>> {
+    let mut items = n.children().filter(|x| x.has_tag_name(name));
+    let first = items.next();
+    if items.next().is_some() {
+        return Err(format!("Повтор элемента {name}").into());
+    }
+    Ok(first)
+}
+
+fn events(node: Node<'_, '_>, unit: u64, budget: &mut usize) -> Result<Curve> {
+    let list = one(node, "AutomationList")?.ok_or("Нет AutomationList")?;
+    if attr(list, "time-domain")? != "AudioTime" {
+        return Err("Нужна звуковая шкала времени для огибающей".into());
+    }
+    let mode = match attr(list, "interpolation-style")? {
+        "Linear" => "linear",
+        "Curved" => "spline",
+        "Discrete" => "step",
+        "Exponential" => "gain",
+        "Logarithmic" => "log",
+        _ => return Err("Неизвестный тип интерполяции Ardour".into()),
+    };
+    let raw = one(list, "events")?
+        .and_then(|n| n.text())
+        .ok_or("Пустая огибающая")?;
+    let mut points = vec![];
+    let mut knots = vec![];
+    let mut data = raw.split_ascii_whitespace();
+    let mut last = None;
+    while let Some(time) = data.next() {
+        *budget = budget
+            .checked_sub(1)
+            .ok_or("Слишком много точек огибающих")?;
+        let t = ticks(time)?;
+        let value = data
+            .next()
+            .ok_or("Нет значения огибающей")?
+            .parse::<f64>()?;
+        if !value.is_finite()
+            || !(0.0..=2.0).contains(&value)
+            || last.is_some_and(|p| t <= p)
+            || t > 1 << 53
+        {
+            return Err("Некорректная точка огибающей".into());
+        }
+        last = Some(t);
+        points.push(((t / unit) as i64, value));
+        knots.push(t as f64 / unit as f64);
+    }
+    if points.len() < 2 || knots.first() != Some(&0.) {
+        return Err("Не заданы границы огибающей".into());
+    }
+    Ok(Curve {
+        mode: mode.into(),
+        points,
+        knots,
+        upper: 2.,
+    })
+}
+
+struct Edge {
+    main: Curve,
+    inverse: Option<Curve>,
+    active: bool,
+}
+
+impl Edge {
+    fn as_control(&self) -> Option<Fade<'_>> {
+        self.active.then_some(Fade {
+            forward: &self.main,
+            inverse: self.inverse.as_ref(),
+        })
+    }
+}
+
+fn edge(
+    n: Node<'_, '_>,
+    unit: u64,
+    input: bool,
+    enabled: bool,
+    budget: &mut usize,
+) -> Result<Edge> {
+    let (main_tag, inverse_tag, key) = if input {
+        ("FadeIn", "InverseFadeIn", "fade-in-active")
+    } else {
+        ("FadeOut", "InverseFadeOut", "fade-out-active")
+    };
+    let main_node = one(n, main_tag)?;
+    let active = enabled
+        && flag(
+            main_node
+                .and_then(|m| m.attribute("active"))
+                .or_else(|| n.attribute(key)),
+            true,
+        )?;
+    let explicit = if let Some(m) = main_node {
+        !flag(m.attribute("default"), false)?
+    } else {
+        false
+    };
+    let (main, fallback) = if let Some(m) = main_node.filter(|_| explicit) {
+        (events(m, unit, budget)?, None)
+    } else {
+        let (first, second) = fades::preset(64, "power", input)?;
+        let make = |points| Curve {
+            points,
+            knots: vec![],
+            mode: "spline".into(),
+            upper: 2.,
+        };
+        (make(first), Some(make(second)))
+    };
+    let inverse = match one(n, inverse_tag)? {
+        Some(m) => Some(events(m, unit, budget)?),
+        None if explicit && active => return Err("Не сохранён обратный фейд".into()),
+        None => fallback,
+    };
+    if inverse.as_ref().is_some_and(|c| c.len() != main.len()) {
+        return Err("Разные длины фейда и обратной кривой".into());
+    }
+    Ok(Edge {
+        main,
+        inverse,
+        active,
+    })
+}
+
+fn prepare(
+    n: Node<'_, '_>,
+    r: &Region,
+    unit: u64,
+    enabled: bool,
+    budget: &mut usize,
+) -> Result<(Span, Placement)> {
+    if n.children().filter(Node::is_element).any(|x| {
+        !matches!(
+            x.tag_name().name(),
+            "Envelope" | "FadeIn" | "FadeOut" | "InverseFadeIn" | "InverseFadeOut" | "Extra"
+        )
+    }) || flag(n.attribute("whole-file"), false)?
+        || flag(n.attribute("hidden"), false)?
+    {
+        return Err("Регион с обработкой, вложенными источниками или неизвестными данными".into());
+    }
+    if !r.state.ticks.is_multiple_of(unit)
+        || !r.duration_ticks.is_multiple_of(unit)
+        || !ticks(attr(n, "start")?)?.is_multiple_of(unit)
+    {
+        return Err("Границы региона между отсчётами".into());
+    }
+    let span = Span {
+        start: (r.state.ticks / unit).try_into()?,
+        length: r.frames.try_into()?,
+        index: n.attribute("layering-index").unwrap_or("0").parse()?,
+    };
+    let envelope = match one(n, "Envelope")? {
+        Some(m)
+            if flag(n.attribute("envelope-active"), false)?
+                && !flag(m.attribute("default"), false)? =>
+        {
+            let curve = events(m, unit, budget)?;
+            if curve.len() != span.length - 1 {
+                return Err("Длина огибающей не совпадает с регионом".into());
+            }
+            Some(curve)
+        }
+        _ => None,
+    };
+    let left = edge(n, unit, true, enabled, budget)?;
+    let right = edge(n, unit, false, enabled, budget)?;
+    let region = PreparedRegion::new(RegionControls {
+        length: span.length,
+        ticks_per_sample: unit.try_into()?,
+        scale: r.state.gain,
+        opaque: flag(n.attribute("opaque"), true)?,
+        envelope: envelope.as_ref(),
+        fade_in: left.as_control(),
+        fade_out: right.as_control(),
+    })?;
+    Ok((
+        span,
+        Placement {
+            start: span.start,
+            layer: 0,
+            region,
+            audible: !flag(n.attribute("muted"), false)?,
+            fades: [left.main.len(), right.main.len()],
+        },
+    ))
+}
+
+struct TrackReader {
+    disk: DiskPlaylist<File>,
+    channels: usize,
+    end: i64,
+}
+
+fn reader(session: &Session, id: &str) -> Result<TrackReader> {
+    let track = session
+        .tracks
+        .iter()
+        .find(|t| t.id == id)
+        .ok_or("Нет аудиодорожки с таким ID")?;
+    let doc = Document::parse(&session.xml)?;
+    let root = doc.root_element();
+    let unit = session.clock / u64::from(session.rate);
+    if !session.clock.is_multiple_of(u64::from(session.rate)) {
+        return Err("Дробная шкала superclock не поддерживается".into());
+    }
+    let enabled = flag(
+        child(root, "Config")?
+            .children()
+            .find(|x| x.has_tag_name("Option") && x.attribute("name") == Some("use-region-fades"))
+            .and_then(|x| x.attribute("value")),
+        true,
+    )?;
+    let selected = |n: &Node<'_, '_>| n.has_tag_name("Route") && n.attribute("id") == Some(id);
+    let mut routes = child(root, "Routes")?.children().filter(selected);
+    let key = attr(routes.next().ok_or("Дорожка не найдена")?, "audio-playlist")?;
+    if routes.next().is_some() {
+        return Err("Повтор ID дорожки".into());
+    }
+    let list = child(root, "Playlists")?
+        .children()
+        .find(|x| x.has_tag_name("Playlist") && x.attribute("id") == Some(key))
+        .ok_or("Нет плейлиста")?;
+    let mut nodes = list.children().filter(|n| n.has_tag_name("Region"));
+    let regions = &session.regions[track.regions.clone()];
+    let channels = regions.first().ok_or("Пустой плейлист")?.channels.len();
+    let mut files = vec![];
+    let mut index = HashMap::new();
+    let mut inputs = vec![];
+    let mut spans = vec![];
+    let mut placements = vec![];
+    let mut end = 0;
+    let mut budget = MAX_EVENTS;
+    for r in regions {
+        let n = nodes.next().ok_or("Пропущен регион")?;
+        if attr(n, "id")? != r.id || r.channels.len() != channels {
+            return Err("Смешанные каналы или изменённый порядок регионов".into());
+        }
+        let (span, p) = prepare(n, r, unit, enabled, &mut budget)
+            .map_err(|e| format!("Регион {} · {e}", r.id))?;
+        end = end.max(
+            span.start
+                .checked_add(span.length)
+                .ok_or("Слишком длинная дорожка")?,
+        );
+        spans.push(span);
+        placements.push(p);
+        let mut row = vec![];
+        for src in &r.channels {
+            let file = match index.get(&src.file) {
+                Some(&i) => i,
+                None => {
+                    let i = files.len();
+                    files.push(File::open(&src.file)?);
+                    index.insert(&src.file, i);
+                    i
+                }
+            };
+            row.push(Channel {
+                file,
+                channel: src.channel,
+                offset: r.offset,
+                gain: src.gain,
+            });
+        }
+        inputs.push(row);
+    }
+    if nodes.next().is_some() {
+        return Err("Лишний регион в плейлисте".into());
+    }
+    for (p, z) in placements
+        .iter_mut()
+        .zip(layers::assign(&spans, Order::Manual)?)
+    {
+        p.layer = z;
+    }
+    let plan = PreparedPlaylist::new(placements, MAX_SEGMENTS)?;
+    let disk = DiskPlaylist::new(plan, files, inputs, session.rate, channels, PAGE)
+        .map_err(|e| format!("Не удалось открыть звуковые источники · {e:?}"))?;
+    Ok(TrackReader {
+        disk,
+        channels,
+        end,
+    })
+}
+
+pub(crate) fn list(path: &Path) -> Result<()> {
+    let s = Session::read_session(path, true)?;
+    let tracks: Vec<_> = s
+        .tracks
+        .iter()
+        .map(|t| {
+            serde_json::json!({
+                "id":t.id,"name":t.name,"regions":t.regions.len(),"muted":t.muted
+            })
+        })
+        .collect();
+    println!(
+        "{}",
+        serde_json::json!({"rate":s.rate,"recovery":s.recovery,"tracks":tracks})
+    );
+    Ok(())
+}
+
+pub(crate) fn render(path: &Path, id: &str, out: &Path, range: Option<(i64, i64)>) -> Result<()> {
+    if !out
+        .extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("wav"))
+        || out.try_exists()?
+    {
+        return Err("Выберите новый файл .wav".into());
+    }
+    let s = Session::open(path)?;
+    if s.recovery {
+        return Err("Сначала восстановите незавершённый дубль в копии сессии".into());
+    }
+    let mut playlist = reader(&s, id)?;
+    let (start, end) = range.unwrap_or((0, playlist.end));
+    let channels = playlist.channels;
+    if start < 0
+        || end <= start
+        || (end - start) as u64 > (u32::MAX as u64 - 128) / (channels as u64 * 4)
+    {
+        return Err("Нужен непустой диапазон в пределах размера WAV".into());
+    }
+    let dir = out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    let mut wav = hound::WavWriter::new(
+        BufWriter::new(temp.as_file_mut()),
+        hound::WavSpec {
+            channels: channels.try_into()?,
+            sample_rate: s.rate,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        },
+    )?;
+    let mut buffers = vec![vec![0_f32; PAGE]; channels];
+    let mut at = start;
+    while at < end {
+        let n = (end - at).min(PAGE as i64) as usize;
+        for (c, b) in buffers.iter_mut().enumerate() {
+            playlist
+                .disk
+                .read(c, at, &mut b[..n])
+                .map_err(|e| format!("Ошибка чтения на позиции {at} · {e:?}"))?;
+        }
+        for j in 0..n {
+            for b in &buffers {
+                if !b[j].is_finite() {
+                    return Err("Недопустимый отсчёт".into());
+                }
+                wav.write_sample(b[j])?;
+            }
+        }
+        at += n as i64;
+    }
+    wav.finalize()?;
+    temp.as_file().sync_all()?;
+    if !s.same_file(path)? {
+        return Err("Сессия изменена во время рендера".into());
+    }
+    temp.persist_noclobber(out)?;
+    println!(
+        "{} Гц · {} каналов · [{}, {}) · до обработки дорожки",
+        s.rate, channels, start, end
+    );
+    Ok(())
+}
