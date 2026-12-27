@@ -3,6 +3,10 @@ use std::{fs, path::Path, process::Command};
 use tempfile::TempDir;
 
 fn fixture() -> TempDir {
+    fixture_with_pulse(None)
+}
+
+fn fixture_with_pulse(pulse: Option<usize>) -> TempDir {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("interchange/Studio/audiofiles");
     fs::create_dir_all(&dir).unwrap();
@@ -16,9 +20,10 @@ fn fixture() -> TempDir {
         },
     )
     .unwrap();
-    for _ in 0..9000 {
-        wav.write_sample(8192_i16).unwrap();
-        wav.write_sample(-4096_i16).unwrap();
+    for i in 0..9000 {
+        let scale = if pulse == Some(i) { 2 } else { 1 };
+        wav.write_sample(8192_i16 * scale).unwrap();
+        wav.write_sample(-4096_i16 * scale).unwrap();
     }
     wav.finalize().unwrap();
     fs::write(tmp.path().join("Studio.ardour"),r#"<Session version="7003" name="Studio" sample-rate="48000">
@@ -36,14 +41,18 @@ fn fixture() -> TempDir {
     tmp
 }
 
-fn run(folder: &Path, args: &[&str], success: bool) -> String {
-    let out = Command::new(env!("CARGO_BIN_EXE_daw-lab"))
+fn invoke(folder: &Path, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_daw-lab"))
         .current_dir(folder)
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")
         .args(args)
         .output()
-        .unwrap();
+        .unwrap()
+}
+
+fn run(folder: &Path, args: &[&str], success: bool) -> String {
+    let out = invoke(folder, args);
     assert_eq!(out.status.success(), success, "{args:?} {out:?}");
     String::from_utf8(out.stdout).unwrap()
 }
@@ -684,7 +693,7 @@ fn saved_strip(tmp: &TempDir) -> String {
         <Automation><AutomationList automation-id="gain" interpolation-style="Linear"
             time-domain="AudioTime" state="Play"><events>a0 1</events></AutomationList></Automation>
     </Processor>
-    <Processor type="main-outs" active="1" role="Main" own-output="0" output="Voice">
+    <Processor type="main-outs" active="1" role="Main" own-input="1" own-output="0" output="Voice">
         <PannerShell bypassed="0" user-panner="" linked-to-route="1"/>
     </Processor>
     <Slavable/>"#);
@@ -787,4 +796,224 @@ fn analyze_and_render_use_the_same_isolated_strip_without_loading_user_plugins()
         ],
         false,
     );
+}
+
+// Turn the same saved stereo strip into a branched mix. Both channels feed
+// the mono bus. Its output feeds both Master inputs, with Voice L also dry.
+fn saved_mix(tmp: &TempDir) -> String {
+    let mut xml = saved_strip(tmp);
+    let inputs = xml.find("<IO ").unwrap();
+    let mute = xml.find("<MuteMaster ").unwrap();
+    xml.replace_range(
+        inputs..mute,
+        r#"<IO id="120" direction="Input" name="Voice" default-type="audio">
+        <Port name="Voice/audio_in 1" direction="Input" type="audio"/>
+        <Port name="Voice/audio_in 2" direction="Input" type="audio"/>
+    </IO>
+    <IO id="121" direction="Output" name="Voice" default-type="audio">
+        <Port name="Voice/audio_out 1" direction="Output" type="audio">
+            <Connection other="Sum/audio_in 1"/><Connection other="Master/audio_in 1"/>
+        </Port>
+        <Port name="Voice/audio_out 2" direction="Output" type="audio">
+            <Connection other="Sum/audio_in 1"/>
+        </Port>
+    </IO>"#,
+    );
+    let controls = |name: &str, phase: &str| {
+        format!(
+            r#"
+    <Controllable name="solo" value="0" self-solo="0" soloed-by-upstream="0" soloed-by-downstream="0"/>
+    <Controllable name="solo-safe" value="0" solo-safe="0"/>
+    <Controllable name="solo-iso" value="0" solo-isolated="0"/>
+    <MuteMaster mute-point="Main" muted="0"/>
+    <Controllable name="mute" value="0"/>
+    <Controllable name="phase" value="1" phase-invert="{phase}"/>
+    <Pannable>
+        <Controllable name="pan-azimuth" value="0.5"/>
+        <Controllable name="pan-width" value="0"/>
+    </Pannable>
+    <Processor type="polarity" active="1"/>
+    <Processor type="trim" active="1"><Controllable name="trimcontrol" value="1"/></Processor>
+    <Processor type="amp" active="1"><Controllable name="gaincontrol" value="0.5"/></Processor>
+    <Processor type="main-outs" active="1" role="Main" own-input="1" own-output="0" output="{name}">
+        <PannerShell bypassed="0" user-panner="" linked-to-route="1"/>
+    </Processor>"#
+        )
+    };
+    let sum = controls("Sum", "1");
+    let master = controls("Master", "01");
+    let buses = format!(
+        r#"
+<Route id="41" name="Sum" version="7003" default-type="audio" strict-io="0"
+       active="1" meter-point="MeterPostFader" disk-io-point="DiskIOPreFader">
+    <PresentationInfo flags="AudioBus" order="2"/>
+    <IO id="42" direction="Input" name="Sum" default-type="audio">
+        <Port name="Sum/audio_in 1" direction="Input" type="audio">
+            <Connection other="Voice/audio_out 1"/><Connection other="Voice/audio_out 2"/>
+        </Port>
+    </IO>
+    <IO id="43" direction="Output" name="Sum" default-type="audio">
+        <Port name="Sum/audio_out 1" direction="Output" type="audio">
+            <Connection other="Master/audio_in 1"/><Connection other="Master/audio_in 2"/>
+        </Port>
+    </IO>
+    <Processor type="intreturn" active="1"/>
+    {sum}
+</Route>
+<Route id="26" name="Master" version="7003" default-type="audio" strict-io="1"
+       active="1" meter-point="MeterOutput" disk-io-point="DiskIOPreFader" volume-applies-to-output="1">
+    <PresentationInfo flags="MasterOut"/>
+    <IO id="27" direction="Input" name="Master" default-type="audio">
+        <Port name="Master/audio_in 1" direction="Input" type="audio">
+            <Connection other="Sum/audio_out 1"/><Connection other="Voice/audio_out 1"/>
+        </Port>
+        <Port name="Master/audio_in 2" direction="Input" type="audio">
+            <Connection other="Sum/audio_out 1"/>
+        </Port>
+    </IO>
+    <IO id="28" direction="Output" name="Master" default-type="audio">
+        <Port name="Master/audio_out 1" direction="Output" type="audio"/>
+        <Port name="Master/audio_out 2" direction="Output" type="audio"/>
+    </IO>
+    <Controllable name="mastervolume" value="1"/>
+    {master}
+</Route>"#
+    );
+    xml.insert_str(xml.find("</Routes>").unwrap(), &buses);
+    fs::write(tmp.path().join("Studio.ardour"), &xml).unwrap();
+    xml
+}
+
+#[test]
+fn render_and_analyze_mix_at_mono_bus_and_stereo_master() {
+    // The clip starts at 2 from source frame 1. Its pulse at 4097 is
+    // exactly the second processing cycle's first frame for the seek.
+    let tmp = fixture_with_pulse(Some(4096));
+    let xml = saved_mix(&tmp);
+    let dir = tmp.path();
+    let input = dir.join("interchange/Studio/audiofiles/recording.wav");
+    let original = fs::read(&input).unwrap();
+    // Voice = [-1/64, -1/8]. Sum = -(L+R)/2. Master = [-(Sum+L), Sum]/2.
+    for (id, expected, peak_channel, range, start, end) in [
+        ("41", &[9_f32 / 128.][..], 0, &[][..], 0, 8194),
+        (
+            "26",
+            &[-7. / 256., 9. / 256.],
+            1,
+            &["--range", "1", "8196"],
+            1,
+            8196,
+        ),
+    ] {
+        let wav = format!("{id}.wav");
+        let profile = format!("{id}.jsonl");
+        let render = [
+            &["--render-mix", "Studio.ardour", id, "--out", &wav][..],
+            range,
+        ]
+        .concat();
+        run(dir, &render, true);
+        let mut reader = hound::WavReader::open(dir.join(wav)).unwrap();
+        assert_eq!(reader.spec().sample_rate, 48000);
+        assert_eq!(usize::from(reader.spec().channels), expected.len());
+        let mut samples = reader.samples::<f32>();
+        for frame in start..end {
+            for &level in expected {
+                let value = match frame {
+                    4097 => 2. * level,
+                    2..8194 => level,
+                    _ => 0.,
+                };
+                assert_eq!(
+                    samples.next().unwrap().unwrap().to_bits(),
+                    value.to_bits(),
+                    "bus {id}, frame {frame}"
+                );
+            }
+        }
+        assert!(samples.next().is_none());
+        let analyze = [
+            &[
+                "--analyze-mix",
+                "Studio.ardour",
+                id,
+                "--profile",
+                &profile,
+                "--edges",
+                "strict",
+            ][..],
+            range,
+        ]
+        .concat();
+        let report: serde_json::Value = serde_json::from_str(&run(dir, &analyze, true)).unwrap();
+        assert_eq!(report["point"], "mix");
+        assert_eq!(report["bus"], id);
+        assert!(report.get("track").is_none());
+        assert_eq!(report["start"], start);
+        assert_eq!(report["end"], end);
+        assert_eq!(
+            report["edges"]["signal_range"],
+            serde_json::json!([2, 8194])
+        );
+        assert_eq!(report["profile"]["peak_frame"], 4097);
+        assert_eq!(report["profile"]["peak_channel"], peak_channel);
+        let db = report["profile"]["sample_peak_dbfs"].as_f64().unwrap();
+        let peak = 2. * f64::from(expected[peak_channel]);
+        assert!((db - 20. * peak.log10()).abs() < 1e-4);
+        let rows: Vec<serde_json::Value> = fs::read_to_string(dir.join(profile))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["start"], start);
+        assert_eq!(rows[0]["peak_frame"], 4097);
+        assert_eq!(rows[0]["peak_channel"], peak_channel);
+        assert_eq!(rows[1]["end"], end);
+        assert_eq!(rows[1]["partial"], true);
+    }
+    assert_eq!(fs::read(input).unwrap(), original);
+    assert_eq!(fs::read_to_string(dir.join("Studio.ardour")).unwrap(), xml);
+}
+
+#[test]
+fn mix_never_publishes_a_partial_graph_or_ignores_an_upstream_plugin() {
+    let tmp = fixture();
+    let xml = saved_mix(&tmp);
+    let dir = tmp.path();
+    let file = dir.join("Studio.ardour");
+    let input = dir.join("interchange/Studio/audiofiles/recording.wav");
+    let original = fs::read(&input).unwrap();
+    for (from, to) in [
+        (r#"<Connection other="Voice/audio_out 2"/>"#, ""),
+        (
+            r#"<Processor type="intreturn" active="1"/>"#,
+            r#"<Processor type="intreturn" active="1"/><Processor type="lv2" active="1"/>"#,
+        ),
+        (
+            r#"name="mastervolume" value="1""#,
+            r#"name="mastervolume" value="0.6875""#,
+        ),
+    ] {
+        let broken = xml.replacen(from, to, 1);
+        assert_ne!(broken, xml);
+        fs::write(&file, &broken).unwrap();
+        for (command, flag, output) in [
+            ("--render-mix", "--out", "bad.wav"),
+            ("--analyze-mix", "--profile", "bad.jsonl"),
+        ] {
+            let result = invoke(dir, &[command, "Studio.ardour", "26", flag, output]);
+            assert_eq!(
+                result.status.code(),
+                Some(1),
+                "{command} {from}: {result:?}"
+            );
+            assert!(result.stdout.is_empty());
+            assert!(!result.stderr.is_empty());
+            assert!(!dir.join(output).exists());
+            assert_eq!(fs::read(&input).unwrap(), original);
+            assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
+            assert_eq!(fs::read_to_string(&file).unwrap(), broken);
+        }
+    }
 }
