@@ -33,11 +33,22 @@ impl Placement<'_> {
             }),
         }
     }
-    pub(super) fn hint(&self) -> Option<String> {
+    pub(super) fn hint(&self, note: &str) -> Option<String> {
         match self {
             Self::Off => None,
             Self::Loading => Some("Проверяю метки BWF…".into()),
-            Self::Error(error) => Some(error.clone()),
+            Self::Error(error) => {
+                // Leave room for the reason even with a long recording name.
+                // Keep the full diagnostic available through status().
+                if let Some((name, reason)) = error.rsplit_once(" · ")
+                    && name.chars().count() > 32
+                {
+                    let head: String = name.chars().take(16).collect();
+                    let tail: String = name.chars().skip(name.chars().count() - 12).collect();
+                    return Some(format!("{head}…{tail} · {reason}"));
+                }
+                Some(error.clone())
+            }
             Self::Ready {
                 positions,
                 first,
@@ -48,8 +59,13 @@ impl Placement<'_> {
                 } else {
                     format!("{first} … {last}")
                 };
+                let action = match note {
+                    super::channels::RESET => "Каналы снова как в файле",
+                    "" => "B отключает метки",
+                    message => return Some(message.to_owned()),
+                };
                 Some(format!(
-                    "Метки BWF · {}   Начало в сэмплах сессии · {range}   B отключает метки",
+                    "Метки BWF · {}   Начало в сэмплах · {range}   {action}",
                     positions.len()
                 ))
             }

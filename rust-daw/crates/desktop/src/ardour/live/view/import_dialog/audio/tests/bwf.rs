@@ -70,11 +70,24 @@ fn placement_preserves_selection_order_zero_large_times_and_half_frame_rounding(
     );
     assert!(d.placement().can_submit());
     assert!(d.status()["at"].is_null());
-    assert!(d.placement().hint().unwrap().contains("0 … 4294967297"));
+    assert!(
+        d.placement()
+            .hint(&d.note)
+            .unwrap()
+            .contains("0 … 4294967297")
+    );
     d.target = 2;
     assert!(d.status()["bwf_preview"].is_null());
     d.target = 0;
     assert_eq!(d.status()["bwf_preview"]["first"], 0);
+    d.channel_key("c");
+    d.mark(0);
+    let paths = plan(&mut d);
+    let preview = Preview::inspect(&paths, d.rate, d.start, d.end).unwrap();
+    d.finish_width(&token, &paths, Ok(preview));
+    let hint = d.placement().hint(&d.note).unwrap();
+    assert!(hint.contains("0 … 4294967297") && hint.contains("как в файле"));
+    assert_eq!(d.status()["channel_mode"], "native");
 }
 
 #[test]
@@ -149,15 +162,28 @@ fn range_limits_and_late_error_do_not_replace_the_current_preview() {
     assert_eq!(d.status()["bwf_preview"]["positions"], json!([limit]));
     inspect(&mut d, vec![good, late]);
     assert!(!d.placement().can_submit());
-    assert!(d.placement().hint().unwrap().contains("late.wav"));
+    assert!(d.placement().hint(&d.note).unwrap().contains("late.wav"));
     d.start = 1;
     inspect(
         &mut d,
         vec![stamp(&dir.path().join("early.wav"), 48000, Some(0))],
     );
     assert!(!d.placement().can_submit());
+    let basename = format!("{}-0123.wav", "Дубль".repeat(10));
+    inspect(
+        &mut d,
+        vec![stamp(&dir.path().join(&basename), 48000, None)],
+    );
+    let hint = d.placement().hint(&d.note).unwrap();
+    assert!(hint.contains("-0123.wav · нет метки BWF") && hint.chars().count() < 60);
+    assert!(
+        d.status()["bwf_preview"]["error"]
+            .as_str()
+            .unwrap()
+            .starts_with(&basename)
+    );
     d.replace(vec!["unknown.mp3".into()], true);
     d.plan_width();
     assert!(!d.placement().can_submit());
-    assert!(d.placement().hint().unwrap().contains("unknown.mp3"));
+    assert!(d.placement().hint(&d.note).unwrap().contains("unknown.mp3"));
 }

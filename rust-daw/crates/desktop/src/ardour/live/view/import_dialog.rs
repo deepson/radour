@@ -205,7 +205,7 @@ impl Dialog {
                 .truncate(),
             );
         }
-        let placement_hint = placement.hint();
+        let placement_hint = placement.hint(&self.note);
         let hint = if let Some(message) = self.channel_error() {
             message
         } else if !self.channels_ready() {

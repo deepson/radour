@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 
-const RESET: &str = "Выбор изменён. Каналы снова как в файле. Для разделения нажмите C";
+pub(super) const RESET: &str = "Выбор изменён. Каналы снова как в файле. Для разделения нажмите C";
 
 impl Dialog {
     pub(super) fn channel_controls(&self) -> bool {
