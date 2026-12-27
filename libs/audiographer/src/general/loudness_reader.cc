@@ -120,12 +120,10 @@ LoudnessReader::process (ProcessContext<float> const & ctx)
 		}
 		_ebur_plugin->process (_bufs, Vamp::RealTime::fromSeconds ((double) _pos / _sample_rate));
 
-		if (_dbtp_plugins.size() > 0) {
-			_dbtp_plugins.at(0)->process (&_bufs[0], Vamp::RealTime::fromSeconds ((double) _pos / _sample_rate));
-		}
-		/* combined dBTP for EBU-R128 */
-		if (_channels == 2 && _dbtp_plugins.size() == 2) {
-			_dbtp_plugins.at(0)->process (&_bufs[1], Vamp::RealTime::fromSeconds ((double) _pos / _sample_rate));
+		// Interpolation history belongs to one continuous channel. calc_peak
+		// combines the resulting channel maxima after the last block.
+		for (unsigned int c = 0; c < _channels && c < _dbtp_plugins.size (); ++c) {
+			_dbtp_plugins.at(c)->process (&_bufs[c], Vamp::RealTime::fromSeconds ((double) _pos / _sample_rate));
 		}
 	}
 
