@@ -136,6 +136,34 @@ impl Editor {
     }
 }
 
+// A successful text replacement retains the exact filtered ordinals.
+// Reimporting or switching scopes allocates a new set, even when the new
+// row happens to have the requested wording at the same displayed index.
+// The engine assigns a fresh cue edit revision + 1. Undo and Redo
+// restore an older cue version, even if they restore matching text.
+enum PendingEdit {
+    Note,
+    Cue {
+        ids: std::sync::Weak<[usize]>,
+        instance: String,
+        revision: u64,
+    },
+}
+impl PendingEdit {
+    fn cue(ids: &Arc<[usize]>, instance: &str, revision: u64) -> Self {
+        Self::Cue {
+            ids: Arc::downgrade(ids),
+            instance: instance.to_owned(),
+            revision,
+        }
+    }
+
+    fn confirms_cue(&self, current: &Arc<[usize]>, session: &str, saved: u64) -> bool {
+        matches!(self, Self::Cue { ids, instance, revision }
+            if saved > *revision && instance == session && ids.ptr_eq(&Arc::downgrade(current)))
+    }
+}
+
 const LINE: f32 = 21.;
 const ROWS: usize = 6;
 struct Layout {
@@ -261,7 +289,7 @@ pub(super) struct Dialog {
     heading: String,
     draft: Editor,
     layout: Rc<RefCell<Layout>>,
-    pending: bool,
+    pending: Option<PendingEdit>,
     notice: String,
 }
 impl Dialog {
@@ -307,12 +335,12 @@ impl Dialog {
                 top: px(0.),
                 lines: Vec::new(),
             })),
-            pending: false,
+            pending: None,
             notice: String::new(),
         }
     }
     pub(super) fn status(&self) -> Value {
-        json!({"index":self.note.is_none().then_some(self.index),"review":self.note.is_some(),"pending":self.pending,"modified":self.original!=self.draft.text.value,
+        json!({"index":self.note.is_none().then_some(self.index),"review":self.note.is_some(),"pending":self.pending.is_some(),"modified":self.original!=self.draft.text.value,
           "characters":self.draft.text.value.chars().count(),"selection":self.draft.text.value[self.draft.text.range()].chars().count(),
           "lines":self.draft.text.value.split('\n').count(),"warning":!self.notice.is_empty()})
     }
@@ -378,7 +406,7 @@ impl Dialog {
                 MouseButton::Left,
                 cx.listener(|v, e: &MouseDownEvent, _, cx| {
                     if let Some(d) = v.cue_text.as_mut()
-                        && !d.pending
+                        && d.pending.is_none()
                     {
                         let pos = d
                             .layout
@@ -408,7 +436,7 @@ impl Dialog {
             .on_mouse_move(cx.listener(|v, e: &MouseMoveEvent, _, cx| {
                 if e.pressed_button == Some(MouseButton::Left)
                     && let Some(d) = v.cue_text.as_mut()
-                    && !d.pending
+                    && d.pending.is_none()
                 {
                     let pos = d
                         .layout
@@ -431,7 +459,7 @@ impl Dialog {
                 )
             })
         }) || self.fresh(s);
-        let hint = if self.pending {
+        let hint = if self.pending.is_some() {
             "Сохраняю реплику…"
         } else if !fresh {
             "Данные изменились. Скопируйте правки и откройте окно заново."
@@ -455,7 +483,7 @@ impl Dialog {
             .child(label(if hint.is_empty() {"Enter  ·  Применить      Shift+Enter  ·  Новая строка      Esc  ·  Отменить"}else{hint}.to_owned(),if hint.is_empty(){MUTED}else{GOLD}).text_size(px(11.)).truncate())
             .child(pack().justify_end()
                 .child(tool(cx,"cue-text-cancel","Отменить",false,|v,_,_|v.cancel_cue_text()))
-                .child(tool(cx,"cue-text-accept","Применить",self.valid() && fresh && !self.pending && s.snap.session.transport.stopped,|v,_,_|v.apply_cue_text())));
+                .child(tool(cx,"cue-text-accept","Применить",self.valid() && fresh && self.pending.is_none() && s.snap.session.transport.stopped,|v,_,_|v.apply_cue_text())));
         div()
             .absolute()
             .inset_0()
@@ -469,7 +497,7 @@ impl Dialog {
 }
 impl Live {
     fn cancel_cue_text(&mut self) {
-        if self.cue_text.as_ref().is_some_and(|d| !d.pending) {
+        if self.cue_text.as_ref().is_some_and(|d| d.pending.is_none()) {
             let review = self.cue_text.take().is_some_and(|d| d.note.is_some());
             if review {
                 self.review_panel = self.state.as_deref().map(review_panel::Panel::new)
@@ -481,17 +509,16 @@ impl Live {
         let Some(d) = self.cue_text.as_ref() else {
             return;
         };
-        if d.pending
+        let Some(s) = self.state.as_ref() else { return };
+        if d.pending.is_some()
             || !d.valid()
             || !self.can_import()
-            || !self
-                .state
-                .as_ref()
-                .is_some_and(|s| s.snap.session.transport.stopped && d.fresh(s))
+            || !s.snap.session.transport.stopped
+            || !d.fresh(s)
         {
             return;
         }
-        let action = if let Some(target) = &d.note {
+        let (action, pending) = if let Some(target) = &d.note {
             let mut change = match target {
                 Target::Text {} => json!({"start":0,"end":0,"track":"project"}),
                 Target::Audio { start, end, track } => {
@@ -506,9 +533,6 @@ impl Live {
                     json!({"region":r.id,"start":start,"end":end})
                 }
                 Target::Cue { mark } => {
-                    let Some(s) = self.state.as_deref() else {
-                        return;
-                    };
                     let Some(c) = s.cues.as_ref() else { return };
                     let Some((index, false)) = c.marked(mark) else {
                         return;
@@ -524,24 +548,32 @@ impl Live {
             };
             change["token"] = json!(d.token);
             change["text"] = json!(d.draft.text.value.as_ref());
-            Action::Review(change)
+            (Action::Review(change), PendingEdit::Note)
         } else {
-            Action::Subtitles(Change::Replace {
-                index: d.index,
-                token: d.token.clone(),
-                text: d.draft.text.value.to_string(),
-            })
+            let Some(c) = s.cues.as_ref() else { return };
+            let pending =
+                PendingEdit::cue(&c.ids, &s.snap.version.instance, s.snap.version.revision);
+            (
+                Action::Subtitles(Change::Replace {
+                    index: d.index,
+                    token: d.token.clone(),
+                    text: d.draft.text.value.to_string(),
+                }),
+                pending,
+            )
         };
         self.send(action);
         if let Some(d) = self.cue_text.as_mut() {
-            d.pending = self.waiting;
+            d.pending = self.waiting.then_some(pending);
         }
     }
     pub(super) fn finish_cue_text(&mut self, msg: &str) {
-        let Some(d) = self.cue_text.as_mut().filter(|d| d.pending) else {
+        let Some(d) = self.cue_text.as_mut() else {
             return;
         };
-        d.pending = false;
+        let Some(pending) = d.pending.take() else {
+            return;
+        };
         if self.state.as_ref().is_some_and(|s| {
             if let Some(target) = &d.note {
                 return !d.fresh(s)
@@ -552,10 +584,11 @@ impl Live {
                             &n.target == target && n.text == d.draft.text.value.as_ref()
                         });
             }
-            !d.fresh(s)
-                && s.cues.as_ref().is_some_and(|c| {
-                    d.index < c.ids.len() && c.row(d.index).text == d.draft.text.value.as_ref()
-                })
+            s.cues.as_ref().is_some_and(|c| {
+                pending.confirms_cue(&c.ids, &s.snap.version.instance, s.snap.session.cue_version)
+                    && d.index < c.ids.len()
+                    && c.row(d.index).text == d.draft.text.value.as_ref()
+            })
         }) {
             self.cancel_cue_text();
         } else {
@@ -566,7 +599,7 @@ impl Live {
         let Some(d) = self.cue_text.as_mut() else {
             return false;
         };
-        if d.pending {
+        if d.pending.is_some() {
             return true;
         }
         let key = k.key.as_str();
@@ -724,5 +757,21 @@ mod tests {
         d.history(false);
         d.history(false);
         assert_eq!(&*d.text.value, "а\n\u{301}б");
+    }
+
+    #[test]
+    fn only_a_new_cue_version_in_the_submitted_scope_can_confirm_the_edit() {
+        use super::{Arc, PendingEdit};
+        let ids: Arc<[usize]> = Arc::from([3, 5]);
+        let edit = PendingEdit::cue(&ids, "A", 10);
+        let switched: Arc<[usize]> = Arc::from([7, 9]);
+        let restored: Arc<[usize]> = Arc::from([3, 5]);
+        assert!(!edit.confirms_cue(&switched, "A", 11));
+        assert!(!edit.confirms_cue(&restored, "A", 11));
+        assert!(!edit.confirms_cue(&ids, "B", 11));
+        assert!(!edit.confirms_cue(&ids, "A", 10));
+        assert!(!edit.confirms_cue(&ids, "A", 9));
+        assert!(!PendingEdit::Note.confirms_cue(&ids, "A", 11));
+        assert!(edit.confirms_cue(&ids.clone(), "A", 11));
     }
 }
