@@ -322,72 +322,44 @@ impl Live {
         preview: Option<&Motion>,
         offset: Option<((i64, i64), f64)>,
     ) -> Vec<(i64, f64)> {
-        let rate = self
-            .state
-            .as_ref()
-            .map_or(48000, |s| i64::from(s.model.rate));
-        let mut line_points: Vec<_> = lane.points.iter().map(|p| (p.0, p.1)).collect();
-        if let Some(((a, b), delta)) = offset.filter(|item| item.1 != 0.) {
-            let first = eval(&line_points, a, lane.step, p.unit);
-            let last = eval(&line_points, b, lane.step, p.unit);
-            let mut selected = vec![(a, first)];
-            selected.extend(
-                line_points
-                    .iter()
-                    .copied()
-                    .filter(|(t, _)| *t > a && *t < b),
-            );
-            selected.push((b, last));
-            let original = line_points.clone();
-            let guard = if lane.beats { 1 } else { 64 };
-            line_points.retain(|(t, _)| *t < a || *t > b);
-            if a >= guard && !line_points.iter().any(|(t, _)| *t >= a - guard && *t < a) {
-                line_points.push((a - guard, eval(&original, a - guard, lane.step, p.unit)));
-            }
-            if !line_points.iter().any(|(t, _)| *t > b && *t <= b + guard) {
-                line_points.push((b + guard, eval(&original, b + guard, lane.step, p.unit)));
-            }
-            for (time, unit) in selected {
-                let value = (unit + delta).clamp(0., 1.);
-                line_points.push((time, if p.toggle { value.round() } else { value }));
-            }
-            line_points.sort_unstable_by_key(|p| p.0);
-            return line_points;
+        if let Some((span, delta)) = offset.filter(|item| item.1 != 0.) {
+            let end = self.state.as_ref().map_or(0, |s| s.snap.session.end);
+            return lift_range(lane, span, delta, p.unit, p.toggle, end);
         }
+        let mut line_points: Vec<_> = lane.points.iter().map(|p| (p.0, p.1)).collect();
         if let Some(d) = preview {
             if let Some(stroke) = d.stroke.as_ref().filter(|s| s.len() > 1) {
-                let prior = line_points.clone();
                 stroke.preview(
                     &mut line_points,
                     d.right,
                     if lane.beats { 1 } else { 64 },
-                    |t| eval(&prior, t, lane.step, p.unit),
+                    |t| eval_lane(lane, t, p.unit),
                 );
                 return line_points;
             }
-            if let Some((start, end)) = d.range {
-                let n = ((rate * self.edit.ramp_ms() as i64) / 1000)
-                    .max(1)
-                    .min(((end - start - 1) / 2).max(1));
-                let begin = eval(&line_points, start, lane.step, p.unit);
-                let last = eval(&line_points, end, lane.step, p.unit);
-                line_points.retain(|q| q.0 < start || q.0 > end);
-                line_points.extend([
-                    (start, begin),
-                    (start + n, d.unit),
-                    (end - n, d.unit),
-                    (end, last),
-                ]);
-            } else if d.held {
+            if d.held {
                 hold(&mut line_points, d.frame, d.unit, p.unit);
-            } else {
-                if line_points.is_empty() && d.frame > 0 {
-                    line_points.push((0, p.unit));
-                }
-                line_points.retain(|q| Some(q.0) != d.prior && q.0 != d.frame);
-                line_points.push((d.frame, d.unit));
+                return line_points;
             }
-            line_points.sort_by_key(|p| p.0);
+            if let Some(range) = d.range {
+                let rate = self.state.as_ref().map_or(48_000, |s| s.model.rate);
+                curve_selection::preview_range(
+                    &mut line_points,
+                    range,
+                    self.edit.ramp_ms(),
+                    rate,
+                    d.unit,
+                    lane.step,
+                    p.unit,
+                );
+                return line_points;
+            }
+            if line_points.is_empty() && d.frame > 0 {
+                line_points.push((0, p.unit));
+            }
+            line_points.retain(|q| Some(q.0) != d.prior && q.0 != d.frame);
+            let at = line_points.partition_point(|p| p.0 < d.frame);
+            line_points.insert(at, (d.frame, d.unit));
         }
         line_points
     }
@@ -663,18 +635,73 @@ impl Live {
     }
 }
 
-pub(super) fn eval(points: &[(i64, f64)], t: i64, step: bool, default: f64) -> f64 {
-    let next = points.partition_point(|p| p.0 <= t);
-    if next == 0 {
-        return points.first().map_or(default, |p| p.1);
+// Copy each model knot once. The original, ordered snapshot is
+// available for guard interpolation, including knots inside the lifted span.
+fn lift_range(
+    lane: &PluginLane,
+    (a, b): (i64, i64),
+    delta: f64,
+    base: f64,
+    toggle: bool,
+    end: i64,
+) -> Vec<(i64, f64)> {
+    let source = &lane.points;
+    let guard = if lane.beats { 1 } else { 64 };
+    let adjusted = |u: f64| {
+        let v = (u + delta).clamp(0., 1.);
+        if toggle { v.round() } else { v }
+    };
+    let mut out = Vec::with_capacity(source.len() + 4);
+    let sample = |t| eval_lane(lane, t, base);
+    let mut right = source.iter().copied().map(|(t, u, _)| (t, u)).peekable();
+    while right.peek().is_some_and(|p| p.0 < a) {
+        out.push(right.next().unwrap());
     }
-    let (a, left) = points[next - 1];
+    if a >= guard && out.last().is_none_or(|p| p.0 < a - guard) {
+        out.push((a - guard, sample(a - guard)));
+    }
+    out.push((a, adjusted(sample(a))));
+    while right.peek().is_some_and(|p| p.0 <= b) {
+        let (t, u) = right.next().unwrap();
+        if t > a && t < b {
+            out.push((t, adjusted(u)));
+        }
+    }
+    out.push((b, adjusted(sample(b))));
+    if end - b >= guard && right.peek().is_none_or(|p| p.0 > b + guard) {
+        out.push((b + guard, sample(b + guard)));
+    }
+    out.extend(right);
+    out
+}
+
+fn eval_lane(lane: &PluginLane, t: i64, base: f64) -> f64 {
+    sample_curve(&lane.points, t, lane.step, base, |&(t, u, _)| (t, u))
+}
+
+pub(super) fn eval(points: &[(i64, f64)], t: i64, step: bool, default: f64) -> f64 {
+    sample_curve(points, t, step, default, |&p| p)
+}
+
+fn sample_curve<P>(
+    points: &[P],
+    t: i64,
+    step: bool,
+    default: f64,
+    point: impl Fn(&P) -> (i64, f64),
+) -> f64 {
+    let next = points.partition_point(|p| point(p).0 <= t);
+    if next == 0 {
+        return points.first().map_or(default, |p| point(p).1);
+    }
+    let (a, left) = point(&points[next - 1]);
     if step || next == points.len() {
         return left;
     }
-    let (b, right) = points[next];
+    let (b, right) = point(&points[next]);
     left + (right - left) * (t - a) as f64 / (b - a) as f64
 }
+
 // Evaluate window boundaries before projection. At sample zoom a point
 // several hours away won't be converted to an enormous GPU coordinate.
 fn paint(
@@ -764,6 +791,56 @@ fn paint(
 #[cfg(test)]
 mod tests {
     use super::{eval, unit, y};
+    #[test]
+    fn lifted_preview_preserves_neighbours_and_stops_at_session_end() {
+        let mut lane = super::PluginLane {
+            play: true,
+            step: false,
+            beats: false,
+            points: vec![(0, 0., 0.), (128, 0.5, 0.), (256, 1., 0.), (512, 0., 0.)],
+        };
+        // Both guards interpolate the untouched curve, before adding delta.
+        let visible = super::lift_range(&lane, (128, 256), 0.25, 0., false, 512);
+        assert_eq!(
+            visible,
+            [
+                (0, 0.),
+                (64, 0.25),
+                (128, 0.75),
+                (256, 1.),
+                (320, 0.75),
+                (512, 0.)
+            ]
+        );
+        lane.step = true;
+        let edge = super::lift_range(&lane, (32, 480), -0.25, 0., false, 512);
+        assert_eq!(
+            edge,
+            [
+                (0, 0.),
+                (32, 0.),
+                (128, 0.25),
+                (256, 0.75),
+                (480, 0.75),
+                (512, 0.)
+            ]
+        );
+        let close = super::lift_range(&lane, (160, 192), 0.1, 0., true, 512);
+        assert_eq!(
+            close,
+            [
+                (0, 0.),
+                (128, 0.5),
+                (160, 1.),
+                (192, 1.),
+                (256, 1.),
+                (512, 0.)
+            ]
+        );
+        let last = super::lift_range(&lane, (256, 512), -0.5, 0., false, 512);
+        assert_eq!(last.last(), Some(&(512, 0.)));
+        assert_eq!(lane.points[1].1, 0.5);
+    }
     #[test]
     fn step_insertion_and_scaled_hits() {
         let mut points = vec![(0, 0.2), (100, 0.8)];
