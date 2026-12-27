@@ -25,7 +25,7 @@ def exercise(call,invoke,view,wait_for,completed,smf,key,click,control,shot,
         call("export.midi",routes=[original["track"]],start=0,end=768000,label=label)
         return smf(completed())
     def change(src,edges):
-        return dict(clip=cid,source=src["source"],start=src["start"],before=src["bounds"],after=edges)
+        return dict(clip=src["clip"],source=src["source"],start=src["start"],before=src["bounds"],after=edges)
 
     # The left edge includes 1920 but not the note ending on 1919.
     # A note starting exactly on 5760 belongs outside the right edge.
@@ -129,6 +129,36 @@ def exercise(call,invoke,view,wait_for,completed,smf,key,click,control,shot,
     call("edit.undo")
     assert clips()==after and source()==reduced
     print("PASS stale UI prevented, exact expansion, one tick retained and undo",flush=True)
+
+    # A fork of a trimmed region must carry what is behind both edges,
+    # even when one of the hidden notes lasts a single tick.
+    call("music.transfer",clip=cid,track=original["track"],at=120000,mode="fork")
+    fork,=[c for c in clips() if c["id"] not in {item["id"] for item in after}]
+    forkid=fork["id"]
+    def detached():
+        return call("music.source",clip=forkid)
+    assert fork["source"]!=raw["source"] and fork["offset"]==1920 and fork["length"]==3840
+    forkdata=detached()
+    print("RESULT forked",forkdata["bounds"],forkdata["duration"],len(forkdata["notes"]),len(forkdata["events"]),flush=True)
+    assert forkdata["notes"]==raw["notes"] and forkdata["events"]==raw["events"]
+    old=next(r for r in fork["notes"] if r[4]==12)
+    new=[*old[:3],99,*old[4:]]
+    call("music.notes",clip=forkid,mode="change",before=[old],after=[new])
+    assert source()==reduced
+    assert [new[0]+1920,*new[1:]] in detached()["notes"]
+    call("music.crop",**change(forkdata,[0,7680]))
+    assert detached()["bounds"]==[0,7680] and source()==reduced
+    forked=clips()
+    assert [c for c in forked if c["id"]!=forkid]==after
+    separate=export("Separate")
+    assert (9600,156,82,99) in separate and (1920,156,82,57) in separate
+    for _ in range(3):call("edit.undo")
+    assert clips()==after
+    for _ in range(3):call("edit.redo")
+    assert clips()==forked and export("SeparateAgain")==separate
+    for _ in range(3):call("edit.undo")
+    assert clips()==after and source()==reduced
+    print("PASS independent cropped fork, hidden notes and controllers, separate edit, expansion and 3 x Undo/Redo",flush=True)
 
     client=sp.Popen(["/trio"],stdin=sp.PIPE,stdout=sp.PIPE,text=True)
     children.append(client)
