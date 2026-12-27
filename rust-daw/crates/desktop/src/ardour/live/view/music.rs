@@ -6,6 +6,7 @@ use daw_control::engine::{Clip, MusicNote};
 mod channels;
 mod lanes;
 mod note_list;
+mod step_entry;
 mod tools;
 use note_edit::GridPos;
 use serde_json::{Value, json};
@@ -32,6 +33,7 @@ const KEY: f32 = 78.;
 pub(super) struct Roll {
     tools: tools::Tools,
     pending: Option<tools::Pending>,
+    entry: Option<step_entry::Entry>,
     pub(super) enabled: bool,
     clip: usize,
     page: i64,
@@ -50,6 +52,7 @@ impl Default for Roll {
         Self {
             tools: Default::default(),
             pending: None,
+            entry: None,
             enabled: true,
             clip: 0,
             page: 0,
@@ -457,6 +460,7 @@ impl Live {
         let count = if drum { 8 } else { 25 };
         let h = ((f32::from(w.viewport_size().height)
             - 366.
+            - if self.roll.entry.is_some() { 34. } else { 0. }
             - if self.roll.lanes.extra.is_some() {
                 64.
             } else {
@@ -541,6 +545,7 @@ impl Live {
         }
         top = top
             .child(div().flex_1())
+            .child(self.step_button(cx, c, base, at))
             .child(label("Сетка", MUTED))
             .child(btn(
                 cx,
@@ -598,7 +603,11 @@ impl Live {
                         b.cursor_pointer().hover(|a| a.bg(rgb(BAR))).on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |v, _, _, cx| {
-                                v.send(Action::Locate(tick));
+                                if v.roll.entry.is_some() {
+                                    v.step_seek(p);
+                                } else {
+                                    v.send(Action::Locate(tick));
+                                }
                                 cx.notify();
                             }),
                         )
@@ -876,6 +885,11 @@ impl Live {
             if (base..base + span).contains(&play) {
                 lane = lane.child(line(x(play), RED));
             }
+            if let Some(e) = &self.roll.entry
+                && (base..=base + span).contains(&e.cursor)
+            {
+                lane = lane.child(line(x(e.cursor).min(width - 1.), GOLD));
+            }
             lines = lines.child(
                 row()
                     .gap_0()
@@ -915,6 +929,7 @@ impl Live {
             .flex()
             .flex_col()
             .child(top)
+            .children(self.step_strip(cx))
             .child(ruler)
             .child(
                 div()

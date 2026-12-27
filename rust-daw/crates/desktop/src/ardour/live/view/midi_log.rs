@@ -169,6 +169,9 @@ pub(super) struct Journal {
     token: u64,
     busy: bool,
     attached: bool,
+    step_port: Option<Port>,
+    step_events: Vec<[u8; 3]>,
+    detach_first: bool,
     ready: bool,
     paused: bool,
     lost: bool,
@@ -191,6 +194,9 @@ impl Default for Journal {
             token: 0,
             busy: false,
             attached: false,
+            step_port: None,
+            step_events: vec![],
+            detach_first: false,
             ready: false,
             paused: false,
             lost: false,
@@ -284,6 +290,31 @@ impl Journal {
             json!({"port":self.port,"sequence":self.sequence,"events":self.items,"dropped":self.dropped}),
         )
     }
+    // The host has one native parser per port. Lend it to the stopped
+    // step editor only while this panel is hidden. Always detach first:
+    // a report queued for the tracer must never become a note edit.
+    pub(super) fn steps(
+        &mut self,
+        route: Option<&str>,
+    ) -> Result<Option<Vec<[u8; 3]>>, &'static str> {
+        if self.step_port.as_ref().map(|p| p.route.as_str()) != route {
+            self.token += 1;
+            self.step_port = route.map(|route| Port {
+                route: route.to_owned(),
+                input: true,
+                channel: 0,
+            });
+            self.step_events.clear();
+            self.detach_first = self.attached || self.busy;
+            self.ready = false;
+            self.lost = false;
+            self.last = None;
+        }
+        if self.step_port.is_some() && self.lost {
+            return Err("Вход MIDI потерян или переполнен");
+        }
+        Ok((self.step_port.is_some() && self.ready).then(|| std::mem::take(&mut self.step_events)))
+    }
     pub(super) fn sync(
         &mut self,
         cx: &mut Context<Live>,
@@ -302,7 +333,18 @@ impl Journal {
         if self.busy {
             return;
         }
-        if self.panel.visible && self.enabled && !self.paused && !self.lost {
+        if self.detach_first {
+            if tx.try_send(Action::Trace(self.token, Value::Null)).is_ok() {
+                self.busy = true;
+                self.detach_first = false;
+                self.attached = false;
+            }
+            return;
+        }
+        if (self.step_port.is_some() || self.panel.visible && self.enabled)
+            && !self.paused
+            && !self.lost
+        {
             if self
                 .last
                 .is_some_and(|last| last.elapsed() < Duration::from_millis(55))
@@ -310,7 +352,10 @@ impl Journal {
                 return;
             }
             if tx
-                .try_send(Action::Trace(self.token, json!(self.port)))
+                .try_send(Action::Trace(
+                    self.token,
+                    json!(self.step_port.as_ref().unwrap_or(&self.port)),
+                ))
                 .is_ok()
             {
                 self.busy = true;
@@ -339,6 +384,20 @@ impl Journal {
             return true;
         };
         self.ready = true;
+        if self.step_port.is_some() {
+            if report.dropped > 0 {
+                self.lost = true;
+                return true;
+            }
+            for Message(_, _, bytes) in report.events.into_iter().filter(|m| m.1 == 3) {
+                if let Ok(msg) = <[u8; 3]>::try_from(bytes)
+                    && matches!(msg[0] & 0xf0, 0x80 | 0x90)
+                {
+                    self.step_events.push(msg);
+                }
+            }
+            return !was || !self.step_events.is_empty();
+        }
         self.sequence += report.events.len() as u64;
         self.dropped += report.dropped;
         let change = !was || report.dropped > 0 || !report.events.is_empty();

@@ -1154,6 +1154,7 @@ impl Live {
             | "workspace.key"
             | "workspace.key_control"
             | "workspace.key_panic" => self.keys.command(id, &a, s, &self.tx)?,
+            "workspace.step_entry" => self.step_command(&a)?,
             "workspace.piano_selection" => {
                 self.roll
                     .piano_select(&a, s, self.gesture.is_some() || self.waiting)?

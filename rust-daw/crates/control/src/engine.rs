@@ -1786,13 +1786,13 @@ impl Engine {
         self.state(Some(v), "cue.edit", &[params])
     }
     pub fn music_edit(&mut self, v: &Version, edit: Value) -> Result<Snapshot> {
-        if edit["op"] == "transport.record_mode"
-            && edit["mode"] == "replace"
-            && !self
-                .hello()
-                .ops
-                .iter()
-                .any(|op| op == "transport.midi_replace")
+        let required = match (edit["op"].as_str(), edit["mode"].as_str()) {
+            (Some("transport.record_mode"), Some("replace")) => Some("transport.midi_replace"),
+            (Some("music.notes"), Some("insert")) => Some("music.note_insert"),
+            _ => None,
+        };
+        if let Some(cap) = required
+            && !self.hello().ops.iter().any(|op| op == cap)
         {
             return Err(Error::Rejected {
                 code: "unsupported_midi_event".into(),
@@ -2266,6 +2266,11 @@ fi
                         Err(Error::Rejected { code, version }) if code == "unsupported_midi_event" && version == v));
                     assert_eq!(e.next, 2);
                 }
+                assert!(
+                    matches!(e.music_edit(&v,json!({"op":"music.notes","mode":"insert"})),
+                    Err(Error::Rejected { code, version }) if code == "unsupported_midi_event" && version == v)
+                );
+                assert_eq!(e.next, 2);
                 for op in [
                     "location.midi_scene",
                     "music.expression",
