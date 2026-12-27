@@ -12,6 +12,8 @@
 mod bwf;
 mod disk;
 mod input;
+#[cfg(target_os = "linux")]
+pub mod jack;
 #[cfg(test)]
 mod tests;
 
@@ -76,8 +78,12 @@ pub enum InputError {
     Discontinuity,
     /// An explicit driver report.
     Xrun,
-    /// Input dropped while still armed.
+    /// Input dropped while still armed, or the backend shut down.
     Disconnected,
+    /// The driver invalidated its clock during capture.
+    ClockChanged,
+    /// No progress before the driver's watchdog expired.
+    Stalled,
 }
 
 /// The first rejected block closes admission for the rest of the take.

@@ -33,13 +33,18 @@ impl Cycle {
     // A changed quantum or a missed period invalidates the alignment.
     // Tolerate scheduler jitter but not a whole missing or repeated block.
     fn check(&mut self, now: u64, frames: usize, rate: u32) -> bool {
+        let same_size = self.previous.is_none_or(|(_, size)| size == frames);
+        self.contiguous(now, frames, rate) && same_size
+    }
+
+    // JACK can change period between calls. Measure the elapsed time against
+    // the preceding block, not the size of the block that just arrived.
+    pub(super) fn contiguous(&mut self, now: u64, frames: usize, rate: u32) -> bool {
         let Some((last, size)) = self.previous.replace((now, frames)) else {
             return now != 0;
         };
-        let duration = frames as u128 * 1_000_000_000;
-        frames == size
-            && (u128::from(now.saturating_sub(last)) * u128::from(rate)).abs_diff(duration)
-                < duration / 2
+        let duration = size as u128 * 1_000_000_000;
+        (u128::from(now.saturating_sub(last)) * u128::from(rate)).abs_diff(duration) < duration / 2
     }
 }
 
