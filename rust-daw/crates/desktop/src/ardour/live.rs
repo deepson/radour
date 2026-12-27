@@ -1441,6 +1441,8 @@ impl Desk {
                 | "music.tempo"
                 | "music.meter"
                 | "music.cc"
+                | "music.expression"
+                | "music.program"
                 | "music.clock"
                 | "transport.record_mode"
                 | "transport.auto_input"
@@ -1835,6 +1837,12 @@ fn edit_hint(code: &str) -> Option<&'static str> {
         "port_unavailable" => "Порт недоступен. Нажмите F5 и проверьте всю группу",
         "disarm_filter" => "Перед сменой каналов MIDI снимите готовность к записи",
         "release_keys" => "Сначала отпустите все клавиши MIDI",
+        "unsupported_midi_event" => "Для этих событий MIDI требуется новая версия движка",
+        "invalid_expression" => "Проверьте вид события MIDI, канал и номер ноты",
+        "bank_requires_program" => "Укажите банк и программу вместе в выборе программы MIDI",
+        "ambiguous_program" | "ambiguous_cc" => {
+            "В этой точке несколько событий. Выберите другую позицию"
+        }
         "invalid_midi_filter" => "Выберите каналы MIDI-дорожки. Для перевода нужен один канал",
         "strict_wiring" => {
             "Для смены режима нужны автоматические моно- или стереовставки без боковых цепей и стереовыход полосы"

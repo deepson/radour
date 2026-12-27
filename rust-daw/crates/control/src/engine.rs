@@ -367,6 +367,12 @@ pub struct Clip {
     #[serde(default)]
     pub note_frames: Vec<[i64; 2]>,
     pub cc: Vec<[i64; 4]>,
+    /// Clip tick, kind (pitch/pressure/poly), value, MIDI channel and key (-1 for channel events).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expression: Vec<(i64, String, i64, i64, i64)>,
+    /// Clip tick, bank MSB, bank LSB, program, MIDI channel. All values are zero based.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub programs: Vec<[i64; 5]>,
     pub pins: Vec<i32>,
     pub octet: bool,
 }
@@ -1705,6 +1711,14 @@ impl Engine {
         self.state(Some(v), "cue.edit", &[params])
     }
     pub fn music_edit(&mut self, v: &Version, edit: Value) -> Result<Snapshot> {
+        if let Some(op @ ("music.expression" | "music.program")) = edit["op"].as_str()
+            && !self.hello().ops.iter().any(|name| name == op)
+        {
+            return Err(Error::Rejected {
+                code: "unsupported_midi_event".into(),
+                version: self.version.clone(),
+            });
+        }
         self.state(Some(v), "music.edit", &[edit])
     }
     pub fn scene(&mut self, v: &Version, index: i32) -> Result<Snapshot> {
@@ -2148,6 +2162,11 @@ fi
                 ] {
                     assert!(matches!(e.console_edit(&v,edit),
                         Err(Error::Rejected { code, version }) if code == "unsupported_pin_map" && version == v));
+                    assert_eq!(e.next, 2);
+                }
+                for op in ["music.expression", "music.program"] {
+                    assert!(matches!(e.music_edit(&v,json!({"op":op})),
+                        Err(Error::Rejected { code, version }) if code == "unsupported_midi_event" && version == v));
                     assert_eq!(e.next, 2);
                 }
                 assert!(e.snapshot().is_err());

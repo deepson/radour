@@ -176,17 +176,33 @@ Json music () const {
 				positions.push_back ({timepos_t::from_ticks (from).samples (),timepos_t::from_ticks (until).samples ()});
 			}
 		}
-		Json cc = Json::array ();
+		Json cc = Json::array (), expression = Json::array (), programs = Json::array ();
 		for (auto const& item : model->controls ()) {
-			if (item.first.type () != MidiCCAutomation || !item.second->list ()) continue;
+			auto type = item.first.type ();
+			if (!item.second->list () || (type != MidiCCAutomation && type != MidiPitchBenderAutomation &&
+			    type != MidiChannelPressureAutomation && type != MidiNotePressureAutomation)) continue;
 			for (auto const& point : item.second->list ()->events ()) {
 				auto tick = point->when.beats ().to_ticks () - offset;
 				if (tick < 0 || tick >= length) continue;
 				require (++total < 50000, "music_limit");
-				cc.push_back ({tick, item.first.id (), int (point->value), item.first.channel ()});
+				if (type == MidiCCAutomation) {
+					cc.push_back ({tick, item.first.id (), int (point->value), item.first.channel ()});
+				} else {
+					auto kind = type == MidiPitchBenderAutomation ? "pitch" : type == MidiNotePressureAutomation ? "poly" : "pressure";
+					int key = type == MidiNotePressureAutomation ? int (item.first.id ()) : -1;
+					expression.push_back ({tick, kind, int (point->value), item.first.channel (), key});
+				}
 			}
 		}
+		for (auto const& patch : model->patch_changes ()) {
+			auto tick = patch->time ().to_ticks () - offset;
+			if (tick < 0 || tick >= length) continue;
+			require (++total < 50000, "music_limit");
+			programs.push_back ({tick, patch->bank_msb (), patch->bank_lsb (), patch->program (), patch->channel ()});
+		}
 		std::sort (cc.begin (), cc.end ());
+		std::sort (expression.begin (), expression.end ());
+		std::sort (programs.begin (), programs.end ());
 		Json pins = Json::array ();
 		auto inst = std::dynamic_pointer_cast<PluginInsert> (track->the_instrument ());
 		if (inst) {
@@ -203,7 +219,8 @@ Json music () const {
                           {"layer",clip->layer ()},{"octet", bool (inst && inst->plugin () && inst->plugin ()->unique_id () == "urn:dawlab:octet")}, {"source", clip->midi_source ()->id ().to_s ()},
 		                  {"frame", clip->position_sample ()}, {"end_frame", clip->position_sample () + clip->length_samples ()},
 		                  {"start", clip->position ().beats ().to_ticks ()}, {"offset", offset},
-		                  {"length", length}, {"notes", notes}, {"note_frames", positions}, {"cc", cc}, {"pins", pins}, {"locked", clip->locked () || !clip->midi_source ()->writable ()},
+		                  {"length", length}, {"notes", notes}, {"note_frames", positions}, {"cc", cc}, {"expression", std::move (expression)},
+		                  {"programs", std::move (programs)}, {"pins", pins}, {"locked", clip->locked () || !clip->midi_source ()->writable ()},
 		                  {"outputs", track->output ()->n_ports ().n_audio ()}});
 	});
 	for (auto const& track : *tracks) {
@@ -358,6 +375,7 @@ void make_midi_region (Json const& a, uint64_t& revision) {
 #include "note_batch.inc.h"
 #include "section.inc.h"
 #include "midi_clips.inc.h"
+#include "midi_expression.inc.h"
 
 void music_edit (Json const& a, uint64_t& revision) {
 	using namespace Temporal;
@@ -506,7 +524,6 @@ void music_edit (Json const& a, uint64_t& revision) {
 	require (clip && !clip->locked () && clip->midi_source ()->writable () && clip->model (), "protected_clip");
 	if (a["op"]=="music.notes" || a["op"]=="music.quantize") return note_batch (a,clip,revision);
 	auto m = clip->model ();
-	auto cmd = std::shared_ptr<MidiModel::NoteDiffCommand> (m->new_note_diff_command ());
 	auto offset = clip->start ().beats ().to_ticks ();
 	auto length = clip->length ().beats ().to_ticks ();
 	int tick = num ("tick", 0, 1000000000), channel = num ("channel", 0, 15);
@@ -514,36 +531,24 @@ void music_edit (Json const& a, uint64_t& revision) {
 	auto start = Beats::ticks (offset + tick);
 	if (a["op"] == "music.cc") {
 		int controller = num ("controller", 0, 119), value = num ("value", -1, 127);
-		Evoral::Parameter param (MidiCCAutomation, channel, controller);
-		timepos_t when (start);
-		int before = -1;
-		{
-			auto lock = m->read_lock ();
-			auto ctl = m->control (param, false);
-			if (ctl && ctl->list ()) for (auto const& point : ctl->list ()->events ()) {
-				if (point->when != when) continue;
-				require (before == -1, "ambiguous_cc");
-				before = int (point->value);
-			}
-		}
-		edit ({[this, m, param, when, before, value] (double v) {
-			{
-				auto lock = m->edit_lock ();
-				auto list = m->control (param, true)->list ();
-				if (v < 0) list->erase (when, before < 0 ? value : before);
-				else if (list->empty ()) list->fast_simple_add (when, v);
-				else {
-					auto it = std::find_if (list->begin (), list->end (), [&] (auto p) { return p->when == when; });
-					if (it != list->end ()) list->modify (it, when, v);
-					else list->editor_add (when, v, false);
-				}
-				m->set_edited (true);
-			}
-			m->ContentsChanged ();
-			session.set_dirty ();
-		}, double (before), double (value)}, revision);
-		return;
+		// Native MIDI files consume these two controllers as a bank
+		// selector. A standalone point would disappear on reopening.
+		require (controller != 0 && controller != 32, "bank_requires_program");
+		return edit_midi_point (m, Evoral::Parameter (MidiCCAutomation, channel, controller), start, value, revision);
 	}
+	if (a["op"] == "music.expression") {
+		require (a.contains ("kind") && (a["kind"] == "pitch" || a["kind"] == "pressure" || a["kind"] == "poly"), "invalid_expression");
+		bool pitch = a["kind"] == "pitch", poly = a["kind"] == "poly";
+		int key = poly ? num ("key", 0, 127) : num ("key", -1, -1);
+		int value = num ("value", -1, pitch ? 16383 : 127);
+		auto type = pitch ? MidiPitchBenderAutomation : poly ? MidiNotePressureAutomation : MidiChannelPressureAutomation;
+		return edit_midi_point (m, Evoral::Parameter (type, channel, poly ? key : 0), start, value, revision);
+	}
+	if (a["op"] == "music.program") {
+		int bank = (num ("bank_msb", 0, 127) << 7) | num ("bank_lsb", 0, 127);
+		return edit_midi_program (m, start, channel, bank, num ("program", -1, 127), revision);
+	}
+	auto cmd = std::shared_ptr<MidiModel::NoteDiffCommand> (m->new_note_diff_command ());
 	int key = num ("key", 0, 127);
 	bool adding = a["op"] == "music.add";
 	bool removing = a["op"] == "music.remove";

@@ -5645,7 +5645,7 @@ def test_window():
                     assert script.wait(timeout=12)==0
                     print("PASS two sidechain ports, measured ducking, rendered undo, redo, Lua reopen",flush=True)
                     return
-                if os.getenv("MIDI_EXPORT")=="1":
+                if os.getenv("MIDI_EXPORT")=="1" or os.getenv("MIDI_EXPRESSION")=="1":
                     def status():return call("session.status")
                     def completed():
                         for _ in range(160):
@@ -5693,6 +5693,12 @@ def test_window():
                                 events.append((round(tick*1920/ppqn),command,*message))
                         print("RESULT PPQN",ppqn,len(events),events[:15],events[-3:],flush=True)
                         return events
+                    if os.getenv("MIDI_EXPRESSION")=="1":
+                        from runpy import run_path
+                        run_path("/midi_expression.py")["exercise"](
+                            call,invoke,view,wait_for,completed,smf,key,click,control,shot,
+                            app,children,launch,references,width,height)
+                        return
                     keys=next(r for r in console() if r["name"]=="Keys")
                     k=keys["id"]
                     args=dict(start=0,end=768000,label="Ноты",routes=[k])
@@ -17457,6 +17463,7 @@ def run():
     parser.add_argument("--fader-pass",action="store_true")
     parser.add_argument("--midi-grid",action="store_true")
     parser.add_argument("--midi-return",action="store_true")
+    parser.add_argument("--midi-expression",action="store_true",help="MIDI-05 native expression, programs, channel isolation, SMF and piano lanes")
     parser.add_argument("--bindings",action="store_true")
     parser.add_argument("--cue-range",action="store_true")
     parser.add_argument("--roles",action="store_true")
@@ -17576,6 +17583,10 @@ def run():
         if not args.workspace or not args.launcher or args.dpi!=2:
             parser.error("--key-ports requires --workspace --launcher --dpi 2")
         args.parity=True
+    if args.midi_expression:
+        if not (args.workspace and args.launcher and args.dpi==2) or args.capture_run:
+            parser.error("--midi-expression requires independent --workspace --launcher --dpi 2")
+        args.parity=True
     if args.midi_return:
         if not args.workspace or not args.launcher:
             parser.error("--midi-return requires --workspace --launcher")
@@ -17672,6 +17683,9 @@ def run():
             cmd += ["--ro-bind",root/"keyprobe","/keyprobe",
                     "--ro-bind",Path(__file__).with_name("test_key_ports.py").resolve(),"/key_ports.py",
                     "--setenv","KEY_PORTS","1"]
+        if args.midi_expression:
+            cmd += ["--ro-bind",Path(__file__).with_name("test_midi_expression.py").resolve(),"/midi_expression.py",
+                    "--setenv","MIDI_EXPRESSION","1"]
         if args.midi_return:
             sp.run(["g++","-std=c++17","-O2",Path(__file__).with_name("test_midi_return.cc"),
                     "-ljack","-o",root/"transpose"],check=True)

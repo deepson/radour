@@ -3,6 +3,7 @@
 use super::*;
 pub(super) mod note_edit;
 use daw_control::engine::{Clip, MusicNote};
+mod lanes;
 mod tools;
 use note_edit::GridPos;
 use serde_json::{Value, json};
@@ -36,7 +37,7 @@ pub(super) struct Roll {
     step: i64,
     keys: std::collections::BTreeSet<(i64, i64, i64)>,
     selection: Option<(i64, i64, i64)>,
-    cc: i64,
+    lanes: lanes::Lanes,
     velocity: i64,
     channel: i64,
 }
@@ -52,7 +53,7 @@ impl Default for Roll {
             step: 480,
             keys: Default::default(),
             selection: None,
-            cc: -1,
+            lanes: lanes::Lanes::default(),
             velocity: 96,
             channel: 0,
         }
@@ -81,6 +82,7 @@ impl Roll {
             .find(|&n| Some(selected(n)) == self.selection)
     }
     pub(super) fn choose(&mut self, i: usize, c: &Clip) {
+        self.lanes.editor = None;
         self.clip = i;
         self.set_notes(&[]);
         self.page = 0;
@@ -416,6 +418,11 @@ impl Live {
         let count = if drum { 8 } else { 25 };
         let h = ((f32::from(w.viewport_size().height)
             - 366.
+            - if self.roll.lanes.extra.is_some() {
+                64.
+            } else {
+                0.
+            }
             - if s.cues.is_some() { 46. } else { 0. })
             / count as f32)
             .max(10.);
@@ -572,102 +579,55 @@ impl Live {
             );
         }
         let mut lines = div().flex().flex_col().flex_none().relative();
-        let mut dynamics = div()
-            .h(px(64.))
-            .bg(rgb(0x212528))
-            .relative()
-            .overflow_hidden()
-            .flex_1();
-        for i in 0..16 {
-            dynamics = dynamics.child(line(width * i as f32 / 16., BAR));
-        }
-        let cc = self.roll.cc;
-        let channel = if drum { 9 } else { self.roll.channel };
-        let choose_cc = btn(
-            cx,
-            "lane",
-            if cc < 0 {
-                "Velocity".to_string()
+        let mut lanes = stack().flex_none();
+        for (index, kind) in self.roll.lanes.rows() {
+            let mut dynamics = div()
+                .h(px(64.))
+                .bg(rgb(0x212528))
+                .relative()
+                .overflow_hidden()
+                .flex_1();
+            for i in 0..16 {
+                dynamics = dynamics.child(line(width * i as f32 / 16., BAR));
+            }
+            if kind != lanes::Lane::Velocity {
+                dynamics = self.event_lane(cx, c, grid, index, dynamics);
             } else {
-                format!("CC {cc}")
-            },
-            cc >= 0,
-            |v, _, _| {
-                v.roll.cc = match v.roll.cc {
-                    -1 => 1,
-                    1 => 7,
-                    7 => 10,
-                    10 => 11,
-                    11 => 64,
-                    _ => -1,
-                };
-            },
-        )
-        .w(px(KEY));
-        if cc >= 0 {
-            let id = c.id.clone();
-            let id2 = c.id.clone();
-            let tick = move |p: Pixels| {
-                base + ((f32::from(p) - SIDE_BAR - KEY) / scale) as i64 / step * step
-            };
-            let height = f32::from(w.viewport_size().height);
-            dynamics=dynamics.cursor_crosshair()
-              .on_mouse_down(MouseButton::Left,cx.listener(move|v,e:&MouseDownEvent,_,cx|{
-                let value=(((height-89.-f32::from(e.position.y))*2.).round() as i64).clamp(0,127);
-                v.send(Action::Music(json!({"op":"music.cc","clip":id,"controller":cc,"channel":channel,"tick":tick(e.position.x),"value":value})));cx.notify();
-              }))
-              .on_mouse_down(MouseButton::Right,cx.listener(move|v,e:&MouseDownEvent,_,cx|{
-                v.send(Action::Music(json!({"op":"music.cc","clip":id2,"controller":cc,"channel":channel,"tick":tick(e.position.x),"value":-1})));cx.notify();
-              }));
-            for &[t, k, value, ch] in &c.cc {
-                if ch == channel && cc == k && (base..base + span).contains(&t) {
-                    dynamics = dynamics
-                        .child(
+                let mut offsets = std::collections::BTreeMap::<i64, usize>::new();
+                for n in notes.iter().copied() {
+                    if (base..base + span).contains(&n[0]) {
+                        let on = keys.contains(&selected(n));
+                        let slot = offsets.entry(n[0]).or_default();
+                        let left = (x(n[0]) + 2. + 8. * (*slot as f32)).min(width - 7.);
+                        *slot += 1;
+                        dynamics = dynamics.child(
                             div()
                                 .absolute()
                                 .bottom_0()
-                                .left(px(x(t) + 1.))
-                                .h(px((value as f32 * 0.49).max(2.)))
-                                .w(px(10.))
-                                .bg(rgb(GOLD)),
-                        )
-                        .child(
-                            label(value.to_string(), INK)
-                                .absolute()
-                                .top_0()
-                                .left(px(x(t) + 13.))
-                                .text_size(px(11.)),
+                                .left(px(left))
+                                .h(px((n[3] as f32 * VELOCITY_SCALE).max(3.)))
+                                .w(px(7.))
+                                .cursor_row_resize()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |v, e: &MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        v.start_note(e, Some(n), n[1], grid, true);
+                                        cx.notify()
+                                    }),
+                                )
+                                .bg(rgb(if on { GOLD } else { CYAN })),
                         );
+                    }
                 }
             }
-        } else {
-            let mut offsets = std::collections::BTreeMap::<i64, usize>::new();
-            for n in notes.iter().copied() {
-                if (base..base + span).contains(&n[0]) {
-                    let on = keys.contains(&selected(n));
-                    let slot = offsets.entry(n[0]).or_default();
-                    let left = (x(n[0]) + 2. + 8. * (*slot as f32)).min(width - 7.);
-                    *slot += 1;
-                    dynamics = dynamics.child(
-                        div()
-                            .absolute()
-                            .bottom_0()
-                            .left(px(left))
-                            .h(px((n[3] as f32 * VELOCITY_SCALE).max(3.)))
-                            .w(px(7.))
-                            .cursor_row_resize()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |v, e: &MouseDownEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    v.start_note(e, Some(n), n[1], grid, true);
-                                    cx.notify()
-                                }),
-                            )
-                            .bg(rgb(if on { GOLD } else { CYAN })),
-                    );
-                }
-            }
+            lanes = lanes.child(
+                row()
+                    .gap_0()
+                    .bg(rgb(0x26282a))
+                    .child(self.lane_header(cx, c, index, base))
+                    .child(dynamics),
+            );
         }
         let rows: Vec<_> = if drum {
             PADS.iter().map(|&(k, n)| (k, n.to_owned())).collect()
@@ -872,14 +832,10 @@ impl Live {
                     .overflow_y_scroll()
                     .child(lines),
             )
-            .child(
-                row()
-                    .gap_0()
-                    .bg(rgb(0x26282a))
-                    .child(choose_cc)
-                    .child(dynamics),
-            )
-            .child(self.inspector(cx, c));
+            .child(lanes)
+            .child(self.inspector(cx, c))
+            .relative()
+            .children(self.event_editor(cx, c));
         div()
             .flex()
             .flex_1()

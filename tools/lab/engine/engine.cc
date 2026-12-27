@@ -1467,6 +1467,8 @@ public:
 		if (live) {
 			ops.push_back ("film.sync");
 			ops.push_back ("music.edit");
+			ops.push_back ("music.expression");
+			ops.push_back ("music.program");
 			ops.push_back ("music.scene");
 			ops.push_back ("music.frame");
 			ops.push_back ("console.edit");

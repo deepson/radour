@@ -291,6 +291,19 @@ return daw.music.notes({clip=p.clip, mode="change", before=p.notes, after=change
 
 ### Квантизация и аккорды
 
+В снимке `music.snapshot` для каждого клипа `cc` содержит строки `[tick,controller,value,channel]`, `expression` — `[tick,kind,value,channel,key]`, `programs` — `[tick,bank_msb,bank_lsb,program,channel]`. Два последних массива могут отсутствовать, когда пусты. Время относительно клипа в тиках, 1920 на четверть. Каналы в API от 0 до 15. Выбор полос виден в `workspace.status().piano.lanes`, текущий канал — в `piano.channel`.
+
+Команда `music.expression` принимает `clip`, `tick`, `channel`, `kind`, `key` и `value`. Для `pitch` используйте `key=-1` и значение 0…16383 с центром 8192. Для `pressure` задайте `key=-1` и 0…127. Для `poly` укажите клавишу и значение в диапазоне 0…127. Удаление выполняется через `value=-1`.
+
+Команда `music.program` принимает `clip`, `tick`, `channel`, `bank_msb`, `bank_lsb` и `program`. Байты банка и программа от 0 до 127, для удаления всей тройки используйте `program=-1`. Отдельная запись CC0 и CC32 через `music.cc` запрещена, потому что при чтении MIDI Ardour объединяет их с программой. Для остальных контроллеров 1…119 используйте `music.cc`.
+
+Обе новые операции требуют одноимённой возможности `hello.ops`. Остановите транспорт и снимите готовность к записи. Изменения попадают в общий источник связанных клипов. Пример для второго канала в Lua
+
+```lua
+daw.music.expression({clip="820", tick=960, channel=1, kind="pitch", key=-1, value=10001})
+return daw.music.program({clip="820", tick=720, channel=1, bank_msb=5, bank_lsb=6, program=7})
+```
+
 Команда `workspace.piano_selection` принимает `clip`, массив точных строк `notes` и флаг `tools` для инспектора F8. Пустой массив снимает выделение. При несовпадении активного региона или данных ноты текущий выбор сохраняется. В `workspace.status({}).piano.tools` возвращаются состояние панели, сеток, порога, силы и свинга.
 
 Команда `music.quantize` принимает точные строки в `before`. Включите хотя бы одну из привязок `start` и `end`. Задайте оба шага `start_grid`, `end_grid` от 1 до 1920 тиков, `strength` от 0 до 100, `threshold` от −1920 до 1920 тиков, `swing` от −250 до 250. Алгоритм и позицию источника берём из libardour. Для отключения порога и свинга передайте 0. Пример для одной ноты первого региона работает в живом окне, даже если F8 закрыта.
