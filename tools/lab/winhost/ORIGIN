@@ -23,3 +23,9 @@ stopped plug-in caused a missing 64-sample block in the virtual JACK test.
 The VST3 native processor now defers SHM reuse after a late, wholly unread
 reply on its primary socket. A complete stale short frame can be discarded
 by the next process or control request. No new frame type or protocol change.
+
+HOST-RT experiment only. process_wait.diff changes the first wait in the
+native DSP socket paths above, including the yabridge-derived common.h.
+Only prepare_process_pair.py applies this diff in a temporary source copy.
+The regular build does not use it. The standalone probes use the repository's
+GPL ClickProbe / ClickProbe3 fixtures and the existing v1 adapter ABI.
