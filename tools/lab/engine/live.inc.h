@@ -238,10 +238,22 @@
 	bool midi_eligible (std::shared_ptr<MidiTrack> const& t) const {
 		return t && t->active () && t->n_inputs ().n_midi ()==1 && t->playlist ()
 		    && !t->playlist ()->frozen () && !t->playlist ()->shared () && t->can_be_record_enabled ()
-		    && t->monitoring_control () && session.config.get_record_mode ()!=RecNonLayered;
+		    && t->monitoring_control ();
 	}
 
 	void propose_take () {
+		if (take_lanes.size ()==1 && take_lanes.front ().replacement) {
+			auto const& lane=take_lanes.front ();
+			if (lane.layers.empty ()) return;
+			history.resize (cursor);
+			history.push_back ({[this,cut=lane.replacement] (double v) {
+				require (stopped () && !capture && !armed () && requested_scene<0,"protected_take");
+				cut->apply (bool (v));
+				session.set_dirty ();
+			},0,1});
+			++cursor;
+			return;
+		}
 		// Native recording already inserted these layers. Resolve the whole
 		// group by ID before mutating, remove top first, restore oldest first.
 		std::vector<TakeLane> saved;
@@ -442,6 +454,8 @@ void connect_click () {
 
 	void start_take (std::string const& input, std::string const& destination, bool loops, std::string const& lead) {
 		require (!capture && stopped () && !armed (), "stop_first");
+		bool const replace=session.config.get_record_mode ()==RecNonLayered;
+		require (!replace || (input==midi_take && !loops),"midi_replace_only");
 		select_writers (input,destination);
 		auto range = session.locations ()->session_range_location ();
 		require (range && !range->locked () && session.transport_sample () >= session.current_start_sample (), "session_range_required");
@@ -466,6 +480,10 @@ void connect_click () {
 		require ((loops || start >= session.transport_sample ()) && (!in || start < session.current_end_sample ())
 		         && (!out || marker->end_sample () > start + correction), "punch_position");
 		require (!fs::exists (journal ()), "recovery_required");
+		if (replace) {
+			require (midi_writer && take_lanes.size ()==1,"midi_replace_only");
+			take_lanes.front ().replacement=std::make_shared<MidiReplacement> (midi_writer,start,out ? marker->end_sample () : 0);
+		}
 		take_write_errors = session.capture_write_errors ();
 		file.validate (session);
 		attach_master ();
@@ -579,9 +597,13 @@ void connect_click () {
 		for (auto& lane:take_lanes) {
 			require (lane.track->meter_point ()==(track_take ? lane.meter : MeterPostFader),"meter_point");
 			if (track_take) require (lane.track->monitoring_control ()->monitoring_choice ()==lane.monitor,"restore_monitor");
-			auto list=lane.playlist->region_list ();
-			for (auto const& item:*list) if (!lane.before.erase (item->id ().to_s ())) lane.layers.push_back (item);
-			require (lane.before.empty () && (loop_capture || lane.layers.size ()<=1),"unexpected_capture");
+			if (lane.replacement) {
+				lane.replacement->finish (lane.layers,cancelled || write_failed);
+			} else {
+				auto list=lane.playlist->region_list ();
+				for (auto const& item:*list) if (!lane.before.erase (item->id ().to_s ())) lane.layers.push_back (item);
+				require (lane.before.empty () && (loop_capture || lane.layers.size ()<=1),"unexpected_capture");
+			}
 			if (lane.layers.empty ()) {
 				require (lane.midi () || cancelled || write_failed,"no_samples");
 				continue;

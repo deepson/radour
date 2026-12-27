@@ -1750,8 +1750,8 @@ impl Surface {
                 ),
                 (
                     "transport.record_mode",
-                    "Choose layered or sound-on-sound recording in the working copy. Does not engage recording.",
-                    json!({"mode":{"type":"string","enum":["layered","sound_on_sound"]}}),
+                    "Select layered, sound-on-sound or replacement recording in the working copy. Replace requires one MIDI track without loop recording. Does not engage recording.",
+                    json!({"mode":{"type":"string","enum":["layered","sound_on_sound","replace"]}}),
                 ),
                 (
                     "console.record_safe",
@@ -2422,6 +2422,9 @@ mod live_catalog {
             invalid[field] = bad;
             assert!(expr.validate(&invalid).is_err());
         }
+        let mode = get("transport.record_mode");
+        assert!(mode.validate(&json!({"mode":"replace"})).is_ok());
+        assert!(mode.validate(&json!({"mode":"destructive"})).is_err());
         let names = get("music.midnam");
         assert!(names.read_only);
         let mut query = json!({"model":"","mode":"","channel":0,"bank":-1,"program":-1});

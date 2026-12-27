@@ -3605,6 +3605,28 @@ def test_window():
                     key("a",alt=True,shift=True)
                     assert view()["connections"] is None
                     print("PASS port refresh, physical bank and Alt+Shift+A",flush=True)
+                    # Replace just the first output. Leave the second unchanged
+                    # and render the resulting graph, not the original insert order.
+                    dest=call("workspace.connections",**dict(args,targets="buses",column=0))["connections"]
+                    master=dest["target"]["route"]
+                    moved=sorted([[0,master,1],[1,master,1]])
+                    assert dest["connected"] and sorted(before)==[[0,master,0],[1,master,1]]
+                    call("transport.seek",frame=0)
+                    call("transport.play",playing=True)
+                    wait_for(playing=True)
+                    key("Return",alt=True)
+                    wait_view(lambda v: (v["connections"] or {}).get("replace_from"))
+                    key("Right")
+                    key("Return",alt=True)
+                    wait_view(lambda v:v["connections"] and not v["busy"] and v["connections"]["connected"])
+                    assert sorted(voice()["patch"])==moved and call("session.status")["playing"]
+                    call("edit.undo")
+                    assert voice()["patch"]==before and call("session.status")["playing"]
+                    call("edit.redo")
+                    assert sorted(voice()["patch"])==moved and call("session.status")["playing"]
+                    call("transport.play",playing=False)
+                    wait_for(playing=False)
+                    print("PASS matrix Alt+Enter, live branch replacement, undo and redo",flush=True)
                     click(width-17,14)
                     assert app.wait(timeout=12)==0
                     return
@@ -8481,6 +8503,12 @@ def test_window():
                     start=120000
                     call("transport.seek",frame=start)
                     old=instrument()["monitor"]
+                    if os.getenv("MIDI_REPLACE")=="1":
+                        from runpy import run_path
+                        run_path("/midi_replace.py")["exercise"](
+                            call,invoke,key,control,wait_view,wait_for,children,click,width,app,launch,references,shot,
+                            view,focus,play,save,set_note,instrument,clips,tid,before,original)
+                        return
                     if os.getenv("MIDI_LAPS")=="1":
                         focus(1020,144)
                         call("transport.set_loop",start=start,end=start+72000)
@@ -14560,7 +14588,7 @@ def test_window():
                     assert invoke("workspace.record_target",route=master)["isError"]
                     assert invoke("workspace.record_target",route="absent")["isError"]
                     assert call("music.snapshot")["record_mode"]=="layered"
-                    assert invoke("transport.record_mode",mode="replace")["isError"]
+                    assert invoke("transport.record_mode",mode="destructive")["isError"]
                     assert invoke("console.record_safe",route=master,enabled=True)["isError"]
                     call("console.record_safe",route=second,enabled=True)
                     protected=next(r for r in console() if r["id"]==second)
@@ -17093,7 +17121,7 @@ def test_window():
         x.XCloseDisplay(display)
 
 
-def check_workspace(root, report, edits=False, plugins=False, sends=False, lanes=False, levels=False, pins=False, strokes=False, exports=False, dense=False, region_fx=False, region_line=False, fx_slices=False, vcas=False, loudness=False, insert_pass=False, insert_bank=False, gain_strip=False, import_midi=False, insert_chain=False, vst_bank=False, host=None, track_freeze=False, lsp_vst=False, grips=False, io_plug=False):
+def check_workspace(root, report, edits=False, plugins=False, sends=False, lanes=False, levels=False, pins=False, strokes=False, exports=False, dense=False, region_fx=False, region_line=False, fx_slices=False, vcas=False, loudness=False, insert_pass=False, insert_bank=False, gain_strip=False, import_midi=False, insert_chain=False, vst_bank=False, host=None, track_freeze=False, lsp_vst=False, grips=False, io_plug=False, matrix=False):
     """Match the edited copy to stock Ardour, then isolate the audible effect of order."""
     import hashlib
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
@@ -17103,7 +17131,23 @@ def check_workspace(root, report, edits=False, plugins=False, sends=False, lanes
         return [r.get("name") for r in ET.parse(f).findall(
             "Routes/Route[@name='Ника']/Processor[@type='lv2']")]
     files=list(report.glob("dawlab-*/Studio/Studio.ardour"))
-    if track_freeze:
+    if matrix:
+        def destinations(path):
+            tree=ET.parse(path)
+            outputs=tree.findall("Routes/Route[@name='Ника']/IO[@direction='Output']/Port")
+            inputs=tree.findall("Routes/Route[@name='Master']/IO[@direction='Input']/Port")
+            assert len(inputs)==len(outputs)==2
+            # Verify both directions of Ardour's saved graph independently.
+            ports=[c.get("other") for out in outputs for c in out.findall("Connection")]
+            for inp in inputs:
+                actual=sorted(c.get("other") for c in inp.findall("Connection") if c.get("other").startswith("Ника/"))
+                assert actual==sorted(o.get("name") for o in outputs
+                                      if any(c.get("other")==inp.get("name") for c in o.findall("Connection")))
+            return ports
+        assert len(files)==2,files
+        original,=[p for p in files if destinations(p)==["Master/audio_in 1","Master/audio_in 2"]]
+        edited,=[p for p in files if destinations(p)==["Master/audio_in 2"]*2]
+    elif track_freeze:
         matches=[f for f in files if ET.parse(f).find("Routes/Route[@name='Ника']/freeze-info") is not None]
         assert len(matches)==2,matches
         edited=matches[0]
@@ -17375,6 +17419,14 @@ def check_workspace(root, report, edits=False, plugins=False, sends=False, lanes
                 sp.run([system/"utils/ardour9-export",*args],check=True,env=env,timeout=90,capture_output=True)
             return payload(out,"float",768000)
         stock=reference("stock")
+        if matrix:
+            assert stock==data,"matrix master differs from stock"
+            edited=original
+            baseline=reference("stereo")
+            delta=max(abs(a-b) for a,b in zip(array.array("f",data),array.array("f",baseline),strict=True))
+            assert delta>.0001,delta
+            print("PASS 768000 stereo frames equal to Ardour after live matrix change, peak difference from original",delta,flush=True)
+            return
         if io_plug:
             assert stock==data,"port FX saved graph differs from stock"
             assert reference("unplug",dry="unplug")==stock,"isolated monitoring tap leaked to master"
@@ -17697,10 +17749,11 @@ def run():
     parser.add_argument("--midi-grid",action="store_true")
     parser.add_argument("--midi-return",action="store_true")
     parser.add_argument("--midnam",action="store_true",help="MIDI-06 named device programs, controllers and drum notes via private JACK")
+    parser.add_argument("--midi-replace",action="store_true",help="MIDI-03 native layers, overdub and non-layered punch with Undo/Redo")
     parser.add_argument("--midi-scenes",action="store_true",help="MIDI-08 marker editing, locate and native Scene out")
     parser.add_argument("--midi-sysex",action="store_true",help="MIDI-07 private SysEx capture, wire replay and trace filters")
     parser.add_argument("--midi-chase",action="store_true",help="MIDI-04 locate with active notes, sustain and Panic")
-    parser.add_argument("--midi-gtk",type=Path,help="Studio test prefix for an independent GTK replay of --midi-ensemble, --midi-sysex or --midi-scenes")
+    parser.add_argument("--midi-gtk",type=Path,help="Studio test prefix for an independent GTK replay of --midi-ensemble, --midi-sysex, --midi-replace or --midi-scenes")
     parser.add_argument("--note-inspector",action="store_true",help="ROLL-04/05/07 note list, velocity ramp, strum and transforms")
     parser.add_argument("--mpe",action="store_true",help="MPE voice editing, channel picker, SMF and Lua")
     parser.add_argument("--midi-ensemble",action="store_true",help="MIDI-01/02 three JACK inputs, native channel filters and replay")
@@ -17824,13 +17877,13 @@ def run():
         if not args.workspace or not args.launcher or args.dpi!=2:
             parser.error("--key-ports requires --workspace --launcher --dpi 2")
         args.parity=True
-    wire_cases=[name for name in ("midi_sysex","midi_chase","midi_ensemble","midi_scenes","midnam") if getattr(args,name)]
+    wire_cases=[name for name in ("midi_sysex","midi_chase","midi_ensemble","midi_scenes","midnam","midi_replace") if getattr(args,name)]
     if wire_cases:
         if not (args.workspace and args.launcher and args.dpi==2) or args.capture_run or len(wire_cases)>1:
             parser.error("Choose one MIDI wire test and --workspace --launcher --dpi 2")
         args.parity=True
-    if args.midi_gtk and not (args.midi_ensemble or args.midi_sysex or args.midi_scenes):
-        parser.error("--midi-gtk requires --midi-ensemble, --midi-sysex or --midi-scenes")
+    if args.midi_gtk and not (args.midi_ensemble or args.midi_sysex or args.midi_scenes or args.midi_replace):
+        parser.error("--midi-gtk requires --midi-ensemble, --midi-sysex, --midi-replace or --midi-scenes")
     if args.note_inspector:
         if not (args.workspace and args.launcher and args.dpi==2) or args.capture_run:
             parser.error("--note-inspector requires independent --workspace --launcher --dpi 2")
@@ -17949,7 +18002,7 @@ def run():
                     "--ro-bind",Path(__file__).with_name("test_"+scenario+".py").resolve(),"/"+scenario+".py",
                     "--setenv",scenario.upper(),"1"]
             if args.midi_gtk:
-                if args.midi_sysex or args.midi_scenes:
+                if args.midi_sysex or args.midi_scenes or args.midi_replace:
                     cmd+=["--ro-bind",Path(__file__).with_name("test_midi_ensemble.py").resolve(),"/midi_ensemble.py"]
                 studio=args.midi_gtk.resolve(strict=True)
                 backends="lib/ardour9/backends"
@@ -18151,7 +18204,7 @@ def run():
                 "--setenv","LOCATIONS","1" if args.locations else "0",
                 "--setenv","PLUGIN_LOAD","1" if args.plugin_load else "0",
                 "--setenv","VIRTUAL_KEYS","1" if args.virtual_keys else "0",
-                "--setenv","MIDI_TAKE","1" if args.midi_take or args.midi_laps else "0",
+                "--setenv","MIDI_TAKE","1" if args.midi_take or args.midi_laps or args.midi_replace else "0",
                 "--setenv","MIDI_LAPS","1" if args.midi_laps else "0",
                 "--setenv","MIDI_REGIONS","1" if args.midi_regions else "0",
                 "--setenv","FX_WAVES","1" if args.fx_waves else "0",
@@ -18232,7 +18285,7 @@ def run():
                 from video_test import verify
                 verify(args.tree.resolve(), args.fixture.resolve().parent/"bin/daw-video", root)
             if args.pcm:
-                check_workspace(args.tree.resolve(),root/"exports",args.edits,args.plugins,args.sends,args.strip_lanes or args.strip_pass,args.levels,args.pins,args.strokes,args.exports,args.dense,args.region_fx,args.region_line,args.fx_slices,args.vcas,args.loudness,args.insert_pass,args.insert_bank,args.gain_strip,args.import_midi,args.insert_chain,args.vst_bank,args.host.resolve(),args.track_freeze,args.lsp_vst,grips=args.grips,io_plug=args.io_plug)
+                check_workspace(args.tree.resolve(),root/"exports",args.edits,args.plugins,args.sends,args.strip_lanes or args.strip_pass,args.levels,args.pins,args.strokes,args.exports,args.dense,args.region_fx,args.region_line,args.fx_slices,args.vcas,args.loudness,args.insert_pass,args.insert_bank,args.gain_strip,args.import_midi,args.insert_chain,args.vst_bank,args.host.resolve(),args.track_freeze,args.lsp_vst,grips=args.grips,io_plug=args.io_plug,matrix=args.matrix)
         finally:
             if args.report:
                 shutil.copytree(root/"exports",args.report)

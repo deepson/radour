@@ -475,8 +475,8 @@ void music_edit (Json const& a, uint64_t& revision) {
 		return;
 	}
 	if (a["op"] == "transport.record_mode") {
-		require (a.contains ("mode") && (a["mode"]=="layered" || a["mode"]=="sound_on_sound"),"unsupported_mode");
-		auto const next=a["mode"]=="layered" ? RecLayered : RecSoundOnSound;
+		require (a.contains ("mode") && (a["mode"]=="layered" || a["mode"]=="sound_on_sound" || a["mode"]=="replace"),"unsupported_mode");
+		auto const next=a["mode"]=="layered" ? RecLayered : a["mode"]=="replace" ? RecNonLayered : RecSoundOnSound;
 		edit ({[this] (double v) {
 			require (stopped () && !capture && !armed () && requested_scene<0,"stop_first");
 			session.config.set_record_mode (static_cast<RecordMode> (int (v)));

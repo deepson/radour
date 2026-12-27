@@ -1529,7 +1529,7 @@ impl Live {
         let mode = match s.music.record_mode.as_str() {
             "layered" => "С наложением ▾",
             "sound_on_sound" => "Смешивание ▾",
-            _ => "Замена ▾",
+            _ => "Замена MIDI ▾",
         };
         stack()
             .gap(px(2.))

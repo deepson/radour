@@ -701,7 +701,11 @@ impl Live {
                 for (mode, caption) in [
                     ("layered", "С наслоением"),
                     ("sound_on_sound", "Звук на звук"),
+                    ("replace", "Замена · одна MIDI-дорожка без петли"),
                 ] {
+                    if mode == "replace" && (route.midi_inputs != 1 || route.bus || route.master) {
+                        continue;
+                    }
                     add(
                         caption.into(),
                         s.music.record_mode == mode,

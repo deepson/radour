@@ -165,7 +165,7 @@ def exercise(call,key,control,wait_view,wait_for,children,click,width,app,launch
     print("PASS three JACK inputs, two recorded channels, expression, undo/redo, playback bytes and Lua reopen",flush=True)
 
 
-def gtk_replay(saved,children,key,control,click,shot,events,music_since,verify,destination="Trio:monitor",test_input=None,restore_scene=False):
+def gtk_replay(saved,children,key,control,click,shot,events,music_since,verify,destination="Trio:monitor",test_input=None,restore_scene=False,track="Piano",duration=1.45,test_history=None):
     # Separate local GTK profile, same virtual server and unmodified session.
     home=Path("/test/gtk-home")
     config=home/".config/dawlab9"
@@ -189,7 +189,7 @@ active="1" use-buffered-io="0" midi-option="" lru="1"><MIDIDevices/></State>
         time.sleep(.25)
         assert gtk.poll() is None
         ports=sp.check_output(["jack_lsp"],text=True,timeout=5).splitlines()
-        port=next((p for p in ports if p.endswith(":Piano/midi_out 1")),None)
+        port=next((p for p in ports if p.endswith(f":{track}/midi_out 1")),None)
         if port: break
     time.sleep(2)
     shot("ensemble-gtk")
@@ -210,11 +210,13 @@ active="1" use-buffered-io="0" midi-option="" lru="1"><MIDIDevices/></State>
     time.sleep(.6)
     start=len(events())
     key("space")
-    time.sleep(1.45)
+    time.sleep(duration)
     key("space")
     data=music_since(start)
     print("RESULT GTK playback",[row[:4] for row in data[:18]],flush=True)
     verify(data,True)
+    if test_history:
+        test_history()
     if test_input:
         test_input(next(p for p in ports if p.endswith(":Piano/midi_in 1")))
     sp.run(["jack_disconnect",port,destination],timeout=5,check=True)
