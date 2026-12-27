@@ -687,55 +687,57 @@ impl Pool {
                 && e.source.file == source.file
                 && e.source.channel == source.channel
                 && e.source.gain == source.gain
-                && e.shape == shape
+                && grid.same_gain(e.shape.as_ref(), shape.as_ref())
         });
-        if !current {
-            let cached = self
-                .overviews
-                .lookup(original, source, rate, &shape, grid, &mut preview);
-            let projection = if let Some(data) = cached {
-                preview = None;
-                Projection::Ready(Ok(data))
-            } else {
-                let guard = Arc::new(AtomicBool::new(false));
-                let job = Job {
-                    generation: self.generation,
-                    key: key.clone(),
-                    source: source.clone(),
-                    shape: shape.clone(),
-                    rate,
-                    grid,
-                    guard: guard.clone(),
-                };
-                if self.jobs.try_send(job).is_ok() {
-                    self.submitted += 1;
-                    Projection::Pending(guard)
-                } else {
-                    self.deferred += 1;
-                    if preview.is_none() {
-                        self.entries.remove(key);
-                        return None;
-                    }
-                    Projection::Deferred
-                }
-            };
-            self.entries.insert(
-                key.clone(),
-                Entry {
-                    source: source.clone(),
-                    rate,
-                    shape,
-                    grid,
-                    projection,
-                    preview,
-                    last: self.tick,
-                },
-            );
+        if current {
+            let e = self.entries.get_mut(key)?;
+            e.grid = grid;
+            e.last = self.tick;
+            e.shape = shape;
+            return Some(e);
         }
-        let e = self.entries.get_mut(key)?;
-        e.grid = grid;
-        e.last = self.tick;
-        Some(e)
+        let cached = self
+            .overviews
+            .lookup(original, source, rate, &shape, grid, &mut preview);
+        let projection = if let Some(data) = cached {
+            preview = None;
+            Projection::Ready(Ok(data))
+        } else {
+            let guard = Arc::new(AtomicBool::new(false));
+            let job = Job {
+                generation: self.generation,
+                key: key.clone(),
+                source: source.clone(),
+                shape: shape.clone(),
+                rate,
+                grid,
+                guard: guard.clone(),
+            };
+            if self.jobs.try_send(job).is_ok() {
+                self.submitted += 1;
+                Projection::Pending(guard)
+            } else {
+                self.deferred += 1;
+                if preview.is_none() {
+                    self.entries.remove(key);
+                    return None;
+                }
+                Projection::Deferred
+            }
+        };
+        self.entries.insert(
+            key.clone(),
+            Entry {
+                source: source.clone(),
+                rate,
+                shape,
+                grid,
+                projection,
+                preview,
+                last: self.tick,
+            },
+        );
+        self.entries.get(key)
     }
 
     pub fn lane(
@@ -818,7 +820,7 @@ impl Pool {
             && old.range().start <= grid.range().start
             && old.range().end >= grid.range().end
             && let Some(e) = self.entries.get_mut(preview_key)
-            && e.shape == shape
+            && grid.same_gain(e.shape.as_ref(), shape.as_ref())
             && e.result().is_some()
         {
             e.last = self.tick;
@@ -1109,7 +1111,7 @@ impl Pool {
             let e = self.entries.get_mut(&(r.id.clone(), i))?;
             if e.grid != grid
                 || e.rate != rate
-                || e.shape.as_ref() != shape
+                || !grid.same_gain(e.shape.as_ref(), shape)
                 || e.source.file != c.file
                 || e.source.channel != c.channel
                 || e.source.gain != c.gain

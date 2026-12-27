@@ -298,3 +298,78 @@ fn committing_a_dragged_copy_keeps_both_channels_after_the_source_scrolls_away()
         &left
     ));
 }
+
+#[test]
+fn edits_outside_the_crop_keep_the_trace_but_invalidate_the_wide_view() {
+    let (_dir, j, samples) = tests::file(65539);
+    let mut shape = projection_test::shape(65536);
+    shape.trim = None;
+    shape.fader = None;
+    shape.env = Arc::new(clips::Curve {
+        points: (0..=65536).step_by(8).map(|i| (i, 1.)).collect(),
+        knots: vec![],
+        mode: "step".into(),
+        upper: 2.,
+    });
+    Arc::make_mut(&mut shape.env)
+        .points
+        .insert(32760 / 8 + 1, (32761, 1.));
+    let mut shape = Arc::new(shape);
+    let (mut pool, rx, tx) = manual_pool();
+    let wide = Grid::crop(0, 65536, 3, 65536, 512).unwrap();
+    let close = Grid::crop(-32761, 65536, 3, 16, 480).unwrap();
+    let request = |pool: &mut Pool, grid, s: &Arc<clips::Shape>| {
+        pool.request(
+            &j.key,
+            &j.key,
+            &j.source,
+            (j.rate, Some(s.clone())),
+            grid,
+            None,
+        );
+        if let Ok(job) = rx.try_recv() {
+            finish(job, &tx, pool);
+        }
+        pool.entries[&j.key]
+            .result()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .clone()
+    };
+    let before = request(&mut pool, wide, &shape);
+    let trace = request(&mut pool, close, &shape);
+    let change = Arc::make_mut(&mut shape);
+    change.layer += 1;
+    change.name.push('!');
+    Arc::make_mut(&mut change.fade_in).points[1].1 = 0.9;
+    Arc::make_mut(&mut change.env).points[100].1 = 0.1;
+    assert!(Arc::ptr_eq(&trace, &request(&mut pool, close, &shape)));
+    pool.entries.clear();
+    assert!(Arc::ptr_eq(&trace, &request(&mut pool, close, &shape)));
+    assert_eq!(pool.submitted, 2);
+    // Populate another crop under the edit. Never retag a wider, older
+    // projection using only the gain equality of the current window.
+    request(
+        &mut pool,
+        Grid::crop(-32763, 65536, 3, 11, 330).unwrap(),
+        &shape,
+    );
+    let after = request(&mut pool, wide, &shape);
+    assert_eq!(pool.submitted, 4);
+    assert_ne!(before[6].rms, after[6].rms);
+    for (i, c) in after.iter().enumerate() {
+        let start = i * 128;
+        let reference: Vec<_> = (start..start + 128)
+            .map(|t| samples[t + 3] * shape.factor(t as i64, 65536))
+            .collect();
+        let correct = Stats::read(&reference).finish(128, 1.);
+        assert_eq!((c.lo, c.hi, c.rms), (correct.lo, correct.hi, correct.rms));
+    }
+    let trace = request(&mut pool, close, &shape);
+    // The sample just left of the visible edge contributes to the line.
+    let change = Arc::make_mut(&mut shape);
+    Arc::make_mut(&mut change.env).points[32760 / 8].1 = 0.25;
+    let revised = request(&mut pool, close, &shape);
+    assert_eq!(revised[0].lo, trace[0].lo * 0.25);
+}

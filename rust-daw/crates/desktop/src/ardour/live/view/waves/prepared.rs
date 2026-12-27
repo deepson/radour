@@ -49,6 +49,22 @@ fn same_gain(x: &Shape, y: &Shape, a: i64, b: i64, len: i64) -> bool {
     true
 }
 
+impl Grid {
+    // Metadata, other layers and edits outside the sampled window do not
+    // change the PCM. Include both neighbours used by a sample trace.
+    pub(super) fn same_gain(self, old: Option<&Arc<Shape>>, new: Option<&Arc<Shape>>) -> bool {
+        match (old, new) {
+            (None, None) => true,
+            (Some(x), Some(y)) if Arc::ptr_eq(x, y) => true,
+            (Some(x), Some(y)) => {
+                let r = self.range();
+                same_gain(x, y, r.start as i64, r.end as i64, self.frames as i64)
+            }
+            _ => false,
+        }
+    }
+}
+
 impl Shape {
     // Preserve the order of the scalar product. A single f32 conversion
     // happens just before applying the combined gain to the decoded sample.
