@@ -97,3 +97,75 @@ fn ass_drawings_stay_hidden_and_only_the_changed_run_is_updated() {
     );
     assert!(replace_text(s.as_bytes(), 0, old, "{\\b1}Сцена\nвторая").is_err());
 }
+
+#[test]
+fn ass_rewording_retains_soft_and_hard_breaks_in_a_custom_text_field() {
+    let source = concat!(
+        "[Events]\r\nFormat: Text, X-ID, Style, End, Actor, Start, Effect\r\n",
+        "Dialogue: {\\k10\\i1}А, Б\\nВ\\hГ\\NД{\\i0},#17,Курсив,0:00:01.00,Ёж,0:00:00.99,fx\r\n",
+    );
+    let (raw, report) = replace_text(
+        source.as_bytes(),
+        0,
+        "А, Б\nВ\u{a0}Г\nД",
+        "Раз\nДва\u{a0}три\nЧетыре, пять",
+    )
+    .unwrap();
+    assert_eq!(
+        String::from_utf8(raw).unwrap(),
+        source.replace(r"А, Б\nВ\hГ\NД", r"Раз\nДва\hтри\NЧетыре, пять")
+    );
+    let cue = &report.cues[0];
+    assert_eq!(
+        (cue.start_ms, cue.end_ms, cue.actor.as_str()),
+        (990, 1000, "Ёж")
+    );
+}
+
+#[test]
+fn srt_rewording_keeps_the_spelling_of_breaks_and_entities_inside_nested_tags() {
+    let source = concat!(
+        "1\r\n00:00:01,999 --> 00:00:02,000 X1:23\r\n",
+        "<v Мая><b><i>А &#38; Б<BR />В&nbsp;Г\nД\rЕ\r\nЖ</i></b></v>\r\n",
+    );
+    let (raw, report) = replace_text(
+        source.as_bytes(),
+        0,
+        "А & Б\nВ\u{a0}Г\nД\nЕ\nЖ",
+        "Раз & два\nТри\u{a0}четыре\nПять\nШесть\nСемь",
+    )
+    .unwrap();
+    assert_eq!(
+        String::from_utf8(raw).unwrap(),
+        source.replace(
+            "А &#38; Б<BR />В&nbsp;Г\nД\rЕ\r\nЖ",
+            "Раз &#38; два<BR />Три&nbsp;четыре\nПять\rШесть\r\nСемь"
+        )
+    );
+    assert_eq!(report.cues[0].actor, "Мая");
+}
+
+#[test]
+fn added_srt_break_uses_the_cues_own_line_ending() {
+    for eol in ["\r", "\n", "\r\n"] {
+        let source = format!(
+            "1\r\n00:00:00,000 --> 00:00:00,001\r\nДа\r\n\r\n2{eol}00:00:00,001 --> 00:00:00,002{eol}Нет"
+        );
+        let (raw, report) = replace_text(source.as_bytes(), 1, "Нет", "Нет\nещё").unwrap();
+        assert_eq!(
+            std::str::from_utf8(&raw).unwrap(),
+            format!("{source}{eol}ещё")
+        );
+        assert_eq!(parse(&raw).unwrap().cues, report.cues);
+    }
+}
+
+#[test]
+fn literal_and_escaped_copies_of_the_same_character_stay_in_order() {
+    let source = "00:00:00,000 --> 00:00:00,001\nА Б &#1041; Б В";
+    let (raw, _) = replace_text(source.as_bytes(), 0, "А Б Б Б В", "Г Б Б Б Д").unwrap();
+    assert_eq!(
+        String::from_utf8(raw).unwrap(),
+        source.replace('А', "Г").replace('В', "Д")
+    );
+}

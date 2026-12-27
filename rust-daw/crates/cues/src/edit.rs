@@ -3,32 +3,26 @@
 //! Preserve the source encoding, comments, line endings and formatting.
 use crate::{MAX_BYTES, MAX_TEXT, Report, decode, markup, normalize, parse, scan};
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::ops::Range;
 
-/// Convert an offset in the line-normalised source back to the original UTF-8
-/// view. A CRLF occupies two bytes there but only one byte in the parser.
-fn physical(text: &str, offset: usize) -> usize {
-    let mut at = 0;
-    for _ in 0..offset {
-        if text.as_bytes().get(at..at + 2) == Some(b"\r\n") {
-            at += 1;
+/// Map a normalised field back to the original decoded bytes. Only CRLF
+/// changes length. Both ends are between characters, never inside a CRLF.
+fn physical(text: &str, mut span: Range<usize>) -> Range<usize> {
+    for (pos, _) in text.match_indices("\r\n") {
+        if pos >= span.end {
+            break;
         }
-        at += 1;
+        if pos < span.start {
+            span.start += 1;
+        }
+        span.end += 1;
     }
-    at
+    span
 }
 
 fn write(data: &[u8], text: &str, range: Range<usize>, value: &str) -> Result<Vec<u8>, String> {
-    let a = physical(text, range.start);
-    let b = physical(text, range.end);
-    let eol = if text.contains("\r\n") {
-        "\r\n"
-    } else if text.contains('\r') {
-        "\r"
-    } else {
-        "\n"
-    };
-    let value = value.replace('\n', eol);
+    let (a, b) = (range.start, range.end);
     let utf16 = data.starts_with(&[0xff, 0xfe]) || data.starts_with(&[0xfe, 0xff]);
     let out = if utf16 {
         let encode = if data[0] == 0xff {
@@ -57,12 +51,58 @@ fn write(data: &[u8], text: &str, range: Range<usize>, value: &str) -> Result<Ve
     Ok(out)
 }
 
-fn patch<'a>(
+// Reuse the spelling of breaks and escaped characters in occurrence order
+// within this run. Re-encoding a soft \n as \N changes ASS wrapping, and an
+// SRT <br> must not turn into a physical line that can split the cue.
+fn encode(
+    field: &str,
+    changed: &[(char, Range<usize>)],
+    replacement: &str,
+    ass: bool,
+    eol: &str,
+) -> Result<String, String> {
+    let mut spellings = HashMap::<char, Vec<&str>>::new();
+    for (c, range) in changed {
+        if matches!(c, '\n' | '\u{a0}') || range.len() != c.len_utf8() {
+            spellings.entry(*c).or_default();
+        }
+    }
+    // Count literal copies too, so "Б &#1041;" stays in that order.
+    if !spellings.is_empty() {
+        for (c, range) in changed.iter().rev() {
+            if let Some(raw) = spellings.get_mut(c) {
+                raw.push(&field[range.clone()]);
+            }
+        }
+    }
+    let mut encoded = String::with_capacity(replacement.len());
+    for c in replacement.chars() {
+        if let Some(raw) = spellings.get_mut(&c).and_then(Vec::pop)
+            && !matches!(raw, "&" | "<" | ">")
+        {
+            encoded.push_str(raw);
+            continue;
+        }
+        match c {
+            '{' | '}' if ass => return Err("Используйте обычный текст без тегов ASS".into()),
+            '\n' if ass => encoded.push_str(r"\N"),
+            '\n' => encoded.push_str(eol),
+            '&' if !ass => encoded.push_str("&amp;"),
+            '<' if !ass => encoded.push_str("&lt;"),
+            '>' if !ass => encoded.push_str("&gt;"),
+            _ => encoded.push(c),
+        }
+    }
+    Ok(encoded)
+}
+
+fn patch(
     field: &str,
     ass: bool,
     old: &str,
-    new: &'a str,
-) -> Result<(Range<usize>, &'a str), String> {
+    new: &str,
+    eol: &str,
+) -> Result<(Range<usize>, String), String> {
     let mut chars = Vec::new();
     markup::visit(field, ass, |c, range| chars.push((c, range)));
     let first = chars
@@ -111,7 +151,7 @@ fn patch<'a>(
         };
         offset..offset
     };
-    Ok((span, &new[start..end]))
+    Ok((span, encode(field, changed, &new[start..end], ass, eol)?))
 }
 
 /// Replace plain text in a single chronological cue. A stale selection or any
@@ -141,19 +181,21 @@ pub fn replace_text(
     if before.cues[i].text != expected {
         return Err("Текст реплики уже изменился".into());
     }
-    let span = spans.get(i).ok_or("Не найдены границы текста")?;
-    let (range, replacement) = patch(&source[span.clone()], ass, expected, new)?;
-    let encoded = if ass {
-        if replacement.contains(['{', '}']) {
-            return Err("Используйте обычный текст без тегов ASS".into());
-        }
-        replacement.replace('\n', r"\N")
+    let mut span = spans.get(i).ok_or("Не найдены границы текста")?.clone();
+    if source.len() != original.len() {
+        span = physical(&original, span);
+    }
+    // A new SRT line follows the timing line's local convention even in a
+    // file assembled from multiple sources with different line endings.
+    let prefix = &original[..span.start];
+    let eol = if prefix.ends_with("\r\n") {
+        "\r\n"
+    } else if prefix.ends_with('\r') {
+        "\r"
     } else {
-        replacement
-            .replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
+        "\n"
     };
+    let (range, encoded) = patch(&original[span.clone()], ass, expected, new, eol)?;
     let raw = write(
         data,
         &original,
