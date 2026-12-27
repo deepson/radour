@@ -89,6 +89,12 @@ impl Surface {
                     json!({}),
                 ),
                 (
+                    "music.midnam",
+                    "List installed MIDI device names on stopped transport. Use empty model and mode, bank=-1 and program=-1 for models. Select a model, channel 0..15 and mode (empty for first). Read banks, programs, controls and notes as [number,name], patches across banks as [bank,program,name,group]. Bank=MSB*128+LSB. Use -1 for first bank/program. This never sends MIDI.",
+                    json!({"model":{"type":"string","minLength":0,"maxLength":256},"mode":{"type":"string","minLength":0,"maxLength":256},
+                           "channel":int(0,15),"bank":int(-1,16383),"program":int(-1,127)}),
+                ),
+                (
                     "location.midi_scene",
                     "Set an Ardour position marker's Scene out change on stopped transport. MIDI channel 0..15, bank (MSB*128+LSB) 0..16383 and program 0..127. -1 omits a message. Set both to -1 to remove the scene and keep the marker.",
                     json!({"id":id,"channel":int(0,15),"bank":int(-1,16383),"program":int(-1,127)}),
@@ -2065,6 +2071,7 @@ impl Surface {
                             | "workspace.response_frame"
                             | "workspace.bindings"
                             | "music.snapshot"
+                            | "music.midnam"
                             | "session.recent"
                             | "session.versions"
                             | "export.analysis"
@@ -2352,7 +2359,7 @@ mod live_catalog {
     #[test]
     fn no_remote_arming_and_strict_live_values() {
         let tools = Surface::Live.catalog();
-        assert_eq!(tools.len(), 395);
+        assert_eq!(tools.len(), 396);
         let bits = json!({"type":"integer","enum":[16,24,32]});
         assert!(Tool::valid_field(&bits, &json!(24)));
         for invalid in [json!(17), json!("24"), json!(24.5)] {
@@ -2415,6 +2422,22 @@ mod live_catalog {
             invalid[field] = bad;
             assert!(expr.validate(&invalid).is_err());
         }
+        let names = get("music.midnam");
+        assert!(names.read_only);
+        let mut query = json!({"model":"","mode":"","channel":0,"bank":-1,"program":-1});
+        assert!(names.validate(&query).is_ok());
+        for (field, bad) in [
+            ("channel", 16),
+            ("bank", -2),
+            ("bank", 16384),
+            ("program", 128),
+        ] {
+            let mut invalid = query.clone();
+            invalid[field] = json!(bad);
+            assert!(names.validate(&invalid).is_err());
+        }
+        query["path"] = json!("unlisted.midnam");
+        assert!(names.validate(&query).is_err());
         let patch = get("music.program");
         let mut data =
             json!({"clip":"2","channel":0,"tick":0,"bank_msb":127,"bank_lsb":0,"program":0});

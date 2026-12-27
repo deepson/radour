@@ -1634,6 +1634,15 @@ impl Engine {
     pub fn music(&mut self, v: &Version) -> Result<Music> {
         self.call(Some(v), "music.snapshot", &[])
     }
+    pub fn midnam(&mut self, v: &Version, query: Value) -> Result<Value> {
+        if !self.hello().ops.iter().any(|op| op == "music.midnam") {
+            return Err(Error::Rejected {
+                code: "unsupported_midnam".into(),
+                version: self.version.clone(),
+            });
+        }
+        self.call(Some(v), "music.midnam", &[query])
+    }
     pub fn frame_at_tick(&mut self, v: &Version, tick: i64) -> Result<i64> {
         self.call(Some(v), "music.frame", &[json!(tick)])
     }

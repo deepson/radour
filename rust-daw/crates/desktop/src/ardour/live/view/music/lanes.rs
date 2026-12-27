@@ -4,6 +4,7 @@
 use super::*;
 use std::cell::Cell;
 use std::rc::Rc;
+mod names;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(super) enum Lane {
@@ -18,6 +19,7 @@ pub(super) enum Lane {
 
 #[derive(Default)]
 pub(super) struct Lanes {
+    names: names::Picker,
     primary: Lane,
     pub(super) extra: Option<Lane>,
     pub(super) editor: Option<Editor>,
@@ -269,6 +271,7 @@ impl Live {
             replace: true,
         };
         draft.reload(c);
+        self.roll.lanes.names.close();
         self.roll.lanes.editor = Some(draft);
     }
     fn apply_event_editor(&mut self, write: bool, delete: bool) {
@@ -324,6 +327,10 @@ impl Live {
         if k.modifiers.alt || k.modifiers.control || k.modifiers.platform {
             self.roll.lanes.editor = None;
             return false;
+        }
+        if self.roll.lanes.names.open() {
+            self.midnam_key(k);
+            return true;
         }
         match k.key.as_str() {
             "escape" => self.roll.lanes.editor = None,
@@ -587,6 +594,9 @@ impl Live {
 
     pub(super) fn event_editor(&self, cx: &Context<Self>, c: &Clip) -> Option<Div> {
         let d = self.roll.lanes.editor.as_ref().filter(|d| d.clip == c.id)?;
+        if self.roll.lanes.names.open() {
+            return Some(self.midnam_panel(cx, d));
+        }
         let key = self.roll.visible(c).map_or(60, |n| n[1]);
         let mut panel = stack()
             .absolute()
@@ -607,6 +617,9 @@ impl Live {
             .child(
                 pack()
                     .child(label(format!("MIDI   ·   Полоса {}", d.index + 1), GOLD).flex_1())
+                    .child(tool(cx, "event-device", "MIDNAM…", false, |v, _, _| {
+                        v.open_midnam()
+                    }))
                     .child(tool(cx, "event-close", "×", false, |v, _, _| {
                         v.roll.lanes.editor = None
                     })),
@@ -733,7 +746,19 @@ impl Live {
         }
         Some(
             panel
-                .child(label(hint, MUTED).text_size(px(11.)).h(px(19.)))
+                .child(
+                    label(
+                        self.roll
+                            .lanes
+                            .names
+                            .hint(c, d)
+                            .unwrap_or_else(|| hint.to_string()),
+                        MUTED,
+                    )
+                    .text_size(px(11.))
+                    .h(px(19.))
+                    .truncate(),
+                )
                 .child(actions),
         )
     }
