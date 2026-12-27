@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 
 pub mod notes;
 pub mod picture;
+pub mod transfer;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -93,6 +93,49 @@ fn publish(render: &Batch, report: &mut ExportReport) -> DawResult<()> {
     Err("Нет свободного имени результата".into())
 }
 
+/// Keep the worker's individual port files private. Publish only the
+/// complete combined file through the same no-replace path as audio.
+fn write_smf(dest: &Path, report: &mut ExportReport, format: u16, ppqn: u16) -> DawResult<PathBuf> {
+    let map: daw_lab_core::midi::SmfMap = serde_json::from_value(
+        report
+            .smf_map
+            .take()
+            .ok_or("Движок не вернул карту темпа MIDI")?,
+    )?;
+    let name = report.folder.as_deref().ok_or("Нет папки MIDI")?;
+    let component = |s: &str| !s.is_empty() && !s.starts_with('.') && !s.contains(['/', '\\']);
+    if !component(name) || report.files.is_empty() || report.files.len() > 32 {
+        return Err("Повреждён список файлов MIDI".into());
+    }
+    let from = dest.join("export").join(name);
+    if !from.symlink_metadata()?.is_dir() {
+        return Err("Нет папки MIDI".into());
+    }
+    let mut budget = 64 * 1024 * 1024u64;
+    let mut files = Vec::new();
+    for file in &report.files {
+        if !component(file) {
+            return Err("Недопустимый путь MIDI".into());
+        }
+        let path = from.join(file);
+        let stat = path.symlink_metadata()?;
+        if !stat.is_file() || stat.len() > budget {
+            return Err("Размер MIDI превышает 64 МиБ".into());
+        }
+        budget -= stat.len();
+        files.push(fs::read(path)?);
+    }
+    let data = map.combine(&files, format, ppqn)?;
+    // The parent of the disposable session is our fresh TempDir.
+    let output = dest.parent().ok_or("Нет папки экспорта")?.join(".smf");
+    fs::create_dir(&output)?;
+    fs::create_dir(output.join(name))?;
+    let filename = format!("{name}.mid");
+    fs::write(output.join(name).join(&filename), data)?;
+    report.files = vec![filename];
+    Ok(output)
+}
+
 fn render_job(
     source: &Path,
     host: &Path,
@@ -119,6 +162,13 @@ fn render_job(
     if stop.load(Ordering::Acquire) {
         return Err("Отмена".into());
     }
+    let smf = plan
+        .get("smf_type")
+        .and_then(Value::as_u64)
+        .zip(plan["ppqn"].as_u64());
+    if smf.is_some() && !worker.hello().ops.iter().any(|op| op == "export.smf") {
+        return Err("Для SMF 0 и 1 с картой темпа требуется новый движок".into());
+    }
     let mut report = worker.start_export(plan)?;
     while report.state == "running" {
         let _ = progress.try_send(report);
@@ -126,11 +176,19 @@ fn render_job(
         report = worker.poll_export(stop.load(Ordering::Acquire))?;
     }
     worker.close()?;
+    let from = if let Some((kind, ppqn)) = smf
+        && report.state == "finished"
+        && !stop.load(Ordering::Acquire)
+    {
+        write_smf(&dest, &mut report, kind as u16, ppqn as u16)?
+    } else {
+        dest.join("export")
+    };
     Ok((
         Batch {
             _root: root,
             folder,
-            from: dest.join("export"),
+            from,
         },
         report,
     ))
@@ -152,6 +210,18 @@ impl Desk {
         );
         if start < 0 || start >= end || end > s.end {
             return Err("Недопустимый диапазон");
+        }
+        if self
+            .state
+            .music
+            .console
+            .iter()
+            .flat_map(|r| &r.slots)
+            .any(|s| s.soundfont_missing)
+        {
+            return Err(
+                "Нет банка SoundFont. Выберите другой SF2 в меню инструмента перед экспортом",
+            );
         }
         // The worker reopens the session on the offline backend. A
         // live insert would have no external return there.
@@ -192,6 +262,22 @@ impl Desk {
         }
         let routes = a["routes"].as_array().ok_or("Нужен список полос")?;
         let midi = a["format"] == "midi";
+        if a.get("smf_type").is_some() || a.get("ppqn").is_some() {
+            if !midi
+                || !matches!(a["smf_type"].as_u64(), Some(0..=1))
+                || !matches!(a["ppqn"].as_u64(), Some(24..=32767))
+            {
+                return Err("Выберите SMF 0 или 1 и разрешение от 24 до 32767 PPQN");
+            }
+            let points = &self.state.music.tempos;
+            if points.iter().enumerate().any(|(i, p)| {
+                p.ramp && p.frame < end && points.get(i + 1).is_none_or(|next| next.frame > start)
+            }) {
+                return Err(
+                    "Для плавного изменения темпа выберите экспорт по отдельным выходам MIDI",
+                );
+            }
+        }
         if (midi && routes.is_empty())
             || routes.len() > 32
             || routes.iter().enumerate().any(|(i, id)| {
@@ -229,6 +315,7 @@ impl Desk {
         let host = self.host.clone();
         let prefix = self.state.music.windows_prefix.clone();
         let pending = ExportReport {
+            smf_map: None,
             measurement: None,
             measured_revision: None,
             state: "running".into(),

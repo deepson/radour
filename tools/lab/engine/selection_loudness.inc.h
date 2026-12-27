@@ -66,11 +66,32 @@ struct SelectionLoudness {
             if (done<=last || std::chrono::steady_clock::now ()>=deadline) ag.cancel ();
             last=done;
         });
-        analyze (ag);
+#ifdef RADOUR_RUST_ANALYSIS
+        SelectionMeter rust (session.sample_rate (), channels, length);
+        require (rust.valid (), "analysis_failed");
+        AnalysisGraph::SampleObserver observe = [&] (Sample const* samples, samplecnt_t n, uint32_t channel) {
+            require (rust.push (samples, n, channel), "analysis_failed");
+        };
+        analyze (ag,observe);
+        auto const fallback = rust.finish ();
+        require (!std::isnan (fallback), "analysis_failed");
+#else
+        analyze (ag,nullptr);
+#endif
         require (!ag.canceled () && last==length && ag.results ().size ()==1,"analysis_failed");
         auto const& entry=*ag.results ().begin ();
         require (entry.second && entry.second->n_samples==length,"analysis_failed");
         auto row=encode (*entry.second);
+        row["integrated_source"] = row["integrated_lufs"].is_null () ? Json (nullptr) : Json ("ardour");
+#ifdef RADOUR_RUST_ANALYSIS
+        // Ardour's Vamp histogram deliberately needs 50 gated observations.
+        // Leave its existing answers untouched. A short spoken line may still
+        // contain valid integrated windows of at least 400 ms.
+        if (row["integrated_lufs"].is_null () && std::isfinite (fallback)) {
+            row["integrated_lufs"] = fallback;
+            row["integrated_source"] = "radour";
+        }
+#endif
         row["track"]=track;
         row["region"]=region;
         row["name"]=entry.first;

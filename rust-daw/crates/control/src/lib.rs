@@ -72,6 +72,8 @@ impl Surface {
                 json!({"type":"array","minItems":min,"maxItems":1024,"uniqueItems":true,
                 "items":{"type":"array","minItems":6,"maxItems":6,"items":int(0,1000000000)}})
             };
+            let pattern = json!({"type":"array","maxItems":8,
+                "items":{"type":"array","minItems":52,"maxItems":52,"items":int(0,1920)}});
             let zone = json!({"type":"string","enum":["lower","upper"]});
             let quantize = json!({"clip":id,"before":chord(1),"start":{"type":"boolean"},"end":{"type":"boolean"},"start_grid":int(1,1920),"end_grid":int(1,1920),"threshold":int(-1920,1920),"strength":int(0,100),"swing":int(-250,250)});
             let mut mpe_quantize = quantize.clone();
@@ -210,6 +212,16 @@ impl Surface {
                     json!({"clip":id,"zone":zone,"mode":{"type":"string","enum":["change","copy","remove","insert"]},"before":chord(0),"after":chord(0)}),
                 ),
                 (
+                    "music.pattern_store",
+                    "Save or clear one session pattern bank (0..7). Supply the exact current music.snapshot.patterns[bank] as before. Each of up to 8 rows is [key,channel,size,step,v0,g0,a0,...,v15,g15,a15]. Key 0..127, channel 0..15, cycle size 1..16, step in ticks (120/240/480/960/1920). Cell velocity 0..127 (0 rest), gate 1..100 percent, accent 0..127 added to velocity. Short cycles retain hidden cells.",
+                    json!({"bank":int(0,7),"before":pattern,"after":pattern}),
+                ),
+                (
+                    "music.sequence",
+                    "Insert saved patterns as one native MIDI edit. Tick is relative to the clip. Each section is [bank 0..7, span in ticks, repeats 1..256]. Rows loop independently, phase resets each repeat. Up to 1024 notes. Reject collisions and partial tails. Linked clips share these notes. Later bank changes do not affect them.",
+                    json!({"clip":id,"tick":int(0,1000000000),"sections":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"array","minItems":3,"maxItems":3,"items":int(0,1000000000)}}}),
+                ),
+                (
                     "music.notes",
                     "Atomically insert, change, copy or remove notes in one linked clip. For insert use empty before and 1..1024 new after rows. Use exact [tick,key,length,velocity,channel,release] rows from music.snapshot for before. Supply one after row per note in the same order, preserving release velocity. For remove send an empty after array. For voicing replace one single-channel chord (1..16 pitches within 15 ticks of the new attack), preserving release velocity at common pitches. Reject overlaps and stale notes.",
                     json!({"clip":id,"mode":{"type":"string","enum":["change","copy","remove","voicing","insert"]},"before":chord(0),"after":chord(0)}),
@@ -284,6 +296,12 @@ impl Surface {
                     "format":{"type":"string","enum":["wav","bwf","flac","aiff","caf","w64"]},"bits":{"type":"integer","enum":[16,24,32]},
                     "normalize":{"type":"boolean"},"peak":{"type":"number","minimum":-60,"maximum":0},
                     "dither":{"type":"boolean"},"label":{"type":"string","minLength":1,"maxLength":96}}),
+                ),
+                (
+                    "export.smf",
+                    "Combine MIDI outputs in one file at the chosen PPQN. Type 0 merges ports in request order. Type 1 keeps one track per output and a conductor track. Includes the session tempo and meter in the sample interval [start,end). Requires stepped tempos without BBT markers. Channels are preserved. Watch session.status.export for the resulting file.",
+                    json!({"start":frame,"end":frame,"routes":{"type":"array","minItems":1,"maxItems":32,"uniqueItems":true,"items":id},
+                    "smf_type":int(0,1),"ppqn":int(24,32767),"label":{"type":"string","minLength":1,"maxLength":96}}),
                 ),
                 (
                     "export.midi",
@@ -567,6 +585,16 @@ impl Surface {
                     "clip.import",
                     "Copy audio or a batch of MIDI files from clip.inbox into the session. Use a track ID for consecutive placement, new for parallel tracks, sources for the source list.",
                     json!({"track":id,"at":frame,"files":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":128}}}),
+                ),
+                (
+                    "clip.import_pcm",
+                    "Copy selected PCM audio from clip.inbox using explicit offline Rust conversion to the session rate. Choose standard or high quality. Converted files are float WAV. Valid BWF TimeReference is rescaled but placement uses at. Same rate bypasses conversion. One undo.",
+                    json!({"track":id,"at":frame,"quality":{"type":"string","enum":["standard","high"]},"files":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":128}}}),
+                ),
+                (
+                    "clip.import_bwf",
+                    "Place each stamped WAV/RF64 at its BWF TimeReference in the session sample clock. A track ID or new. An absent, invalid or out-of-range timestamp aborts the whole batch. No implicit playhead fallback.",
+                    json!({"track":id,"quality":{"type":"string","enum":["native","standard","high"]},"files":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":128}}}),
                 ),
                 (
                     "clip.import_midi",
@@ -1264,6 +1292,11 @@ impl Surface {
                     "console.pin",
                     "Wire audio on an effect. Zero-based instance and pin. For in/out, channel is the strip input/output. Sidechain inputs follow normal inputs. For thru, instance=0, pin=strip output and channel=strip input. An output has one driver.",
                     json!({"route":id,"slot":id,"path":{"type":"string","enum":["in","out","thru"]},"instance":int(0,63),"pin":int(0,511),"channel":int(0,127),"enabled":{"type":"boolean"}}),
+                ),
+                (
+                    "console.soundfont",
+                    "Replace a stereo ACE Reasonable Synth or ACE Fluid Synth with ACE Fluid Synth using a session Import file. Use a plain SF2 filename from music.snapshot.soundfonts. Stopped only. The bank is copied into the new insert for portable session recall.",
+                    json!({"route":id,"slot":id,"file":{"type":"string","minLength":5,"maxLength":200}}),
                 ),
                 (
                     "console.instrument",
@@ -2003,6 +2036,21 @@ impl Surface {
                     json!({"token":{"type":"string","minLength":64,"maxLength":64},"frame":frame,"area":{"type":"array","minItems":4,"maxItems":4,"items":int(0,1000000)},"text":{"type":"string","minLength":1,"maxLength":768}}),
                 ),
                 (
+                    "review.copy_frame",
+                    "Read one open picture note as an opaque local packet for another cut of the same original. No paths, pixels or system clipboard access.",
+                    json!({"id":{"type":"string","minLength":32,"maxLength":32}}),
+                ),
+                (
+                    "review.preview_frame",
+                    "Check a review.copy_frame packet in this linked cut. Returns the local position, note and token. No mutation. Rejects repeated, cropped or missing pictures.",
+                    json!({"packet":{"type":"string","minLength":1,"maxLength":4096}}),
+                ),
+                (
+                    "review.paste_frame",
+                    "Attach one open picture note in this stopped cut. Confirm the same packet, token and position.frame from review.preview_frame. Retains the shared ID, statuses remain local. Undo via edit.undo.",
+                    json!({"packet":{"type":"string","minLength":1,"maxLength":4096},"frame":frame,"token":{"type":"string","minLength":64,"maxLength":64}}),
+                ),
+                (
                     "review.resolve",
                     "Resolve or reopen one existing note at the revision returned by review.list. No media edits. Stopped. Undo via edit.undo.",
                     json!({"token":{"type":"string","minLength":64,"maxLength":64},"id":{"type":"string","minLength":32,"maxLength":32},"resolved":{"type":"boolean"}}),
@@ -2071,6 +2119,8 @@ impl Surface {
                         name,
                         "cue.list"
                             | "review.list"
+                            | "review.copy_frame"
+                            | "review.preview_frame"
                             | "cue.inbox"
                             | "workspace.rta_frame"
                             | "workspace.response_frame"
@@ -2336,6 +2386,12 @@ mod live_catalog {
             for (field, spec) in tool.fields.as_object().unwrap() {
                 args[field] = match spec["type"].as_str() {
                     Some("array") if spec["items"]["type"] == "string" => json!(["1"]),
+                    Some("array") if spec["items"]["minItems"] == 52 => {
+                        let mut row = vec![36, 9, 16, 480];
+                        row.extend([90, 75, 0].repeat(16));
+                        json!([row])
+                    }
+                    Some("array") if spec["items"]["minItems"] == 3 => json!([[0, 1920, 1]]),
                     Some("array") if spec["items"]["minItems"] == 6 => {
                         json!([[0, 60, 960, 90, 0, 64]])
                     }
@@ -2364,7 +2420,7 @@ mod live_catalog {
     #[test]
     fn no_remote_arming_and_strict_live_values() {
         let tools = Surface::Live.catalog();
-        assert_eq!(tools.len(), 397);
+        assert_eq!(tools.len(), 406);
         let bits = json!({"type":"integer","enum":[16,24,32]});
         assert!(Tool::valid_field(&bits, &json!(24)));
         for invalid in [json!(17), json!("24"), json!(24.5)] {
@@ -2398,6 +2454,29 @@ mod live_catalog {
                 .is_ok()
         );
         assert!(chase.validate(&json!({"route":"42","enabled":1})).is_err());
+        let store = get("music.pattern_store");
+        let mut lane = vec![36, 9, 16, 480];
+        lane.extend([0, 75, 0].repeat(16));
+        assert!(
+            store
+                .validate(&json!({"bank":7,"before":[],"after":[lane]}))
+                .is_ok()
+        );
+        lane.pop();
+        assert!(
+            store
+                .validate(&json!({"bank":7,"before":[],"after":[lane]}))
+                .is_err()
+        );
+        let seq = get("music.sequence");
+        assert!(
+            seq.validate(&json!({"clip":"42","tick":0,"sections":[[0,28800,1],[1,1920,2]]}))
+                .is_ok()
+        );
+        assert!(
+            seq.validate(&json!({"clip":"42","tick":0,"sections":[[0,28800]]}))
+                .is_err()
+        );
         let entry = get("workspace.step_entry");
         let mut settings = json!({"clip":"42","action":"configure","tick":0,
             "denominator":8,"shape":"triplet","chord":false});
@@ -2468,6 +2547,9 @@ mod live_catalog {
         assert!(patch.validate(&data).is_err());
         let packet = json!({"track":"213","slot":"418","indices":[8,12,24],"values":[0.33,0.5,1.],"held":true});
         assert!(get("review.list").read_only);
+        assert!(get("review.copy_frame").read_only);
+        assert!(get("review.preview_frame").read_only);
+        assert!(!get("review.paste_frame").read_only);
         assert!(!get("review.take").read_only);
         assert!(!get("review.cue").read_only);
         assert!(!get("review.frame").read_only);
@@ -2570,6 +2652,18 @@ mod live_catalog {
                 .is_err()
         );
         assert!(get("clip.inbox").read_only);
+        let pcm = get("clip.import_pcm");
+        assert!(!pcm.read_only);
+        let mut files = json!({"track":"new","at":0,"quality":"high","files":["voice.wav"]});
+        assert!(pcm.validate(&files).is_ok());
+        files["quality"] = json!("auto");
+        assert!(pcm.validate(&files).is_err());
+        let bwf = get("clip.import_bwf");
+        assert!(!bwf.read_only);
+        let mut stamped = json!({"track":"new","quality":"native","files":["field.wav"]});
+        assert!(bwf.validate(&stamped).is_ok());
+        stamped["at"] = json!(0);
+        assert!(bwf.validate(&stamped).is_err());
         let midi = get("clip.import_midi");
         assert!(!midi.read_only);
         let mut placement = json!({"track":"new","at":0,"files":["Band.mid"],"instrument":"reasonable","split":false});

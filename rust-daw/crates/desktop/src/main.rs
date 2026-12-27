@@ -1,6 +1,8 @@
 use gpui::TaskExt;
 mod ardour;
+mod delivery;
 mod music_import;
+mod passes;
 mod ui;
 mod video;
 use daw_lab_audio::{Cache, Pcm, media};
@@ -23,8 +25,15 @@ const VERSION: &str = include_str!("../../../../VERSION");
 const USAGE: &str = "Radour · Rust / GPUI
   daw-lab --version
   daw-lab --recover-take JOURNAL --out DIR
+  daw-lab --encode-set FILE.wav --out NEW_DIR --formats flac,opus,mp3,vorbis [--quality compact|standard|high]
+  daw-lab --list-passes FILE.wav
+  daw-lab --split-passes FILE.wav --out NEW_DIR
+  daw-lab --recover-passes FILE.partial --out NEW.wav
   daw-lab --list-playlists FILE.ardour
-  daw-lab --render-playlist FILE.ardour TRACK_ID --out FILE.wav [--range START END]
+  daw-lab --list-takes FILE.ardour TRACK_ID
+  daw-lab --analyze-playlist FILE.ardour TRACK_ID [--range START END] [--layout F,F,F,LFE,S,S] [--profile FILE.jsonl]
+  daw-lab --compare-takes FILE.ardour REGION_A REGION_B --fps 60/1 [--ceiling -1] [--out AB.wav]
+  daw-lab --render-playlist FILE.ardour TRACK_ID --out FILE [--container wav|aiff|caf|w64] [--range START END] [--bwf] [--format f32|s16|s24] [--tpdf-seed N] [--normalize LUFS --ceiling DBTP [--layout F,F]]
 --render-playlist сохраняет аудиорегионы до микшера. Границы в отсчётах, END не включён.
   daw-lab --new NAME [--out DIR] [--mcp | --lua SCRIPT.lua]
   daw-lab --ardour FILE.ardour --live [--video VIDEO [--montage] [--append-video VIDEO [--append-subs FILE]]...] [--subs FILE.ass|FILE.srt] [--speaker REGEX] [--lead-ms N] [--latency-frames N] [--out DIR] [--mcp | --lua SCRIPT.lua]
@@ -51,6 +60,17 @@ fn text(p: &Path) -> media::Result<String> {
 }
 fn run() -> media::Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
+    if args
+        .peek()
+        .and_then(|a| a.to_str())
+        .is_some_and(|a| matches!(a, "--list-passes" | "--split-passes" | "--recover-passes"))
+    {
+        return passes::run(args);
+    }
+    if args.peek().is_some_and(|s| s == "--encode-set") {
+        args.next();
+        return delivery::run(args);
+    }
     if args.peek().is_some_and(|s| s == "--list-playlists") {
         args.next();
         let path = next(&mut args)?;
@@ -58,6 +78,85 @@ fn run() -> media::Result<()> {
             return Err(USAGE.into());
         }
         return ardour::playlist::list(&path);
+    }
+    if args.peek().is_some_and(|s| s == "--list-takes") {
+        args.next();
+        let path = next(&mut args)?;
+        let track = args
+            .next()
+            .and_then(|s| s.into_string().ok())
+            .ok_or(USAGE)?;
+        if args.next().is_some() {
+            return Err(USAGE.into());
+        }
+        return ardour::playlist::levels::list_takes(&path, &track);
+    }
+    if args.peek().is_some_and(|s| s == "--analyze-playlist") {
+        args.next();
+        let path = next(&mut args)?;
+        let track = args
+            .next()
+            .and_then(|s| s.into_string().ok())
+            .ok_or(USAGE)?;
+        let mut range = None;
+        let mut layout = None;
+        let mut profile = None;
+        while let Some(flag) = args.next() {
+            if flag == "--range" && range.is_none() {
+                let mut sample = || {
+                    args.next()
+                        .and_then(|s| s.to_str()?.parse::<i64>().ok())
+                        .ok_or(USAGE)
+                };
+                range = Some((sample()?, sample()?));
+            } else if flag == "--profile" && profile.is_none() {
+                profile = Some(next(&mut args)?);
+            } else if flag == "--layout" && layout.is_none() {
+                layout = Some(
+                    args.next()
+                        .and_then(|s| s.into_string().ok())
+                        .ok_or(USAGE)?,
+                );
+            } else {
+                return Err(USAGE.into());
+            }
+        }
+        return ardour::playlist::levels::analyze(
+            &path,
+            &track,
+            range,
+            layout.as_deref(),
+            profile.as_deref(),
+        );
+    }
+    if args.peek().is_some_and(|s| s == "--compare-takes") {
+        args.next();
+        let path = next(&mut args)?;
+        let mut word = || args.next().and_then(|s| s.into_string().ok()).ok_or(USAGE);
+        let a = word()?;
+        let b = word()?;
+        if word()? != "--fps" {
+            return Err(USAGE.into());
+        }
+        let fps = word()?;
+        let (num, den) = fps.split_once('/').unwrap_or((&fps, "1"));
+        let fps = [num.parse()?, den.parse()?];
+        let mut ceiling = None;
+        let mut out = None;
+        while let Some(flag) = args.next() {
+            if flag == "--out" && out.is_none() {
+                out = Some(next(&mut args)?);
+            } else if flag == "--ceiling" && ceiling.is_none() {
+                ceiling = Some(
+                    args.next()
+                        .and_then(|s| s.to_str()?.parse::<f64>().ok())
+                        .ok_or(USAGE)?,
+                );
+            } else {
+                return Err(USAGE.into());
+            }
+        }
+        return ardour::playlist::levels::compare(&path, [&a, &b], fps, ceiling, out.as_deref());
     }
     if args.peek().is_some_and(|s| s == "--render-playlist") {
         args.next();
@@ -70,22 +169,81 @@ fn run() -> media::Result<()> {
             return Err(USAGE.into());
         }
         let out = next(&mut args)?;
-        let range = match args.next() {
-            None => None,
-            Some(flag) if flag == "--range" => {
+        use daw_lab_audio::wave::{Encoding, writer::Container};
+        let mut container = None;
+        let mut range = None;
+        let mut encoding = None;
+        let mut bwf = false;
+        let mut tpdf_seed = None;
+        let mut target = None;
+        let mut ceiling = None;
+        let mut layout = None;
+        while let Some(flag) = args.next() {
+            if flag == "--range" && range.is_none() {
                 let mut sample = || {
                     args.next()
                         .and_then(|s| s.to_str()?.parse::<i64>().ok())
                         .ok_or(USAGE)
                 };
-                Some((sample()?, sample()?))
+                range = Some((sample()?, sample()?));
+            } else if flag == "--container" && container.is_none() {
+                container = Some(match args.next().as_deref().and_then(|s| s.to_str()) {
+                    Some("wav") => Container::Wav,
+                    Some("aiff") => Container::Aiff,
+                    Some("caf") => Container::Caf,
+                    Some("w64") => Container::Wave64,
+                    _ => return Err(USAGE.into()),
+                });
+            } else if flag == "--format" && encoding.is_none() {
+                encoding = Some(match args.next().as_deref().and_then(|s| s.to_str()) {
+                    Some("f32") => Encoding::F32,
+                    Some("s16") => Encoding::I16,
+                    Some("s24") => Encoding::I24,
+                    _ => return Err(USAGE.into()),
+                });
+            } else if flag == "--normalize" && target.is_none() {
+                target = Some(
+                    args.next()
+                        .and_then(|s| s.to_str()?.parse::<f64>().ok())
+                        .ok_or(USAGE)?,
+                );
+            } else if flag == "--ceiling" && ceiling.is_none() {
+                ceiling = Some(
+                    args.next()
+                        .and_then(|s| s.to_str()?.parse::<f64>().ok())
+                        .ok_or(USAGE)?,
+                );
+            } else if flag == "--layout" && layout.is_none() {
+                layout = Some(
+                    args.next()
+                        .and_then(|s| s.into_string().ok())
+                        .ok_or(USAGE)?,
+                );
+            } else if flag == "--bwf" && !bwf {
+                bwf = true;
+            } else if flag == "--tpdf-seed" && tpdf_seed.is_none() {
+                tpdf_seed = Some(
+                    args.next()
+                        .and_then(|s| s.to_str()?.parse::<u64>().ok())
+                        .ok_or(USAGE)?,
+                );
+            } else {
+                return Err(USAGE.into());
             }
+        }
+        let normalize = match (target, ceiling) {
+            (Some(t), Some(c)) => Some((t, c, layout)),
+            (None, None) if layout.is_none() => None,
             _ => return Err(USAGE.into()),
         };
-        if args.next().is_some() {
-            return Err(USAGE.into());
-        }
-        return ardour::playlist::render(&path, &track, &out, range);
+        let format = ardour::playlist::Format {
+            container: container.unwrap_or(Container::Wav),
+            normalize,
+            encoding: encoding.unwrap_or(Encoding::F32),
+            bwf,
+            tpdf_seed,
+        };
+        return ardour::playlist::render(&path, &track, &out, range, format);
     }
     if args.peek().is_some_and(|s| s == "--recover-take") {
         args.next();

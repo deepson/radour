@@ -420,6 +420,7 @@ Json console () const {
             slots.push_back ({{"id", p->id ().to_s ()}, {"name", p->name ()}, {"kind", kind},
                 {"frozen",freeze && freeze->freeze_includes (p->id ())}, {"pins",pin_snapshot (fx)},
                 {"aux", aux_snapshot (p)}, {"port_insert",insert_snapshot (pi)}, {"alias", fx ? insert_label (p->id ().to_s ()) : ""},
+                {"soundfont",bank_label (fx)}, {"soundfont_missing",missing_sf2 (session,fx)},
                 {"uri", fx && fx->plugin () ? fx->plugin ()->unique_id () : ""},
                 {"enabled", p->enabled ()}, {"inputs", p->input_streams ().n_audio ()},
                 {"outputs", p->output_streams ().n_audio ()},
@@ -431,7 +432,7 @@ Json console () const {
                 {"vst3",fx && fx->plugin () && fx->plugin ()->get_info ()->type==VST3},
                 {"latency",fx ? fx->signal_latency () : pi ? pi->effective_latency () : 0},
                 {"meters", effect (p) ? meter_ports (fx) : Json::array ()},
-                {"controls", effect (p) ? strip_controls (fx) : mix_lanes (r,p)}});
+                {"controls", effect (p) || is_fluid (fx) ? strip_controls (fx) : mix_lanes (r,p)}});
         }
         auto audio_track=std::dynamic_pointer_cast<AudioTrack> (r);
         auto track=std::dynamic_pointer_cast<Track> (r);
@@ -1105,7 +1106,7 @@ void console_edit (Json const& a, uint64_t& revision) {
     // separately by place_effect and are safe.
     static std::set<std::string> const reshape={
         "console.insert_chain","console.insert","console.insert_at","console.clone","console.clone_at",
-        "console.remove","console.instrument","console.pin_count","console.pin_sidechain","console.strict_io"
+        "console.remove","console.instrument","console.soundfont","console.pin_count","console.pin_sidechain","console.strict_io"
     };
     if (reshape.count (a["op"].get<std::string> ()) ||
         (a["op"]=="console.pin_memory" && a.contains ("mode") && a["mode"]=="recall") ||
@@ -1464,12 +1465,14 @@ void console_edit (Json const& a, uint64_t& revision) {
         }
         if (a["op"]=="device.pin_patch")
             return device_key (a,pin_target (r,a["slot"].get<std::string> ()),revision);
-        if (a["op"]=="console.instrument")
+        if (a["op"]=="console.instrument" || a["op"]=="console.soundfont")
             return change_instrument (r,pin_target (r,a["slot"].get<std::string> ()),a,revision);
         if (a["op"].get<std::string> ().rfind ("console.pin",0)==0)
             return pin_edit (a,r,pin_target (r,a["slot"].get<std::string> ()),revision);
-        require (it != old.end () && effect (*it), "unknown_effect");
+        require (it != old.end (), "unknown_effect");
         auto fx = std::dynamic_pointer_cast<PluginInsert> (*it);
+        require (effect (*it) || (is_fluid (fx) && (a["op"]=="console.value" || a["op"]=="console.parameter")),
+                 "unknown_effect");
         auto id = fx->id ().to_s ();
         if (a["op"] == "console.alias") {
             require (a.contains ("name") && a["name"].is_string (), "invalid_name");
@@ -1547,8 +1550,9 @@ void console_edit (Json const& a, uint64_t& revision) {
             auto val = native ? input : c->interface_to_internal (input);
             if (native) native_value (c,val);
             require (writable (c) && std::isfinite (val) && val >= c->lower () && val <= c->upper (), "protected_control");
-            edit ({[this,r,id,port] (double v) {
-                auto target = find_effect (r,id)->automation_control (Evoral::Parameter (PluginAutomation,0,port));
+            edit ({[this,r,id,port,fluid=is_fluid (fx)] (double v) {
+                auto p = fluid ? pin_target (r,id) : find_effect (r,id);
+                auto target = p->automation_control (Evoral::Parameter (PluginAutomation,0,port));
                 require (writable (target), "protected_control");
                 target->set_value (v,PBD::Controllable::NoGroup);
                 session.set_dirty ();

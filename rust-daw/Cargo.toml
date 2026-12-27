@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/octet", "crates/core", "crates/audio", "crates/desktop", "crates/film", "crates/control", "crates/cues", "crates/collab", "crates/browser"]
+members = ["crates/analysis", "crates/octet", "crates/core", "crates/audio", "crates/desktop", "crates/film", "crates/control", "crates/cues", "crates/collab", "crates/browser"]
 exclude = ["vendor/gpui_platform_linux"]
 resolver = "3"
 default-members = ["crates/desktop", "crates/film", "crates/control"]

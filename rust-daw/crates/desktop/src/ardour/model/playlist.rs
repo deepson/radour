@@ -4,7 +4,13 @@
 //! AudioRegion::_set_state and get_state in libs/ardour/audioregion.cc,
 //! Playlist::relayer in libs/ardour/playlist.cc and the session model
 //! supply the source conventions. See CREDITS.md and the layer/fade ports.
-use super::{Region, Session, attr, child, ticks};
+use super::{Region, Session, attr, child, recovery_pending, ticks};
+#[cfg(unix)]
+use daw_lab_audio::library::SourceVersion;
+use daw_lab_audio::wave::{
+    Encoding,
+    writer::{Container, Spec, WaveWriter},
+};
 use daw_lab_audio::{
     automation::Curve,
     media::Result,
@@ -16,11 +22,14 @@ use daw_lab_audio::{
         playlist::{Placement, PreparedPlaylist},
     },
 };
+#[cfg(not(unix))]
+use portable::SourceVersion;
 use roxmltree::{Document, Node};
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::BufWriter;
 use std::path::Path;
+
+pub(crate) mod levels;
 
 const PAGE: usize = 4096;
 const MAX_SEGMENTS: usize = 1 << 20;
@@ -226,13 +235,44 @@ fn prepare(
     ))
 }
 
+// Outside Unix we can only check length and modification time portably.
+#[cfg(not(unix))]
+mod portable {
+    use std::{
+        fs::File,
+        io,
+        path::{Path, PathBuf},
+        time::SystemTime,
+    };
+
+    #[derive(PartialEq)]
+    pub(super) struct SourceVersion(PathBuf, u64, SystemTime);
+    impl SourceVersion {
+        pub(super) fn open(path: &Path) -> io::Result<(File, Self)> {
+            let file = File::open(path)?;
+            let info = file.metadata()?;
+            if !info.is_file() || !path.symlink_metadata()?.is_file() {
+                return Err(io::Error::other("expected regular file"));
+            }
+            Ok((file, Self(path.to_owned(), info.len(), info.modified()?)))
+        }
+        pub(super) fn verify(&self) -> io::Result<()> {
+            if &Self::open(&self.0)?.1 != self {
+                return Err(io::Error::other("source changed"));
+            }
+            Ok(())
+        }
+    }
+}
+
 struct TrackReader {
     disk: DiskPlaylist<File>,
+    sources: Vec<SourceVersion>,
     channels: usize,
     end: i64,
 }
 
-fn reader(session: &Session, id: &str) -> Result<TrackReader> {
+fn reader(session: &Session, id: &str, isolate: Option<&str>) -> Result<TrackReader> {
     let track = session
         .tracks
         .iter()
@@ -263,8 +303,14 @@ fn reader(session: &Session, id: &str) -> Result<TrackReader> {
         .ok_or("Нет плейлиста")?;
     let mut nodes = list.children().filter(|n| n.has_tag_name("Region"));
     let regions = &session.regions[track.regions.clone()];
-    let channels = regions.first().ok_or("Пустой плейлист")?.channels.len();
+    let channels = regions
+        .iter()
+        .find(|r| isolate.is_none_or(|id| id == r.id))
+        .ok_or("Плейлист пуст или дубль не найден")?
+        .channels
+        .len();
     let mut files = vec![];
+    let mut sources = vec![];
     let mut index = HashMap::new();
     let mut inputs = vec![];
     let mut spans = vec![];
@@ -273,16 +319,25 @@ fn reader(session: &Session, id: &str) -> Result<TrackReader> {
     let mut budget = MAX_EVENTS;
     for r in regions {
         let n = nodes.next().ok_or("Пропущен регион")?;
-        if attr(n, "id")? != r.id || r.channels.len() != channels {
+        if attr(n, "id")? != r.id {
+            return Err("Изменённый порядок регионов".into());
+        }
+        if isolate.is_some_and(|id| id != r.id) {
+            continue;
+        }
+        if r.channels.len() != channels {
             return Err("Смешанные каналы или изменённый порядок регионов".into());
         }
-        let (span, p) = prepare(n, r, unit, enabled, &mut budget)
+        let (span, mut p) = prepare(n, r, unit, enabled, &mut budget)
             .map_err(|e| format!("Регион {} · {e}", r.id))?;
         end = end.max(
             span.start
                 .checked_add(span.length)
                 .ok_or("Слишком длинная дорожка")?,
         );
+        if isolate.is_some() {
+            p.audible = true;
+        }
         spans.push(span);
         placements.push(p);
         let mut row = vec![];
@@ -291,7 +346,9 @@ fn reader(session: &Session, id: &str) -> Result<TrackReader> {
                 Some(&i) => i,
                 None => {
                     let i = files.len();
-                    files.push(File::open(&src.file)?);
+                    let (file, version) = SourceVersion::open(&src.file)?;
+                    files.push(file);
+                    sources.push(version);
                     index.insert(&src.file, i);
                     i
                 }
@@ -315,13 +372,58 @@ fn reader(session: &Session, id: &str) -> Result<TrackReader> {
         p.layer = z;
     }
     let plan = PreparedPlaylist::new(placements, MAX_SEGMENTS)?;
-    let disk = DiskPlaylist::new(plan, files, inputs, session.rate, channels, PAGE)
+    let disk = DiskPlaylist::from_files(plan, files, inputs, session.rate, channels, PAGE)
         .map_err(|e| format!("Не удалось открыть звуковые источники · {e:?}"))?;
     Ok(TrackReader {
         disk,
+        sources,
         channels,
         end,
     })
+}
+
+impl TrackReader {
+    fn blocks(
+        &mut self,
+        (start, end): (i64, i64),
+        mut sink: impl FnMut(&mut [f32]) -> Result<()>,
+    ) -> Result<()> {
+        if start < 0 || end <= start || end - start > i64::from(u32::MAX) {
+            return Err("Нужен непустой диапазон до 4294967295 отсчётов".into());
+        }
+        let mut channel = vec![0_f32; PAGE];
+        let mut pcm = vec![0_f32; PAGE * self.channels];
+        let mut at = start;
+        while at < end {
+            let n = (end - at).min(PAGE as i64) as usize;
+            let block = &mut pcm[..n * self.channels];
+            for c in 0..self.channels {
+                self.disk
+                    .read(c, at, &mut channel[..n])
+                    .map_err(|e| format!("Ошибка чтения на позиции {at} · {e:?}"))?;
+                for (&value, frame) in channel[..n]
+                    .iter()
+                    .zip(block.chunks_exact_mut(self.channels))
+                {
+                    if !value.is_finite() {
+                        return Err("Недопустимый отсчёт".into());
+                    }
+                    frame[c] = value;
+                }
+            }
+            sink(block)?;
+            at += n as i64;
+        }
+        Ok(())
+    }
+}
+
+fn session_for_audio(path: &Path) -> Result<Session> {
+    let s = Session::open(path)?;
+    if s.recovery {
+        return Err("Сначала восстановите незавершённый дубль в копии сессии".into());
+    }
+    Ok(s)
 }
 
 pub(crate) fn list(path: &Path) -> Result<()> {
@@ -342,70 +444,165 @@ pub(crate) fn list(path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn render(path: &Path, id: &str, out: &Path, range: Option<(i64, i64)>) -> Result<()> {
+fn verify_inputs(s: &Session, path: &Path, sources: &[SourceVersion]) -> Result<()> {
+    for version in sources {
+        version
+            .verify()
+            .map_err(|e| format!("Звуковой источник изменён или недоступен · {e}"))?;
+    }
+    if path.canonicalize()? != s.file || !s.same_file(path)? {
+        return Err("Сессия изменена во время рендера".into());
+    }
+    if recovery_pending(s.file.parent().ok_or("Нет папки сессии")?)? {
+        return Err("Во время рендера появилась незавершённая запись".into());
+    }
+    Ok(())
+}
+
+fn destination(
+    out: &Path,
+    container: Container,
+    encoding: Encoding,
+) -> Result<tempfile::NamedTempFile> {
+    let extensions: &[&str] = match (container, encoding) {
+        (Container::Wav, _) => &["wav"],
+        (Container::Aiff, Encoding::F32) => &["aifc"],
+        (Container::Aiff, _) => &["aif", "aiff"],
+        (Container::Caf, _) => &["caf"],
+        (Container::Wave64, _) => &["w64"],
+    };
     if !out
         .extension()
-        .is_some_and(|x| x.eq_ignore_ascii_case("wav"))
+        .is_some_and(|x| extensions.iter().any(|e| x.eq_ignore_ascii_case(e)))
         || out.try_exists()?
     {
-        return Err("Выберите новый файл .wav".into());
-    }
-    let s = Session::open(path)?;
-    if s.recovery {
-        return Err("Сначала восстановите незавершённый дубль в копии сессии".into());
-    }
-    let mut playlist = reader(&s, id)?;
-    let (start, end) = range.unwrap_or((0, playlist.end));
-    let channels = playlist.channels;
-    if start < 0
-        || end <= start
-        || (end - start) as u64 > (u32::MAX as u64 - 128) / (channels as u64 * 4)
-    {
-        return Err("Нужен непустой диапазон в пределах размера WAV".into());
+        return Err(format!("Выберите новый файл .{}", extensions[0]).into());
     }
     let dir = out
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-    let mut wav = hound::WavWriter::new(
-        BufWriter::new(temp.as_file_mut()),
-        hound::WavSpec {
-            channels: channels.try_into()?,
-            sample_rate: s.rate,
-            bits_per_sample: 32,
-            sample_format: hound::SampleFormat::Float,
-        },
-    )?;
-    let mut buffers = vec![vec![0_f32; PAGE]; channels];
-    let mut at = start;
-    while at < end {
-        let n = (end - at).min(PAGE as i64) as usize;
-        for (c, b) in buffers.iter_mut().enumerate() {
-            playlist
-                .disk
-                .read(c, at, &mut b[..n])
-                .map_err(|e| format!("Ошибка чтения на позиции {at} · {e:?}"))?;
-        }
-        for j in 0..n {
-            for b in &buffers {
-                if !b[j].is_finite() {
-                    return Err("Недопустимый отсчёт".into());
-                }
-                wav.write_sample(b[j])?;
-            }
-        }
-        at += n as i64;
+    Ok(tempfile::NamedTempFile::new_in(dir)?)
+}
+
+pub(crate) struct Format {
+    pub container: Container,
+    pub encoding: Encoding,
+    pub bwf: bool,
+    pub tpdf_seed: Option<u64>,
+    pub normalize: Option<(f64, f64, Option<String>)>,
+}
+
+pub(crate) fn render(
+    path: &Path,
+    id: &str,
+    out: &Path,
+    range: Option<(i64, i64)>,
+    format: Format,
+) -> Result<()> {
+    let s = session_for_audio(path)?;
+    let mut playlist = reader(&s, id, None)?;
+    let (start, end) = range.unwrap_or((0, playlist.end));
+    let channels = playlist.channels;
+    if start < 0 || end <= start {
+        return Err("Нужен непустой диапазон".into());
     }
-    wav.finalize()?;
+    if format.encoding == Encoding::F32 && format.tpdf_seed.is_some() {
+        return Err("Дизеринг применим только к s16 и s24".into());
+    }
+    let spec = Spec {
+        rate: s.rate,
+        channels: channels.try_into()?,
+        frames: (end - start) as u64,
+        encoding: format.encoding,
+        time_reference: format.bwf.then_some(start as u64),
+        tpdf_seed: format.tpdf_seed,
+    };
+    if format.bwf && format.container != Container::Wav {
+        return Err("Метка BWF поддерживается только в WAV и RF64".into());
+    }
+    let expected = spec.file_bytes_for(format.container)?;
+    let mut temp = destination(out, format.container, spec.encoding)?;
+    let mut normalization = format
+        .normalize
+        .map(|(target, ceiling, layout)| {
+            levels::Normalization::prepare(
+                &mut playlist,
+                s.rate,
+                (start, end),
+                target,
+                ceiling,
+                layout.as_deref(),
+            )
+        })
+        .transpose()?;
+    let mut wav = WaveWriter::new_in(temp.as_file_mut(), spec, format.container)?;
+    playlist.blocks((start, end), |pcm| {
+        if let Some(n) = normalization.as_mut() {
+            n.apply(pcm)?;
+        }
+        wav.write_interleaved(pcm)?;
+        Ok(())
+    })?;
+    let report = wav.finish()?;
     temp.as_file().sync_all()?;
-    if !s.same_file(path)? {
-        return Err("Сессия изменена во время рендера".into());
+    if temp.as_file().metadata()?.len() != expected || report.frames != spec.frames {
+        return Err("Неполный файл после рендера".into());
     }
+    let layout = spec.verify_header(format.container, temp.as_file_mut())?;
+    let name = match (format.container, spec.encoding) {
+        (Container::Wav, _) if report.rf64 => "RF64",
+        (Container::Wav, _) => "WAV",
+        (Container::Aiff, Encoding::F32) => "AIFC",
+        (Container::Aiff, _) => "AIFF",
+        (Container::Caf, _) => "CAF",
+        (Container::Wave64, _) => "Wave64",
+    };
+    let levels = normalization
+        .map(|n| n.verify(temp.as_file_mut(), spec, layout))
+        .transpose()?;
+    verify_inputs(&s, path, &playlist.sources)?;
     temp.persist_noclobber(out)?;
+    if let Some(levels) = levels {
+        println!(
+            "{}",
+            serde_json::json!({"frames":report.frames,"rf64":report.rf64,"container":name,
+            "saturated_samples":report.saturated_samples,"normalization":levels})
+        );
+        return Ok(());
+    }
     println!(
-        "{} Гц · {} каналов · [{}, {}) · до обработки дорожки",
-        s.rate, channels, start, end
+        "{} Гц · {} каналов · [{}, {}) · до обработки дорожки · {} {:?}{} · ограничено отсчётов {}",
+        s.rate,
+        channels,
+        start,
+        end,
+        name,
+        spec.encoding,
+        if format.bwf { " BWF" } else { "" },
+        report.saturated_samples
     );
     Ok(())
+}
+
+#[test]
+fn recheck_both_media_and_recovery_before_wav_publication() {
+    use std::fs;
+    let (_tmp, s) = crate::ardour::tests::fixture();
+    let dir = s.file.parent().unwrap();
+    let media = &s.regions[0].channels[0].file;
+    let (_f, version) = SourceVersion::open(media).unwrap();
+    let check = || verify_inputs(&s, &s.file, std::slice::from_ref(&version));
+    assert!(check().is_err());
+    fs::remove_file(dir.join("Studio.pending")).unwrap();
+    check().unwrap();
+    fs::write(dir.join("Take.reclog"), "started").unwrap();
+    assert!(check().is_err());
+    fs::remove_file(dir.join("Take.reclog")).unwrap();
+    fs::write(&s.file, "changed").unwrap();
+    assert!(check().is_err());
+    fs::write(&s.file, s.xml.as_bytes()).unwrap();
+    check().unwrap();
+    fs::write(media, "changed").unwrap();
+    assert!(check().is_err());
 }

@@ -125,6 +125,17 @@ fn directory(p: &Path) -> Result<()> {
     }
     Ok(())
 }
+fn recovery_pending(root: &Path) -> Result<bool> {
+    for entry in fs::read_dir(root)? {
+        if matches!(
+            entry?.path().extension().and_then(|s| s.to_str()),
+            Some("pending" | "reclog")
+        ) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
 fn read_xml(p: &Path) -> Result<String> {
     regular(p)?;
     let mut xml = String::new();
@@ -168,12 +179,7 @@ impl Session {
             }
         }
         let media = media.ok_or("Нет interchange для сессии")?;
-        let recovery = fs::read_dir(root)?.filter_map(|x| x.ok()).any(|x| {
-            matches!(
-                x.path().extension().and_then(|s| s.to_str()),
-                Some("pending" | "reclog")
-            )
-        });
+        let recovery = recovery_pending(root)?;
         let xml: Arc<str> = read_xml(&file)?.into();
         let doc = Document::parse(&xml)?;
         let session = doc.root_element();

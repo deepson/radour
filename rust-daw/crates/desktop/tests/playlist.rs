@@ -146,3 +146,427 @@ fn refuse_unrepresentable_audio_and_incomplete_recovery() {
     run(dir, CMD, false);
     assert_eq!(fs::read_dir(dir).unwrap().count(), 3);
 }
+
+#[test]
+fn report_and_compare_two_overlapping_takes_without_mutating_the_project() {
+    let tmp = fixture();
+    let dir = tmp.path();
+    let source = dir.join("interchange/Studio/audiofiles/recording.wav");
+    let file = dir.join("Studio.ardour");
+    let xml=fs::read_to_string(&file).unwrap()
+        .replace("a48168960@a11760","a282240000@a11760")
+        .replace("a23520000@a35280","a479808000@a35280")
+        .replace("muted=\"1\" layering-index", "muted=\"1\" fade-in-active=\"0\" fade-out-active=\"0\" scale-amplitude=\"0.25\" layering-index")
+        .replace("start=\"a5880\"", "start=\"a0\"");
+    fs::write(&file, &xml).unwrap();
+    let mut wav = hound::WavWriter::create(
+        &source,
+        hound::WavSpec {
+            sample_rate: 48000,
+            channels: 2,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        },
+    )
+    .unwrap();
+    for n in 0..81600 {
+        let v = (std::f32::consts::TAU * ((n % 48) as f32 / 48.)).sin() * 0.8;
+        wav.write_sample(v).unwrap();
+        wav.write_sample(-v * 0.5).unwrap();
+    }
+    wav.finalize().unwrap();
+    let original = fs::read(&source).unwrap();
+    let query =
+        |args: &[&str]| serde_json::from_str::<serde_json::Value>(&run(dir, args, true)).unwrap();
+    let list = query(&["--list-takes", "Studio.ardour", "r"]);
+    assert_eq!(list["regions"][1]["id"], "2");
+    assert_eq!(list["regions"][1]["muted"], true);
+    let measure = [
+        "--analyze-playlist",
+        "Studio.ardour",
+        "r",
+        "--range",
+        "2",
+        "48002",
+    ];
+    let result = query(&measure);
+    assert_eq!(result["levels"]["frames"], 48000);
+    assert!(result["levels"]["true_peak_dbtp"].as_f64().unwrap() > -2.);
+    assert!(result["levels"]["integrated_lufs"].is_number());
+    assert_eq!(
+        query(&[&measure[..], &["--layout", "F,F"]].concat())["levels"],
+        result["levels"]
+    );
+    for layout in ["F", "LFE,LFE", "F,?", "F,S,S"] {
+        run(dir, &[&measure[..], &["--layout", layout]].concat(), false);
+    }
+    let one = query(&[
+        "--analyze-playlist",
+        "Studio.ardour",
+        "r",
+        "--range",
+        "14",
+        "15",
+    ]);
+    assert!(one["levels"]["integrated_lufs"].is_null());
+    assert!(one["levels"]["sample_peak_dbfs"].is_number());
+    let render = [
+        &CMD[..4],
+        &[
+            "loud.wav",
+            "--range",
+            "2",
+            "48002",
+            "--normalize",
+            "-23",
+            "--ceiling",
+            "-1",
+            "--format",
+            "s16",
+            "--tpdf-seed",
+            "15",
+            "--bwf",
+        ],
+    ]
+    .concat();
+    let gain = query(&render);
+    let normalized = &gain["normalization"];
+    assert_eq!(normalized["plan"]["before"], result["levels"]);
+    assert_eq!(normalized["float_verification"]["outcome"], "target_met");
+    assert_eq!(normalized["encoded_target_met"], true);
+    assert!(normalized["encoded_headroom_db"].as_f64().unwrap() > 0.);
+    let mut check = daw_lab_audio::loudness::LoudnessMeter::new(48000, 2).unwrap();
+    let mut encoded = hound::WavReader::open(dir.join("loud.wav")).unwrap();
+    let data: Vec<_> = encoded
+        .samples::<i16>()
+        .map(|s| f32::from(s.unwrap()) / 32768.)
+        .collect();
+    check.push_interleaved(&data).unwrap();
+    let roundtrip = check.finish();
+    assert!((roundtrip.integrated_lufs.unwrap() + 23.).abs() < 0.01);
+    assert!(
+        (roundtrip.true_peak_dbtp.unwrap()
+            - normalized["encoded"]["true_peak_dbtp"].as_f64().unwrap())
+        .abs()
+            < 1e-10
+    );
+    let limited = query(
+        &[
+            &CMD[..4],
+            &[
+                "limited.wav",
+                "--range",
+                "2",
+                "48002",
+                "--ceiling",
+                "-18",
+                "--normalize",
+                "-3",
+            ],
+        ]
+        .concat(),
+    );
+    assert_eq!(
+        limited["normalization"]["float_verification"]["outcome"],
+        "peak_limited"
+    );
+    assert_eq!(limited["normalization"]["encoded_target_met"], false);
+    assert!(
+        limited["normalization"]["encoded"]["true_peak_dbtp"]
+            .as_f64()
+            .unwrap()
+            <= -18.
+    );
+    for invalid in [
+        &["--normalize", "-16"][..],
+        &["--ceiling", "-1"],
+        &["--normalize", "NaN", "--ceiling", "-1"],
+        &["--normalize", "-18", "--ceiling", "1"],
+        &[
+            "--normalize",
+            "-23",
+            "--ceiling",
+            "-1",
+            "--range",
+            "2",
+            "19",
+        ],
+        &[
+            "--normalize",
+            "-23",
+            "--ceiling",
+            "-1",
+            "--range",
+            "90000",
+            "140000",
+        ],
+    ] {
+        run(dir, &[CMD, invalid].concat(), false);
+        assert!(!dir.join("result.wav").exists());
+    }
+    let compare = [
+        "--compare-takes",
+        "Studio.ardour",
+        "1",
+        "2",
+        "--fps",
+        "60/1",
+        "--ceiling",
+        "-15",
+    ];
+    let preview = query(&compare);
+    assert!(preview["audition"].is_null());
+    assert_eq!(preview["plan"]["delta_samples"], 33600);
+    assert_eq!(preview["plan"]["delta_video_frames"], 42);
+    assert_eq!(preview["plan"]["change"], "longer");
+    assert_eq!(preview["verification"]["ceiling_met"], true);
+    assert!(
+        preview["verification"]["residual_lu"]
+            .as_f64()
+            .unwrap()
+            .abs()
+            < 0.02
+    );
+    let args = [&compare[..], &["--out", "pair.wav"]].concat();
+    let saved = query(&args);
+    assert_eq!(saved["plan"], preview["plan"]);
+    assert_eq!(saved["audition"]["start_b"], 72000);
+    let audio = dir.join("pair.wav");
+    let mut pcm = hound::WavReader::open(&audio).unwrap();
+    assert_eq!(pcm.duration(), 153600);
+    let data: Vec<_> = pcm.samples::<f32>().map(Result::unwrap).collect();
+    assert!(data[96000..144000].iter().all(|&x| x == 0.));
+    // Both are audible in isolation despite track and region mute. The first
+    // has inverted polarity. A gain decision may not change either polarity.
+    for i in [12, 9612, 47964] {
+        assert!(data[2 * i + 1] < -0.17 && data[2 * i + 1] >= -0.178);
+        assert!(data[144000 + 2 * i + 1] > 0.17 && data[144000 + 2 * i + 1] <= 0.178);
+    }
+    let pair = fs::read(&audio).unwrap();
+    run(dir, &args, false);
+    assert_eq!(pair, fs::read(audio).unwrap());
+    assert_eq!(original, fs::read(source).unwrap());
+    assert_eq!(fs::read_to_string(file).unwrap(), xml);
+}
+
+#[test]
+fn no_audition_when_takes_are_too_short_or_selection_is_ambiguous() {
+    let tmp = fixture();
+    let dir = tmp.path();
+    for (a, b, fps) in [
+        ("1", "1", "60"),
+        ("1", "2", "60/0"),
+        ("1", "2", "60"),
+        ("x", "2", "25"),
+    ] {
+        run(
+            dir,
+            &[
+                "--compare-takes",
+                "Studio.ardour",
+                a,
+                b,
+                "--fps",
+                fps,
+                "--out",
+                "ab.wav",
+            ],
+            false,
+        );
+        assert!(!dir.join("ab.wav").exists());
+    }
+}
+
+#[test]
+fn export_depth_timestamp_dither_and_refusal_of_overload() {
+    let tmp = fixture();
+    let dir = tmp.path();
+    let flags = ["--bwf", "--range", "8190", "8193", "--format", "s24"];
+    let result = run(dir, &[CMD, &flags].concat(), true);
+    assert!(result.contains("I24 BWF"));
+    let wav = fs::read(dir.join("result.wav")).unwrap();
+    let off = wav.windows(4).position(|w| w == b"bext").unwrap() + 8 + 338;
+    assert_eq!(&wav[off..off + 8], &8190u64.to_le_bytes());
+    let mut pcm = hound::WavReader::new(&wav[..]).unwrap();
+    assert_eq!(pcm.spec().bits_per_sample, 24);
+    assert_eq!(pcm.duration(), 3);
+    assert_eq!(
+        pcm.samples::<i32>().collect::<Result<Vec<_>, _>>().unwrap(),
+        [262144, -2097152, 262144, -2097152, 262144, -2097152]
+    );
+
+    let export = |name, seed| {
+        let options = [name, "--tpdf-seed", seed, "--format", "s16"];
+        let args = [&CMD[..4], &options].concat();
+        run(dir, &args, true);
+        fs::read(dir.join(name)).unwrap()
+    };
+    let a = export("a.wav", "18");
+    assert_eq!(a, export("b.wav", "18"));
+    assert_ne!(a, export("c.wav", "19"));
+    let mut pcm = hound::WavReader::new(&a[..]).unwrap();
+    assert_eq!(pcm.spec().bits_per_sample, 16);
+    for (i, s) in pcm.samples::<i16>().enumerate() {
+        let target = if i < 4 {
+            0
+        } else if i % 2 == 0 {
+            1024
+        } else {
+            -8192
+        };
+        assert!(s.unwrap().abs_diff(target) <= 1);
+    }
+    let base = [&CMD[..4], &["bad.wav"]].concat();
+    for invalid in [
+        &["--format", "mp3"][..],
+        &["--tpdf-seed", "0"],
+        &["--format", "f32", "--format", "s24"],
+        &["--bwf", "--bwf"],
+        &["--format", "s16", "--tpdf-seed", "-1"],
+    ] {
+        run(dir, &[&base[..], invalid].concat(), false);
+        assert!(!dir.join("bad.wav").exists());
+    }
+    let file = dir.join("Studio.ardour");
+    let xml = fs::read_to_string(&file)
+        .unwrap()
+        .replace("scale-amplitude=\"-0.5\"", "scale-amplitude=\"-3.0\"");
+    fs::write(file, xml).unwrap();
+    run(dir, &[&base[..], &["--format", "s16"]].concat(), false);
+    assert!(!dir.join("bad.wav").exists());
+    run(dir, &base, true);
+    let mut pcm = hound::WavReader::open(dir.join("bad.wav")).unwrap();
+    assert_eq!(pcm.samples::<f32>().nth(5).unwrap().unwrap(), -1.5);
+}
+
+#[test]
+fn profile_tracks_exact_positions_even_in_an_incomplete_last_interval() {
+    let tmp = fixture();
+    let dir = tmp.path();
+    let query = [
+        "--analyze-playlist",
+        "Studio.ardour",
+        "r",
+        "--range",
+        "1",
+        "18002",
+    ];
+    let result = run(dir, &query, true);
+    let args = [&query[..], &["--profile", "peaks.jsonl"]].concat();
+    let obj: serde_json::Value = serde_json::from_str(&run(dir, &args, true)).unwrap();
+    let reference: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(obj["levels"], reference["levels"]);
+    let summary = &obj["profile"];
+    assert_eq!(summary["points"], 4);
+    assert_eq!(summary["peak_frame"], 2);
+    assert_eq!(summary["peak_channel"], 1);
+    assert_eq!(summary["full_scale_samples"], 0);
+    let raw = fs::read_to_string(dir.join("peaks.jsonl")).unwrap();
+    let rows = raw
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0]["start"], 1);
+    assert_eq!(rows[1]["peak_frame"], 4801);
+    assert_eq!(rows[2]["sample_peak_dbfs"], serde_json::Value::Null);
+    assert_eq!(rows[3]["start"], 14401);
+    assert_eq!(rows[3]["end"], 18002);
+    assert_eq!(rows[3]["partial"], true);
+    assert!(rows[3]["momentary_lufs"].is_null());
+    run(dir, &args, false);
+    assert_eq!(raw, fs::read_to_string(dir.join("peaks.jsonl")).unwrap());
+    for name in ["file.wav", "a.txt", "Studio.ardour"] {
+        run(dir, &[&query[..], &["--profile", name]].concat(), false);
+    }
+    run(
+        dir,
+        &[&query[..], &["--profile", "bad.jsonl", "--layout", "LFE"]].concat(),
+        false,
+    );
+    assert!(!dir.join("bad.jsonl").exists());
+}
+
+#[test]
+#[cfg(unix)]
+#[ignore = "Requires ffmpeg with FLAC support"]
+fn lossless_disk_playlist_same_output_for_flac_and_pcm() {
+    let tmp = fixture();
+    let dir = tmp.path();
+    let file = dir.join("Studio.ardour");
+    let original = fs::read_to_string(&file).unwrap();
+    let pool = dir.join("interchange/Studio/audiofiles");
+    run(dir, CMD, true);
+    let reference = fs::read(dir.join("result.wav")).unwrap();
+    let input = pool.join("recording.wav");
+    let flac = pool.join("recording.flac");
+    assert!(
+        Command::new("ffmpeg")
+            .args(["-nostdin", "-loglevel", "error", "-i"])
+            .arg(&input)
+            .args(["-c:a", "flac", "-frame_size", "192"])
+            .arg(&flac)
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::write(&file, original.replace("recording.wav", "recording.flac")).unwrap();
+    run(dir, &[&CMD[..4], &["flac.wav"]].concat(), true);
+    assert_eq!(reference, fs::read(dir.join("flac.wav")).unwrap());
+    let mut bytes = fs::read(&flac).unwrap();
+    bytes.truncate(bytes.len() - 100);
+    fs::write(&flac, bytes).unwrap();
+    run(dir, &[&CMD[..4], &["broken.wav"]].concat(), false);
+    assert!(!dir.join("broken.wav").exists());
+}
+
+#[test]
+fn explicit_container_includes_the_last_frame_and_never_renames_a_wave() {
+    use daw_lab_audio::wave::WaveLayout;
+    let tmp = fixture();
+    let dir = tmp.path();
+    for (container, depth, file) in [
+        ("wav", "f32", "plain.wav"),
+        ("aiff", "f32", "floating.aifc"),
+        ("aiff", "s24", "integer.aiff"),
+        ("aiff", "s16", "integer.aif"),
+        ("w64", "s24", "wide.w64"),
+        ("caf", "f32", "plain.caf"),
+        ("caf", "s16", "integer.caf"),
+    ] {
+        let options = [
+            file,
+            "--container",
+            container,
+            "--range",
+            "2",
+            "8194",
+            "--format",
+            depth,
+        ];
+        let args = [&CMD[..4], &options].concat();
+        run(dir, &args, true);
+        let mut f = fs::File::open(dir.join(file)).unwrap();
+        let wave = WaveLayout::inspect(&mut f).unwrap();
+        assert_eq!(
+            (wave.frames(), wave.channels(), wave.rate()),
+            (8192, 2, 48000)
+        );
+        let mut actual = [0.; 2];
+        wave.read_interleaved(&mut f, 8191, &mut actual, &mut [0u8; 32])
+            .unwrap();
+        assert_eq!(actual, [0.03125, -0.25]);
+        run(dir, &args, false);
+    }
+    for options in [
+        &["bad.wav", "--container", "caf"][..],
+        &["bad.aiff", "--container", "aiff"],
+        &["bad.caf", "--container", "caf", "--bwf"],
+        &["bad.w64", "--container", "w64", "--bwf"],
+        &["bad.aifc", "--container", "aiff", "--format", "s16"],
+        &["bad.wav", "--container", "unknown"],
+    ] {
+        run(dir, &[&CMD[..4], options].concat(), false);
+        assert!(!dir.join(options[0]).exists());
+    }
+}

@@ -91,6 +91,10 @@ void import_audio (Json const& a, samplepos_t at, uint64_t& revision) {
              folder.find_first_not_of ("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",16)==std::string::npos,"invalid_stage");
     auto const stage=file.path ().parent_path () / folder;
     require (!fs::is_symlink (stage) && fs::is_directory (stage),"invalid_stage");
+    const bool stamped = a["op"] == "clip.import_stamped";
+    require (!stamped || (a.contains ("midi") && a["midi"] == false && a.contains ("positions") &&
+                          a["positions"].is_array () && a["positions"].size () == a["files"].size () &&
+                          a["track"] != "sources"), "clip_frame");
     if (a.value ("midi",false)) return import_midi (a,stage,at,revision);
     const auto id=a["track"].get<std::string> ();
     const bool create=id=="new", pool=id=="sources";
@@ -133,9 +137,20 @@ void import_audio (Json const& a, samplepos_t at, uint64_t& revision) {
                  info.length<=int64_t (info.samplerate)*60*60*4,"import_format");
         total+=info.channels;
         const auto length=static_cast<samplecnt_t> (std::ceil (double(info.length)*session.sample_rate ()/info.samplerate));
-        estimated=create?std::max (estimated,length):estimated+length;
         status.paths.push_back (path);
         ImportItem item {};
+        if (stamped) {
+            // Validate every independent destination before importing any media.
+            auto const& value = a["positions"][items.size ()];
+            require (value.is_number_unsigned () && value.get<uint64_t> () <= (1ULL<<48), "clip_frame");
+            auto const pos = value.get<samplepos_t> ();
+            require ((!items.empty () || pos == at) && pos >= session.current_start_sample () &&
+                     pos <= session.current_end_sample () + session.sample_rate ()*86400LL, "clip_bounds");
+            item.pos = timepos_t (pos);
+            estimated = std::max<samplecnt_t> (estimated, pos - at + length);
+        } else {
+            estimated = create ? std::max (estimated, length) : estimated+length;
+        }
         item.label=path.stem ().string ();
         item.channels=info.channels;
         item.pl=dest;
@@ -161,7 +176,7 @@ void import_audio (Json const& a, samplepos_t at, uint64_t& revision) {
             rendered_audio[wav->id ().to_s ()]=fs::path (wav->path ()).filename ().string ();
             group.push_back (wav);
         }
-        item.pos=timepos_t (create?at:end);
+        if (!stamped) item.pos=timepos_t (create?at:end);
         auto length=group.front ()->length ();
         end=std::max (end,item.pos.samples ()+length.samples ());
         PBD::PropertyList whole;

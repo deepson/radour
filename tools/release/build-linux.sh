@@ -152,7 +152,7 @@ release="$CARGO_TARGET_DIR/release"
 install -m 755 "$release"/{daw-lab,daw-control,daw-video} "$release"/examples/{engine,ardour_session} "$stage/bin/"
 install -m 755 "$helpers/start.sh" "$stage/start.sh"
 install -m 644 rust-daw/examples/{Etude.wav,Studio.ass,grid.mp4,grid.srt,pattern.lua} "$stage/examples/"
-engine_options=(--tree "$tree" --installed)
+engine_options=(--tree "$tree" --installed --rust-analysis "$release/libradour_analysis.a")
 if [[ -n "$winhost" ]]; then
     # Keep object files outside the installation. Windows clients and the
     # worker are checked together before the directory is made visible.

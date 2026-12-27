@@ -64,6 +64,12 @@ AnalysisGraph::analyze_region (std::shared_ptr<AudioRegion> region, bool raw)
 void
 AnalysisGraph::analyze_region (AudioRegion const* region, bool raw, PBD::Progress* p)
 {
+	observe_region (region, raw, p, {});
+}
+
+void
+AnalysisGraph::observe_region (AudioRegion const* region, bool raw, PBD::Progress* p, SampleObserver const& observe)
+{
 	int n_channels = region->n_channels();
 	if (n_channels == 0 || n_channels > _max_chunksize) {
 		return;
@@ -95,6 +101,9 @@ AnalysisGraph::analyze_region (AudioRegion const* region, bool raw, PBD::Progres
 				n = region->read_at (_buf, _mixbuf, _gainbuf, region->position_sample() + x, chunk, channel);
 			}
 
+			if (observe) {
+				observe (_buf, n, channel);
+			}
 			ConstProcessContext<Sample> context (_buf, n, 1);
 			if (n < _max_chunksize) {
 				context().set_flag (ProcessContext<Sample>::EndOfInput);
@@ -124,6 +133,12 @@ AnalysisGraph::analyze_region (AudioRegion const* region, bool raw, PBD::Progres
 
 void
 AnalysisGraph::analyze_range (std::shared_ptr<Route> route, std::shared_ptr<AudioPlaylist> pl, const std::list<TimelineRange>& range)
+{
+	observe_range (route, pl, range, {});
+}
+
+void
+AnalysisGraph::observe_range (std::shared_ptr<Route> route, std::shared_ptr<AudioPlaylist> pl, const std::list<TimelineRange>& range, SampleObserver const& observe)
 {
 	const uint32_t n_audio = route->n_inputs().n_audio();
 	if (n_audio == 0 || n_audio > _max_chunksize) {
@@ -155,6 +170,9 @@ AnalysisGraph::analyze_range (std::shared_ptr<Route> route, std::shared_ptr<Audi
 			for (uint32_t channel = 0; channel < n_audio; ++channel) {
 				n = pl->read (_buf, _mixbuf, _gainbuf, timepos_t (rpos + x), timecnt_t (chunk), channel).samples();
 
+				if (observe) {
+					observe (_buf, n, channel);
+				}
 				ConstProcessContext<Sample> context (_buf, n, 1);
 				if (n < _max_chunksize) {
 					context().set_flag (ProcessContext<Sample>::EndOfInput);

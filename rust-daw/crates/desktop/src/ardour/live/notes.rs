@@ -3,9 +3,9 @@
 //! or unrecognized document byte-for-byte, without making the session unusable.
 use super::{Arc, DawResult, Desk, Engine, Snapshot, State, Value, json};
 use base64::prelude::{BASE64_STANDARD, Engine as _};
-use daw_lab_core::review::notes::TakeMark;
 use daw_lab_core::review::notes::{Book, Note, Target};
 use daw_lab_core::review::picture::{FrameMark, Position};
+use daw_lab_core::review::{notes::TakeMark, transfer};
 use sha2::{Digest, Sha256};
 
 pub(super) struct Document {
@@ -108,6 +108,41 @@ impl State {
             }
         }
     }
+    pub(super) fn copy_frame_note(&self, id: &str) -> DawResult<String> {
+        let n = self
+            .notes
+            .as_ref()
+            .ok_or(UNAVAILABLE)?
+            .book
+            .notes()
+            .iter()
+            .find(|n| n.id == id)
+            .ok_or("Замечание не найдено")?;
+        Ok(transfer::copy(
+            n,
+            self.film.as_deref().ok_or("Нет связанного монтажа")?,
+            self.snap.session.rate,
+        )?)
+    }
+
+    fn transferred(&self, packet: &str, film: &Value) -> DawResult<(Note, Position)> {
+        let book = &self.notes.as_ref().ok_or(UNAVAILABLE)?.book;
+        Ok(transfer::preview(
+            packet,
+            film,
+            self.snap.session.rate,
+            self.snap.version.revision,
+            book,
+        )?)
+    }
+
+    pub(super) fn preview_frame_note(&self, packet: &str) -> DawResult<(Note, Position)> {
+        self.transferred(
+            packet,
+            self.film.as_deref().ok_or("Нет связанного монтажа")?,
+        )
+    }
+
     pub(super) fn note_list(&self, first: usize) -> DawResult<Value> {
         let rows = self.notes.as_ref().ok_or(UNAVAILABLE)?.book.notes();
         let items: Vec<_> = rows
@@ -165,7 +200,23 @@ impl Desk {
         if change["token"].as_str() != s.note_token().as_deref() {
             return Err("Сессия изменилась. Сверьте замечания и выделение заново".into());
         }
-        let (next, before) = if let Some(id) = change["id"].as_str() {
+        let (next, before) = if let Some(payload) = change.get("packet") {
+            let packet = payload.as_str().ok_or("packet")?;
+            let preview = s.preview_frame_note(packet)?;
+            if change["frame"] != preview.1.frame {
+                return Err("Подтвердите кадр в текущем монтаже".into());
+            }
+            // Revalidate the actual media after the confirmation, off the UI thread.
+            let (fresh, _) = self
+                .movie
+                .as_mut()
+                .ok_or("Нет связанного монтажа")?
+                .call(&json!({"op":"conform","edit":"status","rate":snap.session.rate}))?;
+            if s.transferred(packet, &fresh)? != preview {
+                return Err("Монтаж изменился. Сверьте кадр заново".into());
+            }
+            (preview.0, "")
+        } else if let Some(id) = change["id"].as_str() {
             let status = change["resolved"].as_bool().ok_or("resolved")?;
             let note = doc.book.resolve(id, status)?;
             let index = doc

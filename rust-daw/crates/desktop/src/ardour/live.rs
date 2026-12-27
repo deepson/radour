@@ -40,6 +40,7 @@ enum Action {
     FxWave(fx_wave::Request),
     Import(import_audio::Batch),
     Review(Value),
+    SoundFont(PathBuf, String, String),
     Subtitles(cues::Change),
     Branch(String, bool),
     Sample(Audition),
@@ -937,6 +938,21 @@ impl Desk {
         ) {
             self.state.pending_fader = None;
         }
+        if let Action::SoundFont(path, route, slot) = cmd {
+            if !self
+                .engine
+                .hello()
+                .ops
+                .iter()
+                .any(|op| op == "console.soundfont")
+            {
+                return Err("Эта сборка движка не поддерживает ACE Fluid Synth".into());
+            }
+            let file = import_audio::stage_soundfont(&self.state.model.file, &path)?;
+            return self.execute(Action::Console(
+                json!({"op":"console.soundfont","route":route,"slot":slot,"file":file}),
+            ));
+        }
         if let Action::Import(batch) = cmd {
             return self.import_audio(batch);
         }
@@ -1242,7 +1258,7 @@ impl Desk {
             _ => {
                 let clock = matches!(&cmd,Action::Music(a) if a["op"]=="music.clock");
                 let topology = matches!(&cmd,Action::Console(a) if a["op"]=="console.room" || a["op"]=="console.create" || a["op"]=="console.create_at" || a["op"]=="device.create_pair" || a["op"]=="console.duplicate" || a["op"]=="console.remove_tracks" || a["op"]=="console.playlist" || a["op"]=="console.playlists" || a["op"]=="console.freeze")
-                    || matches!(&cmd,Action::Clip(a) if a["op"]=="clip.import_batch" && a["track"]=="new");
+                    || matches!(&cmd,Action::Clip(a) if (a["op"]=="clip.import_batch" || a["op"]=="clip.import_stamped") && a["track"]=="new");
                 // The processor list and the clip overlay expose the same GainControl.
                 // Match by processor ID. Plugin port 0 and send gain are unrelated.
                 let fader_curve = matches!(&cmd,Action::Console(a)
@@ -1442,6 +1458,17 @@ impl Desk {
         if id == "music.snapshot" {
             return Ok(serde_json::to_value(self.state.music.as_ref())?);
         }
+        if id == "review.copy_frame" {
+            return Ok(
+                json!({"packet": self.state.copy_frame_note(a["id"].as_str().ok_or("id")?)?}),
+            );
+        }
+        if id == "review.preview_frame" {
+            let (note, position) = self
+                .state
+                .preview_frame_note(a["packet"].as_str().ok_or("packet")?)?;
+            return Ok(json!({"note":note, "position":position, "token":self.state.note_token()}));
+        }
         if id == "review.list" {
             return self
                 .state
@@ -1449,7 +1476,12 @@ impl Desk {
         }
         if matches!(
             id,
-            "review.add" | "review.frame" | "review.take" | "review.cue" | "review.resolve"
+            "review.add"
+                | "review.frame"
+                | "review.take"
+                | "review.cue"
+                | "review.resolve"
+                | "review.paste_frame"
         ) {
             self.execute(Action::Review(a))?;
             let first = if id != "review.resolve" {
@@ -1562,6 +1594,8 @@ impl Desk {
                 | "music.mpe_quantize"
                 | "music.quantize"
                 | "music.notes"
+                | "music.pattern_store"
+                | "music.sequence"
                 | "music.change"
                 | "music.remove"
                 | "music.bus"
@@ -1597,7 +1631,7 @@ impl Desk {
                 "export.loudness" => Action::Export(Some(
                     json!({"format":"analysis","start":a["start"],"end":a["end"]}),
                 )),
-                "export.midi" => {
+                "export.midi" | "export.smf" => {
                     let mut plan = a;
                     plan["format"] = json!("midi");
                     Action::Export(Some(plan))
@@ -1649,8 +1683,12 @@ impl Desk {
                 }
                 "transport.play" => Action::Play(a["playing"].as_bool().ok_or("playing")?),
                 "transport.seek" => Action::Seek(a["frame"].as_i64().ok_or("frame")?),
-                "clip.import" | "clip.import_midi" => {
-                    Action::Import(self.incoming(&a, id == "clip.import_midi")?)
+                "clip.import" | "clip.import_midi" | "clip.import_pcm" | "clip.import_bwf" => {
+                    Action::Import(self.incoming(
+                        &a,
+                        id == "clip.import_midi",
+                        id == "clip.import_bwf",
+                    )?)
                 }
                 name if name.starts_with("clip.") || name.starts_with("automation.") => {
                     let mut edit = a;
@@ -1979,6 +2017,22 @@ fn edit_hint(code: &str) -> Option<&'static str> {
         "mpe_occupied" => "В этом месте канал MPE занят другой нотой или её событиями",
         "mpe_resolution" => "Две точки MPE попадут в один тик. Увеличьте длину ноты",
         "note_conflict" | "ambiguous_note" => "Исходная нота изменилась. Выберите её заново",
+        "pattern_conflict" => "Паттерн изменился или сохранён в другом формате",
+        "missing_fluidsynth" => "Эта сборка движка не поддерживает ACE Fluid Synth",
+        "soundfont_missing" => {
+            "Нет банка SoundFont. Выберите другой SF2 в меню инструмента перед сохранением или экспортом"
+        }
+        "invalid_soundfont" => "Выберите обычный файл SF2 до 512 МиБ в папке Import",
+        "soundfont_copy" => "Не удалось создать копию банка в каталоге инструмента",
+        "soundfont_duplicate" => {
+            "Для второй копии создайте MIDI-дорожку и назначьте ей банк SF2 отдельно"
+        }
+        "soundfont_state" => "В проекте нет сохранённого банка ACE Fluid Synth",
+        "soundfont_load" => "ACE Fluid Synth не удалось загрузить банк SF2",
+        "invalid_pattern" => "Проверьте параметры ряда и длину раздела",
+        "empty_pattern" => "В разделе нет шагов с нотами",
+        "pattern_tail" => "Конец раздела обрезает ноту. Увеличьте длину раздела",
+        "pattern_limit" => "За одну операцию можно вставить до 1024 нот",
         "note_overlap" => "Перекрытие нот одной высоты и канала",
         "outside_clip" => "Ноты выходят за границу MIDI-региона",
         "release_velocity" => "Сохраните исходную скорость отпускания ноты",

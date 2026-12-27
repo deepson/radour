@@ -107,6 +107,9 @@ fn summary(session: &Session, rate: u64) -> Result<Value> {
     };
     let mut video = records(&q.video_tracks);
     let mut revisions = BTreeMap::new();
+    let mut originals = BTreeMap::new();
+    let track = &q.video_tracks[0]; // checked above, the single V1 video lane
+    let size = &q.settings;
     for (row, clip) in video
         .iter_mut()
         .zip(q.video_tracks.iter().flat_map(|t| &t.items))
@@ -115,6 +118,41 @@ fn summary(session: &Session, rate: u64) -> Result<Value> {
             .entry(clip.item.0)
             .or_insert_with(|| revision(&session.project, clip.item));
         row["media_revision"] = json!(version);
+        // A rectangle in program space only transfers to another plain cut
+        // with the same canvas. Never guess a crop, retime or camera angle.
+        let baseline = originals.entry(clip.item.0).or_insert_with(|| {
+            let source = session.project.source_size(clip.item)?;
+            let mut effects = filmcraft_project::effect::intrinsic_video();
+            // The new Motion template contains unresolved NaN anchor points.
+            // Compare against a placed clip with the actual frame and source.
+            for effect in &mut effects {
+                filmcraft_project::resolve_auto_points(effect, (size.width, size.height), source);
+            }
+            Some(effects)
+        });
+        if version.is_some()
+            && track.enabled
+            && !track.muted
+            && track.effects.is_empty()
+            && clip.enabled
+            && baseline.as_ref() == Some(&clip.effects)
+            && clip.field_options.is_none()
+            && clip.multicam.is_none()
+            && clip.graphic.is_none()
+            && session
+                .project
+                .item(clip.item)
+                .and_then(|i| i.as_media())
+                .is_some_and(|m| m.interpret == Default::default())
+        {
+            row["framing"] = json!([
+                size.width,
+                size.height,
+                size.par.0,
+                size.par.1,
+                u32::from(clip.scale_to_frame)
+            ]);
+        }
     }
     let mut captions: Vec<_> = q.caption_tracks.iter().flat_map(|t| &t.captions).collect();
     captions.sort_by_key(|c| c.start);
@@ -382,6 +420,7 @@ mod tests {
         let session = open(file.to_str().unwrap()).unwrap();
         let key = |s: &Session| summary(s, 48000).unwrap()["video"][0]["media_revision"].clone();
         let first = key(&session);
+        assert!(summary(&session, 48000).unwrap()["video"][0]["framing"].is_array());
         assert_eq!(first.as_str().unwrap().len(), 64);
         assert_eq!(key(&open(file.to_str().unwrap()).unwrap()), first);
         std::fs::write(&file, b"another version").unwrap();

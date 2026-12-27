@@ -184,7 +184,8 @@ fn difference(levels: &LevelMatch) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{HEIGHT, Measurements, Pair, Report, Value, WIDTH, difference, film_rate, json};
+    use std::sync::mpsc;
 
     fn row(id: &str, frames: u64, integrated: f32) -> Value {
         json!({

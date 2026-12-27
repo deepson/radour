@@ -215,6 +215,9 @@ impl Live {
         {
             return Err("Для пошагового ввода откройте F8 и остановите транспорт".into());
         }
+        if self.roll.seq.open {
+            return Err("Закройте паттерны для пошагового ввода".into());
+        }
         if self.midi_log.panel.visible {
             return Err("Закройте журнал MIDI для пошагового ввода".into());
         }

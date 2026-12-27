@@ -1729,7 +1729,7 @@ impl Live {
             || self.session_key(&k.keystroke, cx)
             || self.import_key(&k.keystroke, cx)
             || self.cue_text_key(&k.keystroke, cx)
-            || self.note_key(&k.keystroke)
+            || self.note_key(&k.keystroke, cx)
             || self.version_key(&k.keystroke, cx)
             || self.settings_key(k, cx)
             || self.preferences_key(&k.keystroke, cx)

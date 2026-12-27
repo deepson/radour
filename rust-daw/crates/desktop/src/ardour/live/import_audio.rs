@@ -2,6 +2,7 @@
 //! MEDIA-01/02/03. Import from file picks or from the session's Import
 //! directory. Control clients never supply arbitrary local paths.
 use super::*;
+use daw_lab_audio::wave::resample::Quality;
 use std::fs;
 const LIMIT: u64 = 2 * 1024 * 1024 * 1024;
 #[derive(Clone)]
@@ -10,6 +11,8 @@ pub(super) struct Batch {
     pub track: String,
     pub at: i64,
     pub midi: Option<MidiOptions>,
+    pub quality: Option<Quality>,
+    pub stamped: bool,
 }
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct MidiOptions {
@@ -83,6 +86,56 @@ fn allowed(name: &str) -> bool {
             })
 }
 
+// Only a local file picker may supply a path. Keep the private inbox
+// independent of the original and never overwrite a namesake.
+pub(super) fn stage_soundfont(project: &Path, src: &Path) -> DawResult<String> {
+    use std::io::Read;
+    let name = src
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| {
+            !n.starts_with('.')
+                && n.len() <= 200
+                && n.len() > 4
+                && !n.chars().any(|c| c.is_control() || c == ':' || c == '\\')
+                && n.to_ascii_lowercase().ends_with(".sf2")
+        })
+        .ok_or("Нужен файл SoundFont с расширением .sf2")?;
+    let meta = src.symlink_metadata()?;
+    if !meta.is_file() || !(128..=512 * 1024 * 1024).contains(&meta.len()) {
+        return Err("Нужен обычный файл SF2 до 512 МиБ".into());
+    }
+    let mut input = fs::File::open(src)?;
+    let mut header = [0; 12];
+    input.read_exact(&mut header)?;
+    if &header[..4] != b"RIFF"
+        || &header[8..] != b"sfbk"
+        || u64::from(u32::from_le_bytes(header[4..8].try_into().unwrap())) + 8 != meta.len()
+    {
+        return Err("Проверьте заголовок SF2".into());
+    }
+    let dir = project.with_file_name("Import");
+    if !dir.try_exists()? {
+        fs::create_dir(&dir)?;
+    }
+    if !dir.symlink_metadata()?.is_dir() {
+        return Err("Папка Import недоступна".into());
+    }
+    let dest = dir.join(name);
+    if src != dest {
+        let mut staged = tempfile::NamedTempFile::new_in(&dir)?;
+        let mut stream = header.as_slice().chain(input).take(meta.len() + 1);
+        if std::io::copy(&mut stream, &mut staged)? != meta.len() {
+            return Err("Размер банка изменился".into());
+        }
+        staged.as_file().sync_all()?;
+        staged
+            .persist_noclobber(dest)
+            .map_err(|_| "В Import уже есть такой банк или папка недоступна")?;
+    }
+    Ok(name.into())
+}
+
 pub(super) fn inbox(file: &Path) -> DawResult<Vec<PathBuf>> {
     inbox_matching(file, allowed)
 }
@@ -112,7 +165,7 @@ impl Desk {
         let list = inbox(&self.state.model.file)?;
         Ok(json!({"files":list.iter().filter_map(|p|p.file_name()?.to_str()).collect::<Vec<_>>()}))
     }
-    pub(super) fn incoming(&self, a: &Value, midi: bool) -> DawResult<Batch> {
+    pub(super) fn incoming(&self, a: &Value, midi: bool, stamped: bool) -> DawResult<Batch> {
         let list = inbox(&self.state.model.file)?;
         let mut files = Vec::new();
         for entry in a["files"].as_array().ok_or("files")? {
@@ -125,13 +178,25 @@ impl Desk {
             );
         }
         Ok(Batch {
+            stamped,
+            quality: match a.get("quality").and_then(Value::as_str) {
+                Some("standard") => Some(Quality::Standard),
+                Some("high") => Some(Quality::High),
+                Some("native") if stamped => None,
+                None if !stamped => None,
+                _ => return Err("Неизвестный режим конвертации".into()),
+            },
             midi: midi.then(|| MidiOptions {
                 bare: a["instrument"] == "none",
                 split: a["split"] == true,
             }),
             files,
             track: a["track"].as_str().ok_or("track")?.into(),
-            at: a["at"].as_i64().ok_or("at")?,
+            at: if stamped {
+                0
+            } else {
+                a["at"].as_i64().ok_or("at")?
+            },
         })
     }
     pub(super) fn import_audio(&mut self, batch: Batch) -> DawResult<String> {
@@ -155,7 +220,40 @@ impl Desk {
             .prefix(".dawlab-import-0")
             .rand_bytes(6)
             .tempdir_in(root)?;
-        let files = stage(tmp.path(), &batch.files)?;
+        if batch.quality.is_some()
+            && !batch.files.iter().all(|p| {
+                p.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
+                    matches!(
+                        ext.to_ascii_lowercase().as_str(),
+                        "wav" | "wave" | "bwf" | "rf64" | "w64" | "aif" | "aiff" | "aifc" | "caf"
+                    )
+                })
+            })
+        {
+            return Err(
+                "Для этого формата выберите режим Ardour. Пересчёт в Rust доступен для PCM".into(),
+            );
+        }
+        let mut files = stage(tmp.path(), &batch.files)?;
+        let positions = if batch.stamped {
+            if batch.track == "sources" || batch.midi.is_some() {
+                return Err("Для меток BWF выберите аудиодорожку или новые дорожки".into());
+            }
+            Some(origins(
+                tmp.path(),
+                &files,
+                session.rate,
+                session.start,
+                session.end,
+            )?)
+        } else {
+            None
+        };
+        let converted = if let Some(q) = batch.quality {
+            convert(tmp.path(), &mut files, session.rate, q)?
+        } else {
+            0
+        };
         let midi = files.iter().any(|name| midi_path(Path::new(name)));
         let options = batch.midi.unwrap_or_default();
         if (midi || batch.midi.is_some()) && !files.iter().all(|name| midi_path(Path::new(name))) {
@@ -179,9 +277,20 @@ impl Desk {
                 return Err("Импорт MIDI · до 32 партий и менее 50 000 канальных событий".into());
             }
         }
-        self.execute(Action::Clip(json!({"op":"clip.import_batch","directory":tmp.path().file_name().and_then(|f|f.to_str()),"files":files,"track":batch.track,"at":batch.at,"midi":midi,"synth":!options.bare,"split":options.split})))?;
+        let mut command = json!({"op":"clip.import_batch","directory":tmp.path().file_name().and_then(|f|f.to_str()),"files":files,"track":batch.track,"at":batch.at,"midi":midi,"synth":!options.bare,"split":options.split});
+        if let Some(positions) = positions {
+            command["op"] = json!("clip.import_stamped");
+            command["at"] = json!(positions[0]);
+            command["positions"] = json!(positions);
+        }
+        self.execute(Action::Clip(command))?;
+        let extra = if converted > 0 {
+            format!("   ·   Изменена частота · {converted}")
+        } else {
+            String::new()
+        };
         Ok(format!(
-            "Импортировано файлов · {n}   ·   Ctrl+Z отменяет всю вставку"
+            "Импортировано файлов · {n}{extra}   ·   Ctrl+Z отменяет всю вставку"
         ))
     }
 }
@@ -295,9 +404,250 @@ fn stage(dir: &Path, files: &[PathBuf]) -> DawResult<Vec<String>> {
     }
     Ok(names)
 }
+// Never substitute the playhead for a missing timestamp. Read the staged
+// copy again instead of trusting paths or metadata supplied by a client.
+fn origins(dir: &Path, names: &[String], rate: u32, start: i64, end: i64) -> DawResult<Vec<i64>> {
+    use daw_lab_audio::wave::{WaveLayout, resample::time_reference};
+    let limit = end.saturating_add(i64::from(rate) * 86400).min(1i64 << 48);
+    names
+        .iter()
+        .map(|name| {
+            let mut file = fs::File::open(dir.join(name))?;
+            let layout = WaveLayout::inspect(&mut file)
+                .map_err(|_| format!("{name} · нужен WAV или RF64 с меткой BWF"))?;
+            let raw = layout
+                .time_reference(&mut file)
+                .map_err(|_| format!("{name} · неоднозначная или повреждённая метка BWF"))?
+                .ok_or_else(|| format!("{name} · нет метки BWF"))?;
+            let at = time_reference(raw, layout.rate(), rate)
+                .map_err(|_| format!("{name} · неверная позиция BWF"))?;
+            if at < start || at > limit {
+                return Err(format!("{name} · позиция BWF вне допустимых границ сессии").into());
+            }
+            Ok(at)
+        })
+        .collect()
+}
+
+// An explicit import option only. The default continues to hand originals
+// to Ardour. The temporary WAV is a staging copy, never the source file.
+fn convert(dir: &Path, names: &mut [String], rate: u32, quality: Quality) -> DawResult<usize> {
+    use daw_lab_audio::wave::{
+        Encoding,
+        writer::{Spec, WaveWriter},
+    };
+    use daw_lab_audio::wave::{
+        WaveLayout,
+        resample::{Resampler, output_frames},
+    };
+    const PAGE: usize = 4096;
+    let mut budget = LIMIT;
+    for entry in fs::read_dir(dir)? {
+        budget = budget
+            .checked_sub(entry?.metadata()?.len())
+            .ok_or("Превышен лимит импорта")?;
+    }
+    let mut count = 0;
+    for (index, name) in names.iter_mut().enumerate() {
+        let path = dir.join(&*name);
+        let mut file = fs::File::open(&path)?;
+        let wave = WaveLayout::inspect(&mut file)
+            .map_err(|_| format!("{name} · выберите штатный импорт для этого формата"))?;
+        if wave.rate() == rate {
+            continue;
+        }
+        let channels = wave.channels();
+        let frames = output_frames(wave.frames(), wave.rate(), rate)?;
+        let origin = wave
+            .time_reference(&mut file)?
+            .map(|at| daw_lab_audio::wave::resample::time_reference(at, wave.rate(), rate))
+            .transpose()?;
+        let spec = Spec {
+            rate,
+            channels,
+            frames,
+            encoding: Encoding::F32,
+            time_reference: origin.map(|at| at as u64),
+            tpdf_seed: None,
+        };
+        let bytes = spec.file_bytes()?;
+        if frames == 0 || bytes > budget {
+            return Err("Пустой результат или размер временных файлов превысит 2 ГиБ".into());
+        }
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .ok_or("Неверное имя")?;
+        let leaf = format!("{stem}-{}-{rate}.wav", index + 1);
+        if !allowed(&leaf) || dir.join(&leaf).try_exists()? {
+            return Err("Укоротите или измените имя для конвертации".into());
+        }
+        let mut converter = Resampler::new(wave.rate(), rate, channels, quality)?;
+        let mut samples = vec![0.0; PAGE * usize::from(channels)];
+        let mut scratch = vec![0; wave.scratch_bytes(PAGE).ok_or("Размер блока")?];
+        let dest = dir.join(&leaf);
+        let output = fs::File::create_new(&dest)?;
+        let mut writer = WaveWriter::new(output, spec)?;
+        let mut emit = |pcm: &[f32]| writer.write_interleaved(pcm);
+        let mut at = 0;
+        while at < wave.frames() {
+            let n = (wave.frames() - at).min(PAGE as u64) as usize;
+            let block = &mut samples[..n * usize::from(channels)];
+            wave.read_interleaved(&mut file, at, block, &mut scratch)?;
+            converter.process(block, &mut emit)?;
+            at += n as u64;
+        }
+        let got = converter.finish(emit)?;
+        if got != frames || writer.finish()?.frames != frames || dest.metadata()?.len() != bytes {
+            return Err("Получен неполный файл после преобразования".into());
+        }
+        budget = budget
+            .checked_sub(dest.metadata()?.len())
+            .ok_or("Превышен лимит импорта")?;
+        *name = leaf;
+        count += 1;
+    }
+    Ok(count)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn import_rate_conversion_is_explicit_stereo_and_page_independent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let original = tmp.path().join("Дубль.wav");
+        let mut writer = hound::WavWriter::create(
+            &original,
+            hound::WavSpec {
+                channels: 2,
+                sample_rate: 44100,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+        )
+        .unwrap();
+        for i in 0..8820 {
+            writer
+                .write_sample(if i % 2 == 0 { 9000i16 } else { -9000i16 })
+                .unwrap();
+            writer.write_sample(-4096i16).unwrap();
+        }
+        writer.finalize().unwrap();
+        let reference = fs::read(&original).unwrap();
+        let mut names = ["Дубль.wav".to_owned()];
+        assert_eq!(
+            convert(tmp.path(), &mut names, 44100, Quality::High).unwrap(),
+            0
+        );
+        assert_eq!(names, ["Дубль.wav"]);
+        assert_eq!(
+            convert(tmp.path(), &mut names, 48000, Quality::High).unwrap(),
+            1
+        );
+        assert_eq!(fs::read(&original).unwrap(), reference);
+        let mut wav = hound::WavReader::open(tmp.path().join(&names[0])).unwrap();
+        assert_eq!(wav.spec().sample_rate, 48000);
+        assert_eq!(wav.spec().channels, 2);
+        assert_eq!(wav.duration(), 9600);
+        let data = wav.samples::<f32>().collect::<Result<Vec<_>, _>>().unwrap();
+        assert!(data.iter().all(|v| v.is_finite()));
+        for frame in data.as_chunks::<2>().0.iter().skip(500).take(8600) {
+            assert!((frame[1] + 0.125).abs() < 0.0001);
+        }
+        let mut again = ["Дубль.wav".to_owned()];
+        assert!(convert(tmp.path(), &mut again, 48000, Quality::Standard).is_err());
+        assert_eq!(again, ["Дубль.wav"]);
+        fs::write(&original, &reference[..reference.len() - 1]).unwrap();
+        assert!(convert(tmp.path(), &mut again, 32000, Quality::High).is_err());
+        fs::write(&original, []).unwrap();
+        assert!(convert(tmp.path(), &mut again, 32000, Quality::High).is_err());
+    }
+    #[test]
+    fn original_position_survives_explicit_conversion() {
+        use daw_lab_audio::wave::{
+            Encoding,
+            writer::{Spec, WaveWriter},
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let mut names = ["field.wav".to_owned()];
+        let path = tmp.path().join(&names[0]);
+        let spec = Spec {
+            rate: 44100,
+            channels: 1,
+            frames: 441,
+            encoding: Encoding::I24,
+            time_reference: Some(110250),
+            tpdf_seed: None,
+        };
+        let mut writer = WaveWriter::new(fs::File::create_new(&path).unwrap(), spec).unwrap();
+        writer.write_interleaved(&[0.125; 441]).unwrap();
+        writer.finish().unwrap();
+        assert_eq!(
+            origins(tmp.path(), &names, 48000, 0, 500000).unwrap(),
+            [120000]
+        );
+        assert!(origins(tmp.path(), &names, 48000, 120001, 500000).is_err());
+        assert_eq!(
+            convert(tmp.path(), &mut names, 48000, Quality::High).unwrap(),
+            1
+        );
+        assert_eq!(
+            origins(tmp.path(), &names, 48000, 0, 500000).unwrap(),
+            [120000]
+        );
+        let raw = fs::read(path).unwrap();
+        let pos = raw.windows(4).position(|s| s == b"bext").unwrap() + 8 + 338;
+        let mut stamp = raw.clone();
+        for malformed in [u64::MAX, (1 << 48) + 1] {
+            stamp[pos..pos + 8].copy_from_slice(&u64::to_le_bytes(malformed));
+            fs::write(tmp.path().join("bad.wav"), &stamp).unwrap();
+            assert!(
+                origins(
+                    tmp.path(),
+                    &[names[0].clone(), "bad.wav".into()],
+                    48000,
+                    0,
+                    500000
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn soundfont_stage_checks_header_and_keeps_existing_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("Demo.ardour");
+        let src = tmp.path().join("Тембр.SF2");
+        let dest = tmp.path().join("Import/Тембр.SF2");
+        let mut data = [0; 128];
+        data[..12].copy_from_slice(b"RIFFx\0\0\0sfbk");
+        fs::write(&src, data).unwrap();
+        assert_eq!(stage_soundfont(&file, &src).unwrap(), "Тембр.SF2");
+        assert_eq!(stage_soundfont(&file, &dest).unwrap(), "Тембр.SF2");
+        let mut other = data;
+        other[64] = 37;
+        fs::write(&src, other).unwrap();
+        assert!(stage_soundfont(&file, &src).is_err());
+        assert_eq!(fs::read(&dest).unwrap(), data);
+        for name in [".A.sf2", "A:2.sf2", "A.sf3", "A.sf2\n"] {
+            let path = tmp.path().join(name);
+            fs::write(&path, data).unwrap();
+            assert!(stage_soundfont(&file, &path).is_err());
+        }
+        let short = tmp.path().join("Wrong.sf2");
+        other[4] = 119;
+        fs::write(&short, other).unwrap();
+        assert!(stage_soundfont(&file, &short).is_err());
+        #[cfg(unix)]
+        {
+            let link = tmp.path().join("Link.sf2");
+            std::os::unix::fs::symlink(src, &link).unwrap();
+            assert!(stage_soundfont(&file, &link).is_err());
+        }
+    }
+
     #[test]
     fn explicit_decoder_for_compressed_audio() {
         assert_eq!(demuxer("Песня.M4A"), Some("mov"));

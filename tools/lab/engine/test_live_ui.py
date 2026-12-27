@@ -415,7 +415,31 @@ def test_window():
                 mark=memo["target"]["mark"]
                 assert memo["text"]=="hand" and mark["area"]==area and mark["source_ticks"]==pic["source_ticks"]
                 assert mark["media_revision"]==pic["media_revision"] and mark["original_insert"]==clip["id"]
-                print("PASS frame note validation, exact viewer and reverse rectangle drag",area,flush=True)
+                packet=call("review.copy_frame",id=memo["id"])["packet"]
+                assert all(x not in packet for x in ["/test/",".mp4","/workspace/"])
+                assert invoke("review.preview_frame",packet=packet)["isError"]
+                key("j",alt=True)
+                wait_view(lambda v:(v["review_panel"] or {}).get("id")==memo["id"])
+                control(True);key("c");control(False)
+                key("Escape")
+                call("edit.undo")
+                assert len(review_items())==1
+                key("j",alt=True)
+                wait_view(lambda v:(v["review_panel"] or {}).get("total")==1)
+                def paste():
+                    control(True);key("v");control(False)
+                    wait_view(lambda v:(v["review_panel"] or {}).get("paste_frame")==25)
+                paste()
+                shot("review-paste")
+                key("Escape")
+                assert len(review_items())==1
+                paste()
+                key("Return")
+                wait_view(lambda v:(v["review_panel"] or {}).get("total")==2 and not v["busy"])
+                key("Escape")
+                assert review_items()[-1]["id"]==memo["id"]
+                assert review_items()[-1]["target"]==memo["target"]
+                print("PASS frame note validation, exact viewer, reverse rectangle drag, clipboard preview, cancel and confirm",area,flush=True)
                 key("s",alt=True,shift=True)
                 time.sleep(.45)
                 assert len(picture()["video"])==3, picture()
@@ -489,6 +513,56 @@ def test_window():
                 click(width-17,14)
                 assert script.wait(timeout=12)==0
                 print("PASS reopened bound project without media arguments via Lua",flush=True)
+                # Independent working copy, the same source is now placed second.
+                # Never reuse the first project's item ID or timeline coordinates.
+                previous=set(Path("exports").glob("dawlab-*/Base/Base.ardour"))
+                reopened, = previous - {saved}
+                # Export this exact re-opened cut even after creating later copies.
+                Path("verify-session.txt").write_text(str(reopened.relative_to("exports")))
+                second=launch[:5]+["--video",str(media/"B.mp4"),"--subs","/test/B.srt",
+                                   "--append-video",str(media/"A.mp4"),"--append-subs","/test/A.ass"]
+                app=sp.Popen(second+["--mcp"],stdin=sp.PIPE,stdout=sp.PIPE,text=True)
+                children.append(app)
+                rpc("initialize",dict(protocolVersion="2025-11-25",capabilities={},clientInfo=dict(name="live",version="1")))
+                rpc("notifications/initialized",{},True)
+                assert not review_items()
+                assert invoke("review.preview_frame",packet="{}")["isError"]
+                plan=call("review.preview_frame",packet=packet)
+                target=picture()["video"][1]
+                pos=plan["position"]
+                assert pos["start"]==target["start"]+48000 and pos["frame"]!=25,plan
+                assert plan["note"]["target"]["mark"]["source"]==target["source"]!=mark["source"]
+                assert plan["note"]["target"]["mark"]["area"]==area
+                args=dict(packet=packet,token=plan["token"],frame=pos["frame"])
+                for bad in [dict(token="0"*64),dict(frame=25)]:
+                    assert invoke("review.paste_frame",**dict(args,**bad))["isError"]
+                assert not review_items()
+                pasted=call("review.paste_frame",**args)
+                assert pasted["total"]==1 and pasted["items"][0]["id"]==memo["id"]
+                assert invoke("review.paste_frame",**dict(args,token=pasted["token"]))["isError"]
+                call("edit.undo")
+                assert not review_items()
+                call("edit.redo")
+                assert review_items()[0]["position"]==pos
+                call("review.resolve",id=memo["id"],resolved=True,token=call("review.list",first=0)["token"])
+                wait_view(lambda v:not v["busy"])
+                click(width-17,14)
+                assert app.wait(timeout=12)==0
+                branch,=set(Path("exports").glob("dawlab-*/Base/Base.ardour"))-previous
+                for file,frame,closed in [(branch,pos["frame"],"true"),(saved,40,"false")]:
+                    Path("check-id.lua").write_text("""
+                        local notes=daw.review.list({first=0})
+                        local item=notes.items[notes.total]
+                        assert(item.id=="%s" and item.position.frame==%d and item.resolved==%s)
+                        return item.position.frame
+                    """%(memo["id"],frame,closed))
+                    script=sp.Popen(launch[:3]+[str(file.absolute()),"--live","--lua","/test/check-id.lua"],stdout=sp.PIPE,text=True)
+                    children.append(script)
+                    assert float(script.stdout.readline())==frame
+                    time.sleep(.8)
+                    click(width-17,14)
+                    assert script.wait(timeout=12)==0
+                print("PASS one review ID in independent cuts, changed source IDs, separate status, undo and Lua reopen",flush=True)
                 Path("demo.lua").write_text("""
                     local v=daw.video.snapshot({})
                     assert(v["end"]==960960 and #v.audio==1 and #v.video==2)
@@ -4177,8 +4251,25 @@ def test_window():
                     call("edit.undo")
                     assert src==parents()
                     print("PASS parallel new channels, 44.1 kHz conversion, range extension and source library",flush=True)
+                    before=(pool/half).read_bytes()
+                    def rust_import(*names,quality="high"):
+                        return invoke("clip.import_pcm",files=list(names),track=track,at=120000,quality=quality)
+                    assert rust_import(half,quality="bogus")["isError"]
+                    assert rust_import(half,"bad.wav")["isError"]
+                    assert regions()==old and src==parents()
+                    for q in ["standard","high"]:
+                        assert not rust_import(half,a,quality=q)["isError"]
+                        assert inserted()==[(120000,24000),(144000,48000)],inserted()
+                        assert (pool/half).read_bytes()==before
+                        call("edit.undo")
+                        assert regions()==old and src==parents()
+                    print("PASS Rust SRC 44.1 to 48, native rate bypass, grouped undo and bad batch refusal",flush=True)
                     control(True);key("i");control(False)
                     wait_view(lambda v: (v["import_dialog"] or {}).get("files")==4)
+                    assert view()["import_dialog"]["quality"]=="native"
+                    for mode in ["standard","high","native","standard","high"]:
+                        key("q")
+                        wait_view(lambda v:v["import_dialog"]["quality"]==mode)
                     key("space");key("Down");key("space");key("Tab");key("Right")
                     assert dict(files=4,checked=2,track=track,at=120000).items()<=view()["import_dialog"].items(),view()["import_dialog"]
                     shot("import-dialog")
@@ -4188,6 +4279,53 @@ def test_window():
                     call("edit.undo")
                     assert regions()==old
                     print("PASS Ctrl+I, file selection, placement at playhead and one undo",flush=True)
+                    def stamp(path,frame):
+                        pcm=path.read_bytes()
+                        pos=pcm.index(b"data")
+                        bext=bytearray(602)
+                        struct.pack_into("<Q",bext,338,frame)
+                        raw=bytearray(pcm[:pos]+b"bext"+struct.pack("<I",len(bext))+bext+pcm[pos:])
+                        struct.pack_into("<I",raw,4,len(raw)-8)
+                        path.write_bytes(raw)
+                        return raw
+                    stamped_a=stamp(pool/a,790000)
+                    stamped_b=stamp(pool/b,0)
+                    raw_half=stamp(pool/half,110250)
+                    def stamped(names,destination=track,quality="high"):
+                        return invoke("clip.import_bwf",track=destination,files=names,quality=quality)
+                    assert stamped([a,"bad.wav"])["isError"]
+                    assert stamped([half],"sources")["isError"]
+                    assert stamped([half],quality="low")["isError"]
+                    write("unstamped.wav",1,48000,4800)
+                    assert stamped([a,"unstamped.wav"])["isError"]
+                    (pool/"unstamped.wav").unlink()
+                    assert regions()==old and src==parents() and call("session.status")["end"]==end
+                    assert not stamped([a,half,b])["isError"]
+                    assert inserted()==[(0,24000),(120000,24000),(790000,48000)],inserted()
+                    assert call("session.status")["end"]==max(end,838000)
+                    call("edit.undo")
+                    assert regions()==old and src==parents() and call("session.status")["end"]==end
+                    call("edit.redo")
+                    assert inserted()==[(0,24000),(120000,24000),(790000,48000)]
+                    call("edit.undo")
+                    assert not stamped([half,a],"new",quality="native")["isError"]
+                    assert inserted()==[(120000,24000),(790000,48000)]
+                    assert len(console())==strips+2
+                    call("edit.undo")
+                    assert len(console())==strips and regions()==old
+                    control(True);key("i");control(False)
+                    wait_view(lambda v: (v["import_dialog"] or {}).get("files")==4)
+                    key("space");key("Down");key("Down");key("space");key("Tab");key("b")
+                    key("q");key("q")
+                    wait_view(lambda v:dict(track=track,bwf=True,at=None,checked=2,quality="high").items()<=v["import_dialog"].items())
+                    shot("import-stamped")
+                    key("Return")
+                    wait_view(lambda v:not v["import_dialog"] and not v["export_busy"] and not v["busy"])
+                    assert inserted()==[(120000,24000),(790000,48000)],inserted()
+                    call("edit.undo")
+                    assert regions()==old and src==parents()
+                    assert [stamped_a,stamped_b,raw_half]==[(pool/p).read_bytes() for p in (a,b,half)]
+                    print("PASS BWF zero, 44.1 kHz conversion, out-of-order origins, GUI Ctrl+I B, mixed batch refusal, range undo and redo",flush=True)
                     # A separate GTK process is the drag source. The file is outside the inbox.
                     dragfile=Path("Проба с пробелами.wav").absolute()
                     shutil.copyfile(pool/a,dragfile)
@@ -4753,6 +4891,24 @@ def test_window():
                     from runpy import run_path
                     run_path("/midi_chase.py")["exercise"](
                         call,invoke,key,wait_view,wait_for,children,click,width,app,launch,references)
+                    return
+                if os.getenv("SOUNDFONT")=="1":
+                    from runpy import run_path
+                    def reopen_soundfont(saved):
+                        nonlocal app
+                        app=sp.Popen(launch[:3]+[str(saved.absolute()),"--live","--mcp"],stdin=sp.PIPE,stdout=sp.PIPE,text=True)
+                        children.append(app)
+                        rpc("initialize",dict(protocolVersion="2025-11-25",capabilities={},clientInfo=dict(name="live",version="1")))
+                        rpc("notifications/initialized",{},True)
+                        wait_for(recording=False,playing=False)
+                        return app
+                    run_path("/soundfont.py")["exercise"](
+                        call,invoke,key,view,wait_view,wait_for,children,click,width,app,launch,references,shot,reopen_soundfont,control)
+                    return
+                if os.getenv("SEQUENCER")=="1":
+                    from runpy import run_path
+                    run_path("/sequencer.py")["exercise"](
+                        call,invoke,key,control,view,wait_view,wait_for,children,click,width,app,launch,references,shot)
                     return
                 if os.getenv("STEP_ENTRY")=="1":
                     from runpy import run_path
@@ -5803,6 +5959,11 @@ def test_window():
                     click(width-17,14)
                     assert script.wait(timeout=12)==0
                     print("PASS two sidechain ports, measured ducking, rendered undo, redo, Lua reopen",flush=True)
+                    return
+                if os.getenv("SMF")=="1":
+                    from runpy import run_path
+                    run_path("/smf.py")["exercise"](
+                        call,invoke,key,view,wait_view,children,click,width,app,launch,references,shot,control)
                     return
                 if os.getenv("MIDI_EXPORT")=="1" or os.getenv("MIDNAM")=="1" or os.getenv("MIDI_EXPRESSION")=="1" or os.getenv("MPE")=="1":
                     def status():return call("session.status")
@@ -7561,7 +7722,7 @@ def test_window():
                     def report(tab=0,refresh=False,log=False,rect=False,visible=True):
                         return call("workspace.loudness_view",visible=visible,refresh=refresh,tab=tab,logarithmic=log,rectified=rect)
                     def ready(g):
-                        o=wait_view(lambda v:v["loudness_view"]["visible"] and not v["loudness_view"]["busy"])["loudness_view"]
+                        o=wait_view(lambda v:v["loudness_view"]["visible"] and not v["loudness_view"]["busy"] and (v["loudness_view"]["error"] or v["loudness_view"]["generation"]>=g))["loudness_view"]
                         assert not o["error"] and o["generation"]==g,o
                         return o
                     def close():
@@ -7585,7 +7746,9 @@ def test_window():
                     time.sleep(.8)
                     shot("measure-open")
                     assert list(map(values,rows))==reference
+                    assert all(t["integrated_source"]=="ardour" for t in rows)
                     current=ready(1)
+                    assert current["comparison"] is None
                     assert [s["track"] for s in current["rows"]]==ids
                     assert [values(s["levels"]) for s in current["rows"]]==reference
                     for row in current["rows"]:
@@ -7608,18 +7771,41 @@ def test_window():
                     assert len(p)==2 and len(p[0]["peaks"][0])==800 and len(p[0]["spectrum_hex"])==320000
                     assert len(p[0]["histogram"])==540
                     original=p[0]
+                    # Independent offline --compare-takes of the two isolated Studio regions.
+                    print("RESULT short LUFS-I",[(s["analyzed"],s["integrated_source"],s["integrated_lufs"]) for s in p],flush=True)
+                    assert [s["analyzed"] for s in p]==[52800,129600]
+                    assert all(s["integrated_source"]=="radour" for s in p)
+                    assert all(abs(s["integrated_lufs"]-level)<.001 for s,level in zip(p,(-32.398293,-33.437511)))
                     call("workspace.select_objects",regions=choices)
-                    click(120,39);click(272,314);click(630,324)
+                    click(120,39)
+                    assert view()["menu"]==2
+                    key("Home")
+                    for _ in range(14):
+                        if view()["menu_path"]==[13]: break
+                        key("Down")
+                    assert view()["menu_path"]==[13],view()["menu_path"]
+                    key("Right")
+                    assert view()["menu_path"]==[13,0],view()["menu_path"]
+                    key("Down")
+                    assert view()["menu_path"]==[13,1],view()["menu_path"]
+                    key("Return")
                     ui=ready(2)
                     assert [s["region"] for s in ui["rows"]]==[s["region"] for s in p]
+                    assert all(s["integrated_source"]=="radour" for s in ui["rows"])
+                    assert abs(ui["comparison"]["target_lufs"]-p[1]["integrated_lufs"])<.001
                     shot("measure-regions")
                     call("clip.level",tracks=ids[:1],regions=[original["region"]],db=-6)
-                    assert wait_view(lambda v:v["loudness_view"].get("stale"))
+                    assert wait_view(lambda v:v["loudness_view"].get("stale"))["loudness_view"]["comparison"] is None
                     call("workspace.select_objects",regions=choices)
+                    wait_view(lambda v:not v["busy"] and set(v["selection"]["regions"])==set(choices))
+                    # Xvfb has no window manager. Move focus from the top menu
+                    # to the first report tab before sending its local shortcut.
+                    click(806,268)
                     key("F5")
                     ui=ready(3)
                     assert not ui["stale"]
                     assert abs(ui["rows"][0]["levels"]["sample_dbfs"]-original["sample_dbfs"]+6)<.001
+                    assert abs(ui["rows"][0]["levels"]["integrated_lufs"]-original["integrated_lufs"]+6)<.001
                     call("edit.undo")
                     report(visible=False);close()
                     assert invoke("clip.loudness",tracks=ids,regions=[],ranges=[[0,1],[2,3],[4,5]],graphs=False)["isError"]
@@ -7628,7 +7814,10 @@ def test_window():
                     print("RESULT silence",one,flush=True)
                     assert [r["analyzed"] for r in one]==[1,8192]
                     assert all(r["sample_dbfs"] is None and r["integrated_lufs"] is None for r in one)
-                    print("PASS individual region, refresh after -6 dB, silent one-sample and exact 8192 block, disjoint, invalid requests",flush=True)
+                    short=[measure(ids[:1],ranges=[[118320,end]])[0] for end in (137519,137520)]
+                    assert short[0]["integrated_lufs"] is None and short[0]["integrated_source"] is None
+                    assert short[1]["integrated_source"]=="radour" and short[1]["integrated_lufs"] is not None
+                    print("PASS short regions vs offline, 399.98/400 ms, refresh after -6 dB, silence and exact 8192 block, disjoint, invalid requests",flush=True)
                     import struct,math,wave
                     pool=saved.parent/"Import";pool.mkdir()
                     tone="stereo-test.wav"
@@ -7654,6 +7843,22 @@ def test_window():
                     report(visible=False);close()
                     call("edit.undo")
                     print("PASS full 8-tab stereo payload, unequal channel peaks preserved",flush=True)
+                    call("workspace.select_ranges",tracks=ids[:2],ranges=ranges)
+                    report(refresh=True)
+                    pair=ready(5)["comparison"]
+                    assert pair["rate"]==48000 and pair["change"]=="equal" and pair["delta_samples"]==0,pair
+                    assert abs(pair["delta_lu"]-(rows[1]["integrated_lufs"]-rows[0]["integrated_lufs"]))<1e-5,pair
+                    for i,k in enumerate(["a","b"]):
+                        t=pair[k]
+                        assert t["tab"]==i and t["frames"]==649680 and t["gain_db"]<=0
+                        assert abs(t["integrated_lufs"]+t["gain_db"]-pair["target_lufs"])<1e-5
+                    click(806,268)
+                    key("Right")
+                    assert ready(5)["tab"]==1 and ready(5)["comparison"]==pair
+                    shot("measure-pair")
+                    report(visible=False)
+                    assert close()["loudness_view"]["comparison"] is None
+                    print("PASS two-track A/B, matched reference without any gain increase, closed and stale views clear it",flush=True)
                     call("session.save")
                     click(width-17,14)
                     assert app.wait(timeout=12)==0
@@ -17126,7 +17331,7 @@ def test_window():
         x.XCloseDisplay(display)
 
 
-def check_workspace(root, report, edits=False, plugins=False, sends=False, lanes=False, levels=False, pins=False, strokes=False, exports=False, dense=False, region_fx=False, region_line=False, fx_slices=False, vcas=False, loudness=False, insert_pass=False, insert_bank=False, gain_strip=False, import_midi=False, insert_chain=False, vst_bank=False, host=None, track_freeze=False, lsp_vst=False, grips=False, io_plug=False, matrix=False):
+def check_workspace(root, report, edits=False, plugins=False, sends=False, lanes=False, levels=False, pins=False, strokes=False, exports=False, dense=False, region_fx=False, region_line=False, fx_slices=False, vcas=False, loudness=False, insert_pass=False, insert_bank=False, gain_strip=False, import_midi=False, insert_chain=False, vst_bank=False, host=None, track_freeze=False, lsp_vst=False, grips=False, io_plug=False, matrix=False, midi_bus=False, soundfont=False):
     """Match the edited copy to stock Ardour, then isolate the audible effect of order."""
     import hashlib
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
@@ -17136,7 +17341,25 @@ def check_workspace(root, report, edits=False, plugins=False, sends=False, lanes
         return [r.get("name") for r in ET.parse(f).findall(
             "Routes/Route[@name='Ника']/Processor[@type='lv2']")]
     files=list(report.glob("dawlab-*/Studio/Studio.ardour"))
-    if matrix:
+    if soundfont:
+        def has_bank(path):
+            return ET.parse(path).find("Routes/Route/Processor[@unique-id='urn:ardour:a-fluidsynth']") is not None
+        original,=[p for p in files if not has_bank(p)]
+        labels=[(p,ET.parse(p).find("Routes/Route/Processor[@unique-id='urn:ardour:a-fluidsynth']/Extra/RadourSoundFont").get("name"))
+                for p in files if has_bank(p)]
+        via=[p for p,name in labels if name=="Lab.sf2"]
+        assert [name for p,name in labels].count("Other.sf2")==1
+        assert len(via)==2
+        edited=via[0]
+    elif midi_bus:
+        def has_instrument_bus(path):
+            return ET.parse(path).find("Routes/Route[@name='Ensemble']") is not None
+        original,=[p for p in files if not has_instrument_bus(p)]
+        via=[p for p in files if has_instrument_bus(p)]
+        assert len(via)==2
+        # Both the interactive and Lua copies retain the saved MIDI links.
+        edited=via[0]
+    elif matrix:
         def destinations(path):
             tree=ET.parse(path)
             outputs=tree.findall("Routes/Route[@name='Ника']/IO[@direction='Output']/Port")
@@ -17424,13 +17647,14 @@ def check_workspace(root, report, edits=False, plugins=False, sends=False, lanes
                 sp.run([system/"utils/ardour9-export",*args],check=True,env=env,timeout=90,capture_output=True)
             return payload(out,"float",768000)
         stock=reference("stock")
-        if matrix:
-            assert stock==data,"matrix master differs from stock"
+        if matrix or midi_bus or soundfont:
+            label="ACE Fluid Synth" if soundfont else "MIDI bus" if midi_bus else "live matrix change"
+            assert stock==data,label+" master differs from stock"
             edited=original
             baseline=reference("stereo")
             delta=max(abs(a-b) for a,b in zip(array.array("f",data),array.array("f",baseline),strict=True))
             assert delta>.0001,delta
-            print("PASS 768000 stereo frames equal to Ardour after live matrix change, peak difference from original",delta,flush=True)
+            print("PASS 768000 stereo frames equal to Ardour after",label,"peak difference from original",delta,flush=True)
             return
         if io_plug:
             assert stock==data,"port FX saved graph differs from stock"
@@ -17758,8 +17982,10 @@ def run():
     parser.add_argument("--midi-scenes",action="store_true",help="MIDI-08 marker editing, locate and native Scene out")
     parser.add_argument("--midi-sysex",action="store_true",help="MIDI-07 private SysEx capture, wire replay and trace filters")
     parser.add_argument("--midi-chase",action="store_true",help="MIDI-04 locate with active notes, sustain and Panic")
-    parser.add_argument("--midi-gtk",type=Path,help="Studio test prefix for an independent GTK replay of --midi-ensemble, --midi-sysex, --midi-replace, --step-entry or --midi-scenes")
+    parser.add_argument("--midi-gtk",type=Path,help="Studio test prefix for an independent GTK replay of --midi-ensemble, --midi-sysex, --midi-replace, --step-entry, --sequencer, --soundfont or --midi-scenes")
     parser.add_argument("--note-inspector",action="store_true",help="ROLL-04/05/07 note list, velocity ramp, strum and transforms")
+    parser.add_argument("--soundfont",action="store_true",help="ACE Fluid Synth, local banks, MIDI programs and sixteen-channel playback")
+    parser.add_argument("--sequencer",action="store_true",help="F8 session patterns, 16:15 cycles and independent MIDI sections")
     parser.add_argument("--step-entry",action="store_true",help="F8 step capture with virtual and external MIDI, triplets and chords")
     parser.add_argument("--mpe",action="store_true",help="MPE voice editing, channel picker, SMF and Lua")
     parser.add_argument("--midi-ensemble",action="store_true",help="MIDI-01/02 three JACK inputs, native channel filters and replay")
@@ -17774,6 +18000,7 @@ def run():
     parser.add_argument("--aux-pan",action="store_true",help="Independent stereo sends and pre/post stem levels")
     parser.add_argument("--ace-ducking",action="store_true",help="Voice bus, aux reverb and external key with bundled ACE effects")
     parser.add_argument("--midi-export",action="store_true")
+    parser.add_argument("--smf",action="store_true",help="SMF 0/1 exchange, PPQN and session tempo/meter maps")
     parser.add_argument("--overview",action="store_true")
     parser.add_argument("--editor-views",action="store_true")
     parser.add_argument("--region-fx",action="store_true")
@@ -17883,13 +18110,13 @@ def run():
         if not args.workspace or not args.launcher or args.dpi!=2:
             parser.error("--key-ports requires --workspace --launcher --dpi 2")
         args.parity=True
-    wire_cases=[name for name in ("midi_sysex","midi_chase","midi_ensemble","midi_scenes","midnam","midi_replace","step_entry") if getattr(args,name)]
+    wire_cases=[name for name in ("midi_sysex","midi_chase","midi_ensemble","midi_scenes","midnam","midi_replace","step_entry","sequencer","soundfont") if getattr(args,name)]
     if wire_cases:
         if not (args.workspace and args.launcher and args.dpi==2) or args.capture_run or len(wire_cases)>1:
             parser.error("Choose one MIDI wire test and --workspace --launcher --dpi 2")
         args.parity=True
-    if args.midi_gtk and not (args.midi_ensemble or args.midi_sysex or args.midi_scenes or args.midi_replace or args.step_entry):
-        parser.error("--midi-gtk requires --midi-ensemble, --midi-sysex, --midi-replace, --step-entry or --midi-scenes")
+    if args.midi_gtk and not (args.midi_ensemble or args.midi_sysex or args.midi_scenes or args.midi_replace or args.step_entry or args.sequencer or args.soundfont):
+        parser.error("--midi-gtk requires --midi-ensemble, --midi-sysex, --midi-replace, --step-entry, --sequencer, --soundfont or --midi-scenes")
     if args.note_inspector:
         if not (args.workspace and args.launcher and args.dpi==2) or args.capture_run:
             parser.error("--note-inspector requires independent --workspace --launcher --dpi 2")
@@ -17924,7 +18151,7 @@ def run():
         parser.error("--pin-routing requires --music --launcher --dpi 2")
     if args.record_formats: args.stereo_take=True
     if args.dense:args.motion=True
-    if args.repeat or args.silence or args.pins or args.follows or args.strokes or args.splice or args.waves or args.timefx or args.switches or args.monitoring or args.exports or args.browser or args.bounce or args.cycle or args.punch or args.laps or args.trace or args.onsets or args.nudge or args.properties or args.menus or args.linked or args.cliplevel or args.crop or args.motion or args.grips or args.matrix or args.preferences or args.native_ui or args.command_menu or args.navigate or args.versions or args.import_audio or args.startup or args.analyzers or args.shuttle or args.fader_pass or args.midi_grid or args.bindings or args.cue_range or args.roles or args.sections or args.arrange or args.ducking or args.midi_export or args.overview or args.editor_views or args.region_fx or args.region_line or args.fx_slices or args.vcas or args.loudness or args.meter_scales or args.meterbridge or args.rta or args.meter_setup or args.fft or args.measurements or args.editors or args.panel_stack or args.inline_controls or args.desks or args.locations or args.plugin_load or args.virtual_keys or args.midi_take or args.midi_laps or args.midi_regions or args.fx_waves or args.fx_stereo or args.stereo_take or args.recorder or args.group_take or args.duplicate_tracks or args.remove_tracks or args.midi_bus or args.foldback or args.control_room or args.session_options or args.session_key or args.note_edit or args.piano_tools or args.response or args.response_bank or args.insert_pass or args.native_pass or args.insert_bank or args.knob_lanes or args.gain_strip or args.strip_pass or args.import_midi or args.live_graphs or args.plugin_manager or args.insert_chain or args.vst_bank or args.track_freeze or args.lsp_vst or args.record_lead or args.edges or args.groups or args.order or args.mixes or args.levels or args.ripple or args.playlists or args.strip_lanes or args.sends or args.strip or args.channels or args.takes or args.selections or args.objects or args.layers or args.tools or args.plugins: args.parity=True
+    if args.smf or args.repeat or args.silence or args.pins or args.follows or args.strokes or args.splice or args.waves or args.timefx or args.switches or args.monitoring or args.exports or args.browser or args.bounce or args.cycle or args.punch or args.laps or args.trace or args.onsets or args.nudge or args.properties or args.menus or args.linked or args.cliplevel or args.crop or args.motion or args.grips or args.matrix or args.preferences or args.native_ui or args.command_menu or args.navigate or args.versions or args.import_audio or args.startup or args.analyzers or args.shuttle or args.fader_pass or args.midi_grid or args.bindings or args.cue_range or args.roles or args.sections or args.arrange or args.ducking or args.midi_export or args.overview or args.editor_views or args.region_fx or args.region_line or args.fx_slices or args.vcas or args.loudness or args.meter_scales or args.meterbridge or args.rta or args.meter_setup or args.fft or args.measurements or args.editors or args.panel_stack or args.inline_controls or args.desks or args.locations or args.plugin_load or args.virtual_keys or args.midi_take or args.midi_laps or args.midi_regions or args.fx_waves or args.fx_stereo or args.stereo_take or args.recorder or args.group_take or args.duplicate_tracks or args.remove_tracks or args.midi_bus or args.foldback or args.control_room or args.session_options or args.session_key or args.note_edit or args.piano_tools or args.response or args.response_bank or args.insert_pass or args.native_pass or args.insert_bank or args.knob_lanes or args.gain_strip or args.strip_pass or args.import_midi or args.live_graphs or args.plugin_manager or args.insert_chain or args.vst_bank or args.track_freeze or args.lsp_vst or args.record_lead or args.edges or args.groups or args.order or args.mixes or args.levels or args.ripple or args.playlists or args.strip_lanes or args.sends or args.strip or args.channels or args.takes or args.selections or args.objects or args.layers or args.tools or args.plugins: args.parity=True
     if args.pcm and not args.workspace:
         parser.error("--pcm requires --workspace")
     with tempfile.TemporaryDirectory() as work:
@@ -17944,6 +18171,9 @@ def run():
         if args.workspace:
             assert args.launcher and not args.music
             shutil.copytree(args.fixture/"Studio",root/"Studio")
+            if args.smf:
+                from test_smf import prepare
+                prepare(root/"Studio"/"Studio.ardour")
             if args.stereo:
                 assert args.dpi==2 and not (args.pcm or args.montage or args.small)
                 stereo_session(root/"Studio")
@@ -18008,13 +18238,17 @@ def run():
                     "--ro-bind",Path(__file__).with_name("test_"+scenario+".py").resolve(),"/"+scenario+".py",
                     "--setenv",scenario.upper(),"1"]
             if args.midi_gtk:
-                if args.midi_sysex or args.midi_scenes or args.midi_replace or args.step_entry:
+                if args.midi_sysex or args.midi_scenes or args.midi_replace or args.step_entry or args.sequencer or args.soundfont:
                     cmd+=["--ro-bind",Path(__file__).with_name("test_midi_ensemble.py").resolve(),"/midi_ensemble.py"]
                 studio=args.midi_gtk.resolve(strict=True)
                 backends="lib/ardour9/backends"
                 (root/"jack-only").mkdir()
                 shutil.copyfile(studio/backends/"libjack_audiobackend.so",root/"jack-only/libjack_audiobackend.so")
                 cmd+=["--ro-bind",studio,"/gtk","--ro-bind",root/"jack-only","/gtk/"+backends]
+        if args.smf:
+            assert args.workspace and args.dpi==2
+            cmd += ["--ro-bind",Path(__file__).with_name("test_smf.py").resolve(),"/smf.py",
+                    "--setenv","SMF","1"]
         if args.note_inspector:
             cmd += ["--ro-bind",Path(__file__).with_name("test_note_inspector.py").resolve(),"/note_inspector.py",
                     "--setenv","NOTE_INSPECTOR","1"]
@@ -18265,7 +18499,7 @@ def run():
                 timeout += 30 * args.capture_takes
             if args.pin_routing or args.pin_channels:
                 timeout = 150
-            if args.midi_export or args.ducking:
+            if args.smf or args.midi_export or args.ducking:
                 proc=sp.run(cmd,stderr=sp.STDOUT,stdout=sp.PIPE,timeout=timeout)
                 sys.stdout.buffer.write(proc.stdout)
                 sys.stdout.flush()
@@ -18291,7 +18525,7 @@ def run():
                 from video_test import verify
                 verify(args.tree.resolve(), args.fixture.resolve().parent/"bin/daw-video", root)
             if args.pcm:
-                check_workspace(args.tree.resolve(),root/"exports",args.edits,args.plugins,args.sends,args.strip_lanes or args.strip_pass,args.levels,args.pins,args.strokes,args.exports,args.dense,args.region_fx,args.region_line,args.fx_slices,args.vcas,args.loudness,args.insert_pass,args.insert_bank,args.gain_strip,args.import_midi,args.insert_chain,args.vst_bank,args.host.resolve(),args.track_freeze,args.lsp_vst,grips=args.grips,io_plug=args.io_plug,matrix=args.matrix)
+                check_workspace(args.tree.resolve(),root/"exports",args.edits,args.plugins,args.sends,args.strip_lanes or args.strip_pass,args.levels,args.pins,args.strokes,args.exports,args.dense,args.region_fx,args.region_line,args.fx_slices,args.vcas,args.loudness,args.insert_pass,args.insert_bank,args.gain_strip,args.import_midi,args.insert_chain,args.vst_bank,args.host.resolve(),args.track_freeze,args.lsp_vst,grips=args.grips,io_plug=args.io_plug,matrix=args.matrix,midi_bus=args.midi_bus,soundfont=args.soundfont)
         finally:
             if args.report:
                 shutil.copytree(root/"exports",args.report)

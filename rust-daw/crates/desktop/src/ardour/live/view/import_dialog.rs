@@ -4,6 +4,7 @@
 use super::super::import_audio::{Batch, MidiOptions, inbox, midi_info, midi_path};
 use super::*;
 
+use daw_lab_audio::wave::resample::Quality;
 pub(super) struct Dialog {
     token: Arc<()>,
     choices: Vec<PathBuf>,
@@ -13,12 +14,14 @@ pub(super) struct Dialog {
     target: usize,
     lane_midi: bool,
     options: MidiOptions,
+    quality: Option<Quality>,
     summary: String,
     inspected: Option<PathBuf>,
     start: i64,
     head: i64,
     context: bool,
     origin: bool,
+    stamped: bool,
     note: String,
 }
 
@@ -41,8 +44,11 @@ impl Dialog {
     fn at(&self) -> i64 {
         if self.origin { self.start } else { self.head }
     }
+    fn stamped(&self) -> bool {
+        self.stamped && self.target != 2 && !self.midi()
+    }
     pub fn status(&self) -> Value {
-        json!({"files":self.choices.len(),"checked":self.checked.len(),"track":self.dest(),"at":self.at(),"midi":self.midi(),"summary":self.summary,"split":self.options.split,"instrument":if self.options.bare{"none"}else{"reasonable"}})
+        json!({"files":self.choices.len(),"checked":self.checked.len(),"track":self.dest(),"bwf":self.stamped(),"at":(!self.stamped()).then(||self.at()),"midi":self.midi(),"quality":match self.quality {Some(Quality::Standard)=>"standard",Some(Quality::High)=>"high",None=>"native"},"summary":self.summary,"split":self.options.split,"instrument":if self.options.bare{"none"}else{"reasonable"}})
     }
     fn mark(&mut self, i: usize) {
         if i >= self.choices.len() {
@@ -151,7 +157,11 @@ impl Dialog {
                 .truncate(),
             );
         }
-        let hint = if self.note.is_empty() {
+        let hint = if self.stamped() && self.note.is_empty() {
+            "BWF  ·  Каждый файл встанет по своей метке.  Без метки импорт не начнётся."
+        } else if self.quality.is_some() && !self.midi() && self.note.is_empty() {
+            "Другие частоты → WAV float  ·  Из BWF сохраняется только время  ·  Q меняет режим"
+        } else if self.note.is_empty() {
             "Копирование в сессию  ·  до 16 файлов и 2 ГиБ  ·  ↑↓  Пробел  Tab  Enter"
         } else {
             &self.note
@@ -190,6 +200,30 @@ impl Dialog {
             )
             .child(list)
             .child(target)
+            .when(!self.midi(), |b| {
+                let mut row = pack().child(label("Частота · Q", INK).w(px(116.)));
+                for (i, (quality, title)) in [
+                    (None, "Ardour"),
+                    (Some(Quality::Standard), "Rust · стандарт"),
+                    (Some(Quality::High), "Rust · высокая"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    row = row.child(tool(
+                        cx,
+                        ("import-quality", i),
+                        title,
+                        self.quality == quality,
+                        move |v, _, _| {
+                            if let Some(d) = &mut v.import_dialog {
+                                d.quality = quality;
+                            }
+                        },
+                    ));
+                }
+                b.child(row)
+            })
             .when(self.midi(), |b| {
                 b.child(
                     label(self.summary.clone(), INK)
@@ -228,7 +262,7 @@ impl Dialog {
                                 }
                             },
                         ))
-                        .child(label("Темп сессии", MUTED).pl_1()),
+                        .child(label("Темп и размер сессии сохраняются", MUTED).pl_1()),
                 )
             })
             .when(self.target != 2, |b| {
@@ -239,9 +273,10 @@ impl Dialog {
                             cx,
                             "import-session",
                             "В начало сессии",
-                            self.origin,
+                            self.origin && !self.stamped(),
                             |v, _, _| {
                                 if let Some(d) = &mut v.import_dialog {
+                                    d.stamped = false;
                                     d.origin = true
                                 }
                             },
@@ -258,13 +293,27 @@ impl Dialog {
                                 },
                                 self.head
                             ),
-                            !self.origin,
+                            !self.origin && !self.stamped(),
                             |v, _, _| {
                                 if let Some(d) = &mut v.import_dialog {
+                                    d.stamped = false;
                                     d.origin = false
                                 }
                             },
-                        )),
+                        ))
+                        .when(!self.midi(), |b| {
+                            b.child(tool(
+                                cx,
+                                "import-bwf",
+                                "Метка BWF · B",
+                                self.stamped(),
+                                |v, _, _| {
+                                    if let Some(d) = &mut v.import_dialog {
+                                        d.stamped = true;
+                                    }
+                                },
+                            ))
+                        }),
                 )
             })
             .child(
@@ -364,8 +413,21 @@ impl Live {
                         .tempo_us
                         .map(|t| format!("    ·    {:.1} BPM", 60_000_000. / f64::from(t)))
                         .unwrap_or_default();
+                    let meter = p
+                        .meter
+                        .map(|(n, d)| format!(" · {n}/{d}"))
+                        .unwrap_or_default();
+                    let tempo = if p.tempos > 1 || p.meters > 1 {
+                        format!(
+                            "{tempo}{meter} · смен темпа {}, размера {}",
+                            p.tempos.saturating_sub(1),
+                            p.meters.saturating_sub(1)
+                        )
+                    } else {
+                        format!("{tempo}{meter}")
+                    };
                     format!(
-                        "MIDI тип {}    ·    Дорожек {}    ·    Каналы {}    ·    {} PPQN{}",
+                        "MIDI {} · Дорожек {} · Каналы {} · {} PPQN{}",
                         p.format, p.tracks, used, p.ppqn, tempo
                     )
                 })
@@ -431,6 +493,7 @@ impl Live {
             lane,
             target: 0,
             options: MidiOptions::default(),
+            quality: None,
             summary: String::new(),
             inspected: None,
             lane_midi,
@@ -438,6 +501,7 @@ impl Live {
             head: s.snap.session.transport.sample,
             context: false,
             origin: true,
+            stamped: false,
             note: String::new(),
         });
         let file = s.model.file.clone();
@@ -502,7 +566,7 @@ impl Live {
             self.status = "Завершите запись, экспорт или правку перед импортом".into();
             return;
         }
-        self.import_files(paths, track, at, None);
+        self.import_files(paths, track, at, None, None, false);
     }
     fn import_files(
         &mut self,
@@ -510,10 +574,14 @@ impl Live {
         track: String,
         at: i64,
         midi: Option<MidiOptions>,
+        quality: Option<Quality>,
+        stamped: bool,
     ) {
         self.status = "Копирую файлы в рабочую сессию…".into();
         self.send(Action::Import(Batch {
             files: paths.to_vec(),
+            stamped,
+            quality,
             midi,
             track,
             at,
@@ -535,9 +603,15 @@ impl Live {
             .map(|(_, p)| p.clone())
             .collect::<Vec<_>>();
         let midi = d.midi().then_some(d.options);
+        let quality = if midi.is_none() { d.quality } else { None };
+        let stamped = d.stamped();
+        if !self.can_import() {
+            self.status = "Завершите запись, экспорт или правку перед импортом".into();
+            return;
+        }
         self.import_dialog = None;
-        if midi.is_some() && self.can_import() {
-            self.import_files(&files, track, at, midi);
+        if midi.is_some() || quality.is_some() || stamped {
+            self.import_files(&files, track, at, midi, quality, stamped);
         } else {
             self.drop_audio(&files, track, at);
         }
@@ -555,9 +629,22 @@ impl Live {
             "home" => d.cursor = 0,
             "end" => d.cursor = d.choices.len().saturating_sub(1),
             "space" => d.mark(d.cursor),
+            "q" | "й" if !d.midi() && !k.modifiers.control => {
+                d.quality = match d.quality {
+                    None => Some(Quality::Standard),
+                    Some(Quality::Standard) => Some(Quality::High),
+                    Some(Quality::High) => None,
+                };
+            }
             "s" | "ы" if d.midi() => d.options.split = !d.options.split,
             "i" | "ш" if d.midi() && d.target == 0 => d.options.bare = !d.options.bare,
-            "left" | "right" => d.origin = !d.origin,
+            "b" | "и" if !d.midi() && !k.modifiers.control && d.target != 2 => {
+                d.stamped = !d.stamped
+            }
+            "left" | "right" => {
+                d.stamped = false;
+                d.origin = !d.origin;
+            }
             "tab" => {
                 let step = if k.modifiers.shift { 2 } else { 1 };
                 d.target = (d.target + step) % 3;

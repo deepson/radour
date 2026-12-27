@@ -15,7 +15,7 @@ const XML: &str = r#"<Session version="7003" name="Studio &amp; Lab" sample-rate
 <Playlist id="inactive"><Region type="audio" scale-amplitude="1"/></Playlist></Playlists>
 <Extra><!--preserve--><Future version="29" /></Extra></Session>"#;
 
-fn fixture() -> (TempDir, Session) {
+pub(super) fn fixture() -> (TempDir, Session) {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("Studio");
     let audio = dir.join("interchange/Studio/audiofiles");

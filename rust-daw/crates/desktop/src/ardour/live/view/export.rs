@@ -28,6 +28,8 @@ pub(super) struct Dialog {
     routes: Vec<String>,
     stems: bool,
     format: &'static str,
+    smf_type: Option<u16>,
+    ppqn: u16,
     bits: u8,
     dither: bool,
     normalize: bool,
@@ -66,7 +68,12 @@ impl Dialog {
             return json!({"start":span.start,"end":span.end,"format":"analysis"});
         }
         if self.format == "midi" {
-            return json!({"start":span.start,"end":span.end,"format":"midi","label":self.label.trim(),"routes":self.routes});
+            let mut plan = json!({"start":span.start,"end":span.end,"format":"midi","label":self.label.trim(),"routes":self.routes});
+            if let Some(kind) = self.smf_type {
+                plan["smf_type"] = json!(kind);
+                plan["ppqn"] = json!(self.ppqn);
+            }
+            return plan;
         }
         json!({"start":span.start,"end":span.end,"format":self.format,"bits":self.bits,"label":self.label.trim(),
             "routes":self.routes,"dither":self.dither,"normalize":self.normalize,"peak":self.peak as f64/10.})
@@ -350,8 +357,22 @@ impl Dialog {
             .gap(px(6.))
             .pt(px(6.))
             .map(|b|if self.format=="midi"{
-                b.child(label("Standard MIDI File · .mid",INK).font_weight(FontWeight::BOLD))
-                .child(label("События с MIDI-выхода каждой выбранной полосы. Звук инструмента экспортируется отдельно.",MUTED))
+                let mut types=pack().gap(px(4.)).child(Self::caption("Файл"));
+                for (i,(kind,title)) in [(None,"По выходам"),(Some(0),"SMF 0"),(Some(1),"SMF 1")].into_iter().enumerate() {
+                    types=types.child(Self::choice(cx,("smf-kind",i),title,self.smf_type==kind,move|d|d.smf_type=kind));
+                }
+                let description=match self.smf_type {
+                    Some(0)=>"Один трек с темпом и размером сессии. Одинаковые MIDI-каналы объединяются.",
+                    Some(_)=>"Темп и размер сессии в первом треке. Далее по треку на каждый выбранный MIDI-выход.",
+                    None=>"По отдельному файлу на каждый MIDI-выход, без карты темпа. Звук инструмента экспортируется отдельно.",
+                };
+                if self.smf_type.is_some() {
+                    types=types.child(label("PPQN",MUTED).pl_2());
+                    for (i,ticks) in [96,480,960,1920].into_iter().enumerate() {
+                        types=types.child(Self::choice(cx,("smf-ppqn",i),ticks.to_string(),self.ppqn==ticks,move|d|d.ppqn=ticks));
+                    }
+                }
+                b.child(types).child(label(description,MUTED))
             }else{
                 b.child(formats).child(bits).child(gain)
             })
@@ -527,7 +548,11 @@ impl Dialog {
                                 },
                             ))
                             .child(label(
-                                "    Отдельный файл с выхода каждой отмеченной полосы, до 32",
+                                if self.smf_type.is_some() {
+                                    "    Один файл для выбранных MIDI-выходов, до 32"
+                                } else {
+                                    "    Отдельный файл с выхода каждой отмеченной полосы, до 32"
+                                },
                                 MUTED,
                             )),
                     )
@@ -538,6 +563,12 @@ impl Dialog {
             "Выберите каналы для стемов".to_owned()
         } else if !self.stems {
             "Мастер".to_owned()
+        } else if let Some(kind) = self.smf_type {
+            format!(
+                "SMF {kind}  ·  {} PPQN  ·  выходов {}",
+                self.ppqn,
+                self.routes.len()
+            )
         } else {
             format!(
                 "{} × {}",
@@ -856,6 +887,8 @@ impl Live {
             stems: matches!(mode, 2 | 3),
             format: if midi { "midi" } else { "wav" },
             bits: if mode == 0 { 24 } else { 16 },
+            smf_type: None,
+            ppqn: 1920,
             dither: mode != 0,
             normalize: false,
             peak: -10,

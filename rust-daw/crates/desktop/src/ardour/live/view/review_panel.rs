@@ -7,8 +7,16 @@ use daw_lab_core::review::notes::{Note, Target};
 use daw_lab_core::review::picture::FULL;
 
 const PAGE: usize = 6;
+struct Paste {
+    id: String,
+    text: String,
+    frame: u64,
+    change: Value,
+}
 pub(super) struct Panel {
     id: String,
+    paste: Option<Paste>,
+    message: Option<String>,
     picture: Option<still::Still>,
 }
 fn notes(s: &State) -> &[Note] {
@@ -94,18 +102,92 @@ impl Panel {
     pub(super) fn new(s: &State) -> Self {
         Self {
             picture: None,
+            paste: None,
+            message: None,
             id: notes(s).last().map_or_else(String::new, |n| n.id.clone()),
         }
     }
     pub(super) fn status(&self, s: &State) -> Value {
         let rows = notes(s);
         json!({"total":rows.len(),"open":rows.iter().filter(|n|!n.resolved).count(),
+            "paste_frame":self.paste.as_ref().map(|p|p.frame),
             "still":self.picture.as_ref().map(still::Still::status),"id":self.index(rows).map(|i|&rows[i].id)})
     }
     pub(super) fn draw(&self, v: &Live, s: &State, cx: &Context<Live>) -> Div {
         let rows = notes(s);
         if let Some(editor) = &self.picture {
             return editor.draw(v, s, cx);
+        }
+        if let Some(paste) = &self.paste {
+            let ready = v.can_import()
+                && s.snap.session.transport.stopped
+                && s.note_token().is_some_and(|t| paste.change["token"] == t);
+            let panel = stack()
+                .relative()
+                .left(v.modal_shift.x)
+                .top(v.modal_shift.y)
+                .child(v.dialog_title(cx, "Замечание из другого монтажа", Live::cancel_note_paste))
+                .p_2()
+                .gap_1()
+                .w(px(518.))
+                .max_w_full()
+                .rounded(px(7.))
+                .shadow_lg()
+                .bg(dialog_style::raised(BAR))
+                .border_1()
+                .border_color(dialog_style::edge(BLACK))
+                .child(label(
+                    format!("В этом монтаже  ·  кадр {}", paste.frame),
+                    INK,
+                ))
+                .child(
+                    div()
+                        .id("review-paste-details")
+                        .h(px(128.))
+                        .overflow_y_scroll()
+                        .p_2()
+                        .bg(dialog_style::entry(BLACK))
+                        .rounded(px(4.))
+                        .child(label(paste.text.clone(), INK).whitespace_normal()),
+                )
+                .child(
+                    label(
+                        if ready {
+                            "Общий ID. Статус и отмена действуют только в этом монтаже."
+                        } else {
+                            "Остановите транспорт и повторите вставку."
+                        },
+                        MUTED,
+                    )
+                    .whitespace_normal(),
+                )
+                .child(
+                    pack()
+                        .child(div().flex_1())
+                        .child(tool(
+                            cx,
+                            "review-cancel-paste",
+                            "Отмена",
+                            true,
+                            |v, _, _| v.cancel_note_paste(),
+                        ))
+                        .child(tool(
+                            cx,
+                            "review-accept-paste",
+                            "Добавить",
+                            ready,
+                            |v, _, _| v.accept_note_paste(),
+                        )),
+                );
+            return div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .occlude()
+                .bg(dialog_style::scrim(0x00000040))
+                .child(panel);
         }
         let selected = self.index(rows);
         let active = selected.map(|i| &rows[i]);
@@ -182,20 +264,25 @@ impl Panel {
         }
         let timed =
             active.is_some_and(|n| s.note_valid(n) && !matches!(&n.target, Target::Text {}));
-        let hint = active.map_or_else(String::new, |n| {
-            if s.note_valid(n) {
-                caption(s, &n.target)
-            } else if matches!(&n.target, Target::Take { .. }) {
-                "Дубль отсутствует, заменён или отмеченный фрагмент обрезан".into()
-            } else if matches!(&n.target, Target::Cue { .. }) {
-                "Реплика скрыта фильтром или изменился документ субтитров".into()
-            } else if matches!(&n.target, Target::Frame { .. }) {
-                "Кадр отсутствует, повторяется или исходник изменён".into()
-            } else {
-                "Исходный диапазон недоступен".into()
-            }
+        let hint = self.message.clone().unwrap_or_else(|| {
+            active.map_or_else(String::new, |n| {
+                if s.note_valid(n) {
+                    caption(s, &n.target)
+                } else if matches!(&n.target, Target::Take { .. }) {
+                    "Дубль отсутствует, заменён или отмеченный фрагмент обрезан".into()
+                } else if matches!(&n.target, Target::Cue { .. }) {
+                    "Реплика скрыта фильтром или изменился документ субтитров".into()
+                } else if matches!(&n.target, Target::Frame { .. }) {
+                    "Кадр отсутствует, повторяется или исходник изменён".into()
+                } else {
+                    "Исходный диапазон недоступен".into()
+                }
+            })
         });
         let can_edit = v.can_import() && s.snap.session.transport.stopped;
+        let copy = active.is_some_and(|n| {
+            !n.resolved && matches!(n.target, Target::Frame { .. }) && s.note_valid(n)
+        });
         let can_take = can_edit && v.note_take(s).is_some();
         let can_cue = can_edit && v.note_cue(s).is_some();
         let can_range = can_edit && v.note_range(s).is_some();
@@ -207,6 +294,9 @@ impl Panel {
             .bg(dialog_style::raised(BAR)).border_1().border_color(dialog_style::edge(BLACK))
             .child(pack()
                .child(label(format!("Открыто {open} из {}",rows.len()),INK).flex_1())
+               .when(s.film.is_some(),|b| b
+                    .child(tool(cx,"review-copy-frame","Копировать",copy,|v,_,cx|v.copy_frame_note(cx)))
+                    .child(tool(cx,"review-paste-frame","Вставить…",can_edit,|v,_,cx|v.prepare_note_paste(cx))))
                .child(tool(cx,"review-prev","Назад",first>0,|v,_,_|v.step_review_note(-(PAGE as isize))))
                .child(tool(cx,"review-next","Далее",next,|v,_,_|v.step_review_note(PAGE as isize))))
             .child(list)
@@ -450,9 +540,90 @@ impl Live {
         }
         self.send(Action::Seek(a))
     }
-    pub(super) fn note_key(&mut self, k: &Keystroke) -> bool {
-        if self.review_panel.is_none() {
+    fn copy_frame_note(&mut self, cx: &mut Context<Self>) {
+        let Some((s, note)) = self.active_note() else {
+            return;
+        };
+        let message = match s.copy_frame_note(&note.id) {
+            Ok(packet) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(packet));
+                "Замечание скопировано. В другом монтаже нажмите Alt+J, затем Ctrl+V.".into()
+            }
+            Err(e) => e.to_string(),
+        };
+        if let Some(p) = self.review_panel.as_mut() {
+            p.message = Some(message);
+        }
+    }
+
+    fn prepare_note_paste(&mut self, cx: &mut Context<Self>) {
+        let Some(s) = self.state.as_deref() else {
+            return;
+        };
+        if !self.can_import() || !s.snap.session.transport.stopped || s.film.is_none() {
+            return;
+        }
+        let Some(p) = self.review_panel.as_mut() else {
+            return;
+        };
+        let packet = cx
+            .read_from_clipboard()
+            .and_then(|i| i.text())
+            .unwrap_or_default();
+        match s.preview_frame_note(&packet) {
+            Ok((note, pos)) => {
+                p.message = None;
+                p.paste = Some(Paste {
+                    id: note.id,
+                    text: note.text,
+                    frame: pos.frame,
+                    change: json!({"packet":packet,"token":s.note_token(),"frame":pos.frame}),
+                });
+            }
+            Err(e) => p.message = Some(e.to_string()),
+        }
+    }
+
+    fn cancel_note_paste(&mut self) {
+        if let Some(p) = self.review_panel.as_mut() {
+            p.paste = None;
+        }
+    }
+
+    fn accept_note_paste(&mut self) {
+        if !self.can_import() {
+            return;
+        }
+        let Some(s) = self.state.as_deref() else {
+            return;
+        };
+        let Some(p) = self.review_panel.as_mut() else {
+            return;
+        };
+        let Some(draft) = p.paste.as_ref() else {
+            return;
+        };
+        if s.snap.session.transport.stopped
+            && s.note_token().is_some_and(|t| draft.change["token"] == t)
+            && let Some(draft) = p.paste.take()
+        {
+            p.id = draft.id;
+            self.send(Action::Review(draft.change));
+        }
+    }
+
+    pub(super) fn note_key(&mut self, k: &Keystroke, cx: &mut Context<Self>) -> bool {
+        let Some(p) = self.review_panel.as_mut() else {
             return false;
+        };
+        p.message = None;
+        if p.paste.is_some() {
+            match k.key.as_str() {
+                "escape" => self.cancel_note_paste(),
+                "enter" | "return" => self.accept_note_paste(),
+                _ => {}
+            }
+            return true;
         }
         if self
             .review_panel
@@ -469,6 +640,8 @@ impl Live {
         }
         match k.key.as_str() {
             "escape" => self.close_notes(),
+            "c" | "с" if k.modifiers.control => self.copy_frame_note(cx),
+            "v" | "м" if k.modifiers.control => self.prepare_note_paste(cx),
             "f" | "а" if !k.modifiers.control && !k.modifiers.alt => self.open_still(),
             "up" => self.step_review_note(-1),
             "down" => self.step_review_note(1),

@@ -119,9 +119,14 @@ Json analyze_selection (Json const& a,uint64_t revision,bool loudness) {
             for (auto const& span:spans) {
                 if (loudness) {
                     rows.push_back (meter.read (session,lane->id ().to_s (),"",span.first,span.second-span.first,
-                        lane->n_inputs ().n_audio (),[&] (AnalysisGraph& ag) {
-                            ag.analyze_range (lane,pl,{TimelineRange (Temporal::timepos_t (span.first),
-                                Temporal::timepos_t (span.second),0)});
+                        lane->n_inputs ().n_audio (),[&] (AnalysisGraph& ag, [[maybe_unused]] auto const& observe) {
+                            std::list<TimelineRange> times {TimelineRange (Temporal::timepos_t (span.first),
+                                Temporal::timepos_t (span.second),0)};
+#ifdef RADOUR_RUST_ANALYSIS
+                            ag.observe_range (lane, pl, times, observe);
+#else
+                            ag.analyze_range (lane, pl, times);
+#endif
                         }));
                     continue;
                 }
@@ -145,7 +150,13 @@ Json analyze_selection (Json const& a,uint64_t revision,bool loudness) {
                 require (r && !r->whole_file (),"invalid_region");
                 if (loudness) {
                     rows.push_back (meter.read (session,lane->id ().to_s (),r->id ().to_s (),r->position_sample (),
-                        r->length_samples (),r->n_channels (),[&] (AnalysisGraph& ag) {ag.analyze_region (r);}));
+                        r->length_samples (),r->n_channels (),[&] (AnalysisGraph& ag, [[maybe_unused]] auto const& observe) {
+#ifdef RADOUR_RUST_ANALYSIS
+                            ag.observe_region (r.get (), false, nullptr, observe);
+#else
+                            ag.analyze_region (r);
+#endif
+                        }));
                     continue;
                 }
                 fft->consume (r->position_sample (),r->length_samples (),r->n_channels (),
