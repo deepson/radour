@@ -300,7 +300,8 @@ def record(session, fault, grouped, source, resume=False, series=None):
     ok = not trace["events"] and trace["wrong"] == capture_xruns == trace["source_xruns"] == 0
     print("DRY", json.dumps(dict(trace, ok=ok), sort_keys=True), flush=True)
     if series is not None:
-        assert not fault
+        # A red capture must stay red, but still check reopening, recovery
+        # and export protection before failing the complete series.
         series.append(ok)
     else:
         assert ok, trace
@@ -318,6 +319,39 @@ def record(session, fault, grouped, source, resume=False, series=None):
     reopened.call("session.save")
     reopened.close()
     return f
+
+
+def check_exceptions(directory, session, reference, source):
+    settings = directory/"host.json"
+    base = dict(group=2, realtime=False)
+    settings.write_text(json.dumps(base))
+    both = open_peer(duplicate(session), True)
+    assert levels(both) == LEVELS
+    classes = [s["uri"] for s in slots(both)]
+    assert len(set(classes)) == 2 and all(classes)
+    targets(True)
+    both.close()
+    series = []
+    for i, module in enumerate(MODULES):
+        # Keep grouping enabled for the other class. Each new engine,
+        # including the export copy, must respect this one local exception.
+        config = dict(base, exceptions={classes[i]: 0})
+        settings.write_text(json.dumps(config))
+        for sig in (signal.SIGKILL, signal.SIGSTOP):
+            fault = (module, sig)
+            saved = record(session, fault, False, source, series=series)
+            assert render(saved) == reference, "isolated recovery changed mix"
+            render(saved, fault, False)
+            assert render(saved) == reference, "isolated retry changed mix"
+            assert json.loads(settings.read_bytes()) == config
+            print("PASS isolated exception", module, sig.name, "neighbor and exact PCM", len(reference), flush=True)
+    settings.write_text(json.dumps(base))
+    both = open_peer(duplicate(session), True)
+    assert levels(both) == LEVELS
+    targets(True)
+    both.close()
+    print("PASS grouping restored after removing exception", flush=True)
+    assert len(series) == 4 and all(series), ("dry WAV or XRUN", series)
 
 
 def exercise(directory, mode):
@@ -372,6 +406,9 @@ def exercise(directory, mode):
                 assert render(saved) == reference, "late VST3 changed the recovered mix"
                 print("PASS VST3 resumed during capture, controls, dry WAV and exact render", flush=True)
                 return
+            if mode == "exceptions":
+                check_exceptions(directory, session, reference, source)
+                return
             if mode == "native":
                 for sig in (signal.SIGKILL, signal.SIGSTOP):
                     fault = ("ACE", sig)
@@ -381,6 +418,7 @@ def exercise(directory, mode):
                     assert render(saved, native=True) == reference, "recovered export changed reference mix"
                     print("PASS ACE", sig.name, "restored slots and exact PCM", len(reference), flush=True)
                 return
+            series = []
             for grouped in (False, True):
                 if grouped:
                     (directory/"host.json").write_text('{"group":2,"realtime":false}')
@@ -392,10 +430,12 @@ def exercise(directory, mode):
                             continue
                         print("RUN", name, flush=True)
                         fault = (module, sig)
-                        saved = record(session, fault, grouped, source)
+                        saved = record(session, fault, grouped, source, series=series)
                         assert render(saved) == reference, "recovered recording changed reference mix"
                         render(saved, fault, grouped)
                         assert render(saved) == reference, "recovered export changed reference mix"
                         print("PASS", name, "restored slots and exact PCM", len(reference), flush=True)
+            assert len(series) == (6 if mode == "all" else 2 if mode == "group" else 1)
+            assert all(series), ("dry WAV or XRUN", series)
         finally:
             source.stdin.close()
