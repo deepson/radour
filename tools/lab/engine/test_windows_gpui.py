@@ -30,6 +30,7 @@ def run_fixture():
     parser.add_argument("--screens", type=Path)
     parser.add_argument("--engine-root", type=Path, help="Checkout with configured libardour and its share tree")
     parser.add_argument("--discover-only", action="store_true", help="stop before activation or running plugins")
+    parser.add_argument("--quarantine", action="store_true", help="exercise scanner crash, timeout and retry")
     parser.add_argument("--embedded", action="store_true", help="Drive the real editors through the channel surface")
     parser.add_argument("--external", action="store_true", help="Switch from a populated catalog to an existing Wine prefix")
     parser.add_argument("--journey", action="store_true", help="cue, take, room, key send, VST failure and recovery in one project")
@@ -40,6 +41,8 @@ def run_fixture():
                                               "v3-hang", "group-crash", "group-hang"],
                         help="exercise capture and export directly in libardour")
     opt = parser.parse_args()
+    if opt.quarantine and (opt.embedded or opt.external or opt.faults or opt.discover_only or opt.journey):
+        parser.error("--quarantine runs separately in its own prefix")
     if opt.journey:
         if opt.external:
             parser.error("--journey uses the prepared private Wine profile")
@@ -62,6 +65,10 @@ def run_fixture():
         if opt.faults or opt.journey:
             sp.run(["gcc", "-O2", "-Wall", "-Wextra", "-Werror", HERE.parent/"winhost/dry_input.c",
                     "-ljack", "-o", folder/"dry-input"], check=True)
+        if opt.quarantine:
+            sys.path.insert(0, str(HERE.parent/"winhost"))
+            from test_quarantine import build
+            build(folder)
         # Only the two generated modules enter the disposable prefixes.
         # Neither the installed kit nor its EXE helpers are mounted.
         wine = opt.wine or client.parent/KIT/"runtime/wine"
@@ -94,8 +101,10 @@ def run_fixture():
                              (xbin.resolve(), "/xbin"), (client/"examples", "/examples"),
                              (host, "/kit/GPUI/host"), (client/"bin", "/kit/GPUI/bin")]:
             cmd.extend(["--ro-bind", path, target])
-        if opt.faults or opt.ui_fault:
+        if opt.faults or opt.ui_fault or opt.quarantine:
             cmd.extend(["--ro-bind", HERE.parent/"winhost", "/winhost"])
+        if opt.quarantine:
+            cmd.extend(["--setenv", "TEST_QUARANTINE", "1"])
         if opt.faults:
             cmd.extend(["--setenv", "TEST_FAULTS", opt.faults, "--setenv", "TEST_QUANTUM", str(opt.quantum)])
         if opt.journey:
@@ -283,6 +292,11 @@ def private():
 
     if os.environ.get("TEST_FAULTS") != "dry":
         seed(default, 96)
+    if os.environ.get("TEST_QUARANTINE"):
+        sys.path.insert(0, "/winhost")
+        from test_quarantine import exercise
+        exercise(default, directory, helper)
+        return
     if os.environ["TEST_DISCOVER"] == "1":
         assert not list(directory.glob("gpui-*.json")) and not (directory/"scan").exists()
         print("PASS private Wine prefix, two candidates, no activation")
@@ -416,6 +430,10 @@ def private():
     assert active["prefix"] == str(prefix)
     if external:
         assert initial["keys"].items() <= active["keys"].items()
+    input_at(1094, 613)
+    shot("scan-files")
+    input_at(580, 696)
+    assert json.loads(selection.read_bytes()) == active
     input_at(582, 613)
     shot("choose")
     if inline:

@@ -6,9 +6,83 @@ import json
 import os
 from pathlib import Path
 import signal
+import stat
 import subprocess as sp
 import tempfile
 import xml.etree.ElementTree as ET
+
+SCAN_SECONDS = 45
+REPORT_LIMIT = 16 * 1024 * 1024
+
+
+class Rejected(ValueError):
+    """A scanner process failed for this input, not a catalog policy error."""
+
+
+def previous(base):
+    """A report can suppress another scan. It cannot grant an activation."""
+    path = base/"scan-results.json"
+    if not os.path.lexists(path):
+        return {}
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077 or info.st_size > REPORT_LIMIT):
+            raise ValueError("Нужен личный файл отчёта сканера")
+        data = json.loads(stream.read(REPORT_LIMIT+1))
+    if not isinstance(data, dict) or data.get("schema") != 1 or not isinstance(data.get("files"), dict):
+        raise ValueError("Повреждён отчёт сканера")
+    if any(not isinstance(row, dict) for row in data["files"].values()):
+        raise ValueError("Повреждена запись сканера")
+    return data["files"]
+
+
+def fingerprint(path):
+    # Do not let a same-size in-place update inherit an earlier quarantine.
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def candidate(module, v3, targets):
+    peer = (module.parents[1]/"x86_64-win"/(module.stem+".vst3")
+            if v3 else module.with_suffix(".dll"))
+    target = peer.resolve(strict=True)
+    if not peer.is_symlink() or str(target) not in targets or not target.is_file():
+        raise ValueError("Изменился путь к плагину")
+    return target
+
+
+def issue(err):
+    if isinstance(err, sp.TimeoutExpired):
+        return f"нет ответа за {SCAN_SECONDS} с"
+    return " ".join(str(err).split())[:120]
+
+
+def listing(prefix, targets, files):
+    """Local, display-only rows. Never derive a path to launch from a report."""
+    rows = []
+    for path in sorted(targets):
+        item = files.get(path, {})
+        kind = targets[path].upper()
+        relative = str(Path(path).relative_to(prefix/"drive_c"))
+        detail = "Ещё не проверен"
+        reason = item.get("reason")
+        if reason:
+            tag = "Карантин" if item.get("quarantined") else "Пропущен"
+            detail = f"{tag} · {reason}"
+        elif item.get("classes"):
+            plugins = item["classes"]
+            if not isinstance(plugins, list) or not isinstance(plugins[0], dict):
+                raise ValueError("Повреждено описание класса")
+            info = plugins[0]
+            detail = " · ".join(str(info.get(k)) for k in ("vendor", "name", "version") if info.get(k))
+            detail = detail or "Проверен"
+            if len(plugins) > 1:
+                detail += f" · классов {len(plugins)}"
+        rows.append(dict(path=relative, title=kind+"  ·  "+" ".join(detail.split())[:360],
+                         failed=bool(reason)))
+    rows.sort(key=lambda r: not r["failed"])
+    return rows
 
 
 def describe(bin_dir, env, module, v3, cache):
@@ -19,25 +93,34 @@ def describe(bin_dir, env, module, v3, cache):
                       env=dict(env, XDG_CACHE_HOME=temp, LD_LIBRARY_PATH=str(bin_dir)),
                       stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL) as child:
             try:
-                code = child.wait(45)
+                code = child.wait(SCAN_SECONDS)
             except sp.TimeoutExpired:
-                os.killpg(child.pid, signal.SIGKILL)
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
                 raise
         found = list(Path(temp).glob("*/vst/*.v?i"))
-        if code or len(found) != 1 or found[0].is_symlink() or found[0].stat().st_size > 4194304:
-            raise ValueError(f"сканер · {code}")
+        if code:
+            raise Rejected(f"сигнал {-code}" if code < 0 else f"код сканера {code}")
+        if (len(found) != 1 or not found[0].is_file() or found[0].resolve() != found[0]
+                or found[0].stat().st_size > 4194304):
+            raise Rejected("сканер не вернул корректный кэш")
         root = ET.parse(found[0]).getroot()
         if (root.tag != ("VST3Cache" if v3 else "VST2Cache")
                 or root.get("module" if v3 else "binary") != str(module)
                 or v3 and root.get("bundle") != str(path)
                 or not root.get("dawlab-windows-stat")):
-            raise ValueError("не совпадает модуль")
-        ids = [e.attrib["uid" if v3 else "id"] for e in root.findall("VST3Info" if v3 else "VST2Info")
-               if v3 or e.get("can_process_replace") == "1"]
-        if not ids or len(set(ids)) != len(ids):
-            raise ValueError("нет уникальных классов")
+            raise Rejected("не совпадает модуль")
+        classes = [dict(id=e.attrib["uid" if v3 else "id"], name=e.get("name", "")[:128],
+                        version=e.get("version", "")[:64], vendor=e.get("vendor" if v3 else "creator", "")[:128])
+                   for e in root.findall("VST3Info" if v3 else "VST2Info")
+                   if v3 or e.get("can_process_replace") == "1"]
+        ids = [c["id"] for c in classes]
+        if not ids or not all(ids) or len(set(ids)) != len(ids):
+            raise Rejected("нет уникальных классов")
         os.replace(found[0], cache / found[0].name)
-        return ids, found[0].name
+        return classes, found[0].name
 
 
 def publish(path, data):
@@ -63,7 +146,7 @@ def existing_keys(active, directory, plan):
     return json.loads(legacy.read_bytes())["keys"] if legacy.exists() else {}
 
 
-def index_profile(bin_dir, env, plan, verified):
+def index_profile(bin_dir, env, plan, verified, *, retry_failed=False):
     cache = Path(plan["profile"]) / "gpui"
     cache.mkdir(mode=0o700, exist_ok=True)
     if cache.resolve() != cache or cache.stat().st_mode & 0o077:
@@ -75,29 +158,54 @@ def index_profile(bin_dir, env, plan, verified):
     with active.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         keys = existing_keys(active, directory, plan)
+        old = {} if retry_failed else previous(index.parent)
+        results = {}
+        targets = set(plan["targets"])
         seen = set()
         for kind, base in plan["scan"].items():
             for module in sorted(Path(base).rglob("*.so")):
                 v3 = kind == "vst3"
+                target = candidate(module, v3, targets)
+                path = str(target)
+                row = results[path] = dict(format=kind, sha256=fingerprint(target))
+                prior = old.get(path, {})
+                if (prior.get("quarantined") is True and prior.get("format") == kind
+                        and prior.get("sha256") == row["sha256"]):
+                    row.update(quarantined=True, reason=str(prior.get("reason", "отказ"))[:120])
+                    errors.append(f"{module.stem} · карантин · {row['reason']}")
+                    continue
                 try:
-                    ids, name = describe(bin_dir, env, module, v3, cache)
+                    classes, name = describe(bin_dir, env, module, v3, cache)
+                    ids = [c["id"] for c in classes]
+                    staged = dict(keys)
                     for uid in ids:
                         if uid in seen:
                             raise ValueError("повтор идентификатора")
-                        if uid not in keys:
-                            key = max(keys.values(), default=101) + 1
+                        if uid not in staged:
+                            key = max(staged.values(), default=101) + 1
                             if key > 1023:
                                 raise ValueError("достигнут предел 922 идентификаторов")
-                            keys[uid] = key
+                            staged[uid] = key
+                    keys = staged
+                    row.update(classes=classes, quarantined=False)
                     seen.update(ids)
                     modules.append(dict(module=str(module.relative_to(base)), v3=v3, cache=name, ids=ids))
                 except (ValueError, KeyError, OSError, sp.TimeoutExpired, ET.ParseError) as err:
-                    errors.append(f"{module.stem} · {str(err)[:110]}")
-        if not modules:
-            raise ValueError("Нет доступных VST. " + " ".join(errors[:2]))
+                    row.update(reason=issue(err), quarantined=isinstance(
+                        err, (Rejected, KeyError, sp.TimeoutExpired, ET.ParseError)))
+                    errors.append(f"{module.stem} · {row['reason']}")
+        if set(results) != targets:
+            raise ValueError("Неполный список модулей")
         if verified()["sha256"] != plan["sha256"]:
             raise ValueError("Профиль изменился во время проверки")
+        report = dict(schema=1, files=results)
+        if len(json.dumps(report)) > REPORT_LIMIT:
+            raise ValueError("Слишком большой отчёт сканера")
+        publish(index.parent/"scan-results.json", report)
+        if not modules:
+            raise ValueError("Нет доступных VST. " + " ".join(errors[:2]))
         publish(index, dict(provider=plan.get("provider", "legacy"), profile=cache.parent.name, sha256=plan["sha256"], keys=keys, modules=modules))
         # Only a successfully indexed profile may become the launch default.
         publish(active, dict(prefix=plan["prefix"], keys=keys))
-    return dict(count=len(seen), skipped=len(errors), errors=errors[:2])
+    return dict(count=len(seen), skipped=len(errors), errors=errors[:2],
+                quarantined=sum(r["quarantined"] for r in results.values()))
