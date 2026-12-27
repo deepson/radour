@@ -6,6 +6,7 @@ mod instrument;
 #[cfg(unix)]
 pub mod library;
 pub mod media;
+pub mod read_ahead;
 pub mod region;
 pub mod routing;
 pub mod wave;

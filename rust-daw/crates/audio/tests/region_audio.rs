@@ -188,10 +188,17 @@ fn compare_playlist() {
     let meta = std::fs::read_to_string(dir.join("playlist.txt")).unwrap();
     let mut tokens = meta.split_whitespace();
     let mut disk = Disk::open(&dir);
-    let mut offsets = Vec::<u64>::new();
-    let mut gains = [1f32; 2];
+    use daw_lab_audio::{
+        read_ahead,
+        region::disk::{Channel, DiskPlaylist},
+    };
+    let (mut worker, mut stream) = read_ahead::prepare(2, 509, 3).unwrap();
+    let mut rendered: [Vec<f32>; 2] = [vec![], vec![]];
+    let mut fixed: [Vec<f32>; 2] = [vec![], vec![]];
+    let mut fixed_at = -1;
+    let (mut changed, mut maximum, mut transfer) = (0usize, 0f32, 0usize);
     let mut plan = None;
-    let (mut profiles, mut frames, mut reads, mut loads) = (0, 0usize, 0, 0usize);
+    let (mut profiles, mut frames, mut reads, mut pages) = (0, 0usize, 0, 0usize);
     let mut diffs = std::collections::BTreeMap::new();
     let mut max_error = 0f32;
     while let Some(op) = tokens.next() {
@@ -202,8 +209,8 @@ fn compare_playlist() {
                 profiles += 1;
                 let count: usize = number(&mut tokens);
                 let ticks = number(&mut tokens);
-                gains = [number(&mut tokens), number(&mut tokens)];
-                offsets.clear();
+                let gains = [number(&mut tokens), number(&mut tokens)];
+                let mut channels = Vec::new();
                 let mut entries = Vec::new();
                 for _ in 0..count {
                     let start = number(&mut tokens);
@@ -239,12 +246,40 @@ fn compare_playlist() {
                         fades,
                         region,
                     });
-                    offsets.push(offset);
+                    channels.push(
+                        gains
+                            .iter()
+                            .enumerate()
+                            .map(|(ch, &gain)| Channel {
+                                file: 0,
+                                channel: ch as u16,
+                                offset,
+                                gain,
+                            })
+                            .collect(),
+                    );
                     for (ch, &gain) in gains.iter().enumerate() {
                         disk.check(ch, offset, gain, samples(&mut pcm, length as usize));
                     }
                 }
-                plan = Some(PreparedPlaylist::new(entries, 1024).unwrap());
+                plan = Some(
+                    DiskPlaylist::new(
+                        PreparedPlaylist::new(entries, 1024).unwrap(),
+                        vec![Disk::open(&dir).file],
+                        channels,
+                        48000,
+                        2,
+                        13312,
+                    )
+                    .unwrap(),
+                );
+            }
+            "pages" => {
+                fixed_at = number(&mut tokens);
+                let width: usize = number(&mut tokens);
+                let count: usize = number(&mut tokens);
+                assert_eq!(width, worker.page_frames());
+                fixed = std::array::from_fn(|_| samples(&mut pcm, count * width));
             }
             "read" => {
                 let ch: usize = number(&mut tokens);
@@ -252,20 +287,49 @@ fn compare_playlist() {
                 let n = number(&mut tokens);
                 let reference = samples(&mut pcm, n);
                 let mut output = vec![f32::NAN; n];
-                let mut source = vec![f32::NAN; n];
-                let mut gain = vec![f32::NAN; n];
-                plan.as_ref()
-                    .unwrap()
-                    .read(at, &mut output, &mut source, &mut gain, |i, start, buf| {
-                        loads += 1;
-                        disk.load(
-                            ch,
-                            offsets[i] + u64::try_from(start).unwrap(),
-                            gains[ch],
-                            buf,
-                        )
-                    })
-                    .unwrap();
+                let plan = plan.as_mut().unwrap();
+                plan.read(ch, at, &mut output).unwrap();
+                if ch == 0 {
+                    let pass = worker.locate(at).unwrap();
+                    assert_eq!(stream.prime(pass, at), Err(read_ahead::Error::Starved));
+                    let [left, right] = &mut rendered;
+                    left.resize(n, f32::NAN);
+                    right.resize(n, f32::NAN);
+                    let mut done = 0;
+                    for period in [64, 128, 251, 1, 509].into_iter().cycle() {
+                        while plan.fill(&mut worker).unwrap() {
+                            pages += 1;
+                        }
+                        let end = (done + period).min(n);
+                        stream
+                            .render(
+                                pass,
+                                at + done as i64,
+                                &mut [&mut left[done..end], &mut right[done..end]],
+                            )
+                            .unwrap();
+                        done = end;
+                        if done == n {
+                            break;
+                        }
+                    }
+                }
+                assert_eq!(at, fixed_at);
+                assert_eq!(rendered[ch].len(), n);
+                assert!(fixed[ch].len() >= n);
+                for (i, (&y, &x)) in rendered[ch].iter().zip(&fixed[ch]).enumerate() {
+                    assert!(x.is_finite() && y.is_finite());
+                    assert_eq!(
+                        y.to_bits(),
+                        x.to_bits(),
+                        "queued vs native pages pass {profiles} ch {ch} at {at}+{i} n={n}"
+                    );
+                    if reference[i].to_bits() != x.to_bits() {
+                        changed += 1;
+                        maximum = maximum.max((reference[i] - x).abs());
+                    }
+                    transfer += 1;
+                }
                 for (i, (&y, &x)) in output.iter().zip(&reference).enumerate() {
                     assert!(x.is_finite() && y.is_finite());
                     if x.to_bits() != y.to_bits() {
@@ -283,9 +347,13 @@ fn compare_playlist() {
         }
     }
     assert_eq!(pcm.read(&mut [0]).unwrap(), 0);
+    assert_eq!(frames, transfer);
+    println!(
+        "Queue vs native pages: {transfer} bit-identical samples. Native single read vs native pages: {changed} differences, maximum {maximum:.9}"
+    );
     assert_eq!((profiles, reads), (16, 7360));
     println!(
-        "{profiles} playlists, {reads} channel reads, {loads} source reads, {frames} samples. Nonidentical float bits by playlist {diffs:?}. Largest absolute difference {max_error:.9}"
+        "{profiles} playlists, {reads} channel reads, {pages} stereo pages, {frames} samples. Nonidentical float bits by playlist {diffs:?}. Largest absolute difference {max_error:.9}"
     );
     assert!(diffs.is_empty());
 }

@@ -12,6 +12,7 @@
 
 use crate::automation::{Curve, PreparedCurve};
 
+pub mod disk;
 pub mod playlist;
 
 /// Active fade and optional second curve applied to lower opaque layers.

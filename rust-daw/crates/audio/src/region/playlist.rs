@@ -138,7 +138,7 @@ fn index(nodes: &mut Vec<Node>, segs: &[Segment]) {
 }
 
 pub struct PreparedPlaylist {
-    regions: Vec<Placement>,
+    pub(super) regions: Vec<Placement>,
     nodes: Vec<Node>,
 }
 

@@ -201,6 +201,22 @@ void playlist_reads (Session& session, ostream& meta, ostream& pcm) {
         }
         for (int start : {0, 122, 123, 124, 193, 194, 195, 399, 402, 1510, 2925, 3049, 3050,
                           3200, 3298, 4499, 4920, 5899, 7998, 8192, 12558, 12559, 13000}) {
+            // Disk refill boundaries and callback periods are independent.
+            // Compare a fixed-page native read against the Rust queue too.
+            constexpr int page_size = 509;
+            constexpr int pages = 27;
+            meta << "pages " << start << ' ' << page_size << ' ' << pages << '\n';
+            for (int ch = 0; ch < 2; ++ch) {
+                for (int p = 0; p < pages; ++p) {
+                    vector<float> mix (page_size), gain (page_size), out (page_size, 123.f);
+                    const auto done = playlist->read (out.data (), mix.data (), gain.data (),
+                        Temporal::timepos_t (samplepos_t (start + p * page_size)),
+                        Temporal::timecnt_t (samplecnt_t (page_size)), ch);
+                    if (done.samples () != page_size)
+                        throw runtime_error ("short read-ahead page");
+                    pcm.write (reinterpret_cast<const char*> (out.data ()), page_size * sizeof (float));
+                }
+            }
             for (int n : {1, 2, 7, 64, 128, 251, 512, 2048, 4096, 13312}) {
                 for (int ch = 0; ch < 2; ++ch) {
                     vector<float> mix (n), gain (n), out (n, 123.f);
