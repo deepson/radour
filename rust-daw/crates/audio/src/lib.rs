@@ -5,6 +5,7 @@ pub mod device;
 mod instrument;
 #[cfg(unix)]
 pub mod library;
+pub mod loudness;
 pub mod media;
 pub mod read_ahead;
 pub mod region;
