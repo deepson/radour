@@ -26,7 +26,11 @@ fn open(path: &str) -> Result<Session> {
         exec(&mut s, "file.newSequenceFromClip", json!({"items":[id]}))?;
         conform::include_last_frame(&mut s, id)?;
     }
-    s.active_sequence().ok_or("Нет активной секвенции")?;
+    // Opening a project only checks numeric bounds in FilmCraft. A seek
+    // also relies on sorted, non-overlapping items in every track.
+    s.active_sequence()
+        .ok_or("Нет активной секвенции")?
+        .check()?;
     Ok(s)
 }
 fn info(s: &Session) -> Result<Value> {
@@ -45,7 +49,10 @@ fn ticks(p: &Value) -> Result<Tick> {
     let sample = p["frame"].as_u64().ok_or("frame")?;
     let rate = p["rate"].as_u64().filter(|n| *n > 0).ok_or("rate")?;
     let t = i128::from(sample) * i128::from(TICKS_PER_SECOND) / i128::from(rate);
-    Ok(Tick(t.try_into().map_err(|_| "Переполнение позиции")?))
+    if t > i128::from(Tick::MAX.0) {
+        return Err("Позиция вне диапазона".into());
+    }
+    Ok(Tick(t as i64))
 }
 fn destination(p: &Value) -> Result<&str> {
     let f = p["path"].as_str().ok_or("path")?;
@@ -168,14 +175,7 @@ fn call(s: &mut Session, p: &Value, local: bool) -> Result<(Value, Vec<u8>)> {
         "mix" => mixed_export(s, p)?,
         "picture" => {
             let path = destination(p)?;
-            let q = s.active_sequence().ok_or("Нет видео")?;
-            let end = q
-                .video_tracks
-                .iter()
-                .map(|t| t.end().0)
-                .max()
-                .filter(|n| *n > 0)
-                .ok_or("Нет видео")?;
+            let end = conform::linked_end(s, None)?.0;
             let v = exec(
                 s,
                 "file.exportMedia",

@@ -134,6 +134,15 @@ def montage(binary, root):
         assert initial["captions"] == [
             dict(text="А", actor="", start_ms=200, end_ms=208),
             dict(text="Б", actor="", start_ms=501, end_ms=509)]
+        # No bytes, file, history change or confirmable edit on invalid input.
+        for op, frame in [("frame", -1), ("frame", 2**64 - 1), ("split", 2**39), ("trim", 2**39)]:
+            call(op, frame=frame, reject=True)
+        for params in [dict(append={}), dict(captions=[dict(start_ms=1, end_ms=2**63 - 1, text="X")])]:
+            call("conform", edit="init", stage=True, path=str(project), reject=True, **params)
+            call("confirm", reject=True)
+            assert not project.exists()
+            assert call("conform", edit="status")[0] == initial
+            picture(call, 0, a[0])
         # The decoder must still use the published cut until confirmation.
         staged, _ = call("conform", edit="left", frame=edge(len(a)), stage=True)
         assert staged["captions"][0]["text"] == "Б"
