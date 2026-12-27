@@ -18,10 +18,12 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstring>
 #include <map>
 #include <memory>
 #include <set>
+#include <utility>
 #include <vector>
 
 
@@ -39,6 +41,7 @@ public:
 		, integrated_loudness (0)
 		, max_loudness_short (0)
 		, max_loudness_momentary (0)
+		, loudness_hist {}
 		, loudness_hist_max (0)
 		, have_loudness (false)
 		, have_lufs_graph (false)
@@ -47,6 +50,7 @@ public:
 		, normalized (false)
 		, n_channels (1)
 		, n_samples (0)
+		, freq {}
 	{
 		b     = std::max<size_t> (100, b);
 		width = std::max<size_t> (800, width);
@@ -60,17 +64,7 @@ public:
 			spectrum[i].resize (b);
 		}
 
-		lgraph_i   = new float[width];
-		lgraph_s   = new float[width];
-		lgraph_m   = new float[width];
-		limiter_pk = new float[width]();
-
-		for (size_t i = 0; i < width; ++i) {
-			/* d compare to ebu_r128_proc.cc */
-			lgraph_i[i] = -200;
-			lgraph_s[i] = -200;
-			lgraph_m[i] = -200;
-		}
+		init_graphs (nullptr);
 	}
 
 	ExportAnalysis (const ExportAnalysis& other)
@@ -91,21 +85,46 @@ public:
 		, n_samples (other.n_samples)
 		, peaks (other.peaks)
 		, spectrum (other.spectrum)
+		, truepeakpos {other.truepeakpos[0], other.truepeakpos[1]}
 	{
-		lgraph_i   = new float[width];
-		lgraph_s   = new float[width];
-		lgraph_m   = new float[width];
-		limiter_pk = new float[width];
+		// The histogram and frequency labels are independent of graph width.
+		std::memcpy (loudness_hist, other.loudness_hist, sizeof (loudness_hist));
+		std::memcpy (freq, other.freq, sizeof (freq));
+		init_graphs (&other);
+	}
 
-		truepeakpos[0] = other.truepeakpos[0];
-		truepeakpos[1] = other.truepeakpos[1];
-
-		memcpy (loudness_hist, other.loudness_hist, sizeof (float) * width);
-		memcpy (lgraph_i, other.lgraph_i, sizeof (float) * width);
-		memcpy (lgraph_s, other.lgraph_s, sizeof (float) * width);
-		memcpy (lgraph_m, other.lgraph_m, sizeof (float) * width);
-		memcpy (limiter_pk, other.limiter_pk, sizeof (float) * width);
-		memcpy (freq, other.freq, sizeof (freq));
+	ExportAnalysis& operator= (ExportAnalysis const& other)
+	{
+		if (this == &other) {
+			return *this;
+		}
+		ExportAnalysis copy (other);
+		using std::swap;
+		swap (width, copy.width);
+		swap (peak, copy.peak);
+		swap (truepeak, copy.truepeak);
+		swap (loudness_range, copy.loudness_range);
+		swap (integrated_loudness, copy.integrated_loudness);
+		swap (max_loudness_short, copy.max_loudness_short);
+		swap (max_loudness_momentary, copy.max_loudness_momentary);
+		swap (loudness_hist, copy.loudness_hist);
+		swap (loudness_hist_max, copy.loudness_hist_max);
+		swap (have_loudness, copy.have_loudness);
+		swap (have_lufs_graph, copy.have_lufs_graph);
+		swap (have_dbtp, copy.have_dbtp);
+		swap (norm_gain_factor, copy.norm_gain_factor);
+		swap (normalized, copy.normalized);
+		swap (n_channels, copy.n_channels);
+		swap (n_samples, copy.n_samples);
+		swap (freq, copy.freq);
+		swap (peaks, copy.peaks);
+		swap (spectrum, copy.spectrum);
+		swap (lgraph_i, copy.lgraph_i);
+		swap (lgraph_s, copy.lgraph_s);
+		swap (lgraph_m, copy.lgraph_m);
+		swap (limiter_pk, copy.limiter_pk);
+		swap (truepeakpos, copy.truepeakpos);
+		return *this;
 	}
 
 	~ExportAnalysis ()
@@ -144,6 +163,33 @@ public:
 	float* limiter_pk;
 
 	std::set<samplecnt_t> truepeakpos[2]; // bins with >= -1dBTB
+
+private:
+	void init_graphs (ExportAnalysis const* source)
+	{
+		// Preserve the public pointer layout. Hold all four allocations until
+		// construction can finish, including when a later allocation fails.
+		std::unique_ptr<float[]> i (new float[width]);
+		std::unique_ptr<float[]> s (new float[width]);
+		std::unique_ptr<float[]> m (new float[width]);
+		std::unique_ptr<float[]> pk (new float[width]);
+		if (source) {
+			std::copy_n (source->lgraph_i, width, i.get ());
+			std::copy_n (source->lgraph_s, width, s.get ());
+			std::copy_n (source->lgraph_m, width, m.get ());
+			std::copy_n (source->limiter_pk, width, pk.get ());
+		} else {
+			// Same unavailable loudness sentinel as ebu_r128_proc.cc.
+			std::fill_n (i.get (), width, -200.f);
+			std::fill_n (s.get (), width, -200.f);
+			std::fill_n (m.get (), width, -200.f);
+			std::fill_n (pk.get (), width, 0.f);
+		}
+		lgraph_i   = i.release ();
+		lgraph_s   = s.release ();
+		lgraph_m   = m.release ();
+		limiter_pk = pk.release ();
+	}
 };
 
 typedef std::shared_ptr<ExportAnalysis>        ExportAnalysisPtr;
