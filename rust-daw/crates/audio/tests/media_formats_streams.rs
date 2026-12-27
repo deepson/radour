@@ -12,6 +12,46 @@ use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::Command;
 
+fn lists_fd_input(bytes: &[u8]) -> bool {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .map(str::trim)
+        .take_while(|line| *line != "Output:")
+        .skip_while(|line| *line != "Input:")
+        .any(|line| line == "fd")
+}
+
+fn fd_input(program: &str) -> bool {
+    Command::new(program)
+        .env_clear()
+        .args(["-hide_banner", "-protocols"])
+        .output()
+        .is_ok_and(|list| {
+            list.status.success() && (lists_fd_input(&list.stdout) || lists_fd_input(&list.stderr))
+        })
+}
+
+fn tools_available() -> bool {
+    static FD: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| fd_input("/usr/bin/ffmpeg") && fd_input("/usr/bin/ffprobe"));
+    if !*FD {
+        eprintln!("Skipping external stream fixture without FFmpeg and ffprobe fd input");
+    }
+    *FD
+}
+
+#[test]
+fn fd_must_be_an_exact_entry_in_the_input_section() {
+    assert!(lists_fd_input(
+        b"Supported file protocols:\nInput:\n  fd\nOutput:\n  pipe\n"
+    ));
+    assert!(lists_fd_input(b"Input:\r\n  file\r\n  fd\r\n"));
+    assert!(!lists_fd_input(b"Input:\n  pipe\nOutput:\n  fd\n"));
+    assert!(!lists_fd_input(b"fd\nInput:\n  fd2\nOutput:\n  file\n"));
+    assert!(!lists_fd_input(b"Output:\n  fd\n"));
+    assert!(!lists_fd_input(b"fd\n"));
+}
+
 fn ffmpeg(dir: &Path, args: &[&str]) {
     let output = Command::new("/usr/bin/ffmpeg")
         .current_dir(dir)
@@ -124,6 +164,9 @@ fn strength(samples: &[f32], rate: u32, frequency: f64) -> f64 {
 
 #[test]
 fn absolute_stream_indices_distinct_tones_titles_offsets_and_codec_delay() {
+    if !tools_available() {
+        return;
+    }
     for (name, codec) in [("два тона.mkv", "flac"), ("tracks.mp4", "aac")] {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
@@ -186,6 +229,9 @@ fn absolute_stream_indices_distinct_tones_titles_offsets_and_codec_delay() {
 
 #[test]
 fn one_page_vorbis_opus_gapless_mp3_and_flac() {
+    if !tools_available() {
+        return;
+    }
     for (name, encoder, codec, skip) in [
         ("one.ogg", "libvorbis", "vorbis", 128),
         ("two.opus", "libopus", "opus", 312),
@@ -229,6 +275,9 @@ fn one_page_vorbis_opus_gapless_mp3_and_flac() {
 
 #[test]
 fn untouched_float_channels_and_headroom() {
+    if !tools_available() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let spec = Spec {
         rate: 48000,
@@ -300,6 +349,9 @@ fn unsupported_inputs_links_playlists_and_truncation_cannot_publish() {
         .unwrap();
     assert!(probe(&path).is_err());
     fs::remove_file(&path).unwrap();
+    if !tools_available() {
+        return;
+    }
     movie(dir.path(), "request.mkv", "flac");
     let link = dir.path().join("alias");
     symlink(&path, &link).unwrap();
@@ -323,6 +375,9 @@ fn unsupported_inputs_links_playlists_and_truncation_cannot_publish() {
 
 #[test]
 fn vorbis_overlap_and_end_granule_match_libsndfile_for_every_sample() {
+    if !tools_available() {
+        return;
+    }
     use std::ffi::c_void;
     use std::os::fd::AsRawFd;
     #[repr(C)]
