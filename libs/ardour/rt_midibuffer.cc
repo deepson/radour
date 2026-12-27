@@ -164,26 +164,8 @@ RTMidiBufferBase<TimeType,DistanceType>::dump (uint32_t cnt)
 	for (uint32_t i = 0; i < _size && i < cnt; ++i) {
 
 		Item* item = &_data[i];
-		uint8_t* addr;
 		uint32_t size;
-
-		if (item->bytes[0]) {
-
-			/* more than 3 bytes ... indirect */
-
-			uint32_t offset = item->offset & ~(1<<(CHAR_BIT-1));
-			Blob* blob = reinterpret_cast<Blob*> (&_pool[offset]);
-
-			size = blob->size;
-			addr = blob->data;
-
-		} else {
-
-			/* MIDI data is in bytes[1..3] (variable depending on message type */
-			size = Evoral::midi_event_size (item->bytes[1]);
-			addr = &item->bytes[1];
-
-		}
+		uint8_t const* addr = bytes (*item, size);
 
 		cerr << i << " @ " << item->timestamp << " sz=" << size << '\t';
 
@@ -201,28 +183,34 @@ RTMidiBufferBase<TimeType,DistanceType>::write (TimeType time, Evoral::EventType
 {
 	/* This buffer stores only MIDI, we don't care about the value of "type" */
 
-	if (_size + size >= _capacity) {
-		if (size > 1024) {
-			resize (_capacity + size + 1024); // XXX 1024 is completely arbitrary
-		} else {
-			resize (_capacity + 1024); // XXX 1024 is completely arbitrary
-		}
+	if (!buf || !size) {
+		return 0;
+	}
+	if (_size >= _capacity) {
+		resize (_capacity + 1024);
 	}
 
 	_data[_size].timestamp = time;
 
-	if (size > 3) {
-
+	/* Even a 3-byte SysEx needs its length. Inline entries use
+	 * midi_event_size(status), which only covers fixed sizes.
+	 */
+	if (size > 3 || buf[0] == MIDI_CMD_COMMON_SYSEX) {
 		uint32_t off = store_blob (size, buf);
+		if (off == UINT32_MAX) {
+			return 0;
+		}
 
-		/* non-zero MSbit indicates that the data (more than 3 bytes) is not inline */
-		_data[_size].offset = (off | (1<<(CHAR_BIT-1)));
+		/* Offsets are 4-byte aligned. Use bit zero as the tag and put
+		 * it in bytes[0] on either byte order, without losing bit 7.
+		 */
+		_data[_size].offset = GUINT32_TO_LE (off | 1u);
 
 	} else {
 
 		assert ((int) size == Evoral::midi_event_size (buf[0]));
 
-		/* zero MSbit indicates that the data (up to 3 bytes) is inline */
+		/* A zero first byte marks an inline fixed-size message. */
 		_data[_size].bytes[0] = 0;
 
 		switch (size) {
@@ -307,24 +295,8 @@ RTMidiBufferBase<TimeType,DistanceType>::track (MidiStateTracker& mst, TimeType 
 			}
 		}
 
-		uint8_t* addr;
-
-		if (item->bytes[0]) {
-
-			/* more than 3 bytes ... indirect */
-
-			uint32_t offset = item->offset & ~(1<<(CHAR_BIT-1));
-			Blob* blob = reinterpret_cast<Blob*> (&_pool[offset]);
-
-			addr = blob->data;
-
-		} else {
-
-			addr = &item->bytes[1];
-
-		}
-
-		mst.track (addr);
+		uint32_t size;
+		mst.track (bytes (*item, size));
 
 		if (reverse) {
 			--item;
@@ -404,24 +376,7 @@ RTMidiBufferBase<TimeType,DistanceType>::read (MidiBuffer& dst, TimeType start, 
 		evtime += offset;
 
 		uint32_t size;
-		uint8_t* addr;
-
-		if (item->bytes[0]) {
-
-			/* more than 3 bytes ... indirect */
-
-			uint32_t offset = item->offset & ~(1<<(CHAR_BIT-1));
-			Blob* blob = reinterpret_cast<Blob*> (&_pool[offset]);
-
-			size = blob->size;
-			addr = blob->data;
-
-		} else {
-
-			size = Evoral::midi_event_size (item->bytes[1]);
-			addr = &item->bytes[1];
-
-		}
+		uint8_t const* addr = bytes (*item, size);
 
 		const samplepos_t evsamples (timepos_t (evtime).samples());
 
@@ -459,22 +414,30 @@ template<class TimeType, class DistanceType>
 uint32_t
 RTMidiBufferBase<TimeType,DistanceType>::alloc_blob (uint32_t size)
 {
-	if (_pool_size + size > _pool_capacity) {
-		uint8_t* old_pool = _pool;
-
-		_pool_capacity += size * 4;
-
-		cache_aligned_malloc ((void **) &_pool, (_pool_capacity * sizeof (Blob)));
-		memcpy (_pool, old_pool, _pool_size * sizeof (Blob));
-		cache_aligned_free (old_pool);
+	/* Sizes and offsets are bytes, including the length prefix. Keep
+	 * every header aligned, including after an odd-length SysEx.
+	 */
+	uint64_t const required = uint64_t (_pool_size) + sizeof (Blob) + size;
+	if (required > UINT32_MAX - 3) {
+		return UINT32_MAX;
+	}
+	uint32_t const end = (uint32_t (required) + 3u) & ~3u;
+	if (end > _pool_capacity) {
+		uint8_t* fresh = nullptr;
+		uint32_t const capacity = std::min<uint64_t> (UINT32_MAX, std::max<uint64_t> (end, 256 + 2 * uint64_t (_pool_capacity)));
+		if (cache_aligned_malloc ((void**) &fresh, capacity) != 0 || !fresh) {
+			return UINT32_MAX;
+		}
+		if (_pool_size) {
+			memcpy (fresh, _pool, _pool_size);
+		}
+		cache_aligned_free (_pool);
+		_pool = fresh;
+		_pool_capacity = capacity;
 	}
 
-	uint32_t offset = _pool_size;
-#if defined(__arm__) || defined(__aarch64__)
-		_pool_size += ((size - 1) | 3) + 1;
-#else
-		_pool_size += size;
-#endif
+	uint32_t const offset = _pool_size;
+	_pool_size = end;
 
 	return offset;
 }
@@ -484,6 +447,9 @@ uint32_t
 RTMidiBufferBase<TimeType,DistanceType>::store_blob (uint32_t size, uint8_t const * data)
 {
 	uint32_t offset = alloc_blob (size);
+	if (offset == UINT32_MAX) {
+		return offset;
+	}
 	uint8_t* addr = &_pool[offset];
 
 	*(reinterpret_cast<uint32_t*> (addr)) = size;
@@ -556,9 +522,10 @@ RTMidiBufferBase<TimeType,DistanceType>::convert (RTMidiBufferBase<Temporal::Bea
 	beats._reversed = _reversed;
 	beats._pool = _pool;
 	beats._pool_size = _pool_size;
-	beats._pool_size = _pool_size;
+	beats._pool_capacity = _pool_capacity;
 
 	_data = nullptr;
+	_capacity = 0;
 	_pool = nullptr;
 	_size = 0;
 	_pool_size = 0;
