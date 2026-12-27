@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Opt-in mono take. A preallocated SPSC queue isolates the input callback
-//! from file I/O. Never append an incomplete recording to a session.
+//! Opt-in mono take and device-independent multichannel `takes` on Unix.
+//! A preallocated SPSC queue isolates the input callback from file I/O.
+//! Never append an incomplete recording to a session.
 mod guide;
 mod peaks;
+#[cfg(all(unix, target_has_atomic = "64"))]
+pub mod takes;
 use crate::{device, media::Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 pub use guide::Guide;
@@ -34,14 +37,17 @@ struct Status {
     full: AtomicBool,
 }
 
+fn valid_sample(x: f32) -> bool {
+    x.is_finite() && x.abs() <= 32.
+}
+
 fn receive(queue: &mut Producer<f32>, s: &Status, limit: usize, buf: &[f32]) {
     if s.error.load(Acquire) || s.full.load(Acquire) {
         return;
     }
     let start = s.frames.load(Acquire);
     let len = buf.len().min(limit - start);
-    if buf[..len].iter().any(|v| !v.is_finite() || v.abs() > 32.)
-        || queue.push_entire_slice(&buf[..len]).is_err()
+    if buf[..len].iter().any(|&v| !valid_sample(v)) || queue.push_entire_slice(&buf[..len]).is_err()
     {
         s.error.store(true, Release);
         return;
