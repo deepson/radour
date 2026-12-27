@@ -42,6 +42,8 @@ impl Entry {
 #[derive(Default)]
 pub(super) struct Strip {
     revision: u64,
+    rate: u32,
+    inferred: bool,
     cuts: Vec<i64>,
     visible: Vec<Tile>,
     entries: VecDeque<Entry>,
@@ -57,6 +59,26 @@ impl Strip {
         self.discarded
             .extend(self.entries.drain(..).filter_map(|e| e.image));
         self.visible.clear();
+    }
+    // A linked document supplies sample-accurate cuts. Other documents
+    // derive boundaries once per successful edit or sample-rate change.
+    pub fn configure(&mut self, rate: u32, cuts: &[i64], infer: impl FnOnce() -> Vec<i64>) {
+        let inferred = cuts.is_empty();
+        if self.rate == rate
+            && self.inferred == inferred
+            && !self.cuts.is_empty()
+            && (inferred || self.cuts == cuts)
+        {
+            return;
+        }
+        self.reset();
+        self.rate = rate;
+        self.inferred = inferred;
+        if inferred {
+            self.cuts = infer();
+        } else {
+            self.cuts.extend_from_slice(cuts);
+        }
     }
     pub fn images(self) -> impl Iterator<Item = Image> {
         self.discarded
@@ -92,6 +114,17 @@ impl Strip {
             retry: image.is_none(),
             image,
         });
+    }
+    pub fn failed_visible(&self, tile: Tile) -> bool {
+        tile.revision == self.revision
+            && self
+                .visible
+                .iter()
+                .any(|t| t.clip == tile.clip && t.at() == tile.at())
+            && self
+                .entries
+                .iter()
+                .any(|e| e.matches(tile) && e.image.is_none() && !e.retry)
     }
     fn lookup(&self, t: Tile) -> Option<&Entry> {
         // Temporary coverage during a zoom or at the loading edge of a pan.
@@ -133,11 +166,7 @@ impl Strip {
             })
             .count()
     }
-    pub fn plan(&mut self, cuts: &[i64], start: i64, span: i64) -> Option<Tile> {
-        if self.cuts != cuts {
-            self.reset();
-            self.cuts.extend_from_slice(cuts);
-        }
+    pub fn next(&mut self, start: i64, span: i64) -> Option<Tile> {
         if start != self.previous_start {
             self.forward = start > self.previous_start;
         }
@@ -145,7 +174,7 @@ impl Strip {
         let end = start.saturating_add(span);
         self.visible.clear();
         let mut ahead = Vec::new();
-        for t in grid(cuts, start, span, self.revision) {
+        for t in grid(&self.cuts, start, span, self.revision) {
             if t.a < end && t.b > start {
                 self.visible.push(t);
             } else {
@@ -275,6 +304,13 @@ fn grid(cuts: &[i64], start: i64, span: i64, revision: u64) -> Vec<Tile> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    impl Strip {
+        fn plan(&mut self, cuts: &[i64], start: i64, span: i64) -> Option<Tile> {
+            self.configure(48000, cuts, || unreachable!());
+            self.next(start, span)
+        }
+    }
+
     fn frame() -> Image {
         Arc::new(RenderImage::new([image::Frame::new(
             image::RgbaImage::new(1, 1),
@@ -289,6 +325,25 @@ mod tests {
         }
         panic!("no convergence");
     }
+    #[test]
+    fn inferred_boundaries_are_cached_until_the_timebase_or_document_changes() {
+        let mut s = Strip::default();
+        s.configure(48000, &[], || vec![1000]);
+        let old = s.next(0, 800).unwrap();
+        s.configure(48000, &[], || unreachable!());
+        s.configure(44100, &[], || vec![1000]);
+        s.next(0, 800);
+        s.accept(old, Some(frame()));
+        assert_eq!(s.count(), 0);
+        s.reset();
+        s.configure(44100, &[], || vec![117, 1000]);
+        s.next(0, 800);
+        assert!(s.frames().any(|(a, _, _)| a == 117));
+        s.configure(44100, &[123, 1000], || unreachable!());
+        s.next(0, 800);
+        assert!(s.frames().any(|(a, _, _)| a == 123));
+    }
+
     #[test]
     fn old_reply_after_reset_is_not_a_thumbnail_of_the_new_cut() {
         let mut s = Strip::default();
@@ -327,6 +382,7 @@ mod tests {
             if tile.a == 0 {
                 failures += 1;
                 s.accept(tile, None);
+                assert_eq!(s.failed_visible(tile), failures == 2);
             } else {
                 s.accept(tile, Some(frame()));
             }
