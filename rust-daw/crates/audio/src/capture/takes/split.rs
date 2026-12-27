@@ -97,17 +97,17 @@ fn pending_name(path: &Path) -> bool {
 
 // The source stays open and shared-locked from validation to publication.
 // Recheck identity and change time to catch writers ignoring the lock.
-struct Source {
+pub(super) struct Source {
     path: PathBuf,
-    file: File,
+    pub(super) file: File,
     original: Metadata,
-    info: PassInfo,
+    pub(super) info: PassInfo,
     plan: Plan,
-    hash: blake3::Hash,
+    pub(super) hash: blake3::Hash,
 }
 
 impl Source {
-    fn open(path: &Path, limits: PassLimits, finalized: bool) -> io::Result<Self> {
+    pub(super) fn open(path: &Path, limits: PassLimits, finalized: bool) -> io::Result<Self> {
         let path = std::path::absolute(path)?;
         if finalized && pending_name(&path) {
             return Err(io::Error::new(
@@ -149,7 +149,7 @@ impl Source {
         Ok(source)
     }
 
-    fn unchanged(&self) -> io::Result<()> {
+    pub(super) fn unchanged(&self) -> io::Result<()> {
         let now = self.path.symlink_metadata()?;
         let before = &self.original;
         if now.dev() != before.dev()
@@ -249,7 +249,7 @@ fn split_with(
 }
 
 #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
-fn publish(stage: &Path, dest: &Path) -> io::Result<()> {
+pub(super) fn publish(stage: &Path, dest: &Path) -> io::Result<()> {
     use rustix::fs::{CWD, RenameFlags, renameat_with};
     // A competing directory, even an empty one, must survive the race.
     renameat_with(CWD, stage, CWD, dest, RenameFlags::NOREPLACE)?;
@@ -257,7 +257,7 @@ fn publish(stage: &Path, dest: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
-fn publish(_stage: &Path, _dest: &Path) -> io::Result<()> {
+pub(super) fn publish(_stage: &Path, _dest: &Path) -> io::Result<()> {
     Err(ErrorKind::Unsupported.into())
 }
 

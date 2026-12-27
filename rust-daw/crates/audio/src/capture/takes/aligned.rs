@@ -125,6 +125,10 @@ pub struct AlignedInput {
 }
 
 impl AlignedInput {
+    pub(super) fn select_ports(&mut self, width: u16, order: &[u16]) {
+        self.input.select_ports(width, order);
+    }
+
     /// Absolute raw position expected for the next block.
     pub fn next_frame(&self) -> i64 {
         self.next

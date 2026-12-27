@@ -3,7 +3,11 @@
 //! compare with the WAVs referenced by the reopened native playlist.
 #![cfg(all(unix, target_has_atomic = "64"))]
 use daw_lab_audio::{
-    capture::takes::{Alignment, Config, PassTable, start_aligned},
+    capture::takes::{
+        Alignment, Config, PassTable,
+        group::{self, ArmSet, Track},
+        start_aligned,
+    },
     wave::{Encoding, WaveLayout},
 };
 use serde::Deserialize;
@@ -70,6 +74,36 @@ fn compare(dir: &Path, trial: usize, replay: &Replay, cue: i64) {
     let path = out.path().join("rust.wav");
     let (recorder, mut input) = start_aligned(&path, config, FIRST, mode).unwrap();
     assert_eq!(input.input_range(), transport);
+    // A group with the same route delay must produce the two mono WAVs
+    // of the reopened native recording. A protected copy must stay absent.
+    let mut arm = ArmSet::new(
+        2,
+        vec![
+            Track {
+                id: "L".into(),
+                inputs: vec![0],
+                armed: false,
+                record_safe: false,
+            },
+            Track {
+                id: "safe".into(),
+                inputs: vec![0, 1],
+                armed: false,
+                record_safe: true,
+            },
+            Track {
+                id: "R".into(),
+                inputs: vec![1],
+                armed: false,
+                record_safe: false,
+            },
+        ],
+    )
+    .unwrap();
+    let report = arm.arm_group(&["L", "safe", "R"], true).unwrap();
+    assert_eq!(report.protected, ["safe"]);
+    let (group_recorder, mut group_input) =
+        group::start_aligned(out.path().join("group"), config, &arm, FIRST, mode).unwrap();
     let mut last_block = 0;
     for i in (0..count).step_by(block) {
         let at = replay.begin + i as i64;
@@ -77,17 +111,23 @@ fn compare(dir: &Path, trial: usize, replay: &Replay, cue: i64) {
         let left = &planes[0][i..i + block];
         let right = &planes[1][i..i + block];
         last_block = input.push_planar(at, &[left, right]).unwrap();
+        assert_eq!(group_input.push_planar(at, &[left, right]), Ok(last_block));
         let pending = if input.next_frame() >= LAST && input.remaining() > 0 {
             Some(input.remaining() as u32)
         } else {
             None
         };
         assert_eq!(input.pending_tail(), pending);
+        assert_eq!(group_input.pending_tail(), pending);
     }
     assert_eq!(input.remaining(), 0);
     assert_eq!(last_block as i64, transport.end - (replay.stop - period));
     let take = recorder.finish().unwrap();
     assert_eq!(take.progress.written as usize, FRAMES);
+    let group_take = group_recorder.finish().unwrap();
+    assert_eq!(group_take.manifest.files.len(), 2);
+    assert_eq!(group_take.manifest.frames, FRAMES as u64);
+    assert_eq!(group_take.manifest.start, FIRST);
     let pass = PassTable::read(&path).unwrap().get(0).unwrap();
     assert_eq!(pass.timeline, FIRST..LAST);
     assert!(!pass.partial);
@@ -122,10 +162,23 @@ fn compare(dir: &Path, trial: usize, replay: &Replay, cue: i64) {
         native
             .read_channel(&mut file, 0, 0, &mut samples, &mut scratch)
             .unwrap();
+        let track = &group_take.manifest.files[ch];
+        assert_eq!(track.id, ["L", "R"][ch]);
+        let mut group_file = File::open(group_take.path.join(&track.name)).unwrap();
+        let grouped = WaveLayout::inspect(&mut group_file).unwrap();
+        let mut mono = vec![0.; FRAMES];
+        grouped
+            .read_channel(&mut group_file, 0, 0, &mut mono, &mut scratch)
+            .unwrap();
         let expected = bytes(&dir.join(format!("input-{trial}-{ch}.f32")), FRAMES * 4);
         for (frame, (raw, from_file)) in expected.as_chunks::<4>().0.iter().zip(samples).enumerate()
         {
             let from_input = u32::from_le_bytes(*raw);
+            assert_eq!(
+                from_input,
+                mono[frame].to_bits(),
+                "group take {trial} ch {ch} frame {frame}"
+            );
             assert_eq!(
                 from_input,
                 from_file.to_bits(),

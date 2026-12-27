@@ -12,6 +12,7 @@
 mod aligned;
 mod bwf;
 mod disk;
+pub mod group;
 mod input;
 #[cfg(target_os = "linux")]
 pub mod jack;
@@ -258,7 +259,13 @@ impl Recorder {
 
     /// Drain all accepted frames, seal and check the header, then publish
     /// without overwriting an existing file. Always call off the audio thread.
-    pub fn finish(mut self) -> Result<Take, Box<Failure>> {
+    pub fn finish(self) -> Result<Take, Box<Failure>> {
+        self.finish_with_digest().map(|(take, _)| take)
+    }
+
+    /// Keep the writer's PCM digest private. A group uses it to reject
+    /// substituted packed files, even if they are otherwise valid takes.
+    fn finish_with_digest(mut self) -> Result<(Take, blake3::Hash), Box<Failure>> {
         let outcome = self.shutdown();
         let mut stage = self.stage.take().unwrap();
         let mut progress = self.progress();
@@ -292,12 +299,15 @@ impl Recorder {
             Err(error) => error,
             Ok(()) => match stage.persist_noclobber(&self.path) {
                 Ok(_) => {
-                    return Ok(Take {
-                        path: self.path.clone(),
-                        config: self.plan.config,
-                        passes: self.plan.table(progress.written),
-                        progress,
-                    });
+                    return Ok((
+                        Take {
+                            path: self.path.clone(),
+                            config: self.plan.config,
+                            passes: self.plan.table(progress.written),
+                            progress,
+                        },
+                        digest.expect("successful disk worker"),
+                    ));
                 }
                 Err(e) => {
                     stage = e.file;
