@@ -22,6 +22,9 @@ impl Live {
         if self.export_dialog.is_some() {
             return Some("export");
         }
+        if self.cue_text.is_some() {
+            return Some("cue_text");
+        }
         if self.version_dialog.is_some() {
             return Some("snapshot");
         }

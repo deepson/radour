@@ -5153,6 +5153,34 @@ def test_window():
                     call("cue.configure",**pol)
                     assert sheet()["total"]==1 and sheet()["items"][0]["start"]==40800
                     print("PASS SRT and multi-chunk ASS, replacement and recovery",flush=True)
+                    def cue_dialog():
+                        click(81,39);key("Home")
+                        for _ in range(4):key("Down")
+                        key("Right");key("End");key("Up");key("Return")
+                        wait_view(lambda v:v["cue_editor"] is not None)
+                        ui=view()["cue_editor"]
+                        assert ui["index"]==0 and not ui["modified"] and ui["selection"]==ui["characters"]
+                    cue_dialog()
+                    key("w");key("Return",shift=True);key("x")
+                    draft=view()["cue_editor"]
+                    assert draft["characters"]==3 and draft["lines"]==2 and draft["modified"],draft
+                    shot("cue-text")
+                    control(1);key("z");control(0)
+                    assert view()["cue_editor"]["characters"]==2
+                    key("Escape")
+                    assert not view()["cue_editor"] and sheet()["items"][0]["text"]=="Другая строка"
+                    cue_dialog()
+                    key("q");key("Return",shift=True);key("y");key("Return")
+                    wait_view(lambda v:v["cue_editor"] is None and not v["busy"])
+                    assert sheet()["items"][0]["text"]=="q\ny"
+                    call("edit.undo")
+                    cue_dialog()
+                    key("w")
+                    replace(sheet()["items"][0]["token"],["Изменено"])
+                    key("Return")
+                    assert view()["cue_editor"]["modified"] and sheet()["items"][0]["text"]=="Изменено"
+                    key("Escape");call("edit.undo")
+                    print("PASS GPUI cue text, newline, local undo, discard, commit and concurrent change",flush=True)
                     item=sheet()["items"][0]
                     assert item["text"]=="Другая строка"
                     def refused():

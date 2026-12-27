@@ -15,6 +15,7 @@ use std::{
 mod browser;
 mod channels;
 mod cinema;
+mod cue_text;
 mod curve_selection;
 mod cycle;
 mod desk;
@@ -312,6 +313,7 @@ pub(super) fn run(
                         modal_shift: Point::default(),
                         modal_grab: None,
                         session_dialog: None,
+                        cue_text: None,
                         version_dialog: None,
                         native_ui: Vec::new(),
                         host: host::Rack::new(
@@ -532,6 +534,7 @@ struct Live {
     modal_shift: Point<Pixels>,
     modal_grab: Option<(Point<Pixels>, Point<Pixels>, Bounds<Pixels>)>,
     session_dialog: Option<session_dialog::Dialog>,
+    cue_text: Option<cue_text::Dialog>,
     version_dialog: Option<version_dialog::Dialog>,
     native_ui: Vec<native_ui::Editor>,
     host: host::Rack,
@@ -1250,6 +1253,7 @@ impl Live {
                             .extend(s.inline.values().map(|(img, _)| img.clone()));
                     }
                     self.export_dialog = None;
+                    self.cue_text = None;
                     self.version_dialog = None;
                     self.session_dialog = None;
                     self.import_dialog = None;
@@ -1418,6 +1422,7 @@ impl Live {
                 }
                 Event::Done(msg) | Event::TakeSaved(msg) => {
                     let step = self.saving_take.finish(take_saved);
+                    self.finish_cue_text(&msg);
                     self.finish_queue(&msg);
                     if let Some(line) = self.region_line.as_mut() {
                         line.preview = None;
@@ -1708,6 +1713,7 @@ impl Live {
             || self.manager_key(&k.keystroke)
             || self.session_key(&k.keystroke, cx)
             || self.import_key(&k.keystroke, cx)
+            || self.cue_text_key(&k.keystroke, cx)
             || self.version_key(&k.keystroke, cx)
             || self.settings_key(k, cx)
             || self.preferences_key(&k.keystroke, cx)

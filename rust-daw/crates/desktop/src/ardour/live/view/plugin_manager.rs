@@ -121,6 +121,7 @@ impl Live {
             || self.import_dialog.is_some()
             || self.duplicate.is_some()
             || self.removing.is_some()
+            || self.cue_text.is_some()
             || self.version_dialog.is_some()
             || self.numeric.is_some()
             || self.floating.is_some()

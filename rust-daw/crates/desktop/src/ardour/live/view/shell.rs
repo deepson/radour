@@ -591,6 +591,7 @@ impl Live {
                 ("Границы петли по реплике", ""),
                 ("Границы врезки по реплике", ""),
                 ("Роли и субтитры…", ""),
+                ("Изменить текст реплики…", ""),
             ],
             20 => &[
                 ("Без отступа", ""),
@@ -2374,6 +2375,10 @@ impl Render for Live {
                 .map(|p| p.window(self, cx)),
         )
         .when_some(self.menu, |b, i| b.child(self.popup(cx, i)))
+        .when_some(
+            self.cue_text.as_ref().zip(self.state.as_ref()),
+            |b, (d, s)| b.child(d.draw(self, s, cx)),
+        )
         .when_some(
             self.version_dialog.as_ref().zip(self.state.as_ref()),
             |b, (d, s)| b.child(d.draw(self, s, cx)),

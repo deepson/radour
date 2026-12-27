@@ -44,6 +44,14 @@ impl Live {
         if s.punch.is_some() || t.fader_pass().is_some() || self.arming {
             return false;
         }
+        if j == 8 {
+            return t.stopped
+                && self.can_import()
+                && s.film.is_none()
+                && s.pending_fader.is_none()
+                && c.token(i, &s.snap.version.instance, s.snap.session.cue_version)
+                    .is_some();
+        }
         if matches!(j, 3 | 4) {
             return (j != 4 || c.ids.len() <= 128) && self.dialogue_track(c).is_some();
         }
@@ -90,12 +98,18 @@ impl Live {
         Ok(())
     }
     pub(super) fn dialogue_action(&mut self, j: usize) {
-        let Some((_, c, i)) = self.target_line() else {
+        let Some((s, c, i)) = self.target_line() else {
             self.status = "Список реплик изменился".into();
             return;
         };
         match j {
             0 => self.send(Action::Cue(i)),
+            8 => {
+                if let Some(editor) = cue_text::Dialog::new(s, c, i) {
+                    self.reset_modal();
+                    self.cue_text = Some(editor);
+                }
+            }
             3 | 4 => {
                 let (first, count) = if j == 4 { (0, c.ids.len()) } else { (i, 1) };
                 if let Err(e) = self.select_dialogue(first, count) {

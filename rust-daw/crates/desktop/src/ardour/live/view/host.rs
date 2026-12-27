@@ -654,6 +654,7 @@ impl Live {
             || self.floating.is_some()
             || self.session_dialog.is_some()
             || self.import_dialog.is_some()
+            || self.cue_text.is_some()
             || self.version_dialog.is_some()
             || self.export_dialog.is_some()
             || self.numeric.is_some()

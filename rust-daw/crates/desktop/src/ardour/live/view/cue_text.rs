@@ -1,0 +1,567 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! One embedded cue. The draft stays local until Apply. The session owner
+//! checks the activation, version, filter and row again before replacing.
+use super::super::cues::{Change, Sheet};
+use super::*;
+use std::{cell::RefCell, ops::Range, rc::Rc};
+use unicode_segmentation::UnicodeSegmentation;
+
+#[derive(Clone)]
+struct Text {
+    value: Arc<str>,
+    start: usize,
+    end: usize,
+}
+impl Text {
+    fn new(value: &str) -> Self {
+        Self {
+            value: value.into(),
+            start: 0,
+            end: value.len(),
+        }
+    }
+    fn range(&self) -> Range<usize> {
+        self.start.min(self.end)..self.start.max(self.end)
+    }
+    fn select(&mut self, to: usize, extend: bool) {
+        self.end = to;
+        if !extend {
+            self.start = to;
+        }
+    }
+    fn move_to(&mut self, key: &str, ctrl: bool, extend: bool) {
+        let pos = self.end;
+        let s = &self.value;
+        let left = &s[..pos];
+        let right = &s[pos..];
+        let to = match key {
+            "home" if ctrl => 0,
+            "end" if ctrl => s.len(),
+            "home" => left.rfind('\n').map_or(0, |i| i + 1),
+            "end" => pos + right.find('\n').unwrap_or(right.len()),
+            "left" if !extend && self.start != pos => self.range().start,
+            "right" if !extend && self.start != pos => self.range().end,
+            "left" if ctrl => left
+                .unicode_word_indices()
+                .next_back()
+                .map_or(0, |(i, _)| i),
+            "right" if ctrl => {
+                pos + right
+                    .unicode_word_indices()
+                    .find(|(i, _)| *i > 0)
+                    .map_or(right.len(), |(i, _)| i)
+            }
+            "left" => left
+                .grapheme_indices(true)
+                .next_back()
+                .map_or(0, |(i, _)| i),
+            "right" => pos + right.graphemes(true).next().map_or(0, str::len),
+            _ => return,
+        };
+        self.select(to, extend);
+    }
+}
+struct Editor {
+    text: Text,
+    undo: Vec<Text>,
+    redo: Vec<Text>,
+}
+impl Editor {
+    fn new(value: &str) -> Self {
+        Self {
+            text: Text::new(value),
+            undo: Vec::new(),
+            redo: Vec::new(),
+        }
+    }
+    fn history(&mut self, forward: bool) {
+        let (from, to) = if forward {
+            (&mut self.redo, &mut self.undo)
+        } else {
+            (&mut self.undo, &mut self.redo)
+        };
+        if let Some(previous) = from.pop() {
+            to.push(std::mem::replace(&mut self.text, previous));
+        }
+    }
+    fn replace(&mut self, insert: &str, delete: Option<(&str, bool)>) -> Result<(), &'static str> {
+        let mut next = self.text.clone();
+        if let Some((dir, ctrl)) = delete
+            && next.range().is_empty()
+        {
+            next.move_to(dir, ctrl, true);
+        }
+        let range = next.range();
+        if insert == &next.value[range.clone()] {
+            return Ok(());
+        }
+        if next.value.len() - range.len() + insert.len() > 256 * 1024
+            || insert.chars().any(|c| c.is_control() && c != '\n')
+        {
+            return Err("Слишком длинная реплика или служебный символ");
+        }
+        let mut value = next.value.to_string();
+        let pos = range.start + insert.len();
+        value.replace_range(range, insert);
+        // Joining across the cut may itself form a new grapheme.
+        let pos = value
+            .grapheme_indices(true)
+            .find(|(i, _)| *i >= pos)
+            .map_or(value.len(), |(i, _)| i);
+        next.value = value.into();
+        next.select(pos, false);
+        self.redo.clear();
+        if self.undo.len() == 32 {
+            self.undo.remove(0);
+        }
+        self.undo.push(std::mem::replace(&mut self.text, next));
+        Ok(())
+    }
+}
+
+const LINE: f32 = 21.;
+const ROWS: usize = 6;
+struct Layout {
+    origin: Point<Pixels>,
+    lines: Vec<WrappedLine>,
+    top: Pixels,
+    caret: Point<Pixels>,
+}
+impl Layout {
+    fn hit(&self, p: Point<Pixels>) -> usize {
+        let line_h = px(LINE);
+        let mut y = self.origin.y;
+        let mut offset = 0;
+        for l in &self.lines {
+            let h = l.size(line_h).height;
+            if p.y < y + h {
+                let relative = point((p.x - self.origin.x).max(px(0.)), (p.y - y).max(px(0.)));
+                let i = l
+                    .closest_index_for_position(relative, line_h)
+                    .unwrap_or_else(|i| i);
+                let idx = l
+                    .text
+                    .grapheme_indices(true)
+                    .find(|(n, _)| *n >= i)
+                    .map_or(l.len(), |(n, _)| n);
+                return offset + idx;
+            }
+            offset += l.len() + 1;
+            y += h;
+        }
+        offset.saturating_sub(1)
+    }
+    fn draw(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        text: &Text,
+        colors: (u32, Rgba, u32),
+        w: &mut Window,
+        cx: &mut App,
+    ) {
+        let line_h = px(LINE);
+        let mut run = w.text_style().to_run(text.value.len());
+        run.color = rgb(colors.0).into();
+        let Ok(lines) = w.text_system().shape_text(
+            text.value.to_string().into(),
+            px(15.),
+            &[run],
+            Some(bounds.size.width - px(3.)),
+            None,
+        ) else {
+            return;
+        };
+        self.lines = lines.into_vec();
+        let mut pos = 0;
+        let mut y = px(0.);
+        let mut caret = point(px(0.), px(0.));
+        for l in &self.lines {
+            if (pos..=pos + l.len()).contains(&text.end) {
+                caret = point(px(0.), y)
+                    + l.position_for_index(text.end - pos, line_h)
+                        .unwrap_or_default();
+            }
+            y += l.size(line_h).height;
+            pos += l.len() + 1;
+        }
+        self.top = self
+            .top
+            .min(caret.y)
+            .max(caret.y + line_h - bounds.size.height)
+            .min((y - bounds.size.height).max(px(0.)));
+        self.origin = bounds.origin - point(px(0.), self.top);
+        self.caret = self.origin + caret;
+        let mut y = self.origin.y;
+        let mut start = 0;
+        let range = text.range();
+        for l in &self.lines {
+            let h = l.size(line_h).height;
+            let end = start + l.len();
+            if y + h > bounds.top() && y < bounds.bottom() {
+                let at = point(bounds.left(), y);
+                if !range.is_empty() && range.end > start && range.start <= end {
+                    let p = at
+                        + l.position_for_index(range.start.saturating_sub(start), line_h)
+                            .unwrap_or_default();
+                    let q = at
+                        + l.position_for_index((range.end - start).min(l.len()), line_h)
+                            .unwrap_or_default();
+                    let mut row_y = p.y;
+                    while row_y <= q.y {
+                        let x = if row_y == p.y { p.x } else { bounds.left() };
+                        let last = if row_y == q.y {
+                            q.x + if range.end > end { px(5.) } else { px(0.) }
+                        } else {
+                            bounds.right()
+                        };
+                        if last > x {
+                            w.paint_quad(fill(
+                                Bounds::new(point(x, row_y), size(last - x, line_h)),
+                                colors.1,
+                            ));
+                        }
+                        row_y += line_h;
+                    }
+                }
+                let _ = l.paint(at, line_h, TextAlign::Left, None, w, cx);
+            }
+            y += h;
+            start = end + 1;
+        }
+        w.paint_quad(fill(
+            Bounds::new(self.caret, size(px(1.5), line_h)),
+            rgb(colors.2),
+        ));
+    }
+}
+
+pub(super) struct Dialog {
+    index: usize,
+    token: String,
+    original: Arc<str>,
+    heading: String,
+    draft: Editor,
+    layout: Rc<RefCell<Layout>>,
+    pending: bool,
+    notice: String,
+}
+impl Dialog {
+    pub(super) fn new(s: &State, c: &Sheet, index: usize) -> Option<Self> {
+        let token = c.token(index, &s.snap.version.instance, s.snap.session.cue_version)?;
+        let (a, b, _) = c.bounds(index);
+        let rate = s.snap.session.rate;
+        let row = c.row(index);
+        let draft = Editor::new(&row.text);
+        Some(Self {
+            index,
+            token,
+            original: draft.text.value.clone(),
+            draft,
+            heading: format!(
+                "№ {}    {} — {}    {}",
+                index + 1,
+                clock(a.max(0) as u64, rate),
+                clock(b.max(0) as u64, rate),
+                row.actor
+            ),
+            layout: Rc::new(RefCell::new(Layout {
+                origin: Point::default(),
+                caret: Point::default(),
+                top: px(0.),
+                lines: Vec::new(),
+            })),
+            pending: false,
+            notice: String::new(),
+        })
+    }
+    pub(super) fn status(&self) -> Value {
+        json!({"index":self.index,"pending":self.pending,"modified":self.original!=self.draft.text.value,
+          "characters":self.draft.text.value.chars().count(),"selection":self.draft.text.value[self.draft.text.range()].chars().count(),
+          "lines":self.draft.text.value.split('\n').count(),"warning":!self.notice.is_empty()})
+    }
+    fn fresh(&self, s: &State) -> bool {
+        s.cues
+            .as_ref()
+            .and_then(|c| {
+                c.token(
+                    self.index,
+                    &s.snap.version.instance,
+                    s.snap.session.cue_version,
+                )
+            })
+            .as_ref()
+            == Some(&self.token)
+    }
+    fn valid(&self) -> bool {
+        let s = &self.draft.text.value;
+        !s.is_empty() && s.trim() == s.as_ref() && s != &self.original
+    }
+    pub(super) fn draw(&self, v: &Live, s: &State, cx: &Context<Live>) -> Div {
+        let layout = self.layout.clone();
+        let text = self.draft.text.clone();
+        let colors = (
+            surface(INK),
+            dialog_style::selected(0x346490),
+            surface(GREEN),
+        );
+        let body = div()
+            .w_full()
+            .h(px(ROWS as f32 * LINE + 14.))
+            .p(px(6.))
+            .cursor_text()
+            .overflow_hidden()
+            .bg(dialog_style::entry(BLACK))
+            .border_1()
+            .border_color(dialog_style::edge(0x465059))
+            .rounded(px(4.))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, w, cx| layout.borrow_mut().draw(bounds, &text, colors, w, cx),
+                )
+                .size_full(),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|v, e: &MouseDownEvent, _, cx| {
+                    if let Some(d) = v.cue_text.as_mut()
+                        && !d.pending
+                    {
+                        let pos = d
+                            .layout
+                            .borrow()
+                            .hit(e.position)
+                            .min(d.draft.text.value.len());
+                        let t = &mut d.draft.text;
+                        if e.click_count >= 3 {
+                            t.start = 0;
+                            t.end = t.value.len();
+                        } else if e.click_count == 2 {
+                            if let Some((i, word)) = t
+                                .value
+                                .split_word_bound_indices()
+                                .find(|(i, w)| *i + w.len() > pos)
+                            {
+                                t.start = i;
+                                t.end = i + word.len();
+                            }
+                        } else {
+                            t.select(pos, e.modifiers.shift);
+                        }
+                        cx.notify()
+                    }
+                }),
+            )
+            .on_mouse_move(cx.listener(|v, e: &MouseMoveEvent, _, cx| {
+                if e.pressed_button == Some(MouseButton::Left)
+                    && let Some(d) = v.cue_text.as_mut()
+                    && !d.pending
+                {
+                    let pos = d
+                        .layout
+                        .borrow()
+                        .hit(e.position)
+                        .min(d.draft.text.value.len());
+                    if pos != d.draft.text.end {
+                        d.draft.text.select(pos, true);
+                        cx.notify()
+                    }
+                }
+            }));
+        let fresh = self.fresh(s);
+        let hint = if self.pending {
+            "Сохраняю реплику…"
+        } else if !fresh {
+            "Список изменился. Скопируйте правки и откройте реплику заново."
+        } else if !self.notice.is_empty() {
+            &self.notice
+        } else if !s.snap.session.transport.stopped {
+            "Сначала остановите воспроизведение"
+        } else if self.original != self.draft.text.value && !self.valid() {
+            "Введите текст без пробелов по краям"
+        } else {
+            ""
+        };
+        let panel=stack().relative().left(v.modal_shift.x).top(v.modal_shift.y)
+            .child(v.dialog_title(cx,"Текст реплики",Live::cancel_cue_text))
+            .p_2().gap_1().w(px(530.)).max_w_full().rounded(px(7.)).shadow_lg()
+            .bg(dialog_style::raised(BAR)).border_1().border_color(dialog_style::edge(BLACK))
+            .child(label(self.heading.clone(),INK).truncate())
+            .child(body)
+            .child(label(if hint.is_empty() {"Enter  ·  Применить      Shift+Enter  ·  Новая строка      Esc  ·  Отменить"}else{hint}.to_owned(),if hint.is_empty(){MUTED}else{GOLD}).text_size(px(11.)).truncate())
+            .child(pack().justify_end()
+                .child(tool(cx,"cue-text-cancel","Отменить",false,|v,_,_|v.cancel_cue_text()))
+                .child(tool(cx,"cue-text-accept","Применить",self.valid() && fresh && !self.pending && s.snap.session.transport.stopped,|v,_,_|v.apply_cue_text())));
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .occlude()
+            .bg(dialog_style::scrim(0x00000040))
+            .child(panel)
+    }
+}
+impl Live {
+    fn cancel_cue_text(&mut self) {
+        if self.cue_text.as_ref().is_some_and(|d| !d.pending) {
+            self.cue_text = None;
+            self.reset_modal();
+        }
+    }
+    fn apply_cue_text(&mut self) {
+        let Some(d) = self.cue_text.as_ref() else {
+            return;
+        };
+        if d.pending
+            || !d.valid()
+            || !self.can_import()
+            || !self
+                .state
+                .as_ref()
+                .is_some_and(|s| s.snap.session.transport.stopped && d.fresh(s))
+        {
+            return;
+        }
+        let change = Change::Replace {
+            index: d.index,
+            token: d.token.clone(),
+            text: d.draft.text.value.to_string(),
+        };
+        self.send(Action::Subtitles(change));
+        if let Some(d) = self.cue_text.as_mut() {
+            d.pending = self.waiting;
+        }
+    }
+    pub(super) fn finish_cue_text(&mut self, msg: &str) {
+        let Some(d) = self.cue_text.as_mut().filter(|d| d.pending) else {
+            return;
+        };
+        d.pending = false;
+        if self.state.as_ref().is_some_and(|s| {
+            !d.fresh(s)
+                && s.cues.as_ref().is_some_and(|c| {
+                    d.index < c.ids.len() && c.row(d.index).text == d.draft.text.value.as_ref()
+                })
+        }) {
+            self.cancel_cue_text();
+        } else {
+            d.notice = msg.to_owned();
+        }
+    }
+    pub(super) fn cue_text_key(&mut self, k: &Keystroke, cx: &mut Context<Self>) -> bool {
+        let Some(d) = self.cue_text.as_mut() else {
+            return false;
+        };
+        if d.pending {
+            return true;
+        }
+        let key = k.key.as_str();
+        let ctrl = k.modifiers.control || k.modifiers.platform;
+        let shift = k.modifiers.shift;
+        let draft = &mut d.draft;
+        let mut insert = None;
+        let mut delete = None;
+        match key {
+            "escape" => {
+                self.cancel_cue_text();
+                return true;
+            }
+            "return" | "enter" if !shift => {
+                self.apply_cue_text();
+                return true;
+            }
+            "return" | "enter" => insert = Some("\n".to_string()),
+            "a" | "ф" if ctrl => {
+                draft.text.start = 0;
+                draft.text.end = draft.text.value.len();
+            }
+            "c" | "с" | "x" | "ч" if ctrl => {
+                let range = draft.text.range();
+                if !range.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(
+                        draft.text.value[range].to_owned(),
+                    ));
+                    if matches!(key, "x" | "ч") {
+                        insert = Some(String::new());
+                    }
+                }
+            }
+            "v" | "м" if ctrl => {
+                insert = cx
+                    .read_from_clipboard()
+                    .and_then(|i| i.text())
+                    .map(|s| s.replace("\r\n", "\n").replace('\r', "\n"))
+            }
+            "z" | "я" if ctrl => {
+                draft.history(shift);
+                d.notice.clear()
+            }
+            "y" | "н" if ctrl => {
+                draft.history(true);
+                d.notice.clear()
+            }
+            "home" | "end" | "left" | "right" => draft.text.move_to(key, ctrl, shift),
+            "up" | "down" => {
+                let l = d.layout.borrow();
+                let to = l.hit(l.caret + point(px(0.), px(if key == "up" { -LINE } else { LINE })));
+                draft.text.select(to.min(draft.text.value.len()), shift)
+            }
+            "delete" | "backspace" => {
+                delete = Some((if key == "delete" { "right" } else { "left" }, ctrl));
+                insert = Some(String::new());
+            }
+            _ if !ctrl && !k.modifiers.alt => {
+                insert = if key == "space" {
+                    Some(" ".into())
+                } else {
+                    k.key_char
+                        .clone()
+                        .or_else(|| (key.chars().count() == 1).then(|| key.into()))
+                };
+            }
+            _ => {}
+        }
+        if let Some(text) = insert {
+            d.notice = draft
+                .replace(&text, delete)
+                .err()
+                .unwrap_or_default()
+                .into();
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Editor;
+    #[test]
+    fn selection_and_deletion_use_grapheme_boundaries_and_local_history() {
+        let mut d = Editor::new("Маяк\nе\u{301}👩‍🔬");
+        d.text.move_to("right", false, false);
+        d.replace("", Some(("left", false))).unwrap();
+        assert_eq!(&*d.text.value, "Маяк\nе\u{301}");
+        d.text.move_to("left", false, true);
+        d.replace("и", None).unwrap();
+        assert_eq!(&*d.text.value, "Маяк\nи");
+        d.history(false);
+        d.history(false);
+        assert_eq!(&*d.text.value, "Маяк\nе\u{301}👩‍🔬");
+        d.history(true);
+        d.text.move_to("home", false, false);
+        d.text.move_to("end", false, true);
+        assert_eq!(&d.text.value[d.text.range()], "е\u{301}");
+        d.replace("новая", None).unwrap();
+        d.history(true);
+        assert_eq!(&*d.text.value, "Маяк\nновая");
+    }
+    #[test]
+    fn invalid_paste_keeps_selection_and_history() {
+        let mut d = Editor::new("первая");
+        assert!(d.replace("bad\0line", None).is_err());
+        assert_eq!(d.text.range(), 0.."первая".len());
+        assert!(d.undo.is_empty());
+    }
+}
