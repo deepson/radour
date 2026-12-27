@@ -10,11 +10,12 @@ import subprocess
 from urllib.parse import unquote, urlsplit
 
 root = Path(__file__).resolve().parents[2]
+version = (root/'VERSION').read_text().strip()
 docs = 'rust-daw/docs/'
 chapters = [
     ('В студии', [
-        ('start','Radour '+(root/'VERSION').read_text().strip(),'README.md'),
-        ('release','Изменения версии','docs/release/0.2.md'),
+        ('start','Radour '+version,'README.md'),
+        ('release','Изменения версии',f'docs/release/{version}.md'),
         ('quick','Первая сессия','docs/START.md'),
         ('legacy','Архив DAW Lab','HANDBOOK.md'),
         ('checked','Что проверено','doc/lab/verification.md'),
