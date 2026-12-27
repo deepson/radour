@@ -1034,6 +1034,12 @@ impl Live {
                         self.workspace(&op, args)
                     };
                     let _ = reply.send(result);
+                    // Polling from Lua/MCP must not schedule an editor frame.
+                    // Actual changes (including pending waveform and meter
+                    // updates) invalidate the view through their own events.
+                    if matches!(op.as_str(), "workspace.status" | "workspace.review") {
+                        continue;
+                    }
                 }
                 Event::Copy(file) => self.path = Some(file),
                 Event::Displays(revision, tiles) => {
