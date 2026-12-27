@@ -4,7 +4,7 @@
 use daw_lab_audio::ballistics::{
     MeterBank,
     MeterKind::{self, *},
-    MeterReading, MeterSettings,
+    MeterReading, MeterSettings, MidiActivity,
 };
 use std::time::Duration;
 
@@ -64,6 +64,7 @@ fn repeated_fractional_ticks_reach_the_same_digital_peak_as_one_pause() {
             let reference = once.read(0).unwrap();
             let actual = stepped.read(0).unwrap();
             let error = f64::from((reference.peak_dbfs.unwrap() - actual.peak_dbfs.unwrap()).abs());
+            assert!(error.is_finite());
             max_error = max_error.max(error);
             assert_eq!(actual.held_dbfs, None);
             assert_eq!(actual.frames, 0);
@@ -143,6 +144,71 @@ fn all_channels_expire_on_the_same_hold_boundary_and_resume_cleanly() {
                     if c == 17 { 0. } else { row.max_sample_peak }
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn empty_callbacks_do_not_spend_time_or_clear_pending_readings() {
+    let mut m = meter(192000, 2, Vu, 133);
+    m.process_planar(&[&[0.4; 512], &[0.2; 512]]).unwrap();
+    let read = m.read(0).unwrap();
+    for _ in 0..100_000 {
+        m.process_interleaved(&[]).unwrap();
+        m.process_silence(0).unwrap();
+        m.process_planar(&[&[], &[]]).unwrap();
+        m.advance_idle(Duration::ZERO);
+    }
+    assert_eq!(m.read(0).unwrap(), read);
+    let pending = m.read(1).unwrap();
+    assert_eq!(pending.frames, 512);
+    assert_eq!((pending.sample_peak, pending.rms), (0.2, 0.2));
+    assert_eq!(pending.held_dbfs, pending.level_dbfs);
+    assert!(pending.held_dbfs.is_some());
+}
+
+#[test]
+fn one_minute_of_silent_callbacks_preserves_slow_release_precision() {
+    for rate in [96000, 192000] {
+        let mut m = meter(rate, 1, Peak, 1);
+        m.process_interleaved(&[0.01]).unwrap();
+        let mut rounded = m.read(0).unwrap().peak_dbfs.unwrap();
+        let blocks = rate * 60 / 64;
+        for _ in 0..blocks {
+            m.process_silence(64).unwrap();
+            rounded -= 0.1 * 64. / rate as f32;
+        }
+        let row = m.read(0).unwrap();
+        let measured = row.peak_dbfs.unwrap();
+        println!(
+            "{rate} Hz, {blocks} blocks, -46 dBFS expected, {measured} measured, {rounded} with f32 steps"
+        );
+        assert_eq!(row.frames, u64::from(rate) * 60);
+        assert_eq!((row.sample_peak, row.rms), (0., 0.));
+        assert_eq!(row.max_sample_peak, 0.01);
+        assert!((measured + 46.).abs() < 0.00001);
+        assert!((rounded + 46.).abs() > 0.1);
+    }
+}
+
+#[test]
+fn midi_release_on_tiny_or_slow_blocks_follows_the_discrete_envelope() {
+    for rate in [96000, 192000] {
+        for (size, speed, seconds) in [(1, 66, 1), (1, 133, 1), (64, 1, 60)] {
+            let mut midi = MidiActivity::new(rate, speed).unwrap();
+            midi.process(size, 256, &[&[0x90, 60, 127]]).unwrap();
+            let mut expected = 1_f64;
+            let drop = 0.045 * f64::from(speed) * size as f64 / (10. * f64::from(rate));
+            for _ in 0..rate as usize * seconds / size {
+                midi.process(size, 256, &[]).unwrap();
+                expected -= expected.sqrt() * drop;
+            }
+            let error = (f64::from(midi.read()) - expected).abs();
+            println!("{rate} Hz, {size} frames, {speed} tenths, MIDI envelope error {error:.9}");
+            assert!(
+                error < 0.0000001,
+                "{rate} Hz, {size} frames, {speed} tenths, {error}"
+            );
         }
     }
 }

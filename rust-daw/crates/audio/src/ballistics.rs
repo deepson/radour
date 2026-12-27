@@ -144,17 +144,6 @@ fn display(value: Option<f32>) -> Option<f32> {
     value.filter(|&level| level >= -120.0)
 }
 
-// Keep native rounding for normal blocks. With tiny steps, e.g. one frame
-// at 384 kHz and a custom 0.1 dB/s release, f32 could round every change
-// to zero and freeze an otherwise decaying trace permanently.
-fn decay(level: f64, drop: f32) -> f64 {
-    if f64::from(drop) < level.abs() * f64::from(f32::EPSILON) {
-        level - f64::from(drop)
-    } else {
-        f64::from(level as f32 - drop)
-    }
-}
-
 #[derive(Clone, Copy, Default)]
 struct Interval {
     frames: u64,
@@ -175,6 +164,27 @@ enum Release {
     Off,
     Native(f32),
     Elapsed(f64),
+}
+
+impl Release {
+    fn callback(rate: u32, speed: u16, frames: u32) -> Self {
+        // Keep Ardour rounding for ordinary buffers and presets. On tiny
+        // blocks or rates below the slowest preset, rounding each tick
+        // to f32 can visibly shift the envelope, or even freeze it.
+        if frames < 64 || speed < 66 {
+            Self::elapsed(rate, speed, u64::from(frames))
+        } else {
+            Self::Native(f32::from(speed) / 10.0 * frames as f32 / rate as f32)
+        }
+    }
+
+    fn elapsed(rate: u32, speed: u16, frames: u64) -> Self {
+        if speed == 0 {
+            Self::Off
+        } else {
+            Self::Elapsed(f64::from(speed) * frames as f64 / (10.0 * f64::from(rate)))
+        }
+    }
 }
 
 impl Hold {
@@ -215,7 +225,7 @@ impl Channel {
         self.peak_db = self.peak_db.and_then(|level| {
             let next = match release {
                 Release::Off => return None,
-                Release::Native(step) => decay(level, step),
+                Release::Native(step) => f64::from(level as f32 - step),
                 Release::Elapsed(step) => level - step,
             };
             ((next as f32) >= -120.0).then_some(next)
@@ -349,7 +359,7 @@ impl MeterBank {
         // discard elapsed sub-frame time carried by the idle clock.
         self.buffer_frames += u64::from(count);
         let release_buffer = self.buffer_frames > u64::from(self.rate) * 21 / 1000;
-        let falloff = self.release(u64::from(count), false);
+        let falloff = Release::callback(self.rate, self.settings.falloff_tenths, count);
         let hold = (u64::from(self.settings.hold_ms) * u64::from(self.rate)).div_ceil(1000);
         let mode = self.mode;
         for (c, ch) in self.channels.iter_mut().enumerate() {
@@ -360,11 +370,15 @@ impl MeterBank {
             let mut indicator = 0.0_f32;
             let mut peak = 0.0_f32;
             let mut sum = 0.0_f64;
-            for i in 0..frames {
-                let x = sample(i, c).abs();
-                peak = peak.max(x);
-                sum += f64::from(x) * f64::from(x);
-                indicator = indicator.max(ch.detector.feed(mode, x));
+            // Digital peak has no filter history to flush. Its known-zero
+            // blocks cost one update per channel regardless of duration.
+            if !silent || !matches!(mode, Mode::Peak) {
+                for i in 0..frames {
+                    let x = sample(i, c).abs();
+                    peak = peak.max(x);
+                    sum += f64::from(x) * f64::from(x);
+                    indicator = indicator.max(ch.detector.feed(mode, x));
+                }
             }
             indicator = ch.detector.end(mode, frames, indicator);
             ch.interval.peak = ch.interval.peak.max(peak);
@@ -401,20 +415,6 @@ impl MeterBank {
         Ok(())
     }
 
-    fn release(&self, frames: u64, idle: bool) -> Release {
-        let speed = self.settings.falloff_tenths;
-        if speed == 0 {
-            Release::Off
-        } else if idle || frames < 64 || speed < 66 {
-            // Idle ticks may be arbitrarily short. Keep the fractional
-            // decrement also for tiny buffers and custom release rates
-            // below the slowest native preset (6.6 dB/s).
-            Release::Elapsed(f64::from(speed) * frames as f64 / (10.0 * f64::from(self.rate)))
-        } else {
-            Release::Native(f32::from(speed) / 10.0 * frames as f32 / self.rate as f32)
-        }
-    }
-
     /// When no PCM is arriving, consume elapsed time once, never in addition
     /// to audio callbacks. The current level is sampled at the end of the gap.
     /// Pending interval readings are discarded, the latched maximum remains.
@@ -432,7 +432,7 @@ impl MeterBank {
             return;
         }
         self.buffer_frames = 0;
-        let falloff = self.release(frames, true);
+        let falloff = Release::elapsed(self.rate, self.settings.falloff_tenths, frames);
         for ch in &mut self.channels {
             ch.interval = Interval {
                 indicator: ch.detector.idle(self.mode, frames),
@@ -502,5 +502,34 @@ impl MeterBank {
     pub fn reset_hold_channel(&mut self, channel: usize) -> Result<(), MeterError> {
         self.channel(channel)?.hold = Hold::default();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn silent_peak_block_skips_all_sample_accesses_and_updates_every_clock() {
+        for kind in [MeterKind::Peak, MeterKind::Peak0] {
+            let settings = MeterSettings {
+                kind,
+                ..MeterSettings::default()
+            };
+            let mut bank = MeterBank::new(192000, 64, settings).unwrap();
+            bank.process_interleaved(&[1.; 64]).unwrap();
+            bank.read_all(&mut [MeterReading::default(); 64]).unwrap();
+            bank.process(u32::MAX as usize, true, |_, _| {
+                panic!("silent peak block sampled the input")
+            })
+            .unwrap();
+            for channel in 0..64 {
+                let row = bank.read(channel).unwrap();
+                assert_eq!(row.frames, u64::from(u32::MAX));
+                assert_eq!((row.sample_peak, row.rms), (0., 0.));
+                assert_eq!(row.max_sample_peak, 1.);
+                assert_eq!((row.level_dbfs, row.held_dbfs), (None, None));
+            }
+        }
     }
 }

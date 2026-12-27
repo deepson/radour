@@ -23,7 +23,7 @@
  * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
  */
 
-use super::{MeterError, decay};
+use super::{MeterError, Release};
 use std::time::Duration;
 
 /// One MIDI port. Activity is in [0, 1], never dB. The input is a slice
@@ -91,11 +91,14 @@ impl MidiActivity {
                 _ => return Err(MeterError::InvalidMidiEvent { index }),
             }
         }
-        if self.level < 1.0 / 512.0 || self.falloff_tenths == 0 {
+        if self.level < 1.0 / 512.0 {
             self.level = 0.0;
         } else {
-            let fall = f32::from(self.falloff_tenths) / 10.0 * frames as f32 / self.rate as f32;
-            self.level = decay(self.level, self.read().sqrt() * fall * 0.045);
+            self.level = match Release::callback(self.rate, self.falloff_tenths, frames) {
+                Release::Off => 0.0,
+                Release::Native(step) => f64::from(self.read() - self.read().sqrt() * step * 0.045),
+                Release::Elapsed(step) => self.level - self.level.sqrt() * step * 0.045,
+            };
         }
         self.level = self.level.max(f64::from(activity));
         Ok(self.read())
