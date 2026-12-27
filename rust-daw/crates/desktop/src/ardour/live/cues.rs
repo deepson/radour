@@ -87,6 +87,29 @@ pub(super) struct Sheet {
     previous: Option<(Arc<Times>, Arc<[usize]>)>,
 }
 
+// A paint can reuse the opening token while every input to it still matches.
+// The weak reference cannot keep obsolete cue strings alive. The Apply path
+// and session owner always recompute the full token.
+pub(super) struct EditSnapshot {
+    rows: std::sync::Weak<[Cue]>,
+    scope: String,
+    index: usize,
+    source: usize,
+    instance: String,
+    version: u64,
+}
+
+impl EditSnapshot {
+    pub(super) fn unchanged(&self, sheet: &Sheet, n: usize, instance: &str, version: u64) -> bool {
+        self.version == version
+            && self.index == n
+            && self.instance == instance
+            && self.scope == sheet.scope
+            && sheet.editable_source(n) == Some(self.source)
+            && self.rows.ptr_eq(&Arc::downgrade(&sheet.rows))
+    }
+}
+
 #[derive(PartialEq)]
 struct Filter {
     pattern: String,
@@ -504,6 +527,28 @@ impl Sheet {
     pub fn row(&self, i: usize) -> &Cue {
         &self.rows[self.ids[i]]
     }
+    pub(super) fn editable_source(&self, n: usize) -> Option<usize> {
+        self.embedded.as_ref()?;
+        self.ids
+            .get(n)
+            .copied()
+            .filter(|&source| source < self.rows.len())
+    }
+    pub(super) fn edit_snapshot(
+        &self,
+        n: usize,
+        instance: &str,
+        version: u64,
+    ) -> Option<EditSnapshot> {
+        Some(EditSnapshot {
+            rows: Arc::downgrade(&self.rows),
+            scope: self.scope.clone(),
+            index: n,
+            source: self.editable_source(n)?,
+            instance: instance.to_owned(),
+            version,
+        })
+    }
     pub(super) fn same_saved(&self, other: &Self, options: &CueOptions) -> bool {
         // Navigation, transient lead-in changes and ruler visibility live outside the document.
         // CLI overrides also shadow the saved settings of untouched tracks.
@@ -550,9 +595,8 @@ impl Sheet {
     // Distinguish even identical lines in one scope. The token must be
     // checked again by the session owner, not just when opening a dialog.
     pub fn token(&self, n: usize, instance: &str, version: u64) -> Option<String> {
-        self.embedded.as_ref()?;
-        let source = *self.ids.get(n)?;
-        let row = self.rows.get(source)?;
+        let source = self.editable_source(n)?;
+        let row = &self.rows[source];
         let data = serde_json::to_vec(&(
             instance,
             version,
@@ -1167,5 +1211,36 @@ mod lookup_tests {
         assert_eq!(s.ids.as_ref(), [2]);
         assert_eq!(s.bounds(0), (960, 1440, 912));
         assert_eq!(s.window(1440, 1441).next(), None);
+    }
+
+    #[test]
+    fn edit_preview_tracks_embedded_row_and_session_without_rehashing_text() {
+        let mut s = book(vec![row(0, 20, 40), row(1, 21, 41)], 48_000);
+        assert!(s.editable_source(0).is_none());
+        assert!(s.edit_snapshot(0, "A", 1).is_none());
+        s.embedded = Some(Arc::new(vec![1]));
+        assert!(s.editable_source(2).is_none());
+        let source = s.edit_snapshot(0, "A", 1).unwrap();
+        let same = s.clone();
+        assert!(source.unchanged(&same, 0, "A", 1));
+        assert!(!source.unchanged(&same, 0, "B", 1));
+        assert!(!source.unchanged(&same, 0, "A", 2));
+        assert!(!source.unchanged(&same, 1, "A", 1));
+        s.scope("role", "").unwrap();
+        assert!(!source.unchanged(&s, 0, "A", 1));
+        s.scope("", "").unwrap();
+        assert!(source.unchanged(&s, 0, "A", 1));
+        s.ids = Arc::from([1]);
+        assert!(!source.unchanged(&s, 0, "A", 1));
+        s.ids = Arc::from([1, 0]);
+        assert!(!source.unchanged(&s, 1, "A", 1));
+        s.ids = same.ids.clone();
+        let mut edited = row(0, 20, 40);
+        edited.text = "Правка".into();
+        s.rows = Arc::from([edited, row(1, 21, 41)]);
+        assert!(!source.unchanged(&s, 0, "A", 1));
+        s.rows = same.rows.clone();
+        s.embedded = None;
+        assert!(!source.unchanged(&s, 0, "A", 1));
     }
 }
