@@ -178,6 +178,7 @@ public:
 
 #include <atomic>
 #include "effects.inc.h"
+#include "native_ace.inc.h"
 
 static std::atomic<bool> windows_changed {false};
 static void pump_windows ();
@@ -205,6 +206,7 @@ struct Profile {
 		const auto libs = root / "build/libs";
 		std::string runtime = live && getenv ("XDG_RUNTIME_DIR") ? getenv ("XDG_RUNTIME_DIR") : "";
 		capture_windows_env (live);
+		capture_native_env ();
 		std::map<std::string,std::string> screen;
 		if (!wine_data.empty ()) for (auto name : {"DISPLAY","XAUTHORITY"})
 			if (auto value=getenv (name)) screen[name]=value;
@@ -1192,7 +1194,10 @@ public:
 		}
 		if (op == "transport.status" || ui_read) {
 			auto result = transport ();
-			if (live) report_windows_audio (result);
+			if (live) {
+				report_windows_audio (result);
+				report_native_audio (result);
+			}
 			if (live && !capture && !delivery && !fader_pass && windows_changed.exchange (false)) {
 				session.set_dirty ();
 				result["windows_changed"]=true;
@@ -1349,8 +1354,8 @@ public:
 
 // Shared by the scanner and the live engine. Only expose the studio catalog.
 static void scan_native (Profile const& profile) {
-	auto paths = (engine_resources () / "build/libs/LV2").string ();
 	auto bank = fs::canonical ("/proc/self/exe").parent_path () / "lv2";
+	auto paths = native_bank (bank.parent_path (),engine_resources () / "build/libs/LV2",profile.dir).string ();
 	if (fs::is_directory (bank)) paths += ":" + bank.string ();
 	include_box_effects (bank.parent_path (),fs::path (profile.dir) / "lv2",paths);
 	setenv ("LV2_PATH", paths.c_str (), 1);

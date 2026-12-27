@@ -16,6 +16,7 @@ parser.add_argument("--tree", type=Path, default=HERE.parents[2], help="matching
 parser.add_argument("--installed", action="store_true", help="load Waf runtime relative to the installed engine")
 parser.add_argument("--check-read-mask", action="store_true", help="compare audio playlist reads with native range subtraction")
 parser.add_argument("--check-vst3-display", action="store_true", help="check the LSP VST3 meter and mesh protocol")
+parser.add_argument("--check-native-ace", action="store_true", help="only build and check the isolated ACE worker against Waf")
 parser.add_argument("--winhost-sources", type=Path, help="directory with the pinned VST host source archives")
 parser.add_argument("--winhost-build", type=Path, help="private work directory for the Wine bridge")
 parser.add_argument("--winhost-jobs", type=int, default=3)
@@ -41,6 +42,22 @@ for base in (root / "libs", libs):
 for key, paths in cache.items():
     if key.startswith("INCLUDES_"):
         includes.extend(p for p in paths if p)
+
+# The worker only needs LV2's C ABI. An installed worker resolves the same
+# fixed bundle relative to itself, without a checkout fallback.
+if not args.check_vst3_display and not args.check_read_mask:
+    out.mkdir(parents=True, exist_ok=True)
+    abi = cache["CXX"] + ["-std=c++17", "-O2"] + ["-I" + str(p) for p in cache.get("INCLUDES_LV2", [])]
+    source = [] if args.installed else ["-DLAB_TREE=" + json.dumps(str(root), ensure_ascii=False)]
+    subprocess.run(abi + source + [HERE / "native_worker.cc", "-o", out / "dawlab-native-worker", "-ldl"], check=True)
+    subprocess.run(abi + ["-fPIC", "-shared", HERE / "native_lv2.cc", "-o", out / "dawlab-ace.so"], check=True)
+    if args.check_native_ace:
+        if args.installed:
+            parser.error("--check-native-ace requires a development build")
+        probe = out / "test-native-ace"
+        subprocess.run(abi + [HERE / "test_native_ace.cc", "-o", probe, "-ldl"], check=True)
+        subprocess.run([probe, libs / "LV2/a-reverb.lv2/a-reverb.so"], check=True, timeout=30)
+        raise SystemExit(0)
 
 # Uninstalled Waf builds may lack SONAME symlinks. Keep them private to this binary.
 links = out / "lib"

@@ -37,7 +37,7 @@ def run_fixture():
     parser.add_argument("--ui-fault", action="store_true", help="check GPUI warning and save after losing VST2")
     parser.add_argument("--quantum", type=int, default=512, choices=(64, 128, 256, 512, 1024),
                         help="private JACK quantum for --faults (default 512)")
-    parser.add_argument("--faults", choices=["dry", "all", "v2-crash", "v2-hang", "v3-crash",
+    parser.add_argument("--faults", choices=["dry", "native", "all", "v2-crash", "v2-hang", "v3-crash",
                                               "v3-hang", "group-crash", "group-hang"],
                         help="exercise capture and export directly in libardour")
     opt = parser.parse_args()
@@ -57,7 +57,8 @@ def run_fixture():
     root = (opt.engine_root or HERE.parents[2]).resolve()
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
-        for version in [2, 3]:
+        windows = opt.faults not in ("dry", "native")
+        for version in ([2, 3] if windows else []):
             build = HERE.parent / "ui_win_probe"
             if version == 3:
                 build /= "vst3"
@@ -73,8 +74,9 @@ def run_fixture():
         # Neither the installed kit nor its EXE helpers are mounted.
         wine = opt.wine or client.parent/KIT/"runtime/wine"
         scanners = opt.studio or root/"local/Studio"
-        for binary in [wine/"bin/wine", wine/"bin/wineserver",
-                       scanners/"lib/ardour9/ardour-vst-scanner", scanners/"lib/ardour9/ardour-vst3-scanner"]:
+        dependencies = [wine/"bin/wine", wine/"bin/wineserver",
+                        scanners/"lib/ardour9/ardour-vst-scanner", scanners/"lib/ardour9/ardour-vst3-scanner"]
+        for binary in dependencies if windows else []:
             if not binary.is_file():
                 raise FileNotFoundError(binary)
         xbin = opt.xbin or (client/"host" if (client/"host/Xvfb").exists() else Path("/usr/bin"))
@@ -96,8 +98,10 @@ def run_fixture():
             mounts.extend([root/"build", root/"share"])
         for path in mounts:
             cmd.extend(["--ro-bind", path, path])
-        for path, target in [(HERE, "/engine"), (wine.resolve(), "/kit/"+KIT+"/runtime/wine"),
-                             ((scanners/"lib/ardour9").resolve(), "/kit/"+KIT+"/lib/ardour9"),
+        if windows:
+            cmd.extend(["--ro-bind", wine.resolve(), "/kit/"+KIT+"/runtime/wine",
+                        "--ro-bind", (scanners/"lib/ardour9").resolve(), "/kit/"+KIT+"/lib/ardour9"])
+        for path, target in [(HERE, "/engine"),
                              (xbin.resolve(), "/xbin"), (client/"examples", "/examples"),
                              (host, "/kit/GPUI/host"), (client/"bin", "/kit/GPUI/bin")]:
             cmd.extend(["--ro-bind", path, target])
@@ -290,7 +294,7 @@ def private():
         found = json.loads(sp.check_output([helper, "--prefix", target]))
         assert not found["activated"] and found["candidates"] == 2
 
-    if os.environ.get("TEST_FAULTS") != "dry":
+    if os.environ.get("TEST_FAULTS") not in ("dry", "native"):
         seed(default, 96)
     if os.environ.get("TEST_QUARANTINE"):
         sys.path.insert(0, "/winhost")
