@@ -23,6 +23,26 @@ pub(super) fn audio_port_name(name: &str) -> &str {
     suffix.strip_prefix("capture_").unwrap_or(suffix)
 }
 
+fn port_effect_label(r: &Strip, input: bool) -> Option<String> {
+    let mut effects = r.io_processors.iter().filter(|p| p.input == input);
+    let point = effects.next()?;
+    let count = effects.count() + 1;
+    if count > 1 {
+        let active = r
+            .io_processors
+            .iter()
+            .filter(|p| p.input == input && p.connected)
+            .count();
+        return Some(format!("EQ · {active}/{count}"));
+    }
+    let endpoint = point
+        .ports
+        .first()
+        .map(|name| audio_port_name(name))
+        .unwrap_or("нет связи");
+    Some(format!("EQ {} · {endpoint}", point.channel + 1))
+}
+
 pub(super) fn color(r: &Strip) -> u32 {
     if r.color != 0 {
         r.color
@@ -803,7 +823,9 @@ impl Live {
         let col = Self::route_tint(s, r);
         let selected = self.selected_lane(&id);
         let name = title(r);
-        let input = if r.inputs == 0 && r.midi_inputs > 0 && r.input.is_empty() {
+        let input = if let Some(label) = port_effect_label(r, true) {
+            label
+        } else if r.inputs == 0 && r.midi_inputs > 0 && r.input.is_empty() {
             format!("MIDI × {}", r.midi_inputs)
         } else if let Some(ports) = take_ports(r) {
             if ports.len() == 2 {
@@ -820,7 +842,9 @@ impl Live {
         } else {
             r.input.clone()
         };
-        let output = if r.master {
+        let output = if let Some(label) = port_effect_label(r, false) {
+            label
+        } else if r.master {
             "L / R".into()
         } else if r.output.is_empty() && r.outputs == 0 && r.midi_outputs > 0 {
             format!("MIDI × {}", r.midi_outputs)
@@ -2159,7 +2183,9 @@ impl Live {
             );
         for input in [true, false] {
             let route = r.id.clone();
-            let text = if input {
+            let text = if let Some(label) = port_effect_label(r, input) {
+                format!("{} · {label}", if input { "Вх." } else { "Вых." })
+            } else if input {
                 format!("Вход {} · {}", r.inputs, r.input)
             } else {
                 format!("Выход {} · {}", r.outputs, r.output)

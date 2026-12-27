@@ -1605,12 +1605,25 @@ impl Live {
                 });
                 let mut ports = pack().id("port-tabs").overflow_x_scroll().flex_1();
                 for n in 0..channels {
+                    let route_has_eq = route
+                        .io_processors
+                        .iter()
+                        .any(|fx| fx.input == side.input && fx.channel == n);
                     let route = id.clone();
                     let input = side.input;
                     ports = ports.child(tool(
                         cx,
                         ("port", n as usize),
-                        format!("{} {}", if input { "Вх." } else { "Вых." }, n + 1),
+                        format!(
+                            "{} {}{}",
+                            if input { "Вх." } else { "Вых." },
+                            n + 1,
+                            if !side.midi && route_has_eq {
+                                " EQ"
+                            } else {
+                                ""
+                            }
+                        ),
                         n == *ch,
                         move |v, _, _| {
                             v.pick(
@@ -1625,6 +1638,38 @@ impl Live {
                     ));
                 }
                 tabs = tabs.child(ports);
+                if !route.master
+                    && !route.foldback
+                    && !side.midi
+                    && !apps
+                    && *ch < channels
+                    && !route
+                        .io_processors
+                        .iter()
+                        .any(|fx| fx.input == side.input && fx.channel == *ch)
+                {
+                    let route = id.clone();
+                    let input = side.input;
+                    let channel = *ch;
+                    let hint = if input {
+                        "Добавить ACE EQ до записи"
+                    } else {
+                        "Добавить ACE EQ после полосы"
+                    };
+                    tabs = tabs.child(
+                        tool(cx, "port-add-eq", "＋ EQ", false, move |v, _, _| {
+                            if !v.waiting {
+                                v.floating = None;
+                                v.send(Action::Console(
+                                    json!({"op":"console.io_add","route":route,
+                                "input":input,"channel":channel}),
+                                ));
+                            }
+                        })
+                        .flex_none()
+                        .tooltip(move |_, app| app.new(|_| icons::Hint(hint.into())).into()),
+                    );
+                }
                 if !route.master {
                     let other = if apps {
                         Picker::Ports(id.clone(), side, *ch)
@@ -1687,6 +1732,41 @@ impl Live {
                 }
                 if *ch < channels {
                     let mut missing = Vec::new();
+                    if !route.master && !route.foldback && !side.midi {
+                        let input = side.input;
+                        let channel = *ch;
+                        let point = route
+                            .io_processors
+                            .iter()
+                            .find(|p| p.input == input && p.channel == channel);
+                        let when = if input {
+                            "до записи"
+                        } else {
+                            "после полосы"
+                        };
+                        if let Some(p) = point {
+                            title(&format!("EQ {:+.0} дБ", p.value));
+                            let slot = &p.slot;
+                            if !apps {
+                                for gain in [-12., -6., 0., 6.] {
+                                    add(
+                                        format!("ACE EQ {when} · {gain:+.0} дБ"),
+                                        (p.value - gain).abs() < 0.001,
+                                        Action::Console(
+                                            json!({"op":"console.io_level","route":id,"input":input,"channel":channel,"slot":slot,"value":gain}),
+                                        ),
+                                    );
+                                }
+                                add(
+                                    "Убрать ACE EQ с порта".into(),
+                                    false,
+                                    Action::Console(
+                                        json!({"op":"console.io_remove","route":id,"input":input,"channel":channel,"slot":slot}),
+                                    ),
+                                );
+                            }
+                        }
+                    }
                     for &page in if apps { &[2][..] } else { &[1, 0][..] } {
                         for row in matrix::endpoints(s, route, side, page, *ch..*ch + 1) {
                             if let Some((on, action)) = row.cells.into_iter().next() {
@@ -1702,48 +1782,6 @@ impl Live {
                             } else {
                                 missing.push(label(row.label, MUTED).h(px(25.)).truncate());
                             }
-                        }
-                    }
-                    if !route.master && !route.foldback && !side.midi {
-                        let input = side.input;
-                        let channel = *ch;
-                        let point = route
-                            .io_processors
-                            .iter()
-                            .find(|p| p.input == input && p.channel == channel);
-                        let when = if input {
-                            "до записи"
-                        } else {
-                            "после полосы"
-                        };
-                        if let Some(p) = point {
-                            title(&format!("ACE EQ {when} · {:+.1} дБ", p.value));
-                            let slot = &p.slot;
-                            if !apps {
-                                for gain in [-12., -6., 0., 6.] {
-                                    add(
-                                        format!("ACE EQ · {gain:+.0} дБ"),
-                                        (p.value - gain).abs() < 0.001,
-                                        Action::Console(
-                                            json!({"op":"console.io_level","route":id,"input":input,"channel":channel,"slot":slot,"value":gain}),
-                                        ),
-                                    );
-                                }
-                                add(
-                                    "Убрать ACE EQ с порта".into(),
-                                    false,
-                                    Action::Console(
-                                        json!({"op":"console.io_remove","route":id,"input":input,"channel":channel,"slot":slot}),
-                                    ),
-                                );
-                            }
-                        } else if !apps {
-                            add(
-                                format!("＋ ACE EQ {when}"),
-                                false,
-                                Action::Console(json!({"op":"console.io_add",
-                                "route":id,"input":input,"channel":channel})),
-                            );
                         }
                     }
                     entries.extend(missing);

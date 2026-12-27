@@ -93,6 +93,32 @@ pub(super) fn external_ports(s: &State, source: bool, midi: bool, apps: bool) ->
     }
 }
 
+fn via_effect<'a>(
+    a: End<'a>,
+    b: End<'a>,
+    midi: bool,
+) -> Option<&'a daw_control::engine::PortEffect> {
+    let (r, n, p, input) = match (a, b) {
+        (End::Strip(r, n), End::External(p)) => (r, n, p, false),
+        (End::External(p), End::Strip(r, n)) => (r, n, p, true),
+        _ => return None,
+    };
+    if midi || r.master || r.io_processors.is_empty() {
+        return None;
+    }
+    let direct = if input {
+        &r.external_in
+    } else {
+        &r.external_out
+    };
+    if direct.iter().any(|(ch, name)| *ch == n && name == p) {
+        return None;
+    }
+    r.io_processors
+        .iter()
+        .find(|x| x.input == input && x.channel == n)
+}
+
 pub(super) fn remembered(a: End, b: End, midi: bool) -> bool {
     match (a, b) {
         (End::Strip(r, n), End::External(p)) | (End::External(p), End::Strip(r, n))
@@ -166,13 +192,7 @@ pub(super) fn connection(a: End, b: End, midi: bool) -> Option<(bool, Action)> {
             let on = ports.iter().any(|(ch, name)| *ch == n && name == p);
             // Keep an existing direct tap removable. All new JACK connections
             // on a processed channel use its external end.
-            if !midi
-                && !on
-                && let Some(fx) = r
-                    .io_processors
-                    .iter()
-                    .find(|x| x.input == input && x.channel == n)
-            {
+            if let Some(fx) = via_effect(a, b, midi) {
                 let on = fx.ports.iter().any(|name| name == p);
                 return Some((
                     on,
@@ -359,6 +379,9 @@ impl Grid {
         if let (Some(a), Some(b)) = (rows.get(self.row), cols.get(self.column)) {
             info["connected"] = json!(connection(*a, *b, self.midi).map(|p| p.0));
             info["remembered"] = json!(remembered(*a, *b, self.midi));
+            if let Some(fx) = via_effect(*a, *b, self.midi) {
+                info["via"] = json!({"slot":fx.slot,"uri":fx.uri,"value":fx.value});
+            }
             for (key, end) in [("source", a), ("target", b)] {
                 if let End::Strip(r, ch) = end {
                     info[key] = json!({"route":r.id,"channel":ch});
@@ -740,7 +763,16 @@ impl Grid {
             } else {
                 ""
             };
-            format!("{}     →     {}{suffix}", a.caption(), b.caption())
+            if let Some(fx) = via_effect(*a, *b, self.midi) {
+                format!(
+                    "{}   →   ACE EQ {:+.1} дБ   →   {}{suffix}",
+                    a.caption(),
+                    fx.value,
+                    b.caption()
+                )
+            } else {
+                format!("{}     →     {}{suffix}", a.caption(), b.caption())
+            }
         } else {
             "В выбранных группах нет доступных портов".into()
         };
