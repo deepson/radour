@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::*;
+use std::fs;
+
+fn dialog() -> Dialog {
+    Dialog {
+        token: Arc::new(()),
+        choices: vec![
+            "a.WEBM".into(),
+            "b.mka".into(),
+            "c.wav".into(),
+            "d.mid".into(),
+        ],
+        checked: HashSet::new(),
+        cursor: 0,
+        lane: Some(("lane".into(), "Voice".into())),
+        target: 1,
+        lane_midi: false,
+        options: MidiOptions::default(),
+        quality: Some(Quality::High),
+        summary: String::new(),
+        inspected: None,
+        audio: Audio::None,
+        probing: false,
+        start: 0,
+        head: 120000,
+        context: false,
+        origin: false,
+        stamped: true,
+        note: String::new(),
+    }
+}
+
+fn request(d: &mut Dialog) -> Arc<PathBuf> {
+    d.select_audio();
+    let Audio::Loading(request) = &d.audio else {
+        panic!("probe not requested");
+    };
+    d.probing = true;
+    request.clone()
+}
+
+#[test]
+fn webm_cannot_fall_back_to_the_first_track_after_a_stale_or_failed_probe() {
+    let mut d = dialog();
+    let one = [d.choices[0].clone()];
+    assert!(d.audio.confirmed(&one).is_err());
+    d.mark(0);
+    let stale = request(&mut d);
+    assert_eq!(d.status()["stream"]["state"], "loading");
+    assert_eq!(d.status()["quality"], "native");
+    assert_eq!(d.status()["bwf"], false);
+    assert_eq!(d.status()["at"], 120000);
+    assert!(d.audio.confirmed(&one).is_err());
+    d.mark(1);
+    d.select_audio();
+    assert_eq!(d.status()["stream"]["state"], "multiple");
+    assert!(!d.audio.can_submit());
+    assert!(d.audio.confirmed(&d.choices[..2]).is_err());
+    d.mark(1);
+    let current = request(&mut d);
+    assert!(!Arc::ptr_eq(&stale, &current));
+    d.finish_probe(&stale, Err("stale".into()));
+    assert_eq!(d.status()["stream"]["state"], "loading");
+    d.finish_probe(&current, Err("fd: unavailable".into()));
+    d.audio.step(false);
+    d.select_audio();
+    assert_eq!(d.status()["stream"]["state"], "error");
+    assert_eq!(d.status()["stream"]["error"], "fd: unavailable");
+    assert!(!d.audio.can_submit());
+    assert!(d.audio.confirmed(&one).is_err());
+    d.replace(one.into(), true);
+    let retry = request(&mut d);
+    assert!(!Arc::ptr_eq(&current, &retry));
+    d.replace(vec!["field.wav".into()], true);
+    d.finish_probe(&retry, Err("stale".into()));
+    d.select_audio();
+    assert!(d.status()["stream"].is_null());
+    assert_eq!(d.status()["quality"], "high");
+    assert_eq!(d.status()["bwf"], true);
+    assert!(d.audio.confirmed(&d.choices).unwrap().is_none());
+    d.replace(vec!["notes.mid".into()], true);
+    d.select_audio();
+    assert!(d.midi());
+    assert!(!d.stamped());
+    assert!(d.status()["stream"].is_null());
+}
+
+#[test]
+fn explicit_delayed_track_is_staged_at_the_cursor_and_bound_to_the_probed_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("00-streams.mkv");
+    assert!(
+        std::process::Command::new("/usr/bin/ffmpeg")
+            .env_clear()
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-n",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=black:s=64x64:r=10:d=1.5",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=441:sample_rate=48000:duration=1",
+                "-itsoffset",
+                "0.25",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=672:sample_rate=48000:duration=1",
+                "-map",
+                "0:v",
+                "-map",
+                "1:a",
+                "-map",
+                "2:a",
+                "-c:v",
+                "mpeg4",
+                "-threads:v",
+                "1",
+                "-c:a",
+                "flac",
+                "-metadata:s:a:0",
+                "language=rus",
+                "-metadata:s:a:0",
+                "title=Голос",
+                "-metadata:s:a:1",
+                "language=eng",
+                "-metadata:s:a:1",
+                "title=Voice",
+                "-disposition:a:0",
+                "default",
+                "-disposition:a:1",
+                "0"
+            ])
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut d = dialog();
+    d.replace(vec![path.clone()], true);
+    let job = request(&mut d);
+    d.finish_probe(&job, Ok(Pick::probe(&job).unwrap()));
+    assert_eq!(d.status()["stream"]["index"], 1);
+    assert_eq!(d.status()["stream"]["title"], "Голос");
+    d.audio.step(false);
+    assert_eq!(
+        d.status()["stream"],
+        json!({
+            "state":"ready","index":2,"count":2,"codec":"flac","supported":true,
+            "rate":48000,"channels":1,"start_frames":12000,"language":"eng","title":"Voice","error":null
+        })
+    );
+    assert_eq!(d.status()["at"], 120000);
+    assert_eq!(d.status()["track"], "lane");
+    assert!(!d.stamped());
+    assert!(d.audio.can_submit());
+    assert!(d.audio.confirmed(&["else.mkv".into()]).is_err());
+    let chosen = d.audio.confirmed(&d.choices).unwrap().unwrap();
+    d.audio.step(true);
+    assert_eq!(d.status()["stream"]["index"], 1);
+    d.audio.step(true);
+    assert_eq!(d.status()["stream"]["index"], 2);
+    d.audio.step(false);
+    assert_eq!(d.status()["stream"]["index"], 1);
+    let target = tempfile::tempdir().unwrap();
+    let name = chosen.stage(&path, target.path()).unwrap();
+    assert_eq!(name, "00-streams-a2.wav");
+    let mut file = hound::WavReader::open(target.path().join(name)).unwrap();
+    assert_eq!(file.spec().sample_rate, 48000);
+    assert_eq!(file.spec().channels, 1);
+    assert_eq!(file.duration(), 48000);
+    let samples = file
+        .samples::<f32>()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert!(samples[1].abs() > 0.005);
+    assert_eq!(
+        samples
+            .windows(2)
+            .filter(|s| s[0] <= 0.0 && s[1] > 0.0)
+            .count(),
+        672
+    );
+
+    // Replacing with an identical copy changes the inode, leaving all
+    // stream properties, file size and even source bytes unchanged.
+    let other = dir.path().join("replacement.mkv");
+    fs::copy(&path, &other).unwrap();
+    fs::rename(&other, &path).unwrap();
+    let empty = tempfile::tempdir().unwrap();
+    assert!(chosen.stage(&path, empty.path()).is_err());
+    let now = Pick::probe(&path).unwrap();
+    fs::write(&path, [0; 16]).unwrap();
+    assert!(now.stage(&path, empty.path()).is_err());
+    assert_eq!(fs::read_dir(empty.path()).unwrap().count(), 0);
+}

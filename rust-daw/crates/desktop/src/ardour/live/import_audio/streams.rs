@@ -188,3 +188,48 @@ impl Pick {
         Err("Выбор звуковой дорожки доступен в Linux".into())
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::{fs, os::unix::fs::symlink};
+
+    #[test]
+    fn only_the_local_picker_accepts_movies() {
+        let session = tempfile::tempdir().unwrap();
+        let file = session.path().join("Mix.ardour");
+        let dir = session.path().join("Import");
+        fs::create_dir(&dir).unwrap();
+        for name in [
+            "1.MKV",
+            "2.mp4",
+            "3.mOv",
+            "4.mka",
+            "5.WEBM",
+            "6.wav",
+            "7.mid",
+            ".hidden.mp4",
+            "x:y.mov",
+            "8.mkv.txt",
+            "9.m3u",
+            "10.mp4\n",
+        ] {
+            fs::write(dir.join(name), name).unwrap();
+        }
+        symlink(dir.join("1.MKV"), dir.join("link.mkv")).unwrap();
+        fs::create_dir(dir.join("dir.webm")).unwrap();
+        let paths = inbox(&file).unwrap();
+        assert_eq!(
+            paths,
+            [
+                "1.MKV", "2.mp4", "3.mOv", "4.mka", "5.WEBM", "6.wav", "7.mid"
+            ]
+            .map(|p| dir.join(p))
+        );
+        assert!(paths[..5].iter().all(|p| container(p)));
+        assert!(paths[5..].iter().all(|p| !container(p)));
+        assert_eq!(super::super::inbox(&file).unwrap(), paths[3..]);
+        assert!(Pick::probe(&dir.join("link.mkv")).is_err());
+        assert!(Pick::probe(&dir.join("dir.webm")).is_err());
+    }
+}
