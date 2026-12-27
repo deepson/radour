@@ -388,3 +388,118 @@ fn bad_configurations_do_not_create_files_and_timeline_overflow_is_refused() {
     assert!(recorder.finish().is_err());
     assert_eq!(dir.path().read_dir().unwrap().count(), 0);
 }
+
+#[test]
+fn six_channel_direct_trim_rejects_neither_skipped_garbage_nor_real_silence() {
+    use daw_lab_audio::capture::takes::{Alignment, start_aligned};
+    let root = tempfile::tempdir().unwrap();
+    let config = Config {
+        channels: 6,
+        max_block: 1024,
+        queue_frames: 1024,
+        end: Some(START + 1029),
+        ..CONFIG
+    };
+    let dest = root.path().join("direct.wav");
+    let (recorder, mut input) = start_aligned(
+        &dest,
+        config,
+        START + 17,
+        Alignment::ExistingMaterial {
+            capture: 3,
+            playback: 9,
+        },
+    )
+    .unwrap();
+    let mut pcm = [f32::NAN; 2048 * 6];
+    for (index, row) in pcm.as_chunks_mut::<6>().0.iter_mut().enumerate() {
+        if (20..1032).contains(&index) {
+            for (port, sample) in row.iter_mut().enumerate() {
+                *sample = if port == 5 { 0. } else { signal(index, port) };
+            }
+        }
+    }
+    let ops = realtime::measure(|| {
+        assert_eq!(input.push_interleaved(START, &pcm[..1024 * 6]), Ok(1004));
+        assert_eq!(
+            input.push_interleaved(START + 1024, &pcm[1024 * 6..]),
+            Ok(8)
+        );
+    });
+    assert_eq!(ops, 0);
+    assert_eq!(recorder.finish().unwrap().progress.written, 1012);
+    let mut reader = hound::WavReader::open(dest).unwrap();
+    let mut data = reader.samples::<f32>();
+    for &expected in &pcm[20 * 6..1032 * 6] {
+        assert_eq!(data.next().unwrap().unwrap().to_bits(), expected.to_bits());
+    }
+    assert!(data.next().is_none());
+}
+
+#[test]
+fn absent_empty_or_short_last_plane_and_bad_interleaved_tail_keep_only_the_common_prefix() {
+    use daw_lab_audio::capture::takes::{Punch, Recovery, start_punched};
+    let root = tempfile::tempdir().unwrap();
+    let config = Config {
+        channels: 6,
+        max_block: 1024,
+        queue_frames: 2048,
+        ..CONFIG
+    };
+    let block = [0.25; 1024];
+    let mut bad = [0.5; 6 * 1024];
+    bad[6 * 1024 - 1] = f32::NAN;
+    for case in 0..5 {
+        let path = root.path().join(format!("case-{case}.wav"));
+        let (recorder, mut input) = start_punched(
+            &path,
+            config,
+            Punch {
+                start: START,
+                end: None,
+                repeat_every: None,
+            },
+        )
+        .unwrap();
+        let at = START + 1024;
+        let mut planes: [&[f32]; 6] = [&block[..]; 6];
+        let ops = realtime::measure(|| {
+            assert_eq!(input.push_planar(START, &planes), Ok(1024));
+            let (rejected, cause) = match case {
+                0 => (input.push_planar(at, &planes[..5]), InputError::Shape),
+                1 => {
+                    planes[5] = &[];
+                    (input.push_planar(at, &planes), InputError::Shape)
+                }
+                2 => {
+                    planes[5] = &block[..1023];
+                    (input.push_planar(at, &planes), InputError::Shape)
+                }
+                3 => (
+                    input.push_planar(at - 1, &planes),
+                    InputError::Discontinuity,
+                ),
+                _ => (input.push_interleaved(at, &bad), InputError::Sample),
+            };
+            assert_eq!(rejected, Err(cause));
+            assert_eq!(
+                input.push_planar(at, &[&block[..]; 6]),
+                Err(InputError::Stopped)
+            );
+        });
+        assert_eq!(ops, 0);
+        let failed = recorder.finish().unwrap_err();
+        assert_eq!(failed.prefix_end, at);
+        assert_eq!(failed.progress.accepted, 1024);
+        assert_eq!(failed.progress.written, 1024);
+        assert!(!path.exists());
+        let source = failed.partial.unwrap();
+        let reopened = Recovery::open_pending(source.path()).unwrap();
+        assert_eq!(reopened.frames(), 1024);
+        let copy = root.path().join(format!("copy-{case}.wav"));
+        reopened.save_as(&copy).unwrap();
+        let mut reader = hound::WavReader::open(copy).unwrap();
+        assert_eq!(reader.duration(), 1024);
+        assert!(reader.samples::<f32>().all(|x| x.unwrap() == 0.25));
+    }
+}
