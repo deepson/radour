@@ -23,6 +23,7 @@
 #pragma once
 
 #include <map>
+#include <glib.h>
 
 #include "pbd/rwlock.h"
 
@@ -93,7 +94,7 @@ class LIBARDOUR_API RTMidiBufferBase : public Evoral::EventSink<TimeType>
 			size = Evoral::midi_event_size (item.bytes[1]);
 			return &item.bytes[1];
 		} else {
-			uint32_t offset = item.offset & ~(1<<(CHAR_BIT-1));
+			uint32_t const offset = GUINT32_FROM_LE (item.offset) & ~1u;
 			Blob* blob = reinterpret_cast<Blob*> (&_pool[offset]);
 
 			size = blob->size;

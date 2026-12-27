@@ -1563,8 +1563,13 @@ impl Surface {
                     json!({"visible":{"type":"boolean"},"route":{"type":"string","minLength":0,"maxLength":64},"input":{"type":"boolean"},"channel":int(0,255),"delta":{"type":"boolean"},"decimal":{"type":"boolean"},"enabled":{"type":"boolean"},"follow":{"type":"boolean"},"lines":int(20,2000)}),
                 ),
                 (
+                    "workspace.midi_view",
+                    "Filter the open MIDI tracer display only. -1 shows all channels. Channel indices 0..15 select channel events only. SysEx and system require -1. Recording, playback and midi_events stay unfiltered.",
+                    json!({"kind":{"type":"string","enum":["all","notes","cc","pressure","pitch","program","sysex","system"]},"channel":int(-1,15)}),
+                ),
+                (
                     "workspace.midi_events",
-                    "Read the open MIDI tracer, oldest first. Each row has engine sample stamp, complete byte count and up to 16 leading bytes. Overflow counters are separate from history trimming.",
+                    "Read the open MIDI tracer, oldest first. Each row has engine sample stamp, complete byte count and up to 256 leading bytes (16 on older hosts). Overflow counters are separate from history trimming.",
                     json!({}),
                 ),
                 (
@@ -2327,7 +2332,7 @@ mod live_catalog {
     #[test]
     fn no_remote_arming_and_strict_live_values() {
         let tools = Surface::Live.catalog();
-        assert_eq!(tools.len(), 390);
+        assert_eq!(tools.len(), 391);
         let bits = json!({"type":"integer","enum":[16,24,32]});
         assert!(Tool::valid_field(&bits, &json!(24)));
         for invalid in [json!(17), json!("24"), json!(24.5)] {
@@ -2336,6 +2341,10 @@ mod live_catalog {
 
         assert!(tools.iter().all(|t| !t.name.starts_with("take.")));
         let get = |name: &str| tools.iter().find(|t| t.name == name).unwrap();
+        let view = get("workspace.midi_view");
+        assert!(view.validate(&json!({"kind":"sysex","channel":-1})).is_ok());
+        assert!(view.validate(&json!({"kind":"cc","channel":16})).is_err());
+        assert!(view.validate(&json!({"kind":"write","channel":1})).is_err());
         let chase = get("console.midi_chase");
         assert!(
             chase

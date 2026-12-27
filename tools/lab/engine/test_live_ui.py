@@ -4717,6 +4717,11 @@ def test_window():
                     assert script.wait(timeout=15)==0
                     print("PASS reopened recorded automation, Lua touch and cancel",flush=True)
                     return
+                if os.getenv("MIDI_SYSEX")=="1":
+                    from runpy import run_path
+                    run_path("/midi_sysex.py")["exercise"](
+                        call,invoke,key,wait_view,wait_for,children,click,width,app,launch,references,shot,control)
+                    return
                 if os.getenv("MIDI_CHASE")=="1":
                     from runpy import run_path
                     run_path("/midi_chase.py")["exercise"](
@@ -17600,8 +17605,9 @@ def run():
     parser.add_argument("--fader-pass",action="store_true")
     parser.add_argument("--midi-grid",action="store_true")
     parser.add_argument("--midi-return",action="store_true")
+    parser.add_argument("--midi-sysex",action="store_true",help="MIDI-07 private SysEx capture, wire replay and trace filters")
     parser.add_argument("--midi-chase",action="store_true",help="MIDI-04 locate with active notes, sustain and Panic")
-    parser.add_argument("--midi-gtk",type=Path,help="Studio test prefix for an independent GTK replay of --midi-ensemble")
+    parser.add_argument("--midi-gtk",type=Path,help="Studio test prefix for an independent GTK replay of --midi-ensemble or --midi-sysex")
     parser.add_argument("--note-inspector",action="store_true",help="ROLL-04/05/07 note list, velocity ramp, strum and transforms")
     parser.add_argument("--mpe",action="store_true",help="MPE voice editing, channel picker, SMF and Lua")
     parser.add_argument("--midi-ensemble",action="store_true",help="MIDI-01/02 three JACK inputs, native channel filters and replay")
@@ -17725,16 +17731,13 @@ def run():
         if not args.workspace or not args.launcher or args.dpi!=2:
             parser.error("--key-ports requires --workspace --launcher --dpi 2")
         args.parity=True
-    if args.midi_chase:
-        if not (args.workspace and args.launcher and args.dpi==2) or args.capture_run or args.midi_ensemble:
-            parser.error("--midi-chase requires independent --workspace --launcher --dpi 2")
+    wire_cases=[name for name in ("midi_sysex","midi_chase","midi_ensemble") if getattr(args,name)]
+    if wire_cases:
+        if not (args.workspace and args.launcher and args.dpi==2) or args.capture_run or len(wire_cases)>1:
+            parser.error("Choose one MIDI wire test and --workspace --launcher --dpi 2")
         args.parity=True
-    if args.midi_gtk and not args.midi_ensemble:
-        parser.error("--midi-gtk requires --midi-ensemble")
-    if args.midi_ensemble:
-        if not (args.workspace and args.launcher and args.dpi==2) or args.capture_run:
-            parser.error("--midi-ensemble requires independent --workspace --launcher --dpi 2")
-        args.parity=True
+    if args.midi_gtk and not (args.midi_ensemble or args.midi_sysex):
+        parser.error("--midi-gtk requires --midi-ensemble or --midi-sysex")
     if args.note_inspector:
         if not (args.workspace and args.launcher and args.dpi==2) or args.capture_run:
             parser.error("--note-inspector requires independent --workspace --launcher --dpi 2")
@@ -17778,7 +17781,7 @@ def run():
         (root / "exports").mkdir()
         config = root / "home/.config/pipewire/pipewire.conf.d"
         config.mkdir(parents=True)
-        settings=two_sinks(CONFIG).replace("QUANTUM", "1024" if args.fx_waves or args.capture_run or args.midi_return or args.midi_ensemble or args.midi_chase or args.port_insert else "512")
+        settings=two_sinks(CONFIG).replace("QUANTUM", "1024" if args.fx_waves or args.capture_run or args.midi_return or wire_cases or args.port_insert else "512")
         if args.stereo_take or args.group_take: settings=settings.replace("[ MONO ]","[ FL FR FC LFE RL RR SL SR ]" if args.eight_inputs or args.group_take else "[ FL FR ]")
         (config / "90-test.conf").write_text(settings)
         if args.montage:
@@ -17843,14 +17846,18 @@ def run():
             cmd += ["--ro-bind",root/"keyprobe","/keyprobe",
                     "--ro-bind",Path(__file__).with_name("test_key_ports.py").resolve(),"/key_ports.py",
                     "--setenv","KEY_PORTS","1"]
-        if args.midi_ensemble or args.midi_chase:
-            sp.run(["g++","-std=c++17","-O2",Path(__file__).with_name("test_midi_ensemble.cc"),
-                    "-ljack","-o",root/"trio"],check=True)
-            scenario="midi_chase" if args.midi_chase else "midi_ensemble"
-            cmd += ["--ro-bind",root/"trio","/trio",
+        if wire_cases:
+            scenario,=wire_cases
+            probe="sysex" if args.midi_sysex else "trio"
+            cpp="test_midi_sysex.cc" if args.midi_sysex else "test_midi_ensemble.cc"
+            sp.run(["g++","-std=c++17","-O2",Path(__file__).with_name(cpp),
+                    "-ljack","-o",root/probe],check=True)
+            cmd += ["--ro-bind",root/probe,"/"+probe,
                     "--ro-bind",Path(__file__).with_name("test_"+scenario+".py").resolve(),"/"+scenario+".py",
                     "--setenv",scenario.upper(),"1"]
             if args.midi_gtk:
+                if args.midi_sysex:
+                    cmd+=["--ro-bind",Path(__file__).with_name("test_midi_ensemble.py").resolve(),"/midi_ensemble.py"]
                 studio=args.midi_gtk.resolve(strict=True)
                 backends="lib/ardour9/backends"
                 (root/"jack-only").mkdir()

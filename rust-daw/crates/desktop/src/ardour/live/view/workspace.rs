@@ -1159,6 +1159,7 @@ impl Live {
                     .piano_select(&a, s, self.gesture.is_some() || self.waiting)?
             }
             "workspace.midi_log" => self.midi_log.configure(&a, s)?,
+            "workspace.midi_view" => self.midi_log.filter(&a)?,
             "workspace.midi_events" => return self.midi_log.events(),
             "workspace.midi_clear" => self.midi_log.clear(),
             "workspace.recorder" => self.recorder.configure(s, self.views.current.page, &a)?,
