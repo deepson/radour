@@ -49,8 +49,7 @@ impl Live {
                 && self.can_import()
                 && s.film.is_none()
                 && s.pending_fader.is_none()
-                && c.token(i, &s.snap.version.instance, s.snap.session.cue_version)
-                    .is_some();
+                && c.editable_source(i).is_some();
         }
         if matches!(j, 3 | 4) {
             return (j != 4 || c.ids.len() <= 128) && self.dialogue_track(c).is_some();

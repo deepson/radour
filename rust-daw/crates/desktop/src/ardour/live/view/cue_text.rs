@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! One embedded cue. The draft stays local until Apply. The session owner
 //! checks the activation, version, filter and row again before replacing.
-use super::super::cues::{Change, Sheet};
+use super::super::cues::{Change, EditSnapshot, Sheet};
 use super::*;
 use daw_lab_core::review::notes::Target;
 use std::{cell::RefCell, ops::Range, rc::Rc};
@@ -241,6 +241,7 @@ impl Layout {
 
 pub(super) struct Dialog {
     index: usize,
+    source: Option<EditSnapshot>,
     note: Option<Target>,
     token: String,
     original: Arc<str>,
@@ -263,7 +264,10 @@ impl Dialog {
             clock(b.max(0) as u64, rate),
             row.actor
         );
-        Some(Self::draft(index, None, token, heading, &row.text))
+        let mut dialog = Self::draft(index, None, token, heading, &row.text);
+        dialog.source =
+            c.edit_snapshot(index, &s.snap.version.instance, s.snap.session.cue_version);
+        Some(dialog)
     }
     pub(super) fn note(token: String, target: Target, heading: String) -> Self {
         Self::draft(0, Some(target), token, heading, "")
@@ -278,6 +282,7 @@ impl Dialog {
         let draft = Editor::new(value);
         Self {
             index,
+            source: None,
             note,
             token,
             original: draft.text.value.clone(),
@@ -403,7 +408,16 @@ impl Dialog {
                     }
                 }
             }));
-        let fresh = self.fresh(s);
+        let fresh = self.source.as_ref().is_some_and(|source| {
+            s.cues.as_ref().is_some_and(|c| {
+                source.unchanged(
+                    c,
+                    self.index,
+                    &s.snap.version.instance,
+                    s.snap.session.cue_version,
+                )
+            })
+        }) || self.fresh(s);
         let hint = if self.pending {
             "Сохраняю реплику…"
         } else if !fresh {
