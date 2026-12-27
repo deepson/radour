@@ -104,8 +104,10 @@ Json source_page (Json const& cursor) const {
     require (bytes<3900000,"source_limit");
     return {{"rows",std::move (rows)},{"more",more}};
 }
-Json clip_shapes (Json const& first) const {
-    if (first.is_object () && first.contains ("parents")) return source_page (first["parents"]);
+Json clip_shapes (Json const& query) const {
+    if (query.is_object () && query.contains ("parents")) return source_page (query["parents"]);
+    bool const compact = query.is_object () && query.size () == 1 && query.contains ("rows");
+    auto const& first = compact ? query["rows"] : query;
     require (first.is_number_unsigned () && first <= 16384);
     std::map<std::string,size_t> indices;
     Json curves = Json::array (), rows = Json::array (), lanes = Json::array ();
@@ -154,33 +156,43 @@ Json clip_shapes (Json const& first) const {
                 }
                 available = std::min (available, r->source_length (i).samples ());
             }
-            // Construct the final object directly. JSON initializer lists first
-            // build a separate heap-allocated array for every key/value pair.
-            Json item = Json::object ();
-            item["track"] = route_id;
-            item["start"] = r->position_sample ();
-            item["id"] = r->id ().to_s ();
-            item["name"] = r->name ();
-            item["sources"] = std::move (ids);
-            item["tags"] = r->tags ();
-            item["rgroup"] = r->region_group ();
-            item["effects"] = r->n_region_fx ();
-            item["limit"] = available;
-            item["locked"] = clip_locked (track,r,film,true);
-            item["layer"] = r->layer ();
-            item["opaque"] = r->opaque ();
-            item["position_locked"] = r->position_locked ();
-            item["sync"] = r->sync_marked () ? Json (r->sync_position ().samples ()) : Json (nullptr);
-            item["fade_in"] = use (r->fade_in ());
-            item["fade_out"] = use (r->fade_out ());
-            item["in_on"] = r->fade_in_active ();
-            item["out_on"] = r->fade_out_active ();
-            item["env"] = use (r->envelope ());
-            item["enabled"] = r->envelope_active ();
-            // AudioRegionView also draws the partner on layer zero. This
-            // metadata is for display, not a change to opaque playback.
-            if (r->inverse_fade_in ()) item["inverse_in"] = use (r->inverse_fade_in ());
-            if (r->inverse_fade_out ()) item["inverse_out"] = use (r->inverse_fade_out ());
+            // shape_rows = 1 accepts an array in live/clips.rs::Row order.
+            // Evaluate in the legacy curve order, including for named rows.
+            auto const fi = use (r->fade_in ());
+            auto const fo = use (r->fade_out ());
+            auto const env = use (r->envelope ());
+            Json item = compact ? Json::array () : Json::object ();
+            if (compact) item.get_ref<Json::array_t&> ().reserve (22);
+            auto put = [&] (char const* key, Json value) {
+                if (compact) item.push_back (std::move (value));
+                else item[key] = std::move (value);
+            };
+            put ("track", route_id);
+            put ("start", r->position_sample ());
+            put ("id", r->id ().to_s ());
+            put ("name", r->name ());
+            put ("tags", r->tags ());
+            put ("rgroup", r->region_group ());
+            put ("effects", r->n_region_fx ());
+            put ("limit", available);
+            put ("sources", std::move (ids));
+            put ("locked", clip_locked (track,r,film,true));
+            put ("position_locked", r->position_locked ());
+            put ("sync", r->sync_marked () ? Json (r->sync_position ().samples ()) : Json (nullptr));
+            put ("layer", r->layer ());
+            put ("opaque", r->opaque ());
+            // AudioRegionView also draws the partner on layer zero. Keep
+            // both optional slots even if null in the array representation.
+            if (auto inverse = r->inverse_fade_in ()) put ("inverse_in", use (inverse));
+            else if (compact) put ("inverse_in", nullptr);
+            if (auto inverse = r->inverse_fade_out ()) put ("inverse_out", use (inverse));
+            else if (compact) put ("inverse_out", nullptr);
+            put ("fade_in", fi);
+            put ("fade_out", fo);
+            put ("env", env);
+            put ("in_on", r->fade_in_active ());
+            put ("out_on", r->fade_out_active ());
+            put ("enabled", r->envelope_active ());
             bytes += item.dump ().size ();
             rows.push_back (std::move (item));
         }

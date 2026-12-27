@@ -1529,7 +1529,7 @@ public:
 		// A single drawing gesture needs one bounded, atomic message.
 		if (live) request_limit = 64 * 1024;
 		send ({{"result", {{"max_request", request_limit}, {"minor", live || verify ? 8 : 2}, {"pid", getpid ()}, {"build", ARDOUR::revision},
-		                   {"unit", "samples"}, {"backend", live ? "JACK" : "Dummy"}, {"ops", ops}}}});
+		                   {"unit", "samples"}, {"backend", live ? "JACK" : "Dummy"}, {"shape_rows", 1}, {"ops", ops}}}});
 		if (!line (raw, nullptr)) {
 			return;
 		}

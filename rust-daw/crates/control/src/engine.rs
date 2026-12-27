@@ -115,6 +115,10 @@ pub struct Hello {
     pub ops: Vec<String>,
     #[serde(default)]
     pub max_request: Option<usize>,
+    /// Optional positional encoding of region properties. Unknown and
+    /// absent versions use the named fields supported by older hosts.
+    #[serde(default)]
+    pub shape_rows: u32,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1628,6 +1632,14 @@ impl Engine {
         v: &Version,
     ) -> Result<std::collections::BTreeMap<String, String>> {
         self.call(Some(v), "console.displays", &[])
+    }
+    pub fn clip_shape_page<T: DeserializeOwned>(&mut self, v: &Version, first: usize) -> Result<T> {
+        let q = if self.hello().shape_rows == 1 {
+            json!({"rows": first})
+        } else {
+            json!(first)
+        };
+        self.call(Some(v), "clip.shapes", &[q])
     }
     pub fn clip_shapes(&mut self, v: &Version, first: usize) -> Result<Value> {
         self.call(Some(v), "clip.shapes", &[json!(first)])

@@ -98,34 +98,39 @@ impl std::ops::Deref for Map {
         &self.regions
     }
 }
+
+// Also accepts shape_rows = 1 tuples. Keep this field order in sync
+// with tools/lab/engine/clips.inc.h and test_capture_shapes.py.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+struct Row {
+    track: String,
+    start: i64,
+    id: String,
+    name: String,
+    tags: String,
+    #[serde(default)]
+    rgroup: u64,
+    effects: usize,
+    limit: i64,
+    sources: Vec<String>,
+    locked: bool,
+    #[serde(default)]
+    position_locked: bool,
+    sync: Option<i64>,
+    layer: u32,
+    opaque: bool,
+    inverse_in: Option<usize>,
+    inverse_out: Option<usize>,
+    fade_in: usize,
+    fade_out: usize,
+    env: usize,
+    in_on: bool,
+    out_on: bool,
+    enabled: bool,
+}
+
 pub(super) fn load(engine: &mut Engine, v: &engine::Version) -> DawResult<Arc<Map>> {
-    #[derive(Deserialize)]
-    struct Row {
-        track: String,
-        start: i64,
-        id: String,
-        name: String,
-        tags: String,
-        #[serde(default)]
-        rgroup: u64,
-        effects: usize,
-        limit: i64,
-        sources: Vec<String>,
-        locked: bool,
-        #[serde(default)]
-        position_locked: bool,
-        sync: Option<i64>,
-        layer: u32,
-        opaque: bool,
-        inverse_in: Option<usize>,
-        inverse_out: Option<usize>,
-        fade_in: usize,
-        fade_out: usize,
-        env: usize,
-        in_on: bool,
-        out_on: bool,
-        enabled: bool,
-    }
     #[derive(Deserialize)]
     struct LaneData {
         track: String,
@@ -148,7 +153,7 @@ pub(super) fn load(engine: &mut Engine, v: &engine::Version) -> DawResult<Arc<Ma
     let mut map = Map::default();
     let mut first = 0;
     loop {
-        let page: Page = serde_json::from_value(engine.clip_shapes(v, first)?)?;
+        let page: Page = engine.clip_shape_page(v, first)?;
         if page.more && page.rows.is_empty() {
             return Err("Пустая страница регионов".into());
         }
@@ -256,5 +261,50 @@ impl Map {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod wire_tests {
+    use super::*;
+    #[test]
+    fn named_and_positional_rows_preserve_channels_locks_and_each_fade() {
+        let named = json!({
+            "track":"A","start":17,"id":"B","name":"Дубль","tags":"L",
+            "rgroup":u64::MAX,"effects":3,"limit":1000,"sources":["41","42"],
+            "locked":false,"position_locked":true,"sync":20,"layer":6,"opaque":true,
+            "inverse_out":3,"fade_in":4,"fade_out":5,"env":6,
+            "in_on":false,"out_on":true,"enabled":false
+        });
+        let mut packed = json!([
+            "A",
+            17,
+            "B",
+            "Дубль",
+            "L",
+            u64::MAX,
+            3,
+            1000,
+            ["41", "42"],
+            false,
+            true,
+            20,
+            6,
+            true,
+            null,
+            3,
+            4,
+            5,
+            6,
+            false,
+            true,
+            false
+        ]);
+        assert_eq!(
+            serde_json::from_value::<Row>(named).unwrap(),
+            serde_json::from_value::<Row>(packed.clone()).unwrap()
+        );
+        packed.as_array_mut().unwrap().remove(14);
+        assert!(serde_json::from_value::<Row>(packed).is_err());
     }
 }
