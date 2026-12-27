@@ -4,12 +4,14 @@
 //! order. No automatic gain, resampling, mixing or clipping. The meter grows
 //! two histories of gated powers (at most 20 f64 values per second) and sorts
 //! one on completion. Run it on a worker, outside the audio callback.
+//! For a fixed-memory time series use [profile::LoudnessProfile].
 //!
 //! See doc/lab/lanes/loudness-03.md for equations and differential tests.
 
 pub mod compare;
 mod filter;
 mod gates;
+pub mod profile;
 
 use filter::{Interpolator, KWeight, Peaks};
 use gates::Windows;
@@ -25,6 +27,16 @@ pub enum ChannelRole {
     Surround,
     /// Low-frequency effects, excluded from all loudness statistics.
     Lfe,
+}
+
+impl ChannelRole {
+    fn weight(self) -> f64 {
+        match self {
+            Self::Front => 1.0,
+            Self::Surround => 1.41,
+            Self::Lfe => 0.0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +73,48 @@ impl fmt::Display for LoudnessError {
 }
 
 impl std::error::Error for LoudnessError {}
+
+fn default_roles(channels: u16) -> Result<&'static [ChannelRole], LoudnessError> {
+    match channels {
+        1 => Ok(&[ChannelRole::Front]),
+        2 => Ok(&[ChannelRole::Front; 2]),
+        3..=64 => Err(LoudnessError::RolesRequired),
+        _ => Err(LoudnessError::InvalidChannelCount),
+    }
+}
+
+fn validate_layout(rate: u32, roles: &[ChannelRole]) -> Result<(), LoudnessError> {
+    if !(8000..=384000).contains(&rate) {
+        return Err(LoudnessError::InvalidRate);
+    }
+    if !(1..=64).contains(&roles.len()) {
+        return Err(LoudnessError::InvalidChannelCount);
+    }
+    Ok(())
+}
+
+// Validate the full block before updating filter state or emitting a point.
+fn checked_end(
+    start: u64,
+    frames: usize,
+    channels: usize,
+    sample: &impl Fn(usize, usize) -> f32,
+) -> Result<u64, LoudnessError> {
+    let end = start
+        .checked_add(frames as u64)
+        .ok_or(LoudnessError::FrameOverflow)?;
+    for i in 0..frames {
+        for c in 0..channels {
+            if !sample(i, c).is_finite() {
+                return Err(LoudnessError::NonFiniteSample {
+                    frame: start + i as u64,
+                    channel: c as u16,
+                });
+            }
+        }
+    }
+    Ok(end)
+}
 
 /// All readings cover the supplied range. None means unavailable (no full
 /// window, no power, or no blocks passing the gate). Zero dB is a real peak.
@@ -104,30 +158,17 @@ impl LoudnessMeter {
     /// Mono is measured once. Stereo sums two channel powers independently.
     /// For more than two channels use [Self::with_roles].
     pub fn new(rate: u32, channels: u16) -> Result<Self, LoudnessError> {
-        match channels {
-            1 | 2 => Self::with_roles(rate, &[ChannelRole::Front; 2][..usize::from(channels)]),
-            3..=64 => Err(LoudnessError::RolesRequired),
-            _ => Err(LoudnessError::InvalidChannelCount),
-        }
+        Self::with_roles(rate, default_roles(channels)?)
     }
 
     /// Use one role per channel, 1–64 channels and 8000–384000 Hz.
     pub fn with_roles(rate: u32, roles: &[ChannelRole]) -> Result<Self, LoudnessError> {
-        if !(8000..=384000).contains(&rate) {
-            return Err(LoudnessError::InvalidRate);
-        }
-        if !(1..=64).contains(&roles.len()) {
-            return Err(LoudnessError::InvalidChannelCount);
-        }
+        validate_layout(rate, roles)?;
         let filter = KWeight::new(rate);
         let channels = roles
             .iter()
             .map(|role| Channel {
-                weight: match role {
-                    ChannelRole::Front => 1.0,
-                    ChannelRole::Surround => 1.41,
-                    ChannelRole::Lfe => 0.0,
-                },
+                weight: role.weight(),
                 filter,
                 peaks: Peaks::new(),
             })
@@ -166,20 +207,7 @@ impl LoudnessMeter {
         if frames == 0 {
             return Ok(());
         }
-        let end = self
-            .frames
-            .checked_add(frames as u64)
-            .ok_or(LoudnessError::FrameOverflow)?;
-        for i in 0..frames {
-            for c in 0..self.channels.len() {
-                if !sample(i, c).is_finite() {
-                    return Err(LoudnessError::NonFiniteSample {
-                        frame: self.frames + i as u64,
-                        channel: c as u16,
-                    });
-                }
-            }
-        }
+        let end = checked_end(self.frames, frames, self.channels.len(), &sample)?;
         self.windows.reserve(frames)?;
         for i in 0..frames {
             let mut power = 0.0;

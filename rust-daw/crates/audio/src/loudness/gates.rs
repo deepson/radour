@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 
 const OFFSET: f64 = -0.691;
 
-fn loudness(power: f64) -> Option<f64> {
+pub(super) fn loudness(power: f64) -> Option<f64> {
     (power > 0.0).then(|| OFFSET + 10.0 * power.log10())
 }
 
@@ -27,19 +27,8 @@ pub(super) struct Window {
 }
 
 impl Window {
-    fn measure(&mut self, segments: &VecDeque<Segment>, width: usize, threshold: f64) {
-        if segments.len() < width {
-            return;
-        }
-        // Recompute from at most 30 segments, avoiding cancellation when
-        // a loud transient leaves the window. Segment lengths can differ.
-        let mut frames = 0;
-        let mut sum = 0.0;
-        for s in segments.iter().rev().take(width) {
-            frames += s.frames;
-            sum += s.sum;
-        }
-        self.last = sum / f64::from(frames);
+    fn measure(&mut self, power: f64, threshold: f64) {
+        self.last = power;
         self.max = self.max.max(self.last);
         if self.last > threshold {
             self.above_absolute.push(self.last);
@@ -81,42 +70,43 @@ impl Window {
     }
 }
 
-pub(super) struct Windows {
+pub(super) const MOMENTARY: usize = 4;
+pub(super) const SHORT_TERM: usize = 30;
+
+/// Shared fixed-size rolling clock for both the streamed profile and the
+/// integrated meter. Only the latter needs a history of gated powers.
+pub(super) struct Rolling {
     rate: u32,
     remainder: u32,
     next: u32,
     current: Segment,
     recent: VecDeque<Segment>,
-    threshold: f64,
-    pub momentary: Window,
-    pub short_term: Window,
 }
 
-impl Windows {
+impl Rolling {
     pub fn new(rate: u32) -> Self {
         Self {
             rate,
             remainder: (rate + 5) % 10,
             next: (rate + 5) / 10,
             current: Segment::default(),
-            recent: VecDeque::with_capacity(30),
-            threshold: 10.0_f64.powf((-70.0 - OFFSET) / 10.0),
-            momentary: Window::default(),
-            short_term: Window::default(),
+            recent: VecDeque::with_capacity(SHORT_TERM),
         }
     }
 
-    // Reserve before consuming any part of the block. The first interval
-    // might already be nearly complete, all others span >= floor(rate/10).
-    pub fn reserve(&mut self, frames: usize) -> Result<(), LoudnessError> {
-        let additional = frames / (self.rate / 10) as usize + 1;
-        for window in [&mut self.momentary, &mut self.short_term] {
-            window
-                .above_absolute
-                .try_reserve(additional)
-                .map_err(|_| LoudnessError::HistoryFull)?;
+    pub fn power(&self, width: usize) -> f64 {
+        if self.recent.len() < width {
+            return 0.0;
         }
-        Ok(())
+        // Recompute from at most 30 segments, avoiding cancellation when
+        // a loud transient leaves the window. Segment lengths can differ.
+        let mut frames = 0;
+        let mut sum = 0.0;
+        for s in self.recent.iter().rev().take(width) {
+            frames += s.frames;
+            sum += s.sum;
+        }
+        sum / f64::from(frames)
     }
 
     pub fn push(&mut self, power: f64) -> bool {
@@ -130,12 +120,52 @@ impl Windows {
         let rounded = self.rate + self.remainder;
         self.next = rounded / 10;
         self.remainder = rounded % 10;
-        if self.recent.len() == 30 {
+        if self.recent.len() == SHORT_TERM {
             self.recent.pop_front();
         }
         self.recent.push_back(std::mem::take(&mut self.current));
-        self.momentary.measure(&self.recent, 4, self.threshold);
-        self.short_term.measure(&self.recent, 30, self.threshold);
+        true
+    }
+}
+
+pub(super) struct Windows {
+    rolling: Rolling,
+    threshold: f64,
+    pub momentary: Window,
+    pub short_term: Window,
+}
+
+impl Windows {
+    pub fn new(rate: u32) -> Self {
+        Self {
+            rolling: Rolling::new(rate),
+            threshold: 10.0_f64.powf((-70.0 - OFFSET) / 10.0),
+            momentary: Window::default(),
+            short_term: Window::default(),
+        }
+    }
+
+    // Reserve before consuming any part of the block. The first interval
+    // might already be nearly complete, all others span >= floor(rate/10).
+    pub fn reserve(&mut self, frames: usize) -> Result<(), LoudnessError> {
+        let additional = frames / (self.rolling.rate / 10) as usize + 1;
+        for window in [&mut self.momentary, &mut self.short_term] {
+            window
+                .above_absolute
+                .try_reserve(additional)
+                .map_err(|_| LoudnessError::HistoryFull)?;
+        }
+        Ok(())
+    }
+
+    pub fn push(&mut self, power: f64) -> bool {
+        if !self.rolling.push(power) {
+            return false;
+        }
+        self.momentary
+            .measure(self.rolling.power(MOMENTARY), self.threshold);
+        self.short_term
+            .measure(self.rolling.power(SHORT_TERM), self.threshold);
         true
     }
 }
