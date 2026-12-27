@@ -41,6 +41,12 @@ impl Still {
             .map(|b| [b.left(), b.top(), b.size.width, b.size.height].map(f32::from));
         json!({"readonly":self.readonly,"bounds":b,"area":self.mark.area})
     }
+    fn attached(&self, note: Option<&Note>, rate: u32) -> bool {
+        !self.readonly
+            || note.is_some_and(|n| {
+                n.rate == rate && matches!(&n.target, Target::Frame { mark } if mark == &self.mark)
+            })
+    }
     fn target(&self, s: &State) -> Option<(u64, u64)> {
         if !s.snap.session.transport.stopped {
             return None;
@@ -106,7 +112,9 @@ impl Still {
             })
     }
     pub(super) fn draw(&self, v: &Live, s: &State, cx: &Context<Live>) -> Div {
-        let image = self.image(v, s);
+        let selected = v.active_note().map(|(_, n)| n);
+        let attached = self.attached(selected, s.snap.session.rate);
+        let image = if attached { self.image(v, s) } else { None };
         let height = (v.dimensions.1 - 224.).clamp(104., 312.);
         if image.is_none() {
             self.bounds.set(None)
@@ -117,10 +125,10 @@ impl Still {
                 mark: self.mark.clone(),
             },
         );
-        let note = v
-            .active_note()
-            .map_or_else(String::new, |(_, n)| n.text.clone());
-        let enabled = !self.readonly && image.is_some() && v.can_import();
+        let note = selected
+            .filter(|_| attached)
+            .map_or_else(String::new, |n| n.text.clone());
+        let enabled = !self.readonly && image.is_some() && v.review_ready(s);
         let panel = stack()
             .relative()
             .left(v.modal_shift.x)
@@ -158,7 +166,9 @@ impl Still {
                     })
                     .when(image.is_none(), |d| {
                         d.child(label(
-                            if self.target(s).is_some() {
+                            if !attached {
+                                "Замечание изменено или удалено. Вернитесь к списку."
+                            } else if self.target(s).is_some() {
                                 "Ожидание точного кадра"
                             } else {
                                 "Позиция изменилась. Вернитесь к списку."
@@ -236,7 +246,12 @@ impl Still {
 
 impl Panel {
     pub(in super::super) fn still(&self, s: &State) -> Option<(u64, u64)> {
-        self.picture.as_ref()?.target(s)
+        let editor = self.picture.as_ref()?;
+        let note = self.index(s).map(|i| &notes(s)[i]);
+        if !editor.attached(note, s.snap.session.rate) {
+            return None;
+        }
+        editor.target(s)
     }
 }
 impl Live {
@@ -281,10 +296,8 @@ impl Live {
         }
     }
     pub(super) fn open_still(&mut self) {
-        if self.can_import()
-            && self.seeking.is_none()
-            && let Some(s) = self.state.as_deref()
-            && s.snap.session.transport.stopped
+        if let Some(s) = self.state.as_deref()
+            && self.review_ready(s)
             && let Some(mark) = s.frame_mark(FULL)
             && let Some(panel) = self.review_panel.as_mut()
         {
@@ -298,8 +311,8 @@ impl Live {
                 self.back_to_notes();
                 return;
             }
-            if self.can_import()
-                && let Some(s) = self.state.as_deref()
+            if let Some(s) = self.state.as_deref()
+                && self.review_ready(s)
                 && d.image(self, s).is_some()
                 && s.frame_mark(d.mark.area).as_ref() == Some(&d.mark)
             {
@@ -314,6 +327,32 @@ impl Live {
 #[cfg(test)]
 mod tests {
     use super::{Bounds, point, point_in, px, rect, size};
+    #[test]
+    fn a_readonly_frame_must_still_belong_to_the_selected_note() {
+        use super::{FULL, FrameMark, Still, Target};
+        use daw_lab_core::review::notes::Book;
+        let mark = FrameMark {
+            source: 3,
+            media_revision: "b".repeat(64),
+            source_ticks: 1000,
+            ticks_per_second: 60000,
+            frame_ticks: 1000,
+            original_insert: 4,
+            original_frame: 1,
+            area: FULL,
+        };
+        let viewer = Still::new(mark.clone(), true);
+        let mut note = Book::default()
+            .add("i", 1, 48000, "Кадр", Target::Frame { mark })
+            .unwrap();
+        assert!(viewer.attached(Some(&note), 48000));
+        note.resolved = true;
+        assert!(viewer.attached(Some(&note), 48000));
+        assert!(!viewer.attached(None, 48000));
+        assert!(!viewer.attached(Some(&note), 44100));
+        note.target = Target::Text {};
+        assert!(!viewer.attached(Some(&note), 48000));
+    }
     #[test]
     fn reverse_drag_normalizes_inside_content_only() {
         let b = Bounds::new(point(px(10.), px(30.)), size(px(200.), px(100.)));

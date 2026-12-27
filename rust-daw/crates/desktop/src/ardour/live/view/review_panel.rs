@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! One local review list for the current snapshot. Selected rows are keyed
 //! by ID so an undo or an external status change cannot retarget a click.
+use super::super::notes::Location;
 use super::*;
 mod still;
+#[cfg(test)]
+mod tests;
 use daw_lab_core::review::notes::{Note, Target};
 use daw_lab_core::review::picture::FULL;
 
@@ -23,43 +26,45 @@ fn notes(s: &State) -> &[Note] {
     s.notes.as_ref().map_or(&[], |d| d.book.notes())
 }
 fn caption(s: &State, target: &Target) -> String {
-    match target {
-        Target::Text {} => "Без привязки ко времени".into(),
-        Target::Take { mark } => s
-            .take_position(mark)
-            .map_or_else(String::new, |(r, [a, b])| {
-                let rate = s.snap.session.rate;
-                format!(
-                    "Дубль  ·  {} – {}  ·  {}",
-                    clock(a, rate),
-                    clock(b, rate),
-                    s.shapes[&r.id].name
-                )
-            }),
-        Target::Cue { mark } => s
-            .cues
-            .as_ref()
-            .and_then(|c| {
-                let (idx, changed) = c.marked(mark)?;
-                let row = c.row(idx);
-                let time = clock(c.bounds(idx).0 as u64, s.snap.session.rate);
-                let label = if changed {
-                    "Текст изменён"
-                } else {
-                    "Реплика"
-                };
+    s.target_location(target)
+        .map_or_else(str::to_owned, |loc| loc.caption(s))
+}
+
+impl Location<'_> {
+    fn label(self, rate: u32) -> String {
+        match self {
+            Self::Text => "Текст".into(),
+            Self::Take(..) => "Дубль".into(),
+            Self::Cue { changed: true, .. } => "Текст изменён".into(),
+            Self::Cue { .. } => "Реплика".into(),
+            Self::Frame(_, pos) => format!("Кадр {}", pos.frame),
+            Self::Audio { start, .. } => clock(start, rate),
+        }
+    }
+
+    fn caption(self, s: &State) -> String {
+        let session = &s.snap.session;
+        let rate = session.rate;
+        match self {
+            Self::Text => "Без привязки ко времени".into(),
+            Self::Take(r, [a, b]) => format!(
+                "Дубль  ·  {} – {}  ·  {}",
+                clock(a, rate),
+                clock(b, rate),
+                s.shapes[&r.id].name
+            ),
+            Self::Cue { sheet, index, .. } => {
+                let row = sheet.row(index);
+                let time = clock(sheet.bounds(index).0 as u64, rate);
                 let excerpt = row
                     .text
                     .chars()
                     .take(80)
                     .collect::<String>()
                     .replace('\n', " ");
-                Some(format!("{label}  ·  {time}  {}  {excerpt}", row.actor))
-            })
-            .unwrap_or_default(),
-        Target::Frame { mark } => s.mark_position(mark).map_or_else(
-            || "Нет однозначной привязки к исходнику".into(),
-            |pos| {
+                format!("{}  ·  {time}  {}  {excerpt}", self.label(rate), row.actor)
+            }
+            Self::Frame(mark, pos) => {
                 let area = if mark.area == FULL {
                     "Весь кадр"
                 } else {
@@ -68,50 +73,116 @@ fn caption(s: &State, target: &Target) -> String {
                 format!(
                     "{area}   ·   кадр {}   ·   {}   ·   источник {}",
                     pos.frame,
-                    clock(pos.start, s.snap.session.rate),
+                    clock(pos.start, rate),
                     mark.source
                 )
-            },
-        ),
-        Target::Audio { start, end, track } => {
-            let lane = track
-                .as_ref()
-                .map(|id| {
-                    s.snap
-                        .session
-                        .tracks
-                        .iter()
-                        .find(|r| &r.id == id)
-                        .map_or_else(|| "Нет дорожки".to_string(), |r| r.name.clone())
-                })
-                .unwrap_or_else(|| "Весь проект".into());
-            let rate = s.snap.session.rate;
-            format!(
-                "{lane}   ·   {} — {}   ·   {} отсч.",
-                clock(*start, rate),
-                clock(*end, rate),
-                end - start
-            )
+            }
+            Self::Audio { start, end, track } => {
+                let lane = track
+                    .and_then(|id| session.tracks.iter().find(|r| r.id == id))
+                    .map_or("Весь проект", |r| r.name.as_str());
+                format!(
+                    "{lane}   ·   {} — {}   ·   {} отсч.",
+                    clock(start, rate),
+                    clock(end, rate),
+                    end - start
+                )
+            }
         }
     }
+
+    // Older parsers could skip a cue. If a changed row shares all its
+    // timing and speaker data with a neighbour, ask for a visual check.
+    // The ordinal is still authoritative for ordinary edits of duplicates.
+    fn cue_warning(self) -> Option<&'static str> {
+        let Self::Cue {
+            sheet,
+            index,
+            changed: true,
+        } = self
+        else {
+            return None;
+        };
+        let row = sheet.row(index);
+        let first = sheet.rows.partition_point(|r| r.start_ms < row.start_ms);
+        sheet.rows[first..]
+            .iter()
+            .take_while(|r| r.start_ms == row.start_ms)
+            .filter(|r| r.end_ms == row.end_ms && r.actor == row.actor)
+            .nth(1)
+            .map(|_| "Несколько реплик с тем же временем и говорящим. Сверьте текст.")
+    }
+
+    // Test the actual line start, not the pre-roll. A positive lead can be
+    // inside the session even when the entire cue lies beyond its end.
+    fn jump_error(
+        self,
+        session_end: i64,
+        visible: impl FnOnce(&str) -> bool,
+    ) -> Option<&'static str> {
+        let (start, track) = match self {
+            Self::Text => return Some("У текстового замечания нет позиции"),
+            Self::Cue { sheet, index, .. } => (sheet.bounds(index).0 as u64, None),
+            Self::Take(r, [start, _]) => (start, Some(r.track_id.as_str())),
+            Self::Frame(_, pos) => (pos.start, None),
+            Self::Audio { start, track, .. } => (start, track),
+        };
+        if session_end <= 0 || start >= session_end as u64 {
+            return Some("Начало фрагмента за границей сессии");
+        }
+        if track.is_some_and(|id| !visible(id)) {
+            return Some("Покажите дорожку в редакторе для перехода");
+        }
+        None
+    }
 }
+
+fn original(n: &Note) -> String {
+    match &n.target {
+        Target::Text {} => String::new(),
+        Target::Take { mark } => format!(
+            "Дубль {}  ·  исходные отсчёты [{}, {})",
+            mark.region, mark.first, mark.last_exclusive
+        ),
+        Target::Cue { mark } => format!("Исходная реплика № {}", mark.source + 1),
+        Target::Frame { mark } => format!(
+            "Исходный монтаж  ·  кадр {}  ·  источник {}",
+            mark.original_frame, mark.source
+        ),
+        Target::Audio { start, end, .. } => format!(
+            "{} — {}  ·  {} Гц",
+            clock(*start, n.rate),
+            clock(*end, n.rate),
+            n.rate
+        ),
+    }
+}
+
 impl Panel {
-    fn index(&self, rows: &[Note]) -> Option<usize> {
-        rows.iter().position(|n| n.id == self.id)
+    fn index(&self, s: &State) -> Option<usize> {
+        s.notes.as_ref()?.book.index_of(&self.id)
+    }
+    fn select(&mut self, id: String) {
+        self.message = None;
+        self.id = id;
     }
     pub(super) fn new(s: &State) -> Self {
         Self {
             picture: None,
             paste: None,
             message: None,
-            id: notes(s).last().map_or_else(String::new, |n| n.id.clone()),
+            id: s
+                .notes
+                .as_ref()
+                .and_then(|d| d.book.initial_note())
+                .map_or_else(String::new, |n| n.id.clone()),
         }
     }
     pub(super) fn status(&self, s: &State) -> Value {
         let rows = notes(s);
         json!({"total":rows.len(),"open":rows.iter().filter(|n|!n.resolved).count(),
             "paste_frame":self.paste.as_ref().map(|p|p.frame),
-            "still":self.picture.as_ref().map(still::Still::status),"id":self.index(rows).map(|i|&rows[i].id)})
+            "still":self.picture.as_ref().map(still::Still::status),"id":self.index(s).map(|i|&rows[i].id)})
     }
     pub(super) fn draw(&self, v: &Live, s: &State, cx: &Context<Live>) -> Div {
         let rows = notes(s);
@@ -119,9 +190,8 @@ impl Panel {
             return editor.draw(v, s, cx);
         }
         if let Some(paste) = &self.paste {
-            let ready = v.can_import()
-                && s.snap.session.transport.stopped
-                && s.note_token().is_some_and(|t| paste.change["token"] == t);
+            let ready =
+                v.review_ready(s) && s.note_token().is_some_and(|t| paste.change["token"] == t);
             let panel = stack()
                 .relative()
                 .left(v.modal_shift.x)
@@ -189,10 +259,11 @@ impl Panel {
                 .bg(dialog_style::scrim(0x00000040))
                 .child(panel);
         }
-        let selected = self.index(rows);
+        let selected = self.index(s);
         let active = selected.map(|i| &rows[i]);
         let first = selected.unwrap_or(0) / PAGE * PAGE;
         let open = rows.iter().filter(|n| !n.resolved).count();
+        let mut selected_location = None;
         let mut list = stack()
             .h(px(30. * PAGE as f32))
             .bg(dialog_style::entry(BLACK))
@@ -200,6 +271,10 @@ impl Panel {
             .overflow_hidden();
         for (i, n) in rows.iter().enumerate().skip(first).take(PAGE) {
             let id = n.id.clone();
+            let location = s.note_location(n);
+            if selected == Some(i) {
+                selected_location = Some(location);
+            }
             let text = n.text.replace('\n', " ");
             list = list.child(
                 pack()
@@ -223,28 +298,23 @@ impl Panel {
                     )
                     .child(
                         label(
-                            match &n.target {
-                                Target::Text {} => "Текст".into(),
-                                Target::Take { .. } => "Дубль".into(),
-                                Target::Cue { .. } => "Реплика".into(),
-                                Target::Frame { mark } => s.mark_position(mark).map_or_else(
-                                    || "Нет кадра".to_string(),
-                                    |p| format!("Кадр {}", p.frame),
-                                ),
-                                Target::Audio { start, .. } => clock(*start, n.rate),
-                            },
-                            if s.note_valid(n) { MUTED } else { GOLD },
+                            location.map_or_else(|_| "Нет связи".into(), |loc| loc.label(n.rate)),
+                            if location.is_ok() { MUTED } else { GOLD },
                         )
-                        .w(px(112.)),
+                        .w(px(116.))
+                        .flex_none()
+                        .truncate(),
                     )
                     .child(label(text, INK).flex_1().min_w_0().truncate())
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |v, e: &MouseDownEvent, _, cx| {
-                            if let Some(p) = v.review_panel.as_mut() {
-                                p.id = id.clone();
-                            }
-                            if e.click_count == 2 {
+                            let Some(p) = v.review_panel.as_mut() else {
+                                return;
+                            };
+                            let same_note = p.id == id;
+                            p.select(id.clone());
+                            if e.click_count == 2 && same_note {
                                 v.jump_note();
                             }
                             cx.notify()
@@ -262,57 +332,203 @@ impl Panel {
                     MUTED,
                 ));
         }
-        let timed =
-            active.is_some_and(|n| s.note_valid(n) && !matches!(&n.target, Target::Text {}));
-        let hint = self.message.clone().unwrap_or_else(|| {
-            active.map_or_else(String::new, |n| {
-                if s.note_valid(n) {
-                    caption(s, &n.target)
-                } else if matches!(&n.target, Target::Take { .. }) {
-                    "Дубль отсутствует, заменён или отмеченный фрагмент обрезан".into()
-                } else if matches!(&n.target, Target::Cue { .. }) {
-                    "Реплика скрыта фильтром или изменился документ субтитров".into()
-                } else if matches!(&n.target, Target::Frame { .. }) {
-                    "Кадр отсутствует, повторяется или исходник изменён".into()
-                } else {
-                    "Исходный диапазон недоступен".into()
-                }
-            })
+        let can_edit = v.review_ready(s);
+        let reason = match selected_location {
+            Some(Ok(Location::Text)) => None,
+            Some(Ok(loc)) => v.jump_error(s, loc),
+            Some(Err(message)) => Some(message),
+            None if !rows.is_empty() => Some("Выберите замечание из списка"),
+            None => None,
+        };
+        let timed = matches!(selected_location, Some(Ok(loc)) if !matches!(loc, Location::Text))
+            && reason.is_none();
+        let hint = active.map_or_else(String::new, |n| {
+            selected_location
+                .and_then(|r| r.ok())
+                .map_or_else(|| original(n), |loc| loc.caption(s))
         });
-        let can_edit = v.can_import() && s.snap.session.transport.stopped;
-        let copy = active.is_some_and(|n| {
-            !n.resolved && matches!(n.target, Target::Frame { .. }) && s.note_valid(n)
+        let copy = active.is_some_and(|n| !n.resolved)
+            && matches!(selected_location, Some(Ok(Location::Frame(..))));
+        let toggle = active
+            .filter(|_| can_edit)
+            .map(|n| (n.id.clone(), !n.resolved));
+        let jump_id = active.filter(|_| timed).map(|n| n.id.clone());
+        let warning = reason.or_else(|| {
+            selected_location
+                .and_then(|r| r.ok())
+                .and_then(Location::cue_warning)
         });
         let can_take = can_edit && v.note_take(s).is_some();
         let can_cue = can_edit && v.note_cue(s).is_some();
         let can_range = can_edit && v.note_range(s).is_some();
-        let can_frame = can_edit && v.seeking.is_none() && s.frame_mark(FULL).is_some();
+        let can_frame = can_edit && s.frame_mark(FULL).is_some();
         let next = first + PAGE < rows.len();
-        let panel=stack().relative().left(v.modal_shift.x).top(v.modal_shift.y)
-            .child(v.dialog_title(cx,"Замечания",Live::close_notes))
-            .p_2().gap_1().w(px(586.)).max_w_full().rounded(px(7.)).shadow_lg()
-            .bg(dialog_style::raised(BAR)).border_1().border_color(dialog_style::edge(BLACK))
-            .child(pack()
-               .child(label(format!("Открыто {open} из {}",rows.len()),INK).flex_1())
-               .when(s.film.is_some(),|b| b
-                    .child(tool(cx,"review-copy-frame","Копировать",copy,|v,_,cx|v.copy_frame_note(cx)))
-                    .child(tool(cx,"review-paste-frame","Вставить…",can_edit,|v,_,cx|v.prepare_note_paste(cx))))
-               .child(tool(cx,"review-prev","Назад",first>0,|v,_,_|v.step_review_note(-(PAGE as isize))))
-               .child(tool(cx,"review-next","Далее",next,|v,_,_|v.step_review_note(PAGE as isize))))
+        let footer = if let Some(message) = self.message.as_deref().or(warning) {
+            message.to_owned()
+        } else if !can_edit {
+            "Для правки остановите транспорт и завершите редактирование".into()
+        } else {
+            let mut keys = vec!["N  ·  Текст"];
+            if can_take {
+                keys.push("T  ·  К дублю");
+            }
+            if can_range {
+                keys.push("R  ·  К выделению");
+            }
+            if can_cue {
+                keys.push("C  ·  Реплика");
+            }
+            if can_frame {
+                keys.push("F  ·  Кадр");
+            }
+            if timed {
+                keys.push("Enter  ·  Перейти");
+            }
+            keys.push("Esc  ·  Закрыть");
+            keys.join("     ")
+        };
+        let panel = stack()
+            .relative()
+            .left(v.modal_shift.x)
+            .top(v.modal_shift.y)
+            .child(v.dialog_title(cx, "Замечания", Live::close_notes))
+            .p_2()
+            .gap_1()
+            .w(px(586.))
+            .max_w_full()
+            .rounded(px(7.))
+            .shadow_lg()
+            .bg(dialog_style::raised(BAR))
+            .border_1()
+            .border_color(dialog_style::edge(BLACK))
+            .child(
+                pack()
+                    .child(label(format!("Открыто {open} из {}", rows.len()), INK).flex_1())
+                    .when(s.film.is_some(), |b| {
+                        b.child(tool(
+                            cx,
+                            "review-copy-frame",
+                            "Копировать",
+                            copy,
+                            |v, _, cx| v.copy_frame_note(cx),
+                        ))
+                        .child(tool(
+                            cx,
+                            "review-paste-frame",
+                            "Вставить…",
+                            can_edit,
+                            |v, _, cx| v.prepare_note_paste(cx),
+                        ))
+                    })
+                    .child(tool(
+                        cx,
+                        "review-prev",
+                        "Назад",
+                        first > 0,
+                        |v, _, _| v.step_review_note(-(PAGE as isize)),
+                    ))
+                    .child(tool(cx, "review-next", "Далее", next, |v, _, _| {
+                        v.step_review_note(PAGE as isize)
+                    })),
+            )
             .child(list)
-            .child(label(hint,MUTED).truncate().h(px(20.)))
-            .child(div().id("review-detail").h(px(78.)).overflow_y_scroll().p_1().bg(dialog_style::entry(BLACK)).rounded(px(4.))
-                .child(label(active.map_or_else(String::new,|n|n.text.clone()),INK).whitespace_normal()))
-            .child(pack()
-                .child(tool(cx,"review-text","Текст…",can_edit,|v,_,_|v.write_note(false)))
-                .when(can_take,|row|row.child(tool(cx,"review-take","К дублю…",true,|v,_,_|v.write_take_note())))
-                .when(!can_take || can_range,|row|row.child(tool(cx,"review-range","К выделению…",can_range,|v,_,_|v.write_note(true))))
-                .when(s.cues.is_some() && s.film.is_none(), |row| row.child(tool(cx,"review-cue","Реплика…",can_cue,|v,_,_|v.write_cue_note())))
-                .child(div().flex_1())
-                .when(s.film.is_some(),|row|row.child(tool(cx,"review-frame","Кадр…",can_frame,|v,_,_|v.open_still())))
-                .child(tool(cx,"review-jump","Перейти",timed,|v,_,_|v.jump_note()))
-                .child(tool(cx,"review-status",if active.is_some_and(|n|n.resolved){"Вернуть в работу"}else{"Готово"},can_edit && active.is_some(),|v,_,_|v.resolve_note())))
-            .child(label(if !can_edit {"Для правки остановите транспорт"}else if can_take {"T  ·  К дублю     N  ·  Текст     Enter  ·  Перейти     Esc  ·  Закрыть"}else if can_frame {"F  ·  Кадр     N  ·  Текст     R  ·  К выделению     Enter  ·  Перейти"}else if can_cue {"C  ·  Реплика     R  ·  К выделению     N  ·  Текст     Enter  ·  Перейти"}else if can_range {"R  ·  К выделению     N  ·  Текст     Enter  ·  Перейти     Esc  ·  Закрыть"}else{"N  ·  Текст     Для привязки выделите один диапазон времени"},MUTED).text_size(px(11.)));
+            .child(label(hint, MUTED).truncate().h(px(20.)))
+            .child(
+                div()
+                    .id(SharedString::from(format!("review-detail-{}", self.id)))
+                    .h(px(78.))
+                    .overflow_y_scroll()
+                    .p_1()
+                    .bg(dialog_style::entry(BLACK))
+                    .rounded(px(4.))
+                    .child(
+                        label(active.map_or_else(String::new, |n| n.text.clone()), INK)
+                            .whitespace_normal(),
+                    ),
+            )
+            .child(
+                pack()
+                    .child(tool(
+                        cx,
+                        "review-text",
+                        "Текст…",
+                        can_edit,
+                        |v, _, _| v.write_note(false),
+                    ))
+                    .when(can_take, |row| {
+                        row.child(tool(
+                            cx,
+                            "review-take",
+                            "К дублю…",
+                            true,
+                            |v, _, _| v.write_take_note(),
+                        ))
+                    })
+                    .when(!can_take || can_range, |row| {
+                        row.child(tool(
+                            cx,
+                            "review-range",
+                            "К выделению…",
+                            can_range,
+                            |v, _, _| v.write_note(true),
+                        ))
+                    })
+                    .when(s.cues.is_some() && s.film.is_none(), |row| {
+                        row.child(tool(
+                            cx,
+                            "review-cue",
+                            "Реплика…",
+                            can_cue,
+                            |v, _, _| v.write_cue_note(),
+                        ))
+                    })
+                    .child(div().flex_1())
+                    .when(s.film.is_some(), |row| {
+                        row.child(tool(
+                            cx,
+                            "review-frame",
+                            "Кадр…",
+                            can_frame,
+                            |v, _, _| v.open_still(),
+                        ))
+                    })
+                    .child(
+                        tool(
+                            cx,
+                            "review-jump",
+                            "Перейти",
+                            timed,
+                            move |v, _, _| {
+                                if let Some(id) = &jump_id
+                                    && v.active_note().is_some_and(|(_, note)| &note.id == id)
+                                {
+                                    v.jump_note()
+                                }
+                            },
+                        )
+                        .when(!timed, |b| b.opacity(0.5).cursor_default()),
+                    )
+                    .child(tool(
+                        cx,
+                        "review-status",
+                        if active.is_some_and(|n| n.resolved) {
+                            "Вернуть в работу"
+                        } else {
+                            "Готово"
+                        },
+                        can_edit && active.is_some(),
+                        move |v, _, _| {
+                            if let Some((id, resolved)) = &toggle {
+                                v.resolve_note(id, *resolved)
+                            }
+                        },
+                    )),
+            )
+            .child(
+                label(footer, if warning.is_some() { GOLD } else { MUTED })
+                    .text_size(px(11.))
+                    .whitespace_normal(),
+            );
         div()
             .absolute()
             .inset_0()
@@ -344,25 +560,53 @@ impl Live {
         let Some(s) = self.state.as_ref() else { return };
         let rows = notes(s);
         if !rows.is_empty() {
-            let i = p.index(rows).unwrap_or(0);
-            let n = i.saturating_add_signed(by).min(rows.len() - 1);
+            let current = p.index(s);
+            let i = current.unwrap_or(0);
+            let n = match (current, by) {
+                (None, 1) => 0,
+                (None, -1) => rows.len() - 1,
+                _ => i.saturating_add_signed(by).min(rows.len() - 1),
+            };
             if by.unsigned_abs() != PAGE || n / PAGE != i / PAGE {
-                p.id = rows[n].id.clone();
+                p.select(rows[n].id.clone());
             }
         }
     }
     fn active_note(&self) -> Option<(&State, &Note)> {
         let s = self.state.as_deref()?;
         let rows = notes(s);
-        let n = &rows[self.review_panel.as_ref()?.index(rows)?];
+        let n = &rows[self.review_panel.as_ref()?.index(s)?];
         Some((s, n))
     }
-    fn resolve_note(&mut self) {
+    fn review_ready(&self, s: &State) -> bool {
+        let t = &s.snap.session.transport;
+        self.can_import()
+            && t.stopped
+            && !t.adjusting
+            && !self.failed
+            && !self.offline
+            && !self.closing
+            && self.seeking.is_none()
+            && self.fader_pass().is_none()
+            && s.pending_fader.is_none()
+    }
+    fn jump_error(&self, s: &State, loc: Location<'_>) -> Option<&'static str> {
+        loc.jump_error(s.snap.session.end, |id| !self.views.tracks.hidden(id))
+            .or_else(|| {
+                (!self.review_ready(s))
+                    .then_some("Для перехода остановите транспорт и завершите редактирование")
+            })
+    }
+    fn resolve_note(&mut self, id: &str, resolved: bool) {
         if let Some((s, n)) = self.active_note()
-            && self.can_import()
-            && s.snap.session.transport.stopped
+            && n.id == id
+            && n.resolved != resolved
+            && self.review_ready(s)
         {
-            let change = json!({"id":n.id,"resolved":!n.resolved,"token":s.note_token()});
+            let change = json!({"id":n.id,"resolved":resolved,"token":s.note_token()});
+            if let Some(p) = self.review_panel.as_mut() {
+                p.message = None;
+            }
             self.send(Action::Review(change));
         }
     }
@@ -400,9 +644,8 @@ impl Live {
         })
     }
     fn write_take_note(&mut self) {
-        if self.can_import()
-            && let Some(s) = self.state.as_deref()
-            && s.snap.session.transport.stopped
+        if let Some(s) = self.state.as_deref()
+            && self.review_ready(s)
             && let Some(t) = self.note_take(s)
         {
             self.write_target(t);
@@ -429,9 +672,8 @@ impl Live {
         Some(Target::Cue { mark: c.mark(i)? })
     }
     fn write_cue_note(&mut self) {
-        if self.can_import()
-            && let Some(s) = self.state.as_deref()
-            && s.snap.session.transport.stopped
+        if let Some(s) = self.state.as_deref()
+            && self.review_ready(s)
             && let Some(t) = self.note_cue(s)
         {
             self.write_target(t);
@@ -441,7 +683,7 @@ impl Live {
         let Some(s) = self.state.as_deref() else {
             return;
         };
-        if !self.can_import() || !s.snap.session.transport.stopped {
+        if !self.review_ready(s) {
             return;
         }
         let target = if audio {
@@ -465,80 +707,59 @@ impl Live {
         let Some((s, n)) = self.active_note() else {
             return;
         };
-        if !s.note_valid(n)
-            || self.waiting
-            || s.punch.is_some()
-            || !s.snap.session.transport.stopped
-        {
+        let Ok(loc) = s.note_location(n) else { return };
+        if self.jump_error(s, loc).is_some() {
             return;
         }
-        if let Target::Take { mark } = &n.target {
-            let Some((r, [start, _])) = s.take_position(mark) else {
-                return;
-            };
-            let id = r.id.clone();
-            let at = start as i64;
-            if let Err(message) = self.select_objects(vec![id]) {
-                self.status = message;
-                return;
-            }
-            self.close_notes();
-            if !matches!(self.views.current.page, Page::Editor | Page::Split) {
-                self.show(Page::Editor)
-            }
-            if let Some(scale) = self.last_timeline
-                && !(scale.start..scale.start + scale.span).contains(&at)
-            {
-                self.camera.scroll((at - scale.span / 8).max(0));
-            }
-            self.send(Action::Seek(at));
-            return;
-        }
-        if let Target::Cue { mark } = &n.target {
-            if let Some((i, _)) = s.cues.as_ref().and_then(|c| c.marked(mark)) {
+        let (at, selected) = match loc {
+            Location::Text => return,
+            Location::Cue { index, .. } => {
                 self.close_notes();
-                self.send(Action::Cue(i));
-            }
-            return;
-        }
-        if let Target::Frame { mark } = &n.target {
-            let Some(pos) = s.mark_position(mark) else {
+                self.send(Action::Cue(index));
                 return;
-            };
-            let still = still::Still::new(mark.clone(), true);
-            if let Some(panel) = self.review_panel.as_mut() {
-                panel.picture = Some(still)
             }
-            self.reset_modal();
-            self.send(Action::Seek(pos.start as i64));
-            return;
-        }
-        let Target::Audio { start, end, track } = &n.target else {
-            return;
+            Location::Frame(mark, pos) => {
+                let still = still::Still::new(mark.clone(), true);
+                if let Some(panel) = self.review_panel.as_mut() {
+                    panel.picture = Some(still)
+                }
+                self.reset_modal();
+                self.send(Action::Seek(pos.start as i64));
+                return;
+            }
+            Location::Take(r, [start, _]) => {
+                let id = r.id.clone();
+                (start, self.select_objects(vec![id]))
+            }
+            Location::Audio { start, end, track } => {
+                let selection = if let Some(id) = track {
+                    self.workspace(
+                        "workspace.select_ranges",
+                        json!({"tracks":[id],"ranges":[[start,end]]}),
+                    )
+                } else {
+                    self.workspace("workspace.time_selection", json!({"start":start,"end":end}))
+                };
+                (start, selection.map(|_| ()))
+            }
         };
-        let (a, b) = (*start as i64, *end as i64);
-        let span = if let Some(id) = track {
-            self.workspace(
-                "workspace.select_ranges",
-                json!({"tracks":[id],"ranges":[[a,b]]}),
-            )
-        } else {
-            self.workspace("workspace.time_selection", json!({"start":a,"end":b}))
-        };
-        if let Err(e) = span {
-            self.status = e;
+        if let Err(message) = selected {
+            if let Some(p) = self.review_panel.as_mut() {
+                p.message = Some(message);
+            }
             return;
         }
         self.close_notes();
         if !matches!(self.views.current.page, Page::Editor | Page::Split) {
             self.show(Page::Editor)
         }
+        let at = at as i64;
         if let Some(scale) = self.last_timeline
-            && !(scale.start..scale.start + scale.span).contains(&a)
+            && !(scale.start..scale.start + scale.span).contains(&at)
         {
-            self.camera.scroll((a - scale.span / 8).max(0));
+            self.camera.scroll((at - scale.span / 8).max(0));
         }
-        self.send(Action::Seek(a))
+        self.send(Action::Seek(at))
     }
     fn copy_frame_note(&mut self, cx: &mut Context<Self>) {
         let Some((s, note)) = self.active_note() else {
@@ -560,7 +781,7 @@ impl Live {
         let Some(s) = self.state.as_deref() else {
             return;
         };
-        if !self.can_import() || !s.snap.session.transport.stopped || s.film.is_none() {
+        if !self.review_ready(s) || s.film.is_none() {
             return;
         }
         let Some(p) = self.review_panel.as_mut() else {
@@ -591,23 +812,22 @@ impl Live {
     }
 
     fn accept_note_paste(&mut self) {
-        if !self.can_import() {
-            return;
-        }
         let Some(s) = self.state.as_deref() else {
             return;
         };
+        if !self.review_ready(s) {
+            return;
+        }
         let Some(p) = self.review_panel.as_mut() else {
             return;
         };
         let Some(draft) = p.paste.as_ref() else {
             return;
         };
-        if s.snap.session.transport.stopped
-            && s.note_token().is_some_and(|t| draft.change["token"] == t)
+        if s.note_token().is_some_and(|t| draft.change["token"] == t)
             && let Some(draft) = p.paste.take()
         {
-            p.id = draft.id;
+            p.select(draft.id);
             self.send(Action::Review(draft.change));
         }
     }

@@ -1,12 +1,31 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Project annotations. Deserialize only on the owner thread. Preserve a new
 //! or unrecognized document byte-for-byte, without making the session unusable.
-use super::{Arc, DawResult, Desk, Engine, Snapshot, State, Value, json};
+use super::{Arc, AudioRegion, DawResult, Desk, Engine, Snapshot, State, Value, cues::Sheet, json};
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use daw_lab_core::review::notes::{Book, Note, Target};
 use daw_lab_core::review::picture::{FrameMark, Position};
 use daw_lab_core::review::{notes::TakeMark, transfer};
 use sha2::{Digest, Sha256};
+
+/// Current source coordinates, independent of the transport and UI visibility.
+/// A hidden lane or an active recording must not erase a valid position.
+#[derive(Clone, Copy)]
+pub(super) enum Location<'a> {
+    Text,
+    Audio {
+        start: u64,
+        end: u64,
+        track: Option<&'a str>,
+    },
+    Take(&'a AudioRegion, [u64; 2]),
+    Cue {
+        sheet: &'a Sheet,
+        index: usize,
+        changed: bool,
+    },
+    Frame(&'a FrameMark, Position),
+}
 
 pub(super) struct Document {
     pub book: Book,
@@ -90,24 +109,61 @@ impl State {
         )?;
         Some((r, span))
     }
-    pub(super) fn note_valid(&self, n: &Note) -> bool {
-        let s = &self.snap.session;
-        match &n.target {
-            Target::Text {} => true,
-            Target::Take { mark } => n.rate == s.rate && self.take_position(mark).is_some(),
+    pub(super) fn note_location<'a>(&'a self, n: &'a Note) -> Result<Location<'a>, &'static str> {
+        if n.rate != self.snap.session.rate && !matches!(n.target, Target::Text {}) {
+            return Err("Частота сессии изменилась");
+        }
+        self.target_location(&n.target)
+    }
+
+    pub(super) fn target_location<'a>(
+        &'a self,
+        target: &'a Target,
+    ) -> Result<Location<'a>, &'static str> {
+        match target {
+            Target::Text {} => Ok(Location::Text),
+            Target::Take { mark } => self
+                .take_position(mark)
+                .map(|(r, span)| Location::Take(r, span))
+                .ok_or("Дубль отсутствует, заменён или отмеченный фрагмент обрезан"),
             Target::Cue { mark } => {
-                n.rate == s.rate && self.cues.as_ref().and_then(|c| c.marked(mark)).is_some()
+                let sheet = self.cues.as_ref().ok_or("В сессии нет субтитров")?;
+                let (index, changed) = sheet
+                    .marked(mark)
+                    .ok_or("Реплика скрыта фильтром или изменился документ субтитров")?;
+                Ok(Location::Cue {
+                    sheet,
+                    index,
+                    changed,
+                })
             }
-            Target::Frame { mark } => n.rate == s.rate && self.mark_position(mark).is_some(),
-            Target::Audio { end, track, .. } => {
-                n.rate == s.rate
-                    && *end <= s.end as u64
-                    && track
-                        .as_ref()
-                        .is_none_or(|id| s.tracks.iter().any(|t| t.audio && &t.id == id))
+            Target::Frame { mark } => self
+                .mark_position(mark)
+                .map(|pos| Location::Frame(mark, pos))
+                .ok_or("Кадр отсутствует, повторяется или исходник изменён"),
+            Target::Audio { start, end, track } => {
+                let session = &self.snap.session;
+                if u64::try_from(session.end)
+                    .ok()
+                    .is_none_or(|limit| *end > limit)
+                {
+                    return Err("Диапазон выходит за границы сессии");
+                }
+                if track
+                    .as_ref()
+                    .is_some_and(|id| !session.tracks.iter().any(|t| t.audio && &t.id == id))
+                {
+                    return Err("Исходная аудиодорожка недоступна");
+                }
+                Ok(Location::Audio {
+                    start: *start,
+                    end: *end,
+                    track: track.as_deref(),
+                })
             }
         }
     }
+
     pub(super) fn copy_frame_note(&self, id: &str) -> DawResult<String> {
         let n = self
             .notes
@@ -151,25 +207,22 @@ impl State {
             .take(16)
             .map(|n| {
                 let mut item = json!(n);
-                item["available"] = json!(self.note_valid(n));
-                if let Target::Take {mark}=&n.target {
-                    item["position"]=self.take_position(mark).filter(|_|n.rate==self.snap.session.rate)
-                        .map_or(Value::Null,|(r,[start,end])|json!({"region":r.id,"track":r.track_id,"start":start,"end":end}));
-                }
-                if let Target::Cue { mark } = &n.target {
-                    item["position"] = self.cues.as_ref().filter(|_|n.rate==self.snap.session.rate)
-                        .and_then(|c| {
-                            let (index,changed)=c.marked(mark)?;
-                            let (start,end,locate)=c.bounds(index);
-                            Some(json!({"index":index,"text_changed":changed,"start":start,"end":end,"locate":locate,"scope":c.scope}))
-                        }).unwrap_or(Value::Null);
-                }
-                if let Target::Frame { mark } = &n.target {
-                    item["position"] = if n.rate == self.snap.session.rate {
-                        json!(self.mark_position(mark))
-                    } else {
-                        Value::Null
-                    };
+                let location = self.note_location(n);
+                item["available"] = json!(location.is_ok());
+                // Keep the existing wire shape. Only dynamic targets have a position.
+                match location {
+                    Ok(Location::Take(r, [start, end])) => {
+                        item["position"] = json!({"region":r.id,"track":r.track_id,"start":start,"end":end});
+                    }
+                    Ok(Location::Cue { sheet, index, changed }) => {
+                        let (start, end, locate) = sheet.bounds(index);
+                        item["position"] = json!({"index":index,"text_changed":changed,"start":start,"end":end,"locate":locate,"scope":sheet.scope});
+                    }
+                    Ok(Location::Frame(_, pos)) => item["position"] = json!(pos),
+                    Err(_) if matches!(n.target, Target::Take { .. } | Target::Cue { .. } | Target::Frame { .. }) => {
+                        item["position"] = Value::Null;
+                    }
+                    _ => {}
                 }
                 item
             })
@@ -219,12 +272,7 @@ impl Desk {
         } else if let Some(id) = change["id"].as_str() {
             let status = change["resolved"].as_bool().ok_or("resolved")?;
             let note = doc.book.resolve(id, status)?;
-            let index = doc
-                .book
-                .notes()
-                .iter()
-                .position(|n| n.id == id)
-                .ok_or("id")?;
+            let index = doc.book.index_of(id).ok_or("id")?;
             (note, doc.data[index].as_str())
         } else {
             let target = if let Some(id) = change.get("region") {
@@ -290,9 +338,7 @@ impl Desk {
                 change["text"].as_str().ok_or("text")?,
                 target,
             )?;
-            if !s.note_valid(&note) {
-                return Err("Проверьте границы и дорожку".into());
-            }
+            s.note_location(&note)?;
             (note, "")
         };
         let data = BASE64_STANDARD.encode(next.encode()?);
