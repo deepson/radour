@@ -57,9 +57,36 @@ def exercise(call,key,wait_for,wait_view,children,references):
     patch()
     assert not track("Ника")["patch"] and not track("Print")["patch"]
     assert len(track("Return")["patch"])==2
+    # The next application source must never inherit a departed port's
+    # keyboard action. Keep the matrix open across both hotplug events.
+    params=dict(enabled=True,sources="apps",targets="tracks",row=0,column=0)
+    grid=call("workspace.connections",**params)["connections"]
+    params.update(row=grid["sources_list"].index("StereoFX:right"),
+                  column=grid["targets_list"].index("Print  ·  2"))
+    assert call("workspace.connections",**params)["connections"]["connected"]
     probe.communicate("q",timeout=4)
-    time.sleep(.45)
+    key("F5")
+    state=wait_view(lambda v:v["connections"].get("selection_lost",False))
+    rev=state["revision"]
+    assert state["connections"]["connected"] is None
+    key("Return")
+    key("space")
+    time.sleep(.4)
+    assert call("workspace.status")["revision"]==rev
+    assert not call("session.status")["playing"]
+    # Re-select a surviving port and verify its name after the original
+    # client comes back earlier in the list.
+    choices=state["connections"]["sources_list"]
+    assert choices and not any(p.startswith("StereoFX:") for p in choices)
+    params["row"]=len(choices)-1
+    selected=call("workspace.connections",**params)["connections"]
+    assert not selected["connected"]
     probe=start()
+    key("F5")
+    updated=wait_view(lambda v:"StereoFX:right" in v["connections"]["sources_list"])["connections"]
+    assert updated["sources_list"][updated["row"]]==choices[-1] and not updated["connected"],updated
+    key("Escape")
+    print("PASS vanished source blocks Enter and Space, surviving selection follows its port across F5",flush=True)
     patch(True)
     print("PASS external application stopped and returned, manual reassignment, no direct dry or record path to master",flush=True)
     before=regions()

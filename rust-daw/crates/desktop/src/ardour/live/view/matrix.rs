@@ -238,6 +238,13 @@ impl Live {
                 label(
                     if paired {
                         "L + R".to_owned()
+                    } else if page != 0
+                        && !ports.midi
+                        && r.io_processors
+                            .iter()
+                            .any(|fx| fx.input == input && fx.channel == i)
+                    {
+                        format!("{} EQ", i + 1)
                     } else {
                         format!("{}", i + 1)
                     },

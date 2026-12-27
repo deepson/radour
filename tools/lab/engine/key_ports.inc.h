@@ -16,8 +16,7 @@ void device_key (Json const& a, Insert const& fx, uint64_t& revision) {
     auto dst=io->audio (i);
     bool enable=a["enabled"];
     if (dst->connected_to (name)==enable) return;
-    require ((enable ? io->connect (dst,name) : io->disconnect (dst,name))==0,"patch_failed");
-    owner.await ([&] { return dst->connected_to (name)==enable; },"detector connection timeout");
+    require (external_patch (io,dst,name,enable),"patch_failed");
     port_hint (*fx->extra_xml (port_hints_node,true),true,false,i,name,enable);
     session.set_dirty ();
     ++revision;

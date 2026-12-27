@@ -1834,6 +1834,9 @@ fn edit_hint(code: &str) -> Option<&'static str> {
         "pin_memory_empty" => "Сначала сохраните схему в эту ячейку",
         "bundle_changed" => "Не удалось вернуть все связи группы. Нажмите F5 и проверьте матрицу",
         "port_unavailable" => "Порт недоступен. Нажмите F5 и проверьте всю группу",
+        "disarm_filter" => "Перед сменой каналов MIDI снимите готовность к записи",
+        "release_keys" => "Сначала отпустите все клавиши MIDI",
+        "invalid_midi_filter" => "Выберите каналы MIDI-дорожки. Для перевода нужен один канал",
         "strict_wiring" => {
             "Для смены режима нужны автоматические моно- или стереовставки без боковых цепей и стереовыход полосы"
         }
@@ -2161,6 +2164,12 @@ impl Job {
                         Err(engine_error) if engine_error.downcast_ref::<engine::Error>().is_some_and(|e|
                             matches!(e,engine::Error::Rejected{code,..} if code == "stop_first")) && !recording => {
                             "Сначала остановите воспроизведение пробелом".into()
+                        }
+                        Err(e) if !recording && matches!(e.downcast_ref::<engine::Error>(),
+                            Some(engine::Error::Rejected{code,..}) if code=="bank_changed") => {
+                            d.state.ports = d.engine.live_ports()?;
+                            d.state.music = Arc::new(d.engine.music(&d.state.snap.version)?);
+                            "Входы изменились. Проверьте подключения и выберите группу заново".into()
                         }
                         Err(e) if !recording && matches!(e.downcast_ref::<engine::Error>(),
                             Some(engine::Error::Rejected{code,..}) if matches!(code.as_str(),"no_output"|"no_input"|"output_connect")) => {

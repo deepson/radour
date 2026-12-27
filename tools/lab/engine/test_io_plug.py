@@ -48,7 +48,13 @@ def exercise(call,invoke,key,click,wait_view,wait_for,page,view,shot,voice,reope
     args={}
     for input in (True,False):
         spec=dict(route=rid,input=input,channel=0)
-        call("console.io_add",**spec)
+        if input:
+            click(342,183)
+            shot("quick-add")
+            click(486,223)
+            time.sleep(.45)
+        else:
+            call("console.io_add",**spec)
         p=point(input)
         args[input]=dict(**spec,slot=p["slot"])
         assert not p["connected"] and p["value"]==0
@@ -76,6 +82,7 @@ def exercise(call,invoke,key,click,wait_view,wait_for,page,view,shot,voice,reope
         banks["column"]=data["targets_list"].index(name if input else "KeyProbe:measure")
         selected=call("workspace.connections",**banks)["connections"]
         assert not selected["connected"] and selected["remembered"]==remembered,selected
+        assert selected["via"]==dict(slot=args[input]["slot"],uri="urn:ardour:a-eq",value=-6.),selected
         key("Return")
         wait_view(lambda v:v["connections"] and v["connections"]["connected"])
         assert point(input)["connected"],point(input)
@@ -86,7 +93,13 @@ def exercise(call,invoke,key,click,wait_view,wait_for,page,view,shot,voice,reope
     for input in (True,False):
         click(342,183 if input else 977)
         shot("quick-in" if input else "quick-out")
+        click(475,248 if input else 661)
+        time.sleep(.45)
+        assert point(input)["value"]==-12. and point(not input)["value"]==-6.,point(input)
+        call("edit.undo")
+        assert point(input)["value"]==-6. and point(input)["connected"]
         key("Escape")
+    print("PASS quick picker edits only its own JACK stage, undo preserves both external taps",flush=True)
     call("console.monitor",route=rid,choice=1,scope="single",routes=[])
     call("workspace.record_target",route=rid)
     call("transport.seek",frame=112000)

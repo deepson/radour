@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """IO-03. Route through an independent JACK client, capture and replay."""
 from pathlib import Path
+import array
 import subprocess as sp
 import time
 
@@ -32,6 +33,13 @@ def exercise(call, key, wait_view, wait_for, children):
     toggle(False,True)
     key("Escape")
     assert not any(t["midi_patch"] for t in call("console.snapshot")["strips"])
+    def select(source,mask):
+        call("console.midi_filter",route=piano,source=source,mode="filter",mask=mask)
+
+    # The source clip is on channel 1, but the client only receives 16.
+    # It returns notes/CCs on 6 mixed with simultaneous extras on 9.
+    call("console.midi_filter",route=keys,source="playback",mode="force",mask=32768)
+    select("input",32)
     call("workspace.record_target",route=piano)
     call("transport.seek",frame=0)
     key("space",shift=True)
@@ -43,7 +51,8 @@ def exercise(call, key, wait_view, wait_for, children):
     wait_view(lambda v:v["midi_take"] is None and not v["busy"])
     take,=[c for c in call("music.snapshot")["clips"] if c["track"]==piano]
     print("RESULT external take",take["notes"][:11],[cc for cc in take["cc"] if cc[2] in (32,72)],flush=True)
-    assert all(n[4]==5 for n in take["notes"])
+    assert all(n[4]==5 and n[1]!=24 for n in take["notes"])
+    assert not any(cc[1]==73 and cc[3]==8 for cc in take["cc"])
     # Align to the second onset so that the loop's whole-buffer latency is
     # independent of PipeWire quantum and of the transport's first cycle.
     seq=[]
@@ -62,5 +71,46 @@ def exercise(call, key, wait_view, wait_for, children):
     time.sleep(.75)
     call("transport.play",playing=False)
     wait_for(playing=False)
+    # Listen only to the recorded track, with the JACK client gone.
+    # Prove the native MIDI input pin gates the audio, independently of
+    # the channel/CC assertions above and of transport state alone.
+    def synth():
+        strip=next(t for t in call("console.snapshot")["strips"] if t["id"]==piano)
+        return next(p for p in strip["slots"] if p["kind"]=="instrument")
+
+    def render(label):
+        call("export.start",label=label,start=0,end=96000,format="wav",bits=32,
+             normalize=False,peak=-1.,dither=False,routes=[piano])
+        for _ in range(160):
+            job=call("session.status")["export"]
+            if job and job["state"]!="running":break
+            time.sleep(.075)
+        assert job["state"]=="finished",job
+        path,=Path("exports").glob(f"dawlab-*/Studio/export/{label}/*.wav")
+        data=array.array("f",sp.check_output(["ffmpeg","-v","error","-nostdin","-i",path,
+                                             "-map","0:a:0","-f","f32le","-"],timeout=8))
+        assert len(data)==96000*2
+        # Exclude any release tail left by the preceding transport stop.
+        return max(map(abs,data[96000:]))
+
+    fx=synth()
+    assert fx["pins"]["midi"]["incoming"]==[[0]],fx
+    dry=render("Recorded")
+    select("playback",1)
+    assert synth()["pins"]==fx["pins"]
+    filtered=render("Filtered")
+    call("edit.undo")
+    assert next(c for c in call("music.snapshot")["clips"] if c["track"]==piano)==take
+    call("console.pin_wire",route=piano,slot=fx["id"],type="midi",path="in",
+         instance=0,pin=0,channel=0,enabled=False)
+    assert synth()["pins"]["midi"]["incoming"]==[[None]]
+    missing=render("Unplugged")
+    call("edit.undo")
+    assert synth()["pins"]==fx["pins"]
+    restored=render("Restored")
+    print("RESULT recorded MIDI stem peaks",dry,filtered,missing,restored,flush=True)
+    assert min(dry,restored)>.001 and max(filtered,missing)<1.e-6
+    filters=next(t["midi_filter"] for t in call("console.snapshot")["strips"] if t["id"]==piano)
+    assert filters["input"]==dict(mode="filter",mask=32) and filters["playback"]["mode"]=="all"
     call("session.save")
-    print("PASS virtual sequencer, captured transposed MIDI, channel, CC, timing, replay without loop",flush=True)
+    print("PASS MIDI 1→16, return 6+9, record only 6, transposition, CC, timing, replay and stem silence",flush=True)

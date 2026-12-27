@@ -119,6 +119,7 @@ impl Side {
 pub(super) enum Picker {
     Pan(String),
     Meter(String, bool, bool),
+    MidiFilter(String, bool),
     Record(String),
     Take(String),
     Ports(String, Side, u32),
@@ -372,6 +373,7 @@ impl Live {
         };
         let id = match picker {
             Picker::Pan(id)
+            | Picker::MidiFilter(id, ..)
             | Picker::Meter(id, ..)
             | Picker::Record(id)
             | Picker::Take(id)
@@ -432,6 +434,95 @@ impl Live {
             );
         };
         match picker {
+            Picker::MidiFilter(_, input) => {
+                let Some(filters) = &route.midi_filter else {
+                    return div();
+                };
+                title("Каналы MIDI");
+                for (capture, text) in [(true, "Вход до записи"), (false, "Воспроизведение")]
+                {
+                    let pick = Picker::MidiFilter(id.clone(), capture);
+                    tabs = tabs.child(
+                        tool(
+                            cx,
+                            ("midi-source", capture as usize),
+                            text,
+                            capture == *input,
+                            move |v, _, _| v.pick(pick.clone(), at),
+                        )
+                        .flex_1(),
+                    );
+                }
+                let selection = if *input {
+                    &filters.input
+                } else {
+                    &filters.playback
+                };
+                let source = if *input { "input" } else { "playback" };
+                let mask = if selection.mode == "all" {
+                    u16::MAX
+                } else {
+                    selection.mask
+                };
+                let write = |route: &str, mode: &str, mask: u16| {
+                    Action::Console(json!({
+                        "op":"console.midi_filter","route":route,"source":source,"mode":mode,"mask":mask
+                    }))
+                };
+                let mut modes = pack().h(px(25.)).px_1();
+                for (mode, text, target) in [
+                    ("all", "Все", u16::MAX),
+                    ("filter", "Пропускать", mask),
+                    ("force", "Перевести на", 1 << mask.max(1).trailing_zeros()),
+                ] {
+                    let action = write(id, mode, target);
+                    modes = modes.child(
+                        tool(cx, mode, text, selection.mode == mode, move |v, _, _| {
+                            if !v.waiting {
+                                v.send(action.clone());
+                            }
+                        })
+                        .flex_1(),
+                    );
+                }
+                entries.push(modes);
+                for first in [0, 8] {
+                    let mut row = pack().h(px(25.)).px_1();
+                    for i in first..first + 8 {
+                        let bit = 1u16 << i;
+                        let force = selection.mode == "force";
+                        let single = write(id, if force { "force" } else { "filter" }, bit);
+                        let toggle = write(id, "filter", mask ^ bit);
+                        let choose = force || selection.mode == "all";
+                        row = row.child(
+                            tool(
+                                cx,
+                                ("midi-channel", i as usize),
+                                (i + 1).to_string(),
+                                mask & bit != 0,
+                                move |v, w, _| {
+                                    if !v.waiting {
+                                        v.send(if choose || w.modifiers().shift {
+                                            single.clone()
+                                        } else {
+                                            toggle.clone()
+                                        });
+                                    }
+                                },
+                            )
+                            .flex_1(),
+                        );
+                    }
+                    entries.push(row);
+                }
+                let hint = match selection.mode.as_str() {
+                    "all" => "Нажмите номер, чтобы оставить один канал",
+                    "force" => "Ноты и контроллеры пойдут на один канал",
+                    _ if mask == 0 => "Ни один канал не проходит",
+                    _ => "Shift и номер оставят один канал",
+                };
+                entries.push(label(hint, MUTED).pl_1().text_size(px(11.)).h(px(25.)));
+            }
             Picker::Meter(_, all, expanded) => {
                 title(if *all {
                     "Все индикаторы"
@@ -1138,6 +1229,7 @@ impl Live {
                 };
                 title(&slot.name);
                 let bus = route.bus;
+                let midi_filter = route.midi_filter.as_ref();
                 let pre = route
                     .slots
                     .iter()
@@ -1148,7 +1240,11 @@ impl Live {
                     tool(
                         cx,
                         "more-inserts",
-                        "＋ Добавить плагин…",
+                        if slot.kind == "instrument" && midi_filter.is_some() {
+                            "＋ Плагин…"
+                        } else {
+                            "＋ Добавить плагин…"
+                        },
                         false,
                         move |v, _, _| v.pick(Picker::Plugins(route.clone(), false), at),
                     )
@@ -1372,6 +1468,17 @@ impl Live {
                     }
                 }
                 if slot.kind == "instrument" && slot.pins.is_some() && !slot.frozen && !bus {
+                    if let Some(filters) = midi_filter {
+                        let pick = Picker::MidiFilter(id.clone(), false);
+                        let active = filters.playback.mode != "all" || filters.input.mode != "all";
+                        tabs = tabs.child(tool(
+                            cx,
+                            "midi-filter",
+                            "Каналы",
+                            active,
+                            move |v, _, _| v.pick(pick.clone(), at),
+                        ));
+                    }
                     let change = match slot.uri.as_str() {
                         "urn:dawlab:octet" => {
                             Some(("ACE Reasonable Synth · 2 выхода", "reasonable", 2))
@@ -1605,12 +1712,25 @@ impl Live {
                 });
                 let mut ports = pack().id("port-tabs").overflow_x_scroll().flex_1();
                 for n in 0..channels {
+                    let route_has_eq = route
+                        .io_processors
+                        .iter()
+                        .any(|fx| fx.input == side.input && fx.channel == n);
                     let route = id.clone();
                     let input = side.input;
                     ports = ports.child(tool(
                         cx,
                         ("port", n as usize),
-                        format!("{} {}", if input { "Вх." } else { "Вых." }, n + 1),
+                        format!(
+                            "{} {}{}",
+                            if input { "Вх." } else { "Вых." },
+                            n + 1,
+                            if !side.midi && route_has_eq {
+                                " EQ"
+                            } else {
+                                ""
+                            }
+                        ),
                         n == *ch,
                         move |v, _, _| {
                             v.pick(
@@ -1625,6 +1745,57 @@ impl Live {
                     ));
                 }
                 tabs = tabs.child(ports);
+                if side.midi
+                    && !apps
+                    && !route.frozen
+                    && let Some(filters) = &route.midi_filter
+                {
+                    let pick = Picker::MidiFilter(id.clone(), side.input);
+                    let active = if side.input {
+                        filters.input.mode != "all"
+                    } else {
+                        filters.playback.mode != "all"
+                    };
+                    tabs = tabs.child(tool(
+                        cx,
+                        "midi-filter",
+                        "Каналы",
+                        active,
+                        move |v, _, _| v.pick(pick.clone(), at),
+                    ));
+                }
+                if !route.master
+                    && !route.foldback
+                    && !side.midi
+                    && !apps
+                    && *ch < channels
+                    && !route
+                        .io_processors
+                        .iter()
+                        .any(|fx| fx.input == side.input && fx.channel == *ch)
+                {
+                    let route = id.clone();
+                    let input = side.input;
+                    let channel = *ch;
+                    let hint = if input {
+                        "Добавить ACE EQ до записи"
+                    } else {
+                        "Добавить ACE EQ после полосы"
+                    };
+                    tabs = tabs.child(
+                        tool(cx, "port-add-eq", "＋ EQ", false, move |v, _, _| {
+                            if !v.waiting {
+                                v.floating = None;
+                                v.send(Action::Console(
+                                    json!({"op":"console.io_add","route":route,
+                                "input":input,"channel":channel}),
+                                ));
+                            }
+                        })
+                        .flex_none()
+                        .tooltip(move |_, app| app.new(|_| icons::Hint(hint.into())).into()),
+                    );
+                }
                 if !route.master {
                     let other = if apps {
                         Picker::Ports(id.clone(), side, *ch)
@@ -1659,6 +1830,17 @@ impl Live {
                 if !apps && side.input && !side.midi && !route.master && (2..=8).contains(&channels)
                 {
                     let wired = mixer::take_ports(route);
+                    // The JACK graph can change outside our revision history,
+                    // including between drawing this entry and clicking it.
+                    let expected: Vec<_> = (0..channels)
+                        .map(|ch| {
+                            route
+                                .external_in
+                                .iter()
+                                .find(|(i, _)| *i == ch)
+                                .map_or("", |(_, p)| p.as_str())
+                        })
+                        .collect();
                     for bank in s
                         .ports
                         .inputs
@@ -1676,17 +1858,62 @@ impl Live {
                             format!("{channels} вх.   {first} … {last}")
                         };
                         let device = bank[0].split(':').next().unwrap_or_default();
+                        let replace = expected
+                            .iter()
+                            .zip(bank)
+                            .any(|(old, new)| !old.is_empty() && *old != new);
+                        let prefix = if replace {
+                            "Заменить на "
+                        } else {
+                            ""
+                        };
                         add(
-                            format!("{name}   ·   {device}"),
+                            format!("{prefix}{name}   ·   {device}"),
                             on,
                             Action::Console(
-                                json!({"op":"device.input_bank","route":route.id,"ports":bank,"enabled":!on}),
+                                json!({"op":"device.input_bank_checked","route":route.id,
+                                       "ports":bank,"enabled":!on,"expected":expected}),
                             ),
                         );
                     }
                 }
                 if *ch < channels {
                     let mut missing = Vec::new();
+                    if !route.master && !route.foldback && !side.midi {
+                        let input = side.input;
+                        let channel = *ch;
+                        let point = route
+                            .io_processors
+                            .iter()
+                            .find(|p| p.input == input && p.channel == channel);
+                        let when = if input {
+                            "до записи"
+                        } else {
+                            "после полосы"
+                        };
+                        if let Some(p) = point {
+                            title(&format!("EQ {:+.0} дБ", p.value));
+                            let slot = &p.slot;
+                            if !apps {
+                                for gain in [-12., -6., 0., 6.] {
+                                    add(
+                                        format!("ACE EQ {when} · {gain:+.0} дБ"),
+                                        (p.value - gain).abs() < 0.001,
+                                        Action::Console(
+                                            json!({"op":"console.io_level","route":id,"input":input,"channel":channel,"slot":slot,"value":gain}),
+                                        ),
+                                    );
+                                }
+                                add(
+                                    "Убрать ACE EQ с порта".into(),
+                                    false,
+                                    Action::Console(
+                                        json!({"op":"console.io_remove","route":id,"input":input,"channel":channel,"slot":slot}),
+                                    ),
+                                );
+                            }
+                        }
+                    }
                     for &page in if apps { &[2][..] } else { &[1, 0][..] } {
                         for row in matrix::endpoints(s, route, side, page, *ch..*ch + 1) {
                             if let Some((on, action)) = row.cells.into_iter().next() {
@@ -1702,48 +1929,6 @@ impl Live {
                             } else {
                                 missing.push(label(row.label, MUTED).h(px(25.)).truncate());
                             }
-                        }
-                    }
-                    if !route.master && !route.foldback && !side.midi {
-                        let input = side.input;
-                        let channel = *ch;
-                        let point = route
-                            .io_processors
-                            .iter()
-                            .find(|p| p.input == input && p.channel == channel);
-                        let when = if input {
-                            "до записи"
-                        } else {
-                            "после полосы"
-                        };
-                        if let Some(p) = point {
-                            title(&format!("ACE EQ {when} · {:+.1} дБ", p.value));
-                            let slot = &p.slot;
-                            if !apps {
-                                for gain in [-12., -6., 0., 6.] {
-                                    add(
-                                        format!("ACE EQ · {gain:+.0} дБ"),
-                                        (p.value - gain).abs() < 0.001,
-                                        Action::Console(
-                                            json!({"op":"console.io_level","route":id,"input":input,"channel":channel,"slot":slot,"value":gain}),
-                                        ),
-                                    );
-                                }
-                                add(
-                                    "Убрать ACE EQ с порта".into(),
-                                    false,
-                                    Action::Console(
-                                        json!({"op":"console.io_remove","route":id,"input":input,"channel":channel,"slot":slot}),
-                                    ),
-                                );
-                            }
-                        } else if !apps {
-                            add(
-                                format!("＋ ACE EQ {when}"),
-                                false,
-                                Action::Console(json!({"op":"console.io_add",
-                                "route":id,"input":input,"channel":channel})),
-                            );
                         }
                     }
                     entries.extend(missing);

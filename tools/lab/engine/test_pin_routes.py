@@ -86,6 +86,20 @@ def exercise(call, invoke, wait_for, click, control, launch, app, children, widt
     rev = revision()
     assert invoke("console.instrument", **target, instrument="reasonable",outputs=2)["isError"]
     assert strip("Octet") == track and revision() == rev
+    # Native channel selectors precede the synth. Its downstream compressor
+    # should follow the new output width without changing the selectors.
+    for source,mode,mask in [("input","force",32),("playback","filter",32768)]:
+        call("console.midi_filter",route=original["id"],source=source,mode=mode,mask=mask)
+    filters=dict(input=dict(mode="force",mask=32),playback=dict(mode="filter",mask=32768))
+    assert strip("Keys")["midi_filter"]==filters
+    call("edit.undo")
+    assert strip("Keys")["midi_filter"]["playback"]==original["midi_filter"]["playback"]
+    rev=revision()
+    for mode,mask in [("force",3),("force",0),("all",1),("filter",-1),("filter",65536)]:
+        assert invoke("console.midi_filter",route=original["id"],source="input",mode=mode,mask=mask)["isError"]
+    assert revision()==rev
+    call("edit.redo")
+    assert strip("Keys")["midi_filter"]==filters
     call("console.insert",route=original["id"],uri="urn:ardour:a-comp",post=False)
     before = strip("Keys")
     synth, compressor = before["slots"][:2]
@@ -94,6 +108,7 @@ def exercise(call, invoke, wait_for, click, control, launch, app, children, widt
     assert invoke("console.instrument", **dict(arg,outputs=2))["isError"]
     call("console.instrument", **arg)
     changed = strip("Keys")
+    assert changed["midi_filter"]==filters
     replacement, adapted = changed["slots"][:2]
     assert replacement["uri"]=="urn:dawlab:octet" and replacement["pins"]==initial
     assert adapted["id"]==compressor["id"] and adapted["instances"]==16
@@ -133,7 +148,8 @@ def exercise(call, invoke, wait_for, click, control, launch, app, children, widt
             break
         call("edit.undo")
     assert strip("Keys")["slots"]==original["slots"]
-    print("PASS replace synth with Octet and back, adapt ACE, retain stereo pair and protect wired stems",flush=True)
+    assert strip("Keys")["midi_filter"]==filters
+    print("PASS replace synth with Octet and back, preserve channel filters, adapt ACE and protect wired stems",flush=True)
 
     midi = dict(**target, type="midi", path="in", instance=0, pin=0, channel=0)
     call("console.pin_wire", **midi, enabled=False)
@@ -159,6 +175,14 @@ def exercise(call, invoke, wait_for, click, control, launch, app, children, widt
     shot("octet-mixer")
     click(455,203,3)
     shot("octet-menu")
+    click(652,243)
+    shot("octet-channels")
+    click(648,295)
+    assert strip("Octet")["midi_filter"]["playback"]==dict(mode="filter",mask=32),strip("Octet")["midi_filter"]
+    call("edit.undo")
+    assert strip("Octet")["midi_filter"]==track["midi_filter"]
+    click(40,140)
+    click(455,203,3)
     click(706,243)
     shot("octet-wiring")
     control(True, b"Shift_L")
@@ -395,7 +419,16 @@ def exercise(call, invoke, wait_for, click, control, launch, app, children, widt
         end
         check()
         local found=false
+        local channels=false
         for _,r in ipairs(daw.console.snapshot({}).strips) do
+            if r.name=="Keys" then
+                local f=r.midi_filter
+                assert(f.input.mode=="force" and f.input.mask==32)
+                assert(f.playback.mode=="filter" and f.playback.mask==32768)
+                daw.console.midi_filter({route=r.id,source="input",mode="all",mask=65535})
+                daw.console.midi_filter({route=r.id,source="input",mode="force",mask=32})
+                channels=true
+            end
             if r.id==a.route then
                 for _,p in ipairs(r.slots) do
                     if p.uri=="urn:ardour:a-comp" then
@@ -409,7 +442,7 @@ def exercise(call, invoke, wait_for, click, control, launch, app, children, widt
                 end
             end
         end
-        assert(found)
+        assert(found and channels)
         daw.console.pin_default(a)
         assert(read().outgoing[1][1]==0)
         local m={route=a.route,slot=a.slot,type="audio",instances=1,incoming={},outgoing={},thru={}}

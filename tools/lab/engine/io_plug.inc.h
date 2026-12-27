@@ -213,10 +213,7 @@ void edit_io_plug (Strip const& r,Json const& a,uint64_t& revision) {
     require (enable ? !p->connected () : p->connected_to (name),"patch_conflict");
     // Prevent double monitoring at the same endpoint.
     require (!enable || !(input ? r->input () : r->output ())->audio (ch)->connected_to (name),"patch_conflict");
-    require (!(enable ? io->connect (p,name) : io->disconnect (p,name)),"patch_failed");
-    owner.await ([&]{return p->connected_to (name)==enable ||
-           !session.engine ().port_engine ().get_port_by_name (name);},"port effect connection timeout");
-    require (p->connected_to (name)==enable,"patch_failed");
+    require (external_patch (io,p,name,enable),"patch_failed");
     auto hints=r->extra_xml ("RadourIOPorts",true);
     hints->remove_nodes_and_delete ("slot",id);
     if (enable) {
