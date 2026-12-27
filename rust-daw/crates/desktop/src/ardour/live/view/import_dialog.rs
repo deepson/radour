@@ -3,7 +3,7 @@
 //! The picker and native DnD are local capabilities.
 use super::super::import_audio::{
     Batch, MidiOptions,
-    channels::{Channels, supported},
+    channels::{Channels, Preview, supported},
     midi_info, midi_path, streams,
 };
 use super::*;
@@ -12,6 +12,7 @@ use daw_lab_audio::wave::resample::Quality;
 mod audio;
 mod channels;
 use audio::Audio;
+use channels::Width;
 
 pub(super) struct Dialog {
     token: Arc<()>,
@@ -27,6 +28,8 @@ pub(super) struct Dialog {
     inspected: Option<PathBuf>,
     audio: Audio,
     channels: Channels,
+    width: Width,
+    checking_width: bool,
     probing: bool,
     start: i64,
     head: i64,
@@ -77,6 +80,7 @@ impl Dialog {
             "bwf": self.stamped(), "at": (!self.stamped()).then(|| self.at()),
             "midi": self.midi(), "stream": self.audio.status(), "quality": quality,
             "channel_mode": mode, "channel": channel, "channel_error": self.channel_error(),
+            "channel_probe": self.width.status(),
             "summary": self.summary, "split": self.options.split,
             "instrument": if self.options.bare { "none" } else { "reasonable" }
         })
@@ -135,7 +139,7 @@ impl Dialog {
             );
         }
         let count = self.checked.len();
-        let submit = count > 0 && self.audio.can_submit() && self.channel_error().is_none();
+        let submit = count > 0 && self.audio.can_submit() && self.channels_ready();
         let choices = self.choices.len();
         let cursor = if choices == 0 { 0 } else { self.cursor + 1 };
         if choices == 0 {
@@ -198,6 +202,8 @@ impl Dialog {
         }
         let hint = if let Some(message) = self.channel_error() {
             message
+        } else if !self.channels_ready() {
+            "Проверяю число каналов…"
         } else if self.audio.active() && self.note.is_empty() {
             self.audio.hint()
         } else if self.stamped() && self.note.is_empty() {
@@ -443,6 +449,7 @@ impl Dialog {
 impl Live {
     fn refresh_import(&mut self, cx: &mut Context<Self>) {
         self.refresh_audio(cx);
+        self.refresh_width(cx);
         let Some(d) = &mut self.import_dialog else {
             return;
         };
@@ -554,6 +561,8 @@ impl Live {
             inspected: None,
             audio: Audio::None,
             channels: Channels::Native,
+            width: Width::None,
+            checking_width: false,
             probing: false,
             lane_midi,
             start: s.snap.session.start,
@@ -633,6 +642,7 @@ impl Live {
             midi: None,
             stream: None,
             channels: Channels::Native,
+            preview: None,
             track,
             at,
         })
@@ -651,19 +661,17 @@ impl Live {
             self.pick_audio(cx);
             return;
         }
-        if d.channel_error().is_some() {
+        if !d.channels_ready() {
             return;
         }
         let channels = d.channels;
         let track = d.dest();
         let at = d.at();
-        let files = d
-            .choices
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| d.checked.contains(i))
-            .map(|(_, p)| p.clone())
-            .collect::<Vec<_>>();
+        let files = d.selected_paths();
+        let preview = match (&d.width, channels) {
+            (Width::Ready(p), Channels::Split | Channels::Mono(_)) => Some(p.clone()),
+            _ => None,
+        };
         let midi = d.midi().then_some(d.options);
         // Never send a container through the legacy first-track path on error.
         let Ok(stream) = d.audio.confirmed(&files) else {
@@ -691,6 +699,7 @@ impl Live {
                 stamped,
                 stream,
                 channels,
+                preview,
             });
         } else {
             self.drop_audio(&files, track, at);

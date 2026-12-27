@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use super::{Audio, Channels, Dialog, Pick};
+use super::{Audio, Channels, Dialog, Pick, Width};
 use crate::ardour::live::import_audio::MidiOptions;
 use daw_lab_audio::wave::resample::Quality;
 use serde_json::json;
@@ -25,6 +25,8 @@ fn dialog() -> Dialog {
         inspected: None,
         audio: Audio::None,
         channels: Channels::Native,
+        width: Width::None,
+        checking_width: false,
         probing: false,
         start: 0,
         head: 120000,

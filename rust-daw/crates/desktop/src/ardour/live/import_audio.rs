@@ -18,6 +18,7 @@ pub(super) struct Batch {
     pub stamped: bool,
     pub stream: Option<streams::Pick>,
     pub channels: Channels,
+    pub preview: Option<Arc<channels::Preview>>,
 }
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct MidiOptions {
@@ -198,6 +199,7 @@ impl Desk {
         Ok(Batch {
             stream: None,
             channels: Channels::Native,
+            preview: None,
             stamped,
             quality: match a.get("quality").and_then(Value::as_str) {
                 Some("standard") => Some(Quality::Standard),
@@ -261,6 +263,12 @@ impl Desk {
                 return Err("Выберите один контейнер и одну звуковую дорожку".into());
             }
             vec![stream.stage(&batch.files[0], tmp.path())?]
+        } else if batch.channels != Channels::Native {
+            let preview = batch.preview.as_ref().ok_or("Проверьте каналы заново")?;
+            preview.check(&batch.files)?;
+            let files = stage(tmp.path(), &batch.files)?;
+            preview.check(&batch.files)?;
+            files
         } else {
             stage(tmp.path(), &batch.files)?
         };
