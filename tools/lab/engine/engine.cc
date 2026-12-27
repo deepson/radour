@@ -1536,6 +1536,7 @@ public:
 		if (verify) {
 			ops.push_back ("session.open_render_copy");
 			ops.push_back ("export.start");
+			ops.push_back ("export.smf");
 			ops.push_back ("export.cancel");
 			ops.push_back ("export.poll");
 		}

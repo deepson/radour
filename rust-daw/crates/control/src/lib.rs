@@ -298,6 +298,12 @@ impl Surface {
                     "dither":{"type":"boolean"},"label":{"type":"string","minLength":1,"maxLength":96}}),
                 ),
                 (
+                    "export.smf",
+                    "Combine MIDI outputs in one file at the chosen PPQN. Type 0 merges ports in request order. Type 1 keeps one track per output and a conductor track. Includes the session tempo and meter in the sample interval [start,end). Requires stepped tempos without BBT markers. Channels are preserved. Watch session.status.export for the resulting file.",
+                    json!({"start":frame,"end":frame,"routes":{"type":"array","minItems":1,"maxItems":32,"uniqueItems":true,"items":id},
+                    "smf_type":int(0,1),"ppqn":int(24,32767),"label":{"type":"string","minLength":1,"maxLength":96}}),
+                ),
+                (
                     "export.midi",
                     "Export MIDI from each named single MIDI output into its own Standard MIDI File. Provide a stopped session, one to 32 distinct routes, a sample interval [start,end), and a folder label. This exports events at the output, not instrument audio. Watch session.status.export for completion.",
                     json!({"start":frame,"end":frame,"routes":{"type":"array","minItems":1,"maxItems":32,"items":id},
@@ -2414,7 +2420,7 @@ mod live_catalog {
     #[test]
     fn no_remote_arming_and_strict_live_values() {
         let tools = Surface::Live.catalog();
-        assert_eq!(tools.len(), 405);
+        assert_eq!(tools.len(), 406);
         let bits = json!({"type":"integer","enum":[16,24,32]});
         assert!(Tool::valid_field(&bits, &json!(24)));
         for invalid in [json!(17), json!("24"), json!(24.5)] {

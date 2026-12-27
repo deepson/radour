@@ -1631,7 +1631,7 @@ impl Desk {
                 "export.loudness" => Action::Export(Some(
                     json!({"format":"analysis","start":a["start"],"end":a["end"]}),
                 )),
-                "export.midi" => {
+                "export.midi" | "export.smf" => {
                     let mut plan = a;
                     plan["format"] = json!("midi");
                     Action::Export(Some(plan))

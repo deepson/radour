@@ -327,6 +327,9 @@ pub struct Loudness {
 }
 #[derive(Clone, Debug, Deserialize, serde::Serialize)]
 pub struct ExportReport {
+    /// Private response from the offline worker. Consumed before publishing.
+    #[serde(default, skip_serializing)]
+    pub smf_map: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub measurement: Option<Loudness>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

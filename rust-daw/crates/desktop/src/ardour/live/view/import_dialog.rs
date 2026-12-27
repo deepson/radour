@@ -262,7 +262,7 @@ impl Dialog {
                                 }
                             },
                         ))
-                        .child(label("Темп сессии", MUTED).pl_1()),
+                        .child(label("Темп и размер сессии сохраняются", MUTED).pl_1()),
                 )
             })
             .when(self.target != 2, |b| {
@@ -413,8 +413,21 @@ impl Live {
                         .tempo_us
                         .map(|t| format!("    ·    {:.1} BPM", 60_000_000. / f64::from(t)))
                         .unwrap_or_default();
+                    let meter = p
+                        .meter
+                        .map(|(n, d)| format!(" · {n}/{d}"))
+                        .unwrap_or_default();
+                    let tempo = if p.tempos > 1 || p.meters > 1 {
+                        format!(
+                            "{tempo}{meter} · смен темпа {}, размера {}",
+                            p.tempos.saturating_sub(1),
+                            p.meters.saturating_sub(1)
+                        )
+                    } else {
+                        format!("{tempo}{meter}")
+                    };
                     format!(
-                        "MIDI тип {}    ·    Дорожек {}    ·    Каналы {}    ·    {} PPQN{}",
+                        "MIDI {} · Дорожек {} · Каналы {} · {} PPQN{}",
                         p.format, p.tracks, used, p.ppqn, tempo
                     )
                 })

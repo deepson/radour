@@ -5960,6 +5960,11 @@ def test_window():
                     assert script.wait(timeout=12)==0
                     print("PASS two sidechain ports, measured ducking, rendered undo, redo, Lua reopen",flush=True)
                     return
+                if os.getenv("SMF")=="1":
+                    from runpy import run_path
+                    run_path("/smf.py")["exercise"](
+                        call,invoke,key,view,wait_view,children,click,width,app,launch,references,shot,control)
+                    return
                 if os.getenv("MIDI_EXPORT")=="1" or os.getenv("MIDNAM")=="1" or os.getenv("MIDI_EXPRESSION")=="1" or os.getenv("MPE")=="1":
                     def status():return call("session.status")
                     def completed():
@@ -17995,6 +18000,7 @@ def run():
     parser.add_argument("--aux-pan",action="store_true",help="Independent stereo sends and pre/post stem levels")
     parser.add_argument("--ace-ducking",action="store_true",help="Voice bus, aux reverb and external key with bundled ACE effects")
     parser.add_argument("--midi-export",action="store_true")
+    parser.add_argument("--smf",action="store_true",help="SMF 0/1 exchange, PPQN and session tempo/meter maps")
     parser.add_argument("--overview",action="store_true")
     parser.add_argument("--editor-views",action="store_true")
     parser.add_argument("--region-fx",action="store_true")
@@ -18145,7 +18151,7 @@ def run():
         parser.error("--pin-routing requires --music --launcher --dpi 2")
     if args.record_formats: args.stereo_take=True
     if args.dense:args.motion=True
-    if args.repeat or args.silence or args.pins or args.follows or args.strokes or args.splice or args.waves or args.timefx or args.switches or args.monitoring or args.exports or args.browser or args.bounce or args.cycle or args.punch or args.laps or args.trace or args.onsets or args.nudge or args.properties or args.menus or args.linked or args.cliplevel or args.crop or args.motion or args.grips or args.matrix or args.preferences or args.native_ui or args.command_menu or args.navigate or args.versions or args.import_audio or args.startup or args.analyzers or args.shuttle or args.fader_pass or args.midi_grid or args.bindings or args.cue_range or args.roles or args.sections or args.arrange or args.ducking or args.midi_export or args.overview or args.editor_views or args.region_fx or args.region_line or args.fx_slices or args.vcas or args.loudness or args.meter_scales or args.meterbridge or args.rta or args.meter_setup or args.fft or args.measurements or args.editors or args.panel_stack or args.inline_controls or args.desks or args.locations or args.plugin_load or args.virtual_keys or args.midi_take or args.midi_laps or args.midi_regions or args.fx_waves or args.fx_stereo or args.stereo_take or args.recorder or args.group_take or args.duplicate_tracks or args.remove_tracks or args.midi_bus or args.foldback or args.control_room or args.session_options or args.session_key or args.note_edit or args.piano_tools or args.response or args.response_bank or args.insert_pass or args.native_pass or args.insert_bank or args.knob_lanes or args.gain_strip or args.strip_pass or args.import_midi or args.live_graphs or args.plugin_manager or args.insert_chain or args.vst_bank or args.track_freeze or args.lsp_vst or args.record_lead or args.edges or args.groups or args.order or args.mixes or args.levels or args.ripple or args.playlists or args.strip_lanes or args.sends or args.strip or args.channels or args.takes or args.selections or args.objects or args.layers or args.tools or args.plugins: args.parity=True
+    if args.smf or args.repeat or args.silence or args.pins or args.follows or args.strokes or args.splice or args.waves or args.timefx or args.switches or args.monitoring or args.exports or args.browser or args.bounce or args.cycle or args.punch or args.laps or args.trace or args.onsets or args.nudge or args.properties or args.menus or args.linked or args.cliplevel or args.crop or args.motion or args.grips or args.matrix or args.preferences or args.native_ui or args.command_menu or args.navigate or args.versions or args.import_audio or args.startup or args.analyzers or args.shuttle or args.fader_pass or args.midi_grid or args.bindings or args.cue_range or args.roles or args.sections or args.arrange or args.ducking or args.midi_export or args.overview or args.editor_views or args.region_fx or args.region_line or args.fx_slices or args.vcas or args.loudness or args.meter_scales or args.meterbridge or args.rta or args.meter_setup or args.fft or args.measurements or args.editors or args.panel_stack or args.inline_controls or args.desks or args.locations or args.plugin_load or args.virtual_keys or args.midi_take or args.midi_laps or args.midi_regions or args.fx_waves or args.fx_stereo or args.stereo_take or args.recorder or args.group_take or args.duplicate_tracks or args.remove_tracks or args.midi_bus or args.foldback or args.control_room or args.session_options or args.session_key or args.note_edit or args.piano_tools or args.response or args.response_bank or args.insert_pass or args.native_pass or args.insert_bank or args.knob_lanes or args.gain_strip or args.strip_pass or args.import_midi or args.live_graphs or args.plugin_manager or args.insert_chain or args.vst_bank or args.track_freeze or args.lsp_vst or args.record_lead or args.edges or args.groups or args.order or args.mixes or args.levels or args.ripple or args.playlists or args.strip_lanes or args.sends or args.strip or args.channels or args.takes or args.selections or args.objects or args.layers or args.tools or args.plugins: args.parity=True
     if args.pcm and not args.workspace:
         parser.error("--pcm requires --workspace")
     with tempfile.TemporaryDirectory() as work:
@@ -18165,6 +18171,9 @@ def run():
         if args.workspace:
             assert args.launcher and not args.music
             shutil.copytree(args.fixture/"Studio",root/"Studio")
+            if args.smf:
+                from test_smf import prepare
+                prepare(root/"Studio"/"Studio.ardour")
             if args.stereo:
                 assert args.dpi==2 and not (args.pcm or args.montage or args.small)
                 stereo_session(root/"Studio")
@@ -18236,6 +18245,10 @@ def run():
                 (root/"jack-only").mkdir()
                 shutil.copyfile(studio/backends/"libjack_audiobackend.so",root/"jack-only/libjack_audiobackend.so")
                 cmd+=["--ro-bind",studio,"/gtk","--ro-bind",root/"jack-only","/gtk/"+backends]
+        if args.smf:
+            assert args.workspace and args.dpi==2
+            cmd += ["--ro-bind",Path(__file__).with_name("test_smf.py").resolve(),"/smf.py",
+                    "--setenv","SMF","1"]
         if args.note_inspector:
             cmd += ["--ro-bind",Path(__file__).with_name("test_note_inspector.py").resolve(),"/note_inspector.py",
                     "--setenv","NOTE_INSPECTOR","1"]
@@ -18486,7 +18499,7 @@ def run():
                 timeout += 30 * args.capture_takes
             if args.pin_routing or args.pin_channels:
                 timeout = 150
-            if args.midi_export or args.ducking:
+            if args.smf or args.midi_export or args.ducking:
                 proc=sp.run(cmd,stderr=sp.STDOUT,stdout=sp.PIPE,timeout=timeout)
                 sys.stdout.buffer.write(proc.stdout)
                 sys.stdout.flush()

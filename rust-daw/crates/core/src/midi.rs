@@ -1,6 +1,8 @@
 //! One-bar sketch and offline, multitrack piano-roll editor for metrical SMF.
+mod exchange;
 mod roll;
 mod smf;
+pub use exchange::SmfMap;
 use midly::{
     Format, Header, MetaMessage, MidiMessage, Smf, Timing, TrackEvent, TrackEventKind as Kind,
 };
@@ -19,6 +21,9 @@ pub struct SmfInfo {
     pub split_parts: usize,
     pub events: usize,
     pub tempo_us: Option<u32>,
+    pub tempos: usize,
+    pub meter: Option<(u8, u8)>,
+    pub meters: usize,
     pub ppqn: u16,
     pub ticks: u64,
 }
@@ -34,6 +39,9 @@ pub fn inspect_smf(bytes: &[u8]) -> Result<SmfInfo, Error> {
         split_parts: 0,
         events: 0,
         tempo_us: None,
+        tempos: 0,
+        meter: None,
+        meters: 0,
         ticks: 0,
     };
     for track in file.tracks {
@@ -47,8 +55,14 @@ pub fn inspect_smf(bytes: &[u8]) -> Result<SmfInfo, Error> {
                 }
                 smf::Message::Tempo(us) => {
                     info.tempo_us.get_or_insert(us);
+                    info.tempos += 1;
                 }
-                _ => {}
+                other => {
+                    if let Some(signature) = other.meter() {
+                        info.meter.get_or_insert(signature);
+                        info.meters += 1;
+                    }
+                }
             }
         }
         if channels != 0 {

@@ -31,7 +31,7 @@ fn source_order(index: u64) -> u64 {
 }
 
 const MAX_DELTA: u64 = 0x0fff_ffff;
-const MAX_EVENTS: usize = 1_000_000;
+pub(super) const MAX_EVENTS: usize = 1_000_000;
 pub(super) const MAX_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +50,18 @@ impl Message<'_> {
         };
         let mut id = mut_id;
         usize::from(*len) == id.len() + 2 && vlq(&mut id).is_ok() && id.is_empty()
+    }
+
+    pub fn meter(self) -> Option<(u8, u8)> {
+        let Self::Raw([0xff, 0x58, rest @ ..]) = self else {
+            return None;
+        };
+        let mut bytes = rest;
+        let _ = vlq(&mut bytes).ok()?;
+        match bytes {
+            [n, pow, _, _] if *n > 0 && *pow < 8 => Some((*n, 1 << pow)),
+            _ => None,
+        }
     }
 
     pub fn write(self, out: &mut Vec<u8>) {
@@ -111,7 +123,7 @@ fn vlq(input: &mut &[u8]) -> Result<u32, Error> {
     Err(Error::Invalid("VLQ exceeds four bytes"))
 }
 
-fn put_delta(output: &mut Vec<u8>, delta: u64) -> Result<(), Error> {
+pub(super) fn put_delta(output: &mut Vec<u8>, delta: u64) -> Result<(), Error> {
     if delta > MAX_DELTA {
         return Err(Error::Limit);
     }
