@@ -15,6 +15,7 @@
 //! Copyright (C) 2016 Tim Mayberry <mojofunk@gmail.com>
 use crate::automation::Curve;
 
+const MIN_LENGTH: i64 = 64;
 const FLOOR: f64 = 1e-7_f32 as f64;
 pub type Points = Vec<(i64, f64)>;
 
@@ -36,7 +37,7 @@ fn decay(len: i64, drop: f32) -> Points {
 /// Lengths start at 64 frames, as in AudioRegion::set_fade_in_length.
 /// No processing, window or active engine is needed.
 pub fn preset(len: i64, kind: &str, input: bool) -> Result<(Points, Points), &'static str> {
-    if !(64..=i64::MAX / 32).contains(&len) {
+    if !(MIN_LENGTH..=i64::MAX / 32).contains(&len) {
         return Err("fade length");
     }
     let mut points = match kind {
@@ -102,6 +103,8 @@ pub fn preset(len: i64, kind: &str, input: bool) -> Result<(Points, Points), &'s
 /// Reproduce timepos_t::scale: both the source and destination ends are
 /// integer superclock positions. The scaled control point is rounded to a
 /// tick, then floored to a sample. Preserve fractional knots for the spline.
+/// As in AudioRegion::set_fade_in_length/set_fade_out_length, a positive
+/// request shorter than 64 samples (anchored trim) still spans 64 samples.
 /// No partial updates if an imported curve or its timebase is invalid.
 pub fn resize(curve: &mut Curve, length: i64, clock: u64, rate: u32) -> Result<(), &'static str> {
     if length <= 0
@@ -125,7 +128,7 @@ pub fn resize(curve: &mut Curve, length: i64, clock: u64, rate: u32) -> Result<(
         }
     };
     let end = tick(curve.points.len() - 1);
-    let target = to_ticks(length);
+    let target = to_ticks(length.max(MIN_LENGTH));
     if end <= 0
         || target <= 0
         || end > i128::from(i64::MAX)
@@ -181,6 +184,34 @@ mod tests {
             let tick = (tick * 320 + 63) / 127;
             assert_eq!(curve.points[1].0, (tick / unit) as i64);
             assert_eq!(curve.knots[1], tick as f64 / unit as f64);
+        }
+    }
+
+    #[test]
+    fn anchored_trim_uses_native_minimum_for_both_fade_curves() {
+        let clock = 282_240_000;
+        for rate in [44_100, 48_000, 192_000] {
+            let ticks = (clock / u64::from(rate)) as i64;
+            for input in [true, false] {
+                let (main, inverse) = preset(319, "power", input).unwrap();
+                for points in [main, inverse] {
+                    let source = Curve {
+                        points,
+                        ..test_curve()
+                    };
+                    for (requested, expected) in [(1, 64), (63, 64), (64, 64), (65, 65)] {
+                        let mut curve = source.clone();
+                        resize(&mut curve, requested, clock, rate).unwrap();
+                        assert_eq!(curve.len(), expected, "requested {requested}");
+                        for (i, &(time, gain)) in source.points.iter().enumerate() {
+                            let tick = (time * expected * ticks + 159) / 319;
+                            assert_eq!(curve.points[i], (tick / ticks, gain));
+                            assert_eq!(curve.knots[i], tick as f64 / ticks as f64);
+                        }
+                        crate::automation::PreparedCurve::new(&curve, ticks, 1.).unwrap();
+                    }
+                }
+            }
         }
     }
 
