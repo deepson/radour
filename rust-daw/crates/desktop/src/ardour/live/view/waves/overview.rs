@@ -5,20 +5,23 @@ use super::*;
 
 const LIMIT: usize = 16 * 1024 * 1024;
 const MAX_ENTRIES: usize = 1024;
-type Id = (String, usize);
 struct Saved {
     source: Source,
     rate: u32,
     grid: Grid,
     shape: Option<Arc<clips::Shape>>,
     data: Arc<[Column]>,
-    wider: Option<(Grid, Arc<[Column]>)>,
+    recent: bool,
+    alternate: Option<(Grid, Arc<[Column]>)>,
 }
 impl Saved {
+    fn views(&self) -> impl Iterator<Item = (Grid, &Arc<[Column]>)> {
+        std::iter::once((self.grid, &self.data)).chain(self.alternate.iter().map(|(g, d)| (*g, d)))
+    }
     fn bytes(&self) -> usize {
         std::mem::size_of_val(&*self.data)
             + self
-                .wider
+                .alternate
                 .as_ref()
                 .map_or(0, |(_, d)| std::mem::size_of_val(&**d))
     }
@@ -42,13 +45,22 @@ impl Grid {
     /// Equality of sample boundaries, including phase. A whole-pixel
     /// translation is exact only when the clipped column count also agrees.
     pub(super) fn same_columns(self, g: Self) -> bool {
-        self.width == g.width
-            && self.span == g.span
+        i128::from(self.span) * g.width as i128 == i128::from(g.span) * self.width as i128
             && self.offset == g.offset
             && self.frames == g.frames
             && self.last - self.first == g.last - g.first
             && (i128::from(self.start) - i128::from(g.start)) * self.width as i128
                 == (self.first as i128 - g.first as i128) * i128::from(self.span)
+    }
+    pub(super) fn same_projection(self, g: Self) -> bool {
+        // Trace data is indexed by sample, including the neighbours used by
+        // the connecting line. Only its x coordinates depend on the zoom.
+        self.same_columns(g)
+            || (self.trace()
+                && g.trace()
+                && self.offset == g.offset
+                && self.frames == g.frames
+                && self.range() == g.range())
     }
     fn coverage(self, dest: Self) -> u64 {
         let a = self.range();
@@ -58,30 +70,33 @@ impl Grid {
 }
 #[derive(Default)]
 pub(super) struct Overviews {
-    by_id: HashMap<Id, Saved>,
-    order: VecDeque<Id>,
+    by_id: HashMap<LaneKey, Saved>,
+    order: VecDeque<LaneKey>,
     bytes: usize,
     pub(super) exact: u64,
     pub(super) preview: u64,
 }
 impl Overviews {
-    pub(super) fn remember(&mut self, key: &Id, entry: &Entry) {
-        let Some(Ok(data)) = &entry.result else {
+    pub(super) fn remember(&mut self, key: &LaneKey, entry: &Entry) {
+        let Some(Ok(data)) = entry.result() else {
             return;
         };
         if key.0.starts_with("copy:") {
             return;
         }
         let grid = entry.grid;
-        // For equally wide views keep the latest phase. Keep one additional
-        // overview only for a wider range of samples than the current crop.
-        let wider = self
-            .by_id
-            .get(key)
+        // Keep the widest overview, or the other level of detail when the
+        // whole clip fits in both. Equal-width phase changes still replace
+        // each other. Both projections count against the same byte limit.
+        let previous = self.by_id.get(key);
+        let alternate = previous
             .filter(|s| s.matches(&entry.source, entry.rate, &entry.shape, grid))
             .and_then(|s| {
-                let (g, data) = s.wider.as_ref().map_or((s.grid, &s.data), |(g, d)| (*g, d));
-                (g.coverage(g) > grid.coverage(grid)).then(|| (g, data.clone()))
+                let width = grid.coverage(grid);
+                s.views()
+                    .filter(|(g, _)| g.trace() != grid.trace() || g.coverage(*g) > width)
+                    .max_by_key(|(g, _)| (g.coverage(*g), g.trace() != grid.trace()))
+                    .map(|(g, data)| (g, data.clone()))
             });
         let next = Saved {
             source: entry.source.clone(),
@@ -89,7 +104,8 @@ impl Overviews {
             shape: entry.shape.clone(),
             grid,
             data: data.clone(),
-            wider,
+            alternate,
+            recent: previous.is_some(),
         };
         self.bytes += next.bytes();
         if let Some(old) = self.by_id.insert(key.clone(), next) {
@@ -101,6 +117,13 @@ impl Overviews {
             let Some(first) = self.order.pop_front() else {
                 break;
             };
+            // Second chance without moving keys or scanning the queue on hits.
+            if let Some(saved) = self.by_id.get_mut(&first)
+                && std::mem::take(&mut saved.recent)
+            {
+                self.order.push_back(first);
+                continue;
+            }
             if let Some(old) = self.by_id.remove(&first) {
                 self.bytes -= old.bytes();
             }
@@ -108,19 +131,18 @@ impl Overviews {
     }
     pub(super) fn lookup(
         &mut self,
-        key: &Id,
+        key: &LaneKey,
         source: &Source,
         rate: u32,
         shape: &Option<Arc<clips::Shape>>,
         grid: Grid,
         preview: &mut Option<(Grid, Arc<[Column]>)>,
     ) -> Option<Arc<[Column]>> {
-        let saved = self.by_id.get(key)?;
+        let saved = self.by_id.get_mut(key)?;
         if !saved.matches(source, rate, shape, grid) {
             return None;
         }
-        let alternatives = std::iter::once((saved.grid, &saved.data))
-            .chain(saved.wider.iter().map(|(g, d)| (*g, d)));
+        saved.recent = true;
         let mut best = None;
         let mut coverage = preview.as_ref().map_or(0, |(g, _)| {
             if g.offset == grid.offset {
@@ -129,8 +151,8 @@ impl Overviews {
                 0
             }
         });
-        for (g, data) in alternatives {
-            if g.same_columns(grid) {
+        for (g, data) in saved.views() {
+            if g.same_projection(grid) {
                 self.exact += 1;
                 return Some(data.clone());
             }
@@ -145,4 +167,36 @@ impl Overviews {
         }
         None
     }
+}
+
+#[test]
+fn eviction_spares_a_recently_reused_overview() {
+    let (_dir, mut j, _) = tests::file(103);
+    j.grid = Grid::crop(0, 100, 3, 100, 1).unwrap();
+    let data = Cache::default().project(&j).unwrap();
+    let entry = Entry {
+        source: j.source.clone(),
+        rate: j.rate,
+        shape: None,
+        grid: j.grid,
+        projection: Projection::Ready(Ok(data)),
+        preview: None,
+        last: 0,
+    };
+    let mut saved = Overviews::default();
+    let key = |n: usize| (n.to_string(), 0);
+    for i in 0..MAX_ENTRIES {
+        saved.remember(&key(i), &entry);
+    }
+    let hit = |saved: &mut Overviews, i| {
+        saved
+            .lookup(&key(i), &j.source, j.rate, &None, j.grid, &mut None)
+            .is_some()
+    };
+    assert!(hit(&mut saved, 0));
+    saved.remember(&key(MAX_ENTRIES), &entry);
+    assert!(hit(&mut saved, 0));
+    assert!(!hit(&mut saved, 1));
+    assert_eq!(saved.by_id.len(), MAX_ENTRIES);
+    assert_eq!(saved.bytes, MAX_ENTRIES * std::mem::size_of::<Column>());
 }
