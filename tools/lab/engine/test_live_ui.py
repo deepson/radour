@@ -7209,9 +7209,15 @@ def test_window():
                     def dialog():return view()["export_dialog"]
                     call("transport.seek",frame=142080)
                     assert invoke("export.loudness",start=1,end=1)["isError"]
-                    click(22,39)
-                    shot("loud-menu")
-                    click(117,350)
+                    def open_analysis():
+                        click(22,39)
+                        shot("loud-menu")
+                        # Immediately above the monitor section.
+                        key("End")
+                        key("Up")
+                        key("Return")
+                        wait_view(lambda v: v["export_dialog"] is not None)
+                    open_analysis()
                     shot("loud-start")
                     assert dialog()["plan"]==dict(start=0,end=768000,format="analysis"),dialog()
                     key("Return")
@@ -7247,8 +7253,7 @@ def test_window():
                     call("edit.redo")
                     assert abs(level()-correction)<.00001
                     print("PASS 14 profiles, editable LUFS, restrictive true peak, stale rejection, post-fader gain, undo/redo",flush=True)
-                    click(22,39)
-                    click(117,350)
+                    open_analysis()
                     key("Return")
                     changed=measure(run=False)
                     assert abs(changed["integrated_lufs"]+23)<.002
