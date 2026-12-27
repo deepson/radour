@@ -238,6 +238,7 @@ impl Live {
             copy: false,
             fader: false,
             rate: s.model.rate,
+            clock: s.model.clock,
             id: r.id.clone(),
             track: dest.into(),
             start: r.start,

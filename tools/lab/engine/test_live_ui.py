@@ -16269,10 +16269,7 @@ def test_window():
                 shot("overlap")
                 # Stretch a native curve before switching the preset. The returned
                 # points carry fractional sample times that must not be rounded.
-                drag(544,328,530,328)
-                assert any(t!=int(t) for t in cross()["fade_out"]["knots"])
-                call("edit.undo")
-                def compare_preview(start_x,end_x,input,read):
+                def compare_preview(start_x,end_x,input,read,*,stretch=False):
                     y=305 if input else 328
                     xt.XTestFakeMotionEvent(display,-1,round(start_x*dpi),round(y*dpi),0)
                     xt.XTestFakeButtonEvent(display,1,1,0)
@@ -16286,6 +16283,8 @@ def test_window():
                     x.XFlush(display)
                     time.sleep(.35)
                     current=read()
+                    if stretch:
+                        assert any(t!=int(t) for t in current["fade_out"]["knots"])
                     for side,native in [("points","fade_in" if input else "fade_out"),("inverse","inverse_in" if input else "inverse_out")]:
                         if not preview[side]:
                             assert not current[native]
@@ -16294,7 +16293,12 @@ def test_window():
                         assert [t for t,g in points]==[t for t,g in preview[side]],(points,preview)
                         error=max(abs(g-v) for (_,g),(_,v) in zip(points,preview[side]))
                         assert error<3e-6,(error,native,points,preview[side])
+                        actual=current[native].get("knots") or [t for t,g in points]
+                        expected=preview["knots" if side=="points" else "inverse_knots"] or [t for t,g in preview[side]]
+                        assert actual==expected,(side,native,actual,expected)
                     call("edit.undo")
+                compare_preview(544,530,False,cross,stretch=True)
+                print("PASS stretched preview matches fractional native fade and inverse",flush=True)
                 for i,kind in enumerate(("linear","power","fast","slow","symmetric"),1):
                     click(561,406,3)
                     click(608,422+25*i)
@@ -16333,9 +16337,14 @@ def test_window():
                 assert snap()==base
                 time.sleep(.45)
                 drag(548,305,588,305)
-                assert 17200<snap()["fade_in"]["points"][-1][0]<21200,snap()["fade_in"]
+                wait_view(lambda v:not v["busy"])
+                leading=snap()
+                assert 17200<leading["fade_in"]["points"][-1][0]<21200,leading["fade_in"]
                 drag(653,305,630,305)
-                assert 10500<snap()["fade_out"]["points"][-1][0]<14500
+                wait_view(lambda v:not v["busy"])
+                trailing=snap()
+                assert 10500<trailing["fade_out"]["points"][-1][0]<14500,(
+                    [(v["start"],v["length"],v["fade_out"]["points"][-1][0]) for v in (leading,trailing)],view()["edit"])
                 assert snap()["fade_in"]["knots"] and snap()["fade_out"]["knots"]
                 shot("fades")
                 shaped=snap()

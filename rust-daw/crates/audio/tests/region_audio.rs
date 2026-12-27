@@ -93,6 +93,62 @@ fn curve(input: &mut SplitWhitespace<'_>, ticks: i64) -> Option<Curve> {
     Some(c)
 }
 
+#[test]
+#[ignore = "uses the Waf test prefix and a disposable libardour session"]
+fn compare_native_fade_gestures() {
+    use daw_lab_audio::region::fades::{preset, resize};
+    let root = PathBuf::from(std::env::var_os("RADOUR_REGIONS").unwrap());
+    let meta = std::fs::read_to_string(root.join("fades.txt")).unwrap();
+    let mut tokens = meta.split_whitespace();
+    let ticks: i64 = number(&mut tokens);
+    let mut nodes = 0;
+    let mut max_error = [0_f64; 5];
+    let mut shifted = 0;
+    for (shape, kind) in ["linear", "fast", "slow", "power", "symmetric"]
+        .into_iter()
+        .enumerate()
+    {
+        for initial in [64, 319, 2159, 4607] {
+            let (left, li) = preset(initial, kind, true).unwrap();
+            let (right, ri) = preset(initial, kind, false).unwrap();
+            let mut projected = [left, li, right, ri].map(|points| Curve {
+                points,
+                knots: vec![],
+                mode: "spline".into(),
+                upper: 1.,
+            });
+            for (step, len) in [initial, 127, 4789, 319, 64].into_iter().enumerate() {
+                assert_eq!(number::<usize>(&mut tokens), shape);
+                assert_eq!(number::<i64>(&mut tokens), initial);
+                assert_eq!(number::<i64>(&mut tokens), len);
+                for (edge, c) in projected.iter_mut().enumerate() {
+                    let actual = curve(&mut tokens, ticks).unwrap();
+                    if step > 0 {
+                        resize(c, len, ticks as u64 * 48000, 48000).unwrap();
+                    }
+                    assert_eq!(actual.points.len(), c.points.len(), "{kind} {edge}");
+                    for i in 0..actual.points.len() {
+                        nodes += 1;
+                        let (expected, value) = actual.points[i];
+                        let what = || {
+                            format!("{kind} {initial} step {step} to {len} edge {edge} point {i}")
+                        };
+                        assert_eq!(c.points[i].0, expected, "{}", what());
+                        assert_eq!(c.x(i), actual.x(i), "{}", what());
+                        shifted += usize::from(actual.x(i).round() as i64 != expected);
+                        max_error[shape] = max_error[shape].max((value - c.points[i].1).abs());
+                    }
+                }
+            }
+        }
+    }
+    assert!(tokens.next().is_none());
+    println!(
+        "fade preview {nodes} control points, {shifted} differ from nearest sample, max coefficient errors {max_error:?}"
+    );
+    assert!(shifted > 100 && max_error.into_iter().all(|err| err < 2e-6));
+}
+
 fn samples(r: &mut impl Read, n: usize) -> Vec<f32> {
     let mut buf = vec![0; 4 * n];
     r.read_exact(&mut buf).unwrap();

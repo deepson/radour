@@ -73,6 +73,29 @@ void exercise (Session &session, ostream &meta, ostream &pcm) {
     r->envelope ()->add (Temporal::timepos_t (samplepos_t (159)), 0.713, false, false);
     r->envelope ()->add (Temporal::timepos_t (samplepos_t (3803)), 0.275, false, false);
     const FadeShape shapes[] = {FadeLinear, FadeFast, FadeSlow, FadeConstantPower, FadeSymmetric};
+    ofstream fades ("fades.txt");
+    fades << setprecision (17) << ticks << '\n';
+    for (int shape = 0; shape < 5; ++shape) {
+        for (auto initial : {64, 319, 2159, 4607}) {
+            r->set_fade_in (shapes[shape], initial);
+            r->set_fade_out (shapes[shape], initial);
+            bool resizing = false;
+            for (auto len : {initial, 127, 4789, 319, 64}) {
+                if (resizing) {
+                    r->set_fade_in_length (len);
+                    r->set_fade_out_length (len);
+                }
+                resizing = true;
+                fades << shape << ' ' << initial << ' ' << len << '\n';
+                curve (fades, r->fade_in ());
+                curve (fades, r->inverse_fade_in ());
+                curve (fades, r->fade_out ());
+                curve (fades, r->inverse_fade_out ());
+            }
+        }
+    }
+    if (!fades.flush ())
+        throw runtime_error ("fade reference");
     for (int shape = 0; shape < 5; ++shape) {
         r->set_fade_in (shapes[shape], 319);
         r->set_fade_out (shapes[4 - shape], 551);

@@ -226,6 +226,7 @@ pub(super) struct Target {
     pub(super) copy: bool,
     fader: bool,
     rate: u32,
+    clock: u64,
     id: String,
     track: String,
     start: i64,
@@ -553,7 +554,7 @@ impl Drag {
                     if len < 1 || len >= b - a {
                         return;
                     }
-                    fades::project(sh, left, len, "keep");
+                    fades::project(sh, left, len, "keep", s.clock, s.rate);
                 }
                 let curve = &s.shape.env;
                 let left = a - s.start;
@@ -589,7 +590,7 @@ impl Drag {
                     n.clamp(64, s.len - other)
                 };
                 let edge = if input { "in" } else { "out" };
-                fades::project(sh, input, len, PRESETS[edit.preset].0);
+                fades::project(sh, input, len, PRESETS[edit.preset].0, s.clock, s.rate);
                 self.note = format!(
                     "{}   ·   {len} отсч.",
                     if input {
@@ -816,6 +817,7 @@ impl Live {
             copy: false,
             fader: false,
             rate: s.model.rate,
+            clock: s.model.clock,
             id: r.id.clone(),
             track: track.into(),
             start: s.model.start(r) as i64,
@@ -1760,7 +1762,10 @@ impl Live {
         if edge.points.len() > 64 || inverse.is_some_and(|c| c.points.len() > 64) {
             return None;
         }
-        Some(json!({"input":input,"points":edge.points,"inverse":inverse.map(|c|&c.points)}))
+        Some(json!({
+            "input":input, "points":edge.points, "inverse":inverse.map(|c|&c.points),
+            "knots":edge.knots, "inverse_knots":inverse.map(|c|&c.knots)
+        }))
     }
     pub(super) fn set_edge(&mut self, input: bool, choice: usize) {
         if choice == 0 {
@@ -2765,6 +2770,7 @@ impl Live {
                 copy: false,
                 fader: true,
                 rate: s.model.rate,
+                clock: s.model.clock,
                 id: track.into(),
                 track: track.into(),
                 start: 0,

@@ -77,7 +77,7 @@ pub struct Session {
     audio_dir: PathBuf,
     pub recovery: bool,
     pub file: PathBuf,
-    clock: u64,
+    pub(super) clock: u64,
     pub(super) xml: Arc<str>,
     pub(super) route_heights: HashMap<String, u16>,
     pub(super) stacked_routes: HashSet<String>,
