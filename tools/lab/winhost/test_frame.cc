@@ -11,6 +11,33 @@
 int main() {
     using Socket=asio::local::stream_protocol::socket;
     asio::io_context ctx;
+    // Independent wire-v1 fixture. Even an expired caller must read a
+    // complete reply already in the socket, without extending its deadline.
+    static_assert(sizeof(dawlab::Header)==16 && dawlab::initial==176);
+    for (bool v3 : {false,true}) {
+        Socket a(ctx), b(ctx);
+        asio::local::connect_pair(a,b);
+        std::array<unsigned char,192> wire{0x44,0x41,0x57,0x4c,0x42,1};
+        if (v3) { wire[8]=3; wire[16]=0x23; wire[17]=0x45; wire[18]=0x67; }
+        asio::write(b,asio::buffer(wire));
+        dawlab::Deadline outer(0);
+        const auto limit=dawlab::deadline_ns;
+        dawlab::Deadline inner(2000000000);
+        bool late=true;
+        std::vector<uint8_t> data{0x23,0x45,0x67};
+        if (v3) {
+            dawlab::send(a,data,data.size());
+            assert(dawlab::receive(a,data,&late)==3);
+            assert(std::equal(data.begin(),data.end(),wire.begin()+16));
+        } else {
+            assert(dawlab::exchange_ack(a.native_handle(),data.data(),data.size(),&late));
+            wire[8]=3; wire[16]=0x23; wire[17]=0x45; wire[18]=0x67;
+        }
+        assert(!late && dawlab::deadline_ns==limit);
+        std::array<unsigned char,192> request{};
+        asio::read(b,asio::buffer(request));
+        assert(wire==request && b.available()==0);
+    }
     Socket tx(ctx), rx(ctx);
     asio::local::connect_pair(tx,rx);
     const size_t lengths[]={0,1,16,dawlab::initial-1,dawlab::initial,

@@ -1,0 +1,61 @@
+diff --git a/tools/lab/winhost/src/common/communication/common.h b/tools/lab/winhost/src/common/communication/common.h
+index d638799..c30bb6f 100644
+--- a/tools/lab/winhost/src/common/communication/common.h
++++ b/tools/lab/winhost/src/common/communication/common.h
+@@ -973,4 +973,6 @@ class TypedMessageHandler : public AdHocSocketHandler<Thread> {
+             const bool log = logger.log_request(true, object);
+             write_object(socket, Request(object), buffer);
++            if (!dawlab::wait_for_reply(socket.native_handle()))
++                return dawlab::ProcessResult::broken;
+             bool late = false;
+             const auto size = dawlab::receive(socket, buffer, &late);
+diff --git a/tools/lab/winhost/src/common/communication/dawlab_frame.h b/tools/lab/winhost/src/common/communication/dawlab_frame.h
+index 04b7ea8..200f332 100644
+--- a/tools/lab/winhost/src/common/communication/dawlab_frame.h
++++ b/tools/lab/winhost/src/common/communication/dawlab_frame.h
+@@ -36,5 +36,5 @@ inline bool exchange_ack(int fd, void* data, size_t size, bool* pending = nullpt
+     std::array<unsigned char, initial> padding{};
+     iovec out[] = {{head.data(), sizeof(head)}, {data, size}, {padding.data(), initial-size}};
+-    return transfer(fd, out, 3, true) && read_ack(fd, pending);
++    return transfer(fd, out, 3, true) && wait_for_reply(fd) && read_ack(fd, pending);
+ }
+
+diff --git a/tools/lab/winhost/src/common/communication/deadline.h b/tools/lab/winhost/src/common/communication/deadline.h
+index 30b4a44..2a47887 100644
+--- a/tools/lab/winhost/src/common/communication/deadline.h
++++ b/tools/lab/winhost/src/common/communication/deadline.h
+@@ -29,4 +29,22 @@ struct Deadline {
+ };
+
++inline bool poll_transfer(int fd, bool writing, int64_t left) noexcept {
++    const timespec limit{left / 1000000000, left % 1000000000};
++    pollfd p{fd, short(writing ? POLLOUT : POLLIN), 0};
++    const int rc = ppoll(&p, 1, &limit, nullptr);
++    // A descheduled reader can wake with a timeout after the reply arrived.
++    // Still attempt a nonblocking read, including after an interrupt.
++    return rc > 0 || (rc == 0 && !writing) || (rc < 0 && errno == EINTR);
++}
++
++// Only for the first reply immediately after sending a DSP request. The
++// worker normally hasn't run yet. Skip the speculative recvmsg/EAGAIN,
++// preserving the absolute deadline and the final nonblocking read. Never
++// poll first when draining an old reply or dispatching a control query.
++inline bool wait_for_reply(int fd) noexcept {
++    const auto left = deadline_ns - monotonic_ns();
++    return left <= 0 || poll_transfer(fd, false, left);
++}
++
+ inline bool transfer(int fd, iovec* pieces, size_t count, bool writing,
+                      bool* untouched_timeout = nullptr) noexcept {
+@@ -49,10 +67,5 @@ inline bool transfer(int fd, iovec* pieces, size_t count, bool writing,
+                 return false;
+             }
+-            const timespec limit{left / 1000000000, left % 1000000000};
+-            pollfd p{fd, short(writing ? POLLOUT : POLLIN), 0};
+-            const int rc = ppoll(&p, 1, &limit, nullptr);
+-            // A descheduled reader can wake with a timeout after the
+-            // reply arrived. Try one final nonblocking read in that case.
+-            if ((!rc && writing) || (rc < 0 && errno != EINTR)) return false;
++            if (!poll_transfer(fd, writing, left)) return false;
+             continue;
+         }
