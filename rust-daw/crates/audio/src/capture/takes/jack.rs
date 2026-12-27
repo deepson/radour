@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Manually patched JACK input on Linux. Only [JackCapture::prepare]
-//! contacts the backend. It creates input ports on an existing server,
+//! Manually patched JACK input on Linux. Preparation is explicit.
+//! It creates input ports on an existing server,
 //! without starting a server, choosing a soundcard or connecting ports.
 //! Patch and verify the graph before calling [JackCapture::record].
 //! An unconnected JACK input can deliver silence without an error.
 
 use super::super::guide::Cycle;
-use super::{Config, Failure, InputError, Progress, Recorder, Shared, Take, start};
+use super::{
+    Config, Failure, InputError, Plan, Progress, Punch, Recorder, Shared, Take, start_with,
+};
 use cpal::{
     platform::JackHost,
     traits::{DeviceTrait, HostTrait, StreamTrait},
@@ -53,8 +55,22 @@ impl JackCapture {
     /// Explicit local action only. Check actual ports in the JACK patchbay
     /// after preparation. The stream stays paused until record().
     pub fn prepare(path: impl AsRef<Path>, config: Config) -> io::Result<Self> {
+        Self::open(path.as_ref(), config, None)
+    }
+
+    /// The same manual patching contract as prepare(). Pre-roll and gaps
+    /// advance the clock without storing any input outside the window.
+    pub fn prepare_punched(
+        path: impl AsRef<Path>,
+        config: Config,
+        window: Punch,
+    ) -> io::Result<Self> {
+        Self::open(path.as_ref(), config, Some(window))
+    }
+
+    fn open(path: &Path, config: Config, window: Option<Punch>) -> io::Result<Self> {
         static NEXT: AtomicUsize = AtomicUsize::new(1);
-        config.validate()?;
+        Plan::new(config, window)?;
         let name = format!(
             "RadourTake{}_{}",
             std::process::id(),
@@ -64,11 +80,10 @@ impl JackCapture {
         // can change its autoconnect flag. Set both flags directly when
         // constructing this device. Never use host.default_input_device().
         let device = Device::default_input_device(&name, false, false).map_err(io::Error::other)?;
-        let (recorder, mut input) = start(path, config)?;
+        let (recorder, mut input) = start_with(path, config, window, |file| file)?;
         let status = recorder.shared.clone();
         let armed = Arc::new(AtomicBool::new(false));
         let recording = armed.clone();
-        let mut next = config.start;
         let mut cycle = Cycle::default();
         let stream = device
             .build_input_stream(
@@ -79,13 +94,13 @@ impl JackCapture {
                 },
                 move |samples: &[f32], info| {
                     // The timestamp checks for a skipped or repeated period.
-                    // Only the accepted frame count advances the file clock.
+                    // Only the input frame count advances the punch clock.
                     let now = info.timestamp().capture.as_nanos() as u64;
                     let frames = samples.len() / usize::from(config.channels);
                     if !cycle.contiguous(now, frames, config.rate) {
                         let _ = input.xrun(0);
-                    } else if let Ok(n) = input.push_interleaved(next, samples) {
-                        next += n as i64;
+                    } else {
+                        let _ = input.push_interleaved(input.next_frame(), samples);
                     }
                 },
                 move |err| notify(&status, recording.load(Acquire), err.kind()),
@@ -111,7 +126,7 @@ impl JackCapture {
     /// Requested names, in write order. A server may disambiguate a name
     /// collision. Never patch blindly or treat these as stable port IDs.
     pub fn port_hints(&self) -> impl Iterator<Item = String> + '_ {
-        (0..self.recorder.config.channels).map(|i| format!("{}_in:in_{i}", self.name))
+        (0..self.recorder.plan.config.channels).map(|i| format!("{}_in:in_{i}", self.name))
     }
 
     /// Start accepting input at Config::start. A stopped take cannot restart.
@@ -132,14 +147,14 @@ impl JackCapture {
     }
 
     /// Call periodically from a controller. In addition to JACK errors,
-    /// three seconds without an accepted buffer closes a running input.
+    /// three seconds without an input buffer closes a running input.
     pub fn poll(&mut self) -> Progress {
         let progress = self.recorder.progress();
         if let Some((frames, since)) = &mut self.last
             && !progress.stopping
         {
-            if progress.accepted != *frames {
-                *frames = progress.accepted;
+            if progress.received != *frames {
+                *frames = progress.received;
                 *since = Instant::now();
             } else if since.elapsed() >= STALL {
                 self.recorder.shared.driver_failure(InputError::Stalled);
@@ -170,7 +185,7 @@ impl JackCapture {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capture::takes::Loss;
+    use crate::capture::takes::{Loss, start};
 
     #[test]
     fn variable_period_uses_the_previous_length_and_rejects_repeated_or_missed_cycles() {

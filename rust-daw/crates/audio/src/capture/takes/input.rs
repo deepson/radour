@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use super::{Config, InputError, Loss, Progress};
+use super::{Config, InputError, Loss, Plan, Progress};
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::sync::{
     Arc,
@@ -17,6 +17,7 @@ const STOP: u8 = 2;
 #[derive(Default)]
 pub(super) struct Shared {
     gate: AtomicU8,
+    received: AtomicU64,
     accepted: AtomicU64,
     pub written: AtomicU64,
     high_water: AtomicUsize,
@@ -70,7 +71,9 @@ impl Shared {
         };
         let written = self.written.load(Acquire);
         let accepted = self.accepted.load(Acquire);
+        let received = self.received.load(Acquire);
         Progress {
+            received,
             accepted,
             written,
             high_water: self.high_water.load(Relaxed),
@@ -78,11 +81,11 @@ impl Shared {
             io_failed: self.io_failed.load(Acquire),
             loss: cause.map(|cause| Loss {
                 cause,
-                expected: config.start + accepted as i64,
+                expected: config.start + received as i64,
                 observed: if driver == 0 {
                     self.observed.load(Relaxed)
                 } else {
-                    config.start + accepted as i64
+                    config.start + received as i64
                 },
                 frames: if driver == 0 {
                     self.rejected.load(Relaxed)
@@ -99,7 +102,7 @@ pub(super) type Sample = [u8; 4];
 /// Move to one audio thread. Only push_* and xrun belong in the callback.
 /// Release the endpoint off the audio thread, after requesting Stop.
 pub struct Input {
-    config: Config,
+    plan: Plan,
     queue: Producer<Sample>,
     shared: Arc<Shared>,
     next: i64,
@@ -111,7 +114,8 @@ enum Block<'a> {
 }
 
 impl Input {
-    pub(super) fn prepare(config: Config, shared: Arc<Shared>) -> (Self, Consumer<Sample>) {
+    pub(super) fn prepare(plan: Plan, shared: Arc<Shared>) -> (Self, Consumer<Sample>) {
+        let config = plan.config;
         let slots = config.queue_frames * usize::from(config.channels);
         let (mut queue, mut consumer) = RingBuffer::new(slots);
         // Touch every slot before handing the queue to the audio thread.
@@ -119,7 +123,7 @@ impl Input {
         consumer.read_chunk(slots).unwrap().commit_all();
         (
             Self {
-                config,
+                plan,
                 queue,
                 shared,
                 next: config.start,
@@ -144,10 +148,15 @@ impl Input {
         cause
     }
 
+    /// Next expected unrolled input position, including skipped frames.
+    pub fn next_frame(&self) -> i64 {
+        self.next
+    }
+
     /// Free queue capacity in whole frames. Offline producers may pace
     /// themselves with this value. Never spin or sleep in a live callback.
     pub fn free_frames(&self) -> usize {
-        self.queue.slots() / usize::from(self.config.channels)
+        self.queue.slots() / usize::from(self.plan.config.channels)
     }
 
     /// Report a gap detected by the driver even if its timestamps advance
@@ -160,11 +169,13 @@ impl Input {
 
     /// One equally long slice per input. The slice order is the file order.
     /// `at` is the absolute position of frame 0, after latency compensation.
-    /// Returns the accepted length, clipped at Config::end if necessary.
+    /// Returns the packed frame count, possibly zero. A punched stream can
+    /// consume more input than it stores. See next_frame().
     pub fn push_planar(&mut self, at: i64, planes: &[&[f32]]) -> Result<usize, InputError> {
         self.enter()?;
         let n = planes.first().map_or(0, |p| p.len());
-        if planes.len() != usize::from(self.config.channels) || planes.iter().any(|p| p.len() != n)
+        if planes.len() != usize::from(self.plan.config.channels)
+            || planes.iter().any(|p| p.len() != n)
         {
             return Err(self.reject(InputError::Shape, at, n));
         }
@@ -174,7 +185,7 @@ impl Input {
     /// Complete interleaved frames. Same timing and Stop rules as push_planar.
     pub fn push_interleaved(&mut self, at: i64, samples: &[f32]) -> Result<usize, InputError> {
         self.enter()?;
-        let width = usize::from(self.config.channels);
+        let width = usize::from(self.plan.config.channels);
         let n = samples.len() / width;
         if !samples.len().is_multiple_of(width) {
             return Err(self.reject(InputError::Shape, at, n));
@@ -183,21 +194,24 @@ impl Input {
     }
 
     fn push(&mut self, at: i64, n: usize, block: Block<'_>) -> Result<usize, InputError> {
-        if n == 0 || n > self.config.max_block {
+        if n == 0 || n > self.plan.config.max_block {
             return Err(self.reject(InputError::Shape, at, n));
         }
-        let count = self
-            .config
-            .end
+        let consumed = self
+            .plan
+            .stop
             .map_or(n, |end| (end - self.next).min(n as i64) as usize);
         let Some(next) = self
             .next
-            .checked_add(count as i64)
+            .checked_add(consumed as i64)
             .filter(|_| at == self.next)
         else {
-            return Err(self.reject(InputError::Discontinuity, at, count));
+            return Err(self.reject(InputError::Discontinuity, at, consumed));
         };
-        let width = usize::from(self.config.channels);
+        let first_sample = self.plan.punch.before(at);
+        let total = self.plan.punch.before(next);
+        let count = (total - first_sample) as usize;
+        let width = usize::from(self.plan.config.channels);
         let free = self.free_frames();
         if count > free {
             return Err(self.reject(InputError::Overrun, at, count));
@@ -210,7 +224,8 @@ impl Input {
         let frames = first
             .chunks_exact_mut(width)
             .chain(second.chunks_exact_mut(width));
-        for (frame, row) in frames.enumerate() {
+        for (offset, row) in frames.enumerate() {
+            let frame = (self.plan.punch.position(first_sample + offset as u64) - at) as usize;
             for (channel, out) in row.iter_mut().enumerate() {
                 let x = match block {
                     Block::Planar(p) => p[channel][frame],
@@ -225,16 +240,17 @@ impl Input {
             }
         }
         self.next = next;
-        let level = self.config.queue_frames - free + count;
+        let level = self.plan.config.queue_frames - free + count;
         let status = &self.shared;
         if level > status.high_water.load(Relaxed) {
             status.high_water.store(level, Relaxed);
         }
         status
-            .accepted
-            .store((next - self.config.start) as u64, Release);
+            .received
+            .store((next - self.plan.config.start) as u64, Release);
+        status.accepted.store(total, Release);
         chunk.commit_all();
-        if self.config.end == Some(next) {
+        if self.plan.stop == Some(next) {
             status.gate.store(STOP, Release);
         } else {
             status.gate.fetch_and(!BUSY, Release);

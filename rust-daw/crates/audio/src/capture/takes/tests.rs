@@ -45,7 +45,8 @@ fn disk_stall_rejects_a_whole_block_and_preserves_a_readable_prefix() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("unpublished.wav");
     let (release, resume) = mpsc::channel();
-    let (recorder, mut input) = start_with(&path, CONFIG, |file| Paused { file, resume }).unwrap();
+    let (recorder, mut input) =
+        start_with(&path, CONFIG, None, |file| Paused { file, resume }).unwrap();
     assert_eq!(input.push_interleaved(101, &PCM), Ok(4));
     assert_eq!(input.free_frames(), 0);
     assert_eq!(
@@ -106,7 +107,7 @@ fn torn_frame_never_reaches_a_new_take_and_recovery_checks_the_prefix() {
         ("full.wav", false, ErrorKind::StorageFull),
         ("zero.wav", true, ErrorKind::WriteZero),
     ] {
-        let (recorder, mut input) = start_with(&path, CONFIG, |file| LimitedFile {
+        let (recorder, mut input) = start_with(&path, CONFIG, None, |file| LimitedFile {
             file,
             limit: 2 * 8 + 5,
             zero,
@@ -166,7 +167,7 @@ fn torn_frame_never_reaches_a_new_take_and_recovery_checks_the_prefix() {
 fn failure_before_one_complete_frame_cannot_be_salvaged() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("empty.wav");
-    let (recorder, mut input) = start_with(&path, CONFIG, |file| LimitedFile {
+    let (recorder, mut input) = start_with(&path, CONFIG, None, |file| LimitedFile {
         file,
         limit: 7,
         zero: false,
@@ -195,7 +196,7 @@ impl Write for FlushError {
 fn matching_frame_counts_do_not_hide_a_failed_flush() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("not-flushed.wav");
-    let (recorder, mut input) = start_with(&path, CONFIG, FlushError).unwrap();
+    let (recorder, mut input) = start_with(&path, CONFIG, None, FlushError).unwrap();
     input.push_interleaved(101, &PCM).unwrap();
     let failure = recorder.finish().unwrap_err();
     assert_eq!(failure.error.kind(), ErrorKind::StorageFull);
@@ -204,4 +205,57 @@ fn matching_frame_counts_do_not_hide_a_failed_flush() {
     let saved = dir.path().join("verified.wav");
     failure.partial.unwrap().save_as(&saved).unwrap();
     assert_eq!(samples(&saved), PCM);
+}
+
+#[test]
+fn short_write_in_third_pass_recovers_only_whole_frames_in_source_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("broken-laps.wav");
+    let window = Punch {
+        start: 102,
+        end: Some(105),
+        repeat_every: Some(5),
+    };
+    let config = Config {
+        max_block: 16,
+        queue_frames: 16,
+        ..CONFIG
+    };
+    let (recorder, mut input) = start_with(&path, config, Some(window), |file| LimitedFile {
+        file,
+        limit: 7 * 8 + 3,
+        zero: false,
+    })
+    .unwrap();
+    let pcm: Vec<f32> = (0..32).map(|i| i as f32).collect();
+    assert_eq!(input.push_interleaved(101, &pcm), Ok(9));
+    let failure = recorder.finish().unwrap_err();
+    assert_eq!(failure.error.kind(), ErrorKind::StorageFull);
+    assert_eq!(failure.progress.received, 16);
+    assert_eq!(failure.progress.accepted, 9);
+    assert_eq!(failure.progress.written, 7);
+    assert_eq!(failure.prefix_end, 113);
+    let recovery = failure.partial.unwrap();
+    let table = recovery.passes();
+    assert_eq!(table.len(), 3);
+    assert_eq!(
+        table.get(2).unwrap(),
+        Pass {
+            index: 2,
+            source: 6..7,
+            input: 112..113,
+            timeline: 102..103,
+            partial: true
+        }
+    );
+    let saved = dir.path().join("salvaged.wav");
+    recovery.save_as(&saved).unwrap();
+    assert_eq!(PassTable::read(&saved).unwrap(), table);
+    assert_eq!(
+        samples(&saved),
+        [
+            2., 3., 4., 5., 6., 7., 12., 13., 14., 15., 16., 17., 22., 23.
+        ]
+    );
+    assert!(!path.exists());
 }

@@ -6,7 +6,7 @@ mod probe {
         platform::JackHost,
         traits::{DeviceTrait, HostTrait, StreamTrait},
     };
-    use daw_lab_audio::capture::takes::{Config, InputError, jack::JackCapture};
+    use daw_lab_audio::capture::takes::{Config, InputError, PassTable, Punch, jack::JackCapture};
     use std::{
         env, fs,
         path::Path,
@@ -31,7 +31,7 @@ mod probe {
         (((channel + 1) << 16) | (frame & 65535)) as f32 / 524288.
     }
 
-    fn verify(path: &Path, channels: usize, frames: u64) {
+    fn verify(path: &Path, channels: usize, frames: u64, punched: bool) {
         let mut reader = hound::WavReader::open(path).unwrap();
         assert_eq!(reader.duration() as u64, frames);
         assert_eq!(reader.spec().channels as usize, channels);
@@ -41,9 +41,14 @@ mod probe {
             let got = got.unwrap();
             if i == 0 {
                 first = (got * 524288.) as usize & 65535;
+                if punched {
+                    assert_eq!(first % 1024, 113);
+                }
             }
             // Patch in reverse order to detect routing and interleaving errors.
-            let expected = sample(first + i / channels, channels - 1 - i % channels);
+            let source = i / channels;
+            let skipped = if punched { (source / 1000) * 307 } else { 0 };
+            let expected = sample(first + source + skipped, channels - 1 - i % channels);
             assert_eq!(
                 got.to_bits(),
                 expected.to_bits(),
@@ -70,6 +75,7 @@ mod probe {
     #[derive(Debug, Copy, Clone, PartialEq)]
     enum Case {
         Complete,
+        Loop,
         Manual,
         Abort,
         Corrupt,
@@ -84,9 +90,30 @@ mod probe {
             max_block: 2048,
             queue_frames: 65536,
             start: START,
-            end: (case == Case::Complete).then_some(START + FRAMES),
+            end: match case {
+                Case::Complete => Some(START + FRAMES),
+                Case::Loop => Some(START + 113 + 4 * 1307 + 500),
+                _ => None,
+            },
         };
-        let mut take = JackCapture::prepare(&dest, config).unwrap();
+        let punched = matches!(
+            case,
+            Case::Loop | Case::Manual | Case::Corrupt | Case::Shutdown
+        );
+        let mut take = if punched {
+            JackCapture::prepare_punched(
+                &dest,
+                config,
+                Punch {
+                    start: START + 113,
+                    end: Some(START + 1113),
+                    repeat_every: Some(1307),
+                },
+            )
+        } else {
+            JackCapture::prepare(&dest, config)
+        }
+        .unwrap();
         let inputs: Vec<_> = take.port_hints().collect();
         let device = Device::default_output_device("RadourProbe", false, false).unwrap();
         let outputs: Vec<_> = (0..channels)
@@ -156,10 +183,13 @@ mod probe {
             if status.stopping {
                 break;
             }
-            if status.accepted >= 8192 && !triggered {
+            if status.accepted >= 8192
+                && !triggered
+                && (case != Case::Manual || !status.accepted.is_multiple_of(1000))
+            {
                 triggered = true;
                 match case {
-                    Case::Complete => {}
+                    Case::Complete | Case::Loop => {}
                     Case::Manual => take.request_stop(),
                     Case::Abort => {
                         take.abort().unwrap();
@@ -177,14 +207,24 @@ mod probe {
         assert!(!Path::new(&dest).exists());
         let result = take.finish();
         drop(output);
-        if matches!(case, Case::Complete | Case::Manual) {
+        if matches!(case, Case::Complete | Case::Loop | Case::Manual) {
             let take = result.unwrap();
             if case == Case::Complete {
                 assert_eq!(take.progress.written as i64, FRAMES);
+            } else if case == Case::Loop {
+                assert_eq!(take.progress.received, 113 + 4 * 1307 + 500);
+                assert_eq!(take.progress.written, 4500);
+                assert_eq!(take.passes.len(), 5);
+                assert_eq!(take.passes.get(4).unwrap().source, 4000..4500);
             } else {
                 assert!(triggered && take.progress.written >= 8192);
             }
-            verify(&take.path, channels, take.progress.written);
+            if punched {
+                assert_eq!(PassTable::read(&take.path).unwrap(), take.passes);
+                let last = take.passes.iter().next_back().unwrap();
+                println!("PASS {case:?} {} passes, last {last:?}", take.passes.len());
+            }
+            verify(&take.path, channels, take.progress.written, punched);
             println!(
                 "PASS {case:?} {channels} inputs, {} samples, zero automatic connections",
                 take.progress.written * channels as u64
@@ -193,7 +233,7 @@ mod probe {
             let failure = result.unwrap_err();
             assert!(triggered && !Path::new(&dest).exists());
             let loss = failure.progress.loss.unwrap();
-            assert_eq!(loss.expected, START + failure.progress.accepted as i64);
+            assert_eq!(loss.expected, START + failure.progress.received as i64);
             if case == Case::Corrupt {
                 assert_eq!(loss.cause, InputError::Sample);
             } else {
@@ -205,7 +245,8 @@ mod probe {
             let recovery = failure.partial.unwrap();
             let saved = format!("saved-{case:?}.wav");
             recovery.save_as(&saved).unwrap();
-            verify(Path::new(&saved), channels, recovery.frames());
+            assert_eq!(PassTable::read(&saved).unwrap(), recovery.passes());
+            verify(Path::new(&saved), channels, recovery.frames(), punched);
             println!(
                 "PASS {case:?} {channels} inputs, {loss:?}, {} frames recovered",
                 recovery.frames()
@@ -255,6 +296,7 @@ mod probe {
         println!("PASS incompatible sample rate and period rejected");
         run(2, Case::Complete);
         run(6, Case::Complete);
+        run(6, Case::Loop);
         run(2, Case::Manual);
         run(6, Case::Abort);
         run(2, Case::Corrupt);
