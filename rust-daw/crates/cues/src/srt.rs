@@ -40,7 +40,11 @@ fn sequence(line: &str) -> bool {
     !line.is_empty() && line.bytes().all(|b| b.is_ascii_digit())
 }
 
-pub(super) fn parse(source: &str, report: &mut Report) -> Result<(), String> {
+pub(super) fn parse(
+    source: &str,
+    report: &mut Report,
+    record: &mut impl FnMut(std::ops::Range<usize>),
+) -> Result<(), String> {
     let mut lines = source.lines().enumerate().peekable();
     while let Some((mut i, mut line)) = lines.next() {
         if line.trim().is_empty() {
@@ -54,6 +58,8 @@ pub(super) fn parse(source: &str, report: &mut Report) -> Result<(), String> {
         let times = timing(line);
         let mut raw = String::new();
         let mut truncated = false;
+        let mut first = None;
+        let mut end = 0;
         while let Some(&(_, body)) = lines.peek() {
             if body.trim().is_empty() || timing(body).is_some() {
                 break;
@@ -72,6 +78,9 @@ pub(super) fn parse(source: &str, report: &mut Report) -> Result<(), String> {
                 truncated = true;
             }
             if times.is_some() && !truncated {
+                let start = body.as_ptr() as usize - source.as_ptr() as usize;
+                first.get_or_insert(start);
+                end = start + body.len();
                 raw.push_str(body);
                 raw.push('\n');
             }
@@ -85,7 +94,11 @@ pub(super) fn parse(source: &str, report: &mut Report) -> Result<(), String> {
                 text,
             }
         });
+        let before = report.cues.len();
         report.push(i + 1, cue)?;
+        if report.cues.len() != before {
+            record(first.ok_or("Нет текста реплики")?..end);
+        }
     }
     Ok(())
 }

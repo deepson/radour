@@ -3,6 +3,8 @@
 //! milliseconds relative to the movie. Run outside the audio callback.
 
 mod ass;
+mod edit;
+pub use edit::replace_text;
 mod ffi;
 mod markup;
 mod srt;
@@ -88,11 +90,15 @@ fn decode(data: &[u8]) -> Result<Cow<'_, str>, String> {
     if text.contains('\0') {
         return Err("Нулевой символ в тексте субтитров".into());
     }
-    Ok(if text.contains('\r') {
+    Ok(text)
+}
+
+fn normalize(text: Cow<'_, str>) -> Cow<'_, str> {
+    if text.contains('\r') {
         Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
     } else {
         text
-    })
+    }
 }
 
 // Integer arithmetic preserves millisecond and centisecond precision.
@@ -113,7 +119,18 @@ fn timestamp(value: &str) -> Option<i64> {
 
 /// Retain overlaps, including exact duplicates. Ties are in file order.
 pub fn parse(data: &[u8]) -> Result<Report, String> {
-    let source = decode(data)?;
+    let source = normalize(decode(data)?);
+    let (mut report, _) = scan(&source, &mut |_| {})?;
+    report.cues.sort_by_key(|cue| cue.start_ms);
+    Ok(report)
+}
+
+// The edit path also collects the decoded byte span of each accepted cue
+// before sorting. The normal read path does not allocate a source map.
+fn scan(
+    source: &str,
+    record: &mut impl FnMut(std::ops::Range<usize>),
+) -> Result<(Report, bool), String> {
     let mut report = Report::default();
     let is_ass = source
         .lines()
@@ -129,9 +146,9 @@ pub fn parse(data: &[u8]) -> Result<Report, String> {
         })
         .unwrap_or(false);
     if is_ass {
-        ass::parse(&source, &mut report)?;
+        ass::parse(source, &mut report, record)?;
     } else {
-        srt::parse(&source, &mut report)?;
+        srt::parse(source, &mut report, record)?;
     }
     if report.cues.is_empty() {
         return Err(
@@ -140,8 +157,7 @@ pub fn parse(data: &[u8]) -> Result<Report, String> {
                 .into(),
         );
     }
-    report.cues.sort_by_key(|cue| cue.start_ms);
-    Ok(report)
+    Ok((report, is_ass))
 }
 
 /// Anchor a literal actor selected from the role list, including regex punctuation.

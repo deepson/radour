@@ -47,7 +47,7 @@ impl Columns {
         })
     }
 
-    fn dialogue(&self, mut rest: &str) -> Option<Cue> {
+    fn dialogue<'a>(&self, mut rest: &'a str) -> Option<(Cue, &'a str)> {
         // Only Text may contain arbitrary commas. Anchor the other columns
         // at the two ends even if Text isn't the last column.
         let mut fields = [""; MAX_FIELDS];
@@ -61,16 +61,23 @@ impl Columns {
         if rest.len() > MAX_TEXT || actor.len() > MAX_ACTOR {
             return None;
         }
-        Some(Cue {
-            start_ms: timestamp(fields[self.start])?,
-            end_ms: timestamp(fields[self.end])?,
-            actor: actor.into(),
-            text: markup::plain(rest, true),
-        })
+        Some((
+            Cue {
+                start_ms: timestamp(fields[self.start])?,
+                end_ms: timestamp(fields[self.end])?,
+                actor: actor.into(),
+                text: markup::plain(rest, true),
+            },
+            rest,
+        ))
     }
 }
 
-pub(super) fn parse(source: &str, report: &mut Report) -> Result<(), String> {
+pub(super) fn parse(
+    source: &str,
+    report: &mut Report,
+    record: &mut impl FnMut(std::ops::Range<usize>),
+) -> Result<(), String> {
     let mut events = false;
     let mut columns = Some(STANDARD);
     for (i, line) in source.lines().enumerate() {
@@ -89,7 +96,14 @@ pub(super) fn parse(source: &str, report: &mut Report) -> Result<(), String> {
             columns = value.and_then(Columns::read);
         } else if kind.eq_ignore_ascii_case("Dialogue") {
             let cue = columns.as_ref().zip(value).and_then(|(c, v)| c.dialogue(v));
+            let before = report.cues.len();
+            let (cue, field) = cue.map_or((None, ""), |(c, f)| (Some(c), f));
             report.push(i + 1, cue)?;
+            if report.cues.len() != before {
+                // Both slices belong to source, including custom Format order.
+                let start = field.as_ptr() as usize - source.as_ptr() as usize;
+                record(start..start + field.len());
+            }
         }
     }
     Ok(())

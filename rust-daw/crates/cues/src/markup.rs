@@ -41,10 +41,23 @@ fn enclosed(source: &str, open: char, close: char) -> Option<(&str, &str)> {
     Some((&body[..end], body[end..].strip_prefix(close)?))
 }
 
-pub(super) fn plain(mut source: &str, ass: bool) -> String {
+pub(super) fn plain(source: &str, ass: bool) -> String {
     let mut text = String::new();
+    visit(source, ass, |c, _| text.push(c));
+    text.trim().to_owned()
+}
+
+// Only visible characters produce spans. Tags and vector drawings are gaps;
+// escaped entities and hard line breaks each own their entire spelling.
+pub(super) fn visit(
+    mut source: &str,
+    ass: bool,
+    mut emit: impl FnMut(char, std::ops::Range<usize>),
+) {
+    let total = source.len();
     let mut drawing = false;
     while let Some(c) = source.chars().next() {
+        let start = total - source.len();
         if c == '{'
             && (ass || source.starts_with("{\\"))
             && let Some((block, tail)) = enclosed(source, '{', '}')
@@ -69,7 +82,9 @@ pub(super) fn plain(mut source: &str, ass: bool) -> String {
             && let Some((tag, tail)) = enclosed(source, '<', '>')
             && let Some(replacement) = html_tag(tag)
         {
-            text.push_str(replacement);
+            for ch in replacement.chars() {
+                emit(ch, start..total - tail.len());
+            }
             source = tail;
             continue;
         }
@@ -78,7 +93,7 @@ pub(super) fn plain(mut source: &str, ass: bool) -> String {
             && let Some((name, tail)) = enclosed(source, '&', ';')
             && let Some(value) = entity(name)
         {
-            text.push(value);
+            emit(value, start..total - tail.len());
             source = tail;
             continue;
         }
@@ -86,19 +101,21 @@ pub(super) fn plain(mut source: &str, ass: bool) -> String {
         if drawing {
             continue;
         }
-        if ass && c == '\\' {
-            match source.as_bytes().first() {
-                Some(b'n' | b'N') => text.push('\n'),
-                Some(b'h') => text.push('\u{a0}'),
-                _ => {
-                    text.push(c);
-                    continue;
-                }
+        let rendered = if ass && c == '\\' {
+            let next = match source.as_bytes().first() {
+                Some(b'n' | b'N') => Some('\n'),
+                Some(b'h') => Some('\u{a0}'),
+                _ => None,
+            };
+            if let Some(ch) = next {
+                source = &source[1..];
+                ch
+            } else {
+                c
             }
-            source = &source[1..];
         } else {
-            text.push(c);
-        }
+            c
+        };
+        emit(rendered, start..total - source.len());
     }
-    text.trim().to_owned()
 }
