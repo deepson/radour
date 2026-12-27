@@ -359,7 +359,7 @@ impl Live {
                 .range
                 .filter(|_| self.edit.region_id() == Some(region))
                 .map(|(a, b)| ((a - start).max(0), (b - start).min(len)))
-                .filter(|(a, b)| b - a >= 3)
+                .filter(|&span| curve_selection::ramp_fits(span))
             else {
                 self.status = "В режиме R выберите участок длиной хотя бы 3 отсчёта".into();
                 return true;

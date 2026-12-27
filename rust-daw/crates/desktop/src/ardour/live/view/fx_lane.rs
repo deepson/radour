@@ -724,10 +724,13 @@ impl Live {
                     let pending=hit.filter(|_|e.click_count==2).map(|i|
                         rulers::points::Pending::new(address.clone(),title.clone(),points.iter().map(|p|p.0).collect(),i,points[i].2,limits,db,integer,0,end,armed,e));
                     if button==MouseButton::Middle && hit.is_none(){return;}
-                    let range=if e.modifiers.shift && hit.is_none(){armed}else{None};
-                    if e.modifiers.shift && hit.is_none() && range.is_none(){
-                        v.status="Сначала выделите диапазон инструментом R".into();cx.notify();return;
-                    }
+                    let range=if e.modifiers.shift && hit.is_none(){
+                        let Some(span)=armed.filter(|&span|span.1<=end && curve_selection::ramp_fits(span)) else {
+                            v.status="В режиме R выберите участок длиной хотя бы 3 отсчёта".into();
+                            cx.notify();return;
+                        };
+                        Some(span)
+                    }else{None};
                     let axis=rulers::points::Axis::new(e,v.views.current.lock_time);
                     let moving=hit.map(|i| PointMove::new(&points,i,armed,axis,end));
                     if moving.is_some_and(|m| m.first<0 || m.last>end){return;}
