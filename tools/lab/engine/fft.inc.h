@@ -69,9 +69,10 @@ struct SelectionFFT {
             for (samplecnt_t x=0;x<length;) {
                 require (std::chrono::steady_clock::now ()<deadline,"analysis_limit");
                 const auto n=std::min<samplecnt_t> (width,length-x);
-#ifndef RADOUR_RUST_ANALYSIS
+                // read_at mixes fades over existing lower layers. Even when
+                // the FFT pads the last window, each isolated read needs a
+                // silent destination, including full windows after the first.
                 std::fill_n (data,width,0.f);
-#endif
                 require (read (data,mix,gain,start+x,n,c)==n,"analysis_failed");
 #ifdef RADOUR_RUST_ANALYSIS
                 require (radour_fft_push (fft.get (),c,data,n),"analysis_failed");

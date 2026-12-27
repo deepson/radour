@@ -4401,6 +4401,53 @@ def test_window():
                     call("edit.undo")
                     assert regions()==old and src==parents()
                     print("PASS MKV local A/Shift+A selects #2 at cursor, exact 48000 samples vs CLI, offset metadata, undo and redo without original",flush=True)
+                    # An interleaved field recording can become three separate
+                    # mono tracks or a single source at the BWF origin.
+                    poly=pool/"00-poly.wav"
+                    tones=(211,419,631)
+                    planar=[[round(11000*math.sin(2*math.pi*f*i/48000)) for i in range(48000)] for f in tones]
+                    with wave.open(str(poly),"wb") as w:
+                        w.setparams((3,2,48000,0,"NONE",""))
+                        w.writeframes(b"".join(struct.pack("<hhh",*p) for p in zip(*planar)))
+                    original=stamp(poly,144000)
+                    refs=[struct.pack("<48000f",*(v/32768 for v in channel)) for channel in planar]
+                    def open_poly():
+                        call("transport.seek",frame=120000)
+                        control(True);key("i");control(False)
+                        wait_view(lambda v: (v["import_dialog"] or {}).get("files")==5)
+                        key("Home");key("space")
+                        wait_view(lambda v:v["import_dialog"]["checked"]==1)
+                    open_poly()
+                    key("c");key("Right")
+                    wait_view(lambda v:dict(track="new",channel_mode="split",at=120000).items()<=v["import_dialog"].items())
+                    shot("import-split")
+                    prior=pcm_assets()
+                    key("Return")
+                    wait_view(lambda v:not v["import_dialog"] and not v["export_busy"] and not v["busy"])
+                    assert inserted()==[(120000,48000)]*3 and len(console())==strips+3,(inserted(),len(console()),strips)
+                    assert len({r["track"] for i,r in regions().items() if i not in old})==3
+                    assets=sorted(pcm_assets()-prior)
+                    assert len(assets)==3 and [f32(p) for p in assets]==refs,assets
+                    call("edit.undo")
+                    assert regions()==old and src==parents() and len(console())==strips
+                    call("edit.redo")
+                    assert inserted()==[(120000,48000)]*3 and len(console())==strips+3
+                    call("edit.undo")
+                    assert regions()==old and src==parents() and len(console())==strips
+                    open_poly()
+                    key("2");key("Tab");key("b")
+                    wait_view(lambda v:dict(track=track,bwf=True,at=None,channel_mode="mono",channel=2).items()<=v["import_dialog"].items())
+                    shot("import-chan2")
+                    prior=pcm_assets()
+                    key("Return")
+                    wait_view(lambda v:not v["import_dialog"] and not v["export_busy"] and not v["busy"])
+                    assert inserted()==[(144000,48000)],inserted()
+                    asset,=pcm_assets()-prior
+                    assert f32(asset)==refs[1],asset
+                    call("edit.undo")
+                    assert poly.read_bytes()==original and regions()==old and src==parents()
+                    poly.unlink()
+                    print("PASS 3 distinct mono channels, grouped undo and redo, single channel 2 at BWF origin, exact PCM on all four outputs",flush=True)
                     # A separate GTK process is the drag source. The file is outside the inbox.
                     dragfile=Path("Проба с пробелами.wav").absolute()
                     shutil.copyfile(pool/a,dragfile)
@@ -7703,7 +7750,8 @@ def test_window():
                     assert ready(1)["hidden"]==[0]
                     choices=[s["id"] for s in call("session.regions")["value"] if s["track"]==ids[0]][:2]
                     call("workspace.select_objects",regions=choices)
-                    click(662,621)
+                    wait_view(lambda v:not v["busy"] and set(v["selection"]["regions"])==set(choices))
+                    key("F5")
                     result=ready(2)
                     assert len(result["rows"])==2 and set(s["region"] for s in result["rows"])==set(choices)
                     assert not result["hidden"]
@@ -7713,6 +7761,13 @@ def test_window():
                     assert call("session.status")["revision"]==rev
                     data=fft(ids,ranges=ranges)
                     assert data["size"]==16384 and data["rate"]==48000
+                    print("RESULT FFT backend",data.get("analyzer","legacy"),flush=True)
+                    paired=fft(ids[:1],regions=choices)["rows"]
+                    assert len(paired)==2
+                    for row in paired:
+                        # Fades mix into the destination buffer. A preceding
+                        # region must not leak its last window into this one.
+                        assert fft(ids[:1],regions=[row["region"]])["rows"]==[row],row["region"]
                     for row in data["rows"]:
                         print("RESULT FFT",row["name"],row["windows"],len(row["mean"]),max(row["mean"]),flush=True)
                         assert len(row["mean"])==8191 and row["windows"]%40==0
