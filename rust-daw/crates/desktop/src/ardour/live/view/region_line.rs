@@ -448,6 +448,18 @@ impl Drag {
         (frame - self.start).clamp(a, b)
     }
 
+    fn preview_point(&mut self, i: usize, p: i64, u: f64) -> bool {
+        // A locked end, a single-sample gap or a return to the original
+        // position must not enable Play or create an undo step.
+        if self.src.points[i] == (p, u) {
+            self.preview = self.src.clone();
+            return false;
+        }
+        // The hit index and both neighbours are fixed throughout the drag.
+        Arc::make_mut(&mut self.preview).points[i] = (p, u);
+        true
+    }
+
     pub(super) fn edge_pointer(&self) -> Option<Point<Pixels>> {
         (self.range.is_none()
             && self.axis != rulers::points::Axis::Level
@@ -488,44 +500,49 @@ impl Drag {
                 value
             }
         };
-        let mut u = force(unit(self.height, f32::from(at.y) - self.top));
-        let old = &self.src.points;
-        let mut points = old.clone();
+        let u;
         let change;
         if let Some(i) = self.hit {
-            let (prior, value) = old[i];
+            let (prior, value) = self.src.points[i];
             u = force(self.axis.level(value, dy, (self.height - 2.).max(1.)));
-            points[i] = (p, u);
+            if !self.preview_point(i, p, u) {
+                return;
+            }
             change = json!({"op":"clip.fx_curve_point","from":prior,"at":p,"value":u});
-        } else if let Some((a, b)) = self.range {
-            let ms = v.edit.ramp_ms();
-            curve_selection::preview_range(
-                &mut points,
-                (a, b),
-                ms,
-                rate,
-                u,
-                self.src.step,
-                self.src.base,
-            );
-            change = json!({"op":"clip.fx_curve_range","start":a,"end":b,"value":u,"ramp_ms":ms});
         } else {
-            // begin_region_line calls drag on mouse-down. Keep that snapped
-            // knot even when scrolling or reversing a straight stroke.
-            let start = *self.stroke_start.get_or_insert((p, u));
-            let from = (moved || self.stroke.len() > 1).then_some(start);
-            change = self.src.draw(
-                &mut points,
-                &mut self.stroke,
-                self.held,
-                from,
-                (p, u),
-                self.len,
-            );
+            u = force(unit(self.height, f32::from(at.y) - self.top));
+            // Always start replacements from the pristine source, reusing
+            // the allocation when the last preview has no other readers.
+            if let Some(line) = Arc::get_mut(&mut self.preview) {
+                line.points.clone_from(&self.src.points);
+            } else {
+                self.preview = self.src.clone();
+            }
+            let points = &mut Arc::make_mut(&mut self.preview).points;
+            if let Some((a, b)) = self.range {
+                let ms = v.edit.ramp_ms();
+                curve_selection::preview_range(
+                    points,
+                    (a, b),
+                    ms,
+                    rate,
+                    u,
+                    self.src.step,
+                    self.src.base,
+                );
+                change =
+                    json!({"op":"clip.fx_curve_range","start":a,"end":b,"value":u,"ramp_ms":ms});
+            } else {
+                // begin_region_line calls drag on mouse-down. Keep that snapped
+                // knot even when scrolling or reversing a straight stroke.
+                let start = *self.stroke_start.get_or_insert((p, u));
+                let from = (moved || self.stroke.len() > 1).then_some(start);
+                change = self
+                    .src
+                    .draw(points, &mut self.stroke, self.held, from, (p, u), self.len);
+            }
         }
-        let line = Arc::make_mut(&mut self.preview);
-        line.points = points;
-        line.play = true;
+        Arc::make_mut(&mut self.preview).play = true;
         v.status = format!("{}   ·   +{}   ·   {:.1} %", self.src.name, p, u * 100.);
         if finish {
             v.send(self.src.action(change));
@@ -663,8 +680,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn pan_keeps_point_offset_and_stroke_start_without_moving_fixed_controls() {
+    fn test_drag() -> super::Drag {
         use super::{Arc, Drag, Scale, point, px, rulers::points::Axis};
         let line = Arc::new(test_line(vec![
             (0, 0.),
@@ -682,7 +698,7 @@ mod tests {
             left: 80.,
         };
         let origin = point(px(131.), px(20.));
-        let mut drag = Drag {
+        Drag {
             src: line.clone(),
             preview: line,
             revision: 1,
@@ -701,7 +717,38 @@ mod tests {
             held: false,
             range: None,
             bypass: false,
-        };
+        }
+    }
+
+    #[test]
+    fn fixed_region_knots_skip_empty_edits_and_reuse_a_private_preview() {
+        use super::{Arc, px};
+        let mut drag = test_drag();
+        drag.at.x = px(170.);
+        for i in [0, 3, 5] {
+            drag.hit = Some(i);
+            let p = drag.point_sample(i, None);
+            let old = drag.src.points[i];
+            assert!(!drag.preview_point(i, p, old.1));
+            assert!(drag.preview_point(i, p, 0.25));
+            let buffer = drag.preview.points.as_ptr();
+            assert!(drag.preview_point(i, p, 0.5));
+            assert_eq!(drag.preview.points.as_ptr(), buffer);
+            assert_eq!(drag.src.points[i], old);
+            let held = drag.preview.clone();
+            assert!(drag.preview_point(i, p, 0.75));
+            assert_eq!(held.points[i], (p, 0.5));
+            assert!(!drag.preview_point(i, p, old.1));
+            assert!(Arc::ptr_eq(&drag.preview, &drag.src));
+        }
+    }
+
+    #[test]
+    fn pan_keeps_point_offset_and_stroke_start_without_moving_fixed_controls() {
+        use super::{px, rulers::points::Axis};
+        let mut drag = test_drag();
+        let origin = drag.origin;
+        let scale = drag.scale;
         assert!(drag.edge_pointer().is_none());
         drag.at.y = px(30.);
         assert!(drag.edge_pointer().is_none());
