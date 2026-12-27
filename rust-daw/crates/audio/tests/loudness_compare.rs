@@ -93,7 +93,9 @@ fn stereo_uses_one_gain_per_take_and_accepts_a_silent_tail() {
     assert_eq!(source.short_term_lufs, None);
     let p = plan(&source, &stereo(&b), [25, 1], Some(-9.0)).unwrap();
     let output = render(&a, p.a.gain_linear);
-    assert!(output.chunks_exact(2).all(|pair| pair[1] == -0.5 * pair[0]));
+    let (pairs, tail) = output.as_chunks::<2>();
+    assert!(tail.is_empty());
+    assert!(pairs.iter().all(|[left, right]| *right == -0.5 * left));
     let check = p
         .verify(&stereo(&output), &stereo(&render(&b, p.b.gain_linear)))
         .unwrap();
