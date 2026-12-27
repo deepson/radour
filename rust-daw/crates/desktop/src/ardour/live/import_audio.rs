@@ -237,11 +237,19 @@ impl Desk {
         if session.transport.rolling && batch.files.iter().any(|path| midi_path(path)) {
             return Err("Для импорта MIDI остановите транспорт".into());
         }
-        let root = self.state.model.file.parent().ok_or("Нет папки сессии")?;
-        let tmp = tempfile::Builder::new()
-            .prefix(".dawlab-import-0")
-            .rand_bytes(6)
-            .tempdir_in(root)?;
+        let root = self
+            .state
+            .model
+            .file
+            .parent()
+            .ok_or("Нет папки сессии")?
+            .to_owned();
+        with_stage(&root, |dir| self.import_from_stage(batch, dir))
+    }
+
+    fn import_from_stage(&mut self, batch: Batch, dir: &Path) -> DawResult<String> {
+        let session = &self.state.snap.session;
+        let n = batch.files.len();
         if batch.channels != Channels::Native {
             if batch.midi.is_some()
                 || batch.stream.is_none() && !batch.files.iter().all(|p| channels::supported(p))
@@ -262,32 +270,27 @@ impl Desk {
             if n != 1 || batch.midi.is_some() || batch.quality.is_some() || batch.stamped {
                 return Err("Выберите один контейнер и одну звуковую дорожку".into());
             }
-            vec![stream.stage(&batch.files[0], tmp.path())?]
+            vec![stream.stage(&batch.files[0], dir)?]
         } else if batch.channels != Channels::Native {
             let preview = batch.preview.as_ref().ok_or("Проверьте каналы заново")?;
             preview.check(&batch.files)?;
-            let files = stage_inputs(tmp.path(), &batch.files, Some(preview))?;
+            let files = stage_inputs(dir, &batch.files, Some(preview))?;
             preview.check(&batch.files)?;
             files
         } else {
-            stage(tmp.path(), &batch.files)?
+            stage(dir, &batch.files)?
         };
         let mut converted = 0;
         if batch.channels != Channels::Native {
-            (files, converted) = channels::prepare(
-                tmp.path(),
-                &files,
-                session.rate,
-                batch.quality,
-                batch.channels,
-            )?;
+            (files, converted) =
+                channels::prepare(dir, &files, session.rate, batch.quality, batch.channels)?;
         }
         let positions = if batch.stamped {
             if batch.track == "sources" || batch.midi.is_some() {
                 return Err("Для меток BWF выберите аудиодорожку или новые дорожки".into());
             }
             Some(origins(
-                tmp.path(),
+                dir,
                 &files,
                 session.rate,
                 session.start,
@@ -299,7 +302,7 @@ impl Desk {
         if batch.channels == Channels::Native
             && let Some(q) = batch.quality
         {
-            converted = convert(tmp.path(), &mut files, session.rate, q)?;
+            converted = convert(dir, &mut files, session.rate, q)?;
         }
         let midi = files.iter().any(|name| midi_path(Path::new(name)));
         let options = batch.midi.unwrap_or_default();
@@ -311,7 +314,7 @@ impl Desk {
             let mut events = 0;
             let mut sources = 0;
             for name in &files {
-                let info = midi_info(&tmp.path().join(name))?;
+                let info = midi_info(&dir.join(name))?;
                 parts += if options.split {
                     info.split_parts
                 } else {
@@ -324,7 +327,7 @@ impl Desk {
                 return Err("Импорт MIDI · до 32 партий и менее 50 000 канальных событий".into());
             }
         }
-        let mut command = json!({"op":"clip.import_batch","directory":tmp.path().file_name().and_then(|f|f.to_str()),"files":files,"track":batch.track,"at":batch.at,"midi":midi,"synth":!options.bare,"split":options.split});
+        let mut command = json!({"op":"clip.import_batch","directory":dir.file_name().and_then(|f|f.to_str()),"files":files,"track":batch.track,"at":batch.at,"midi":midi,"synth":!options.bare,"split":options.split});
         if let Some(positions) = positions {
             command["op"] = json!("clip.import_stamped");
             command["at"] = json!(positions[0]);
@@ -348,6 +351,45 @@ impl Desk {
         ))
     }
 }
+// Only a single flat staging directory is permitted. On Unix reserve two
+// descriptors for remove_dir_all before creating it, even at the process
+// descriptor limit. The closure drops all readers and sinks before cleanup.
+fn with_stage(root: &Path, work: impl FnOnce(&Path) -> DawResult<String>) -> DawResult<String> {
+    #[cfg(unix)]
+    let reserve = [fs::File::open(root)?, fs::File::open(root)?];
+    let tmp = tempfile::Builder::new()
+        .prefix(".dawlab-import-0")
+        .rand_bytes(6)
+        .tempdir_in(root)?;
+    // Declare after tmp so unwinding also frees the descriptors first.
+    #[cfg(unix)]
+    let cleanup = reserve;
+    let result = work(tmp.path());
+    #[cfg(unix)]
+    drop(cleanup);
+    let name = tmp
+        .path()
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    match tmp.close() {
+        Ok(()) => result,
+        Err(error) => {
+            // A successful engine edit is still committed. Don't encourage
+            // retrying the import and duplicating clips after a cleanup error.
+            let warning = format!(
+                "Не удалось удалить временную папку {name} · {}",
+                error.kind()
+            );
+            match result {
+                Ok(message) => Ok(format!("{message} · {warning}")),
+                Err(reason) => Err(format!("{reason} · {warning}").into()),
+            }
+        }
+    }
+}
+
 fn demuxer(name: &str) -> Option<&'static str> {
     match Path::new(name)
         .extension()?

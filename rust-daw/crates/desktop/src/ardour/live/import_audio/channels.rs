@@ -114,13 +114,26 @@ struct Plan {
 
 impl Plan {
     fn write(mut self, dir: &Path, quality: Quality) -> DawResult<()> {
-        let mut writers = Vec::new();
-        for name in &self.names {
-            writers.push(WaveWriter::new(
-                fs::File::create_new(dir.join(name))?,
-                self.spec,
-            )?);
+        let mut files = self
+            .names
+            .iter()
+            .map(|name| fs::File::create_new(dir.join(name)))
+            .collect::<io::Result<Vec<_>>>()?;
+        self.stream(quality, &mut files)?;
+        for mut file in files {
+            // A successful buffered write can still report delayed allocation
+            // failure at sync. Verify on the same descriptor before importing.
+            file.sync_data()?;
+            self.spec.verify_header(Container::Wav, &mut file)?;
         }
+        Ok(())
+    }
+
+    fn stream(&mut self, quality: Quality, sinks: &mut [impl io::Write]) -> DawResult<()> {
+        let mut writers = sinks
+            .iter_mut()
+            .map(|file| WaveWriter::new(file, self.spec))
+            .collect::<io::Result<Vec<_>>>()?;
         let channels = if self.channel.is_some() {
             1
         } else {
@@ -159,12 +172,10 @@ impl Plan {
         if converter.finish(emit)? != self.spec.frames {
             return Err("Неполное преобразование частоты".into());
         }
-        for (writer, name) in writers.into_iter().zip(&self.names) {
+        for writer in writers {
             if writer.finish()?.frames != self.spec.frames {
                 return Err("Неполный WAV после обработки каналов".into());
             }
-            self.spec
-                .verify_header(Container::Wav, &mut fs::File::open(dir.join(name))?)?;
         }
         Ok(())
     }

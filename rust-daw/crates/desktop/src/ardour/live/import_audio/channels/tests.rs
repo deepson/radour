@@ -224,3 +224,5 @@ fn copying_a_channel_uses_the_probed_inode_even_during_a_path_swap() {
     assert!(preview.cursor(1, &path).is_err());
     assert!(preview.check(&paths).is_err());
 }
+
+mod failures;
