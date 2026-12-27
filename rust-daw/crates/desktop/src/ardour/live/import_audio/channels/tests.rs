@@ -238,14 +238,20 @@ fn preview_origins_match_reopened_wavs_after_rate_conversion_and_split() {
     let paths = [first, second];
     let preview = Preview::inspect(&paths, 48000, 0, 500000).unwrap();
     assert_eq!(
-        preview.expected_origins(Channels::Native, None).unwrap(),
+        preview
+            .expected_origins(Channels::Native, None, Some(Quality::High))
+            .unwrap(),
         [120000, 0]
     );
     assert_eq!(
-        preview.expected_origins(Channels::Mono(1), None).unwrap(),
+        preview
+            .expected_origins(Channels::Mono(1), None, Some(Quality::High))
+            .unwrap(),
         [120000, 0]
     );
-    let expected = preview.expected_origins(Channels::Split, None).unwrap();
+    let expected = preview
+        .expected_origins(Channels::Split, None, Some(Quality::High))
+        .unwrap();
     assert_eq!(expected, [120000, 120000, 120000, 0]);
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();

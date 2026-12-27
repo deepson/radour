@@ -4,7 +4,7 @@
 use super::super::placement::{self, Stamp};
 #[cfg(target_os = "linux")]
 use super::super::streams::Source;
-use super::{Channels, DawResult, Input, LIMIT, supported};
+use super::{Channels, DawResult, Input, LIMIT, Quality, supported};
 use std::path::PathBuf;
 
 pub struct Preview {
@@ -12,6 +12,7 @@ pub struct Preview {
     pub max: u16,
     pub total: usize,
     stamps: Result<Vec<Stamp>, String>,
+    budget: u64,
     rate: u32,
     start: i64,
     end: i64,
@@ -23,12 +24,12 @@ impl Preview {
         if !(1..=16).contains(&paths.len()) {
             return Err("Выберите от одного до 16 файлов".into());
         }
-        let mut budget = LIMIT;
         let mut result = Self {
             min: u16::MAX,
             max: 0,
             total: 0,
             stamps: Ok(vec![]),
+            budget: LIMIT,
             rate,
             start,
             end,
@@ -46,7 +47,8 @@ impl Preview {
             let source = Source::open(path)
                 .map_err(|_| format!("{name} · нужен обычный локальный файл без ссылок"))?;
             let file = source.cursor()?;
-            budget = budget
+            result.budget = result
+                .budget
                 .checked_sub(file.metadata()?.len())
                 .ok_or("Размер партии превышает 2 ГиБ")?;
             let mut input = Input::inspect(path, file).map_err(|e| format!("{name} · {e}"))?;
@@ -73,19 +75,38 @@ impl Preview {
         Ok(result)
     }
 
-    pub fn expected_origins(
+    // Display one position per source. Send one per output after splitting.
+    pub fn preview_origins(
         &self,
         mode: Channels,
         anchor: Option<i64>,
+        quality: Option<Quality>,
     ) -> Result<Vec<i64>, String> {
-        placement::positions(
-            self.stamps.as_ref().map_err(Clone::clone)?,
-            self.rate,
-            self.start,
-            self.end,
-            anchor,
-            mode,
-        )
+        self.origins(mode, anchor, quality, Channels::Native)
+    }
+    pub(in super::super) fn expected_origins(
+        &self,
+        mode: Channels,
+        anchor: Option<i64>,
+        quality: Option<Quality>,
+    ) -> Result<Vec<i64>, String> {
+        self.origins(mode, anchor, quality, mode)
+    }
+    fn origins(
+        &self,
+        mode: Channels,
+        anchor: Option<i64>,
+        quality: Option<Quality>,
+        expansion: Channels,
+    ) -> Result<Vec<i64>, String> {
+        let stamps = self.stamps.as_ref().map_err(Clone::clone)?;
+        let positions = placement::positions(
+            stamps, self.rate, self.start, self.end, anchor, expansion, quality,
+        )?;
+        stamps.iter().try_fold(self.budget, |budget, stamp| {
+            stamp.reserve(budget, self.rate, quality, mode)
+        })?;
+        Ok(positions)
     }
 
     pub(in super::super) fn cursor(

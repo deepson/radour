@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Surface only a complete BWF batch, in the same source order used at
 //! confirmation. Range endpoints are chronological, irrespective of order.
-use super::{Channels, Dialog, Value, Width, json, supported};
+use super::{Dialog, Value, Width, json, supported};
 
 pub(super) enum Placement {
     Off,
@@ -86,12 +86,20 @@ impl Dialog {
     pub(super) fn anchor(&self) -> Option<i64> {
         (self.stamped() && self.relative).then(|| self.at())
     }
+    pub(super) fn audio_key(&mut self, key: &str, shift: bool) {
+        if matches!(key, "b" | "и" | "B" | "И") && self.pcm() && self.target != 2 {
+            self.toggle_bwf(shift);
+        } else {
+            self.channel_key(key);
+        }
+    }
     pub(super) fn toggle_bwf(&mut self, relative: bool) {
         self.stamped = !self.stamped || self.relative != relative;
         self.relative = self.stamped && relative;
     }
     pub(super) fn set_point(&mut self, origin: bool) {
         self.stamped = self.anchor().is_some();
+        self.relative = self.stamped;
         self.origin = origin;
     }
     pub(super) fn placement(&self) -> Placement {
@@ -101,18 +109,20 @@ impl Dialog {
         match &self.width {
             Width::Loading(_) => Placement::Loading,
             Width::Error(e) => Placement::Error(e.clone()),
-            Width::Ready(p) => match p.expected_origins(Channels::Native, self.anchor()) {
-                Ok(positions) => match positions.iter().min().zip(positions.iter().max()) {
-                    Some((&first, &last)) => Placement::Ready {
-                        positions,
-                        relative: self.relative,
-                        first,
-                        last,
+            Width::Ready(p) => {
+                match p.preview_origins(self.channels, self.anchor(), self.quality) {
+                    Ok(positions) => match positions.iter().min().zip(positions.iter().max()) {
+                        Some((&first, &last)) => Placement::Ready {
+                            positions,
+                            relative: self.relative,
+                            first,
+                            last,
+                        },
+                        None => Placement::Error("Отметьте файл с меткой BWF".into()),
                     },
-                    None => Placement::Error("Отметьте файл с меткой BWF".into()),
-                },
-                Err(message) => Placement::Error(message),
-            },
+                    Err(message) => Placement::Error(message),
+                }
+            }
             Width::None => {
                 if let Some(path) = self
                     .checked

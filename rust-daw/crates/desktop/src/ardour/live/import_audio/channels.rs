@@ -78,16 +78,6 @@ impl Input {
         }
     }
 
-    fn timestamp(&mut self, rate: u32) -> DawResult<Option<u64>> {
-        let raw = self
-            .reference()
-            .map_err(|_| "Неоднозначная или повреждённая метка BWF")?;
-        Ok(raw
-            .map(|at| time_reference(at, self.rate, rate))
-            .transpose()?
-            .map(|at| at as u64))
-    }
-
     fn read(
         &mut self,
         channel: Option<u16>,
@@ -107,6 +97,42 @@ impl Input {
             },
         }
     }
+}
+
+// Use the same dimensions, rounding and header for preflight and rendering.
+pub(super) fn derived_spec(
+    frames: u64,
+    src: u32,
+    dst: u32,
+    channels: u16,
+    mode: Channels,
+    time: Option<u64>,
+) -> io::Result<Spec> {
+    Ok(Spec {
+        rate: dst,
+        channels: if mode == Channels::Native {
+            channels
+        } else {
+            1
+        },
+        frames: output_frames(frames, src, dst)?,
+        encoding: Encoding::F32,
+        time_reference: time
+            .map(|at| time_reference(at, src, dst))
+            .transpose()?
+            .map(|at| at as u64),
+        tpdf_seed: None,
+    })
+}
+
+pub(super) fn remaining(budget: u64, spec: &Spec, count: u16) -> DawResult<u64> {
+    let bytes = spec
+        .file_bytes()?
+        .checked_mul(u64::from(count))
+        .ok_or("Размер WAV")?;
+    budget
+        .checked_sub(bytes)
+        .ok_or_else(|| "Размер временных файлов превысит 2 ГиБ".into())
 }
 
 struct Plan {
@@ -227,25 +253,11 @@ pub fn prepare(
         if output.len() + usize::from(count) > 16 {
             return Err("После разделения допускается до 16 файлов за один импорт".into());
         }
-        let spec = Spec {
-            rate: dst,
-            channels: if mode == Channels::Native {
-                input.width
-            } else {
-                1
-            },
-            frames: output_frames(input.frames, input.rate, dst)?,
-            encoding: Encoding::F32,
-            time_reference: input.timestamp(dst)?,
-            tpdf_seed: None,
-        };
-        let bytes = spec
-            .file_bytes()?
-            .checked_mul(u64::from(count))
-            .ok_or("Размер WAV")?;
-        budget = budget
-            .checked_sub(bytes)
-            .ok_or("Размер временных файлов превысит 2 ГиБ")?;
+        let time = input
+            .reference()
+            .map_err(|_| "Неоднозначная или повреждённая метка BWF")?;
+        let spec = derived_spec(input.frames, input.rate, dst, input.width, mode, time)?;
+        budget = remaining(budget, &spec, count)?;
         let stem = path
             .file_stem()
             .and_then(|s| s.to_str())

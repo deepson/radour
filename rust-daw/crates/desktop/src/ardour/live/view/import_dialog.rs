@@ -2,9 +2,9 @@
 //! Audio import uses session-relative files only when invoked remotely.
 //! The picker and native DnD are local capabilities.
 use super::super::import_audio::{
-    Batch, MidiOptions, MidiPreview,
+    Batch, MidiOptions, MidiPreview, allowed as importable,
     channels::{Channels, Preview, supported},
-    midi_info, midi_path, streams,
+    midi_info, midi_path, pcm_path, streams,
 };
 use super::*;
 
@@ -736,8 +736,8 @@ impl Live {
         let files = d.selected_paths();
         let stamped = d.stamped();
         let relative = d.anchor().is_some();
-        // Preserve the inspected object even for ordinary placement. An
-        // unfinished probe never delays a native import at the playhead.
+        // Preserve the inspected object even for ordinary placement.
+        // A pending probe need not delay a plain Ctrl+I import.
         let preview = d.width.confirmed();
         let midi = d.midi().then_some(d.options);
         let midi_views = d.chosen_midi(&files);
@@ -792,11 +792,6 @@ impl Live {
             }
             "s" | "ы" if d.midi() => d.options.split = !d.options.split,
             "i" | "ш" if d.midi() && d.target == 0 => d.options.bare = !d.options.bare,
-            "b" | "и" | "B" | "И"
-                if d.pcm() && !k.modifiers.control && !k.modifiers.alt && d.target != 2 =>
-            {
-                d.toggle_bwf(k.modifiers.shift)
-            }
             "left" | "right" => d.set_point(!d.origin),
             "tab" => {
                 let step = if k.modifiers.shift { 2 } else { 1 };
@@ -807,7 +802,7 @@ impl Live {
             }
             "enter" => self.confirm_import(cx),
             "o" | "щ" if k.modifiers.control => self.pick_audio(cx),
-            key if !k.modifiers.control && !k.modifiers.alt => d.channel_key(key),
+            key if !k.modifiers.control && !k.modifiers.alt => d.audio_key(key, k.modifiers.shift),
             _ => (),
         }
         self.refresh_import(cx);

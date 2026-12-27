@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Compute all positions from the original BWF clocks. A converted WAV
 //! contains a rounded TimeReference and cannot reconstruct those differences.
-use super::{Channels, DawResult, Path, Quality, staging};
+use super::{Channels, DawResult, Path, Quality, channels, staging};
 use daw_lab_audio::wave::{
     WaveLayout,
     resample::{output_frames, time_offsets, time_reference},
@@ -39,12 +39,38 @@ impl Stamp {
         })
     }
 
-    fn count(&self, mode: Channels) -> usize {
+    fn count(&self, mode: Channels) -> u16 {
         if mode == Channels::Split {
-            usize::from(self.width)
+            self.width
         } else {
             1
         }
+    }
+    fn output_rate(&self, rate: u32, quality: Option<Quality>) -> u32 {
+        if quality.is_some() { rate } else { self.rate }
+    }
+    pub(super) fn reserve(
+        &self,
+        budget: u64,
+        rate: u32,
+        quality: Option<Quality>,
+        mode: Channels,
+    ) -> Result<u64, String> {
+        let dst = self.output_rate(rate, quality);
+        if mode == Channels::Native && self.rate == dst {
+            return Ok(budget);
+        }
+        let spec = channels::derived_spec(
+            self.frames,
+            self.rate,
+            dst,
+            self.width,
+            mode,
+            Some(self.raw),
+        )
+        .map_err(|_| format!("{} · неверная позиция или длина BWF", self.name))?;
+        channels::remaining(budget, &spec, self.count(mode))
+            .map_err(|e| format!("{} · {e}", self.name))
     }
 }
 
@@ -75,8 +101,12 @@ pub(super) fn positions(
     end: i64,
     anchor: Option<i64>,
     mode: Channels,
+    quality: Option<Quality>,
 ) -> Result<Vec<i64>, String> {
-    let count = stamps.iter().map(|s| s.count(mode)).sum::<usize>();
+    let count = stamps
+        .iter()
+        .map(|s| usize::from(s.count(mode)))
+        .sum::<usize>();
     if !(1..=16).contains(&count) {
         return Err("Для импорта по BWF нужно от 1 до 16 выходных файлов".into());
     }
@@ -112,11 +142,15 @@ pub(super) fn positions(
             ));
         }
         // Native SRC can round a fractional final frame up.
-        let upper = (stamp.frames * u64::from(rate)).div_ceil(u64::from(stamp.rate));
+        let upper = if quality.is_some() {
+            frames
+        } else {
+            (stamp.frames * u64::from(rate)).div_ceil(u64::from(stamp.rate))
+        };
         if upper > (1u64 << 48) - at as u64 {
             return Err(format!("{name} · отрезок BWF выходит за границу шкалы"));
         }
-        result.extend(std::iter::repeat_n(at, stamp.count(mode)));
+        result.extend(std::iter::repeat_n(at, usize::from(stamp.count(mode))));
     }
     Ok(result)
 }
@@ -134,11 +168,7 @@ pub(super) fn verify(
     let outputs = read(dir, names)?;
     let mut actual = outputs.iter();
     for original in originals {
-        let dst = if quality.is_some() {
-            rate
-        } else {
-            original.rate
-        };
+        let dst = original.output_rate(rate, quality);
         let width = if mode == Channels::Native {
             original.width
         } else {

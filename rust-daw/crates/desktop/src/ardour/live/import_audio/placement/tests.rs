@@ -39,10 +39,21 @@ fn split_and_src_preserve_positions_that_cannot_be_rebuilt_from_output_tags() {
     let inputs = ["later.wav".into(), "first.wav".into(), "same.wav".into()];
     let sources = read(dir, &inputs).unwrap();
     assert_eq!(
-        positions(&sources, 48000, 0, 48000, None, Channels::Split).unwrap(),
+        positions(&sources, 48000, 0, 48000, None, Channels::Split, None).unwrap(),
         [1; 6]
     );
-    let anchored = |mode| positions(&sources, 48000, 0, 48000, Some(36000), mode).unwrap();
+    let anchored = |mode| {
+        positions(
+            &sources,
+            48000,
+            0,
+            48000,
+            Some(36000),
+            mode,
+            Some(Quality::High),
+        )
+        .unwrap()
+    };
     assert_eq!(anchored(Channels::Mono(1)), [36001, 36000, 36001]);
     assert_eq!(
         anchored(Channels::Split),
@@ -102,6 +113,7 @@ fn boundary_is_per_clip_and_end_is_exclusive() {
             limit,
             None,
             Channels::Native,
+            None,
         )
     };
     assert!(check(0, four_hours).is_ok());
@@ -110,10 +122,10 @@ fn boundary_is_per_clip_and_end_is_exclusive() {
     assert!(check((limit - 1) as u64, 2).is_err());
     assert!(check(limit as u64, 1).is_err());
     let short = metadata(0, 384000, 1, 1);
-    assert!(positions(&[short], 8000, 0, 10, Some(1), Channels::Native).is_err());
+    assert!(positions(&[short], 8000, 0, 10, Some(1), Channels::Native, None).is_err());
     let late = metadata(86400 * 48000, 48000, 9, 1);
     let batch = [late, metadata(0, 48000, 1, 16)];
-    let place = |at, mode| positions(&batch, 48000, 4, 10, Some(at), mode);
+    let place = |at, mode| positions(&batch, 48000, 4, 10, Some(at), mode, None);
     assert_eq!(
         place(10, Channels::Mono(1)).unwrap(),
         [86400 * 48000i64 + 10, 10]
@@ -191,4 +203,50 @@ fn one_stamped_edit_in_file_order_even_when_first_is_not_earliest() {
     fs::rename(replacement, &batch.files[1]).unwrap();
     assert!(command(batch).is_err());
     assert_eq!(scratch.path().read_dir().unwrap().count(), 0);
+}
+
+#[test]
+fn explicit_src_knows_the_exact_exclusive_end_while_native_reserves_the_ceiling() {
+    let edge = 1i64 << 48;
+    let clip = [metadata(0, 44100, 3, 1)];
+    let place = |start, quality| {
+        positions(
+            &clip,
+            48000,
+            0,
+            edge,
+            Some(start),
+            Channels::Native,
+            quality,
+        )
+    };
+    assert!(place(edge - 3, None).is_err());
+    assert_eq!(place(edge - 4, None).unwrap(), [edge - 4]);
+    assert_eq!(place(edge - 3, Some(Quality::High)).unwrap(), [edge - 3]);
+    assert!(place(edge - 2, Some(Quality::High)).is_err());
+}
+
+#[test]
+#[cfg(unix)]
+fn one_hour_sparse_poly_bwf_preflights_every_output_and_rate_without_copying() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("concert.wav");
+    let file = fs::File::create_new(&path).unwrap();
+    let spec = Spec {
+        channels: 3,
+        rate: 48000,
+        frames: 48000 * 3600,
+        encoding: Encoding::I16,
+        time_reference: Some(0),
+        tpdf_seed: None,
+    };
+    drop(WaveWriter::new(&file, spec).unwrap());
+    file.set_len(spec.file_bytes().unwrap()).unwrap();
+    let preview = channels::Preview::inspect(&[path], 96000, 0, 48000).unwrap();
+    let check = |mode, quality| preview.preview_origins(mode, Some(122), quality);
+    let error = check(Channels::Split, None).unwrap_err();
+    assert!(error.contains("concert.wav") && error.contains("2 ГиБ"));
+    assert_eq!(check(Channels::Mono(2), None).unwrap(), [122]);
+    assert!(check(Channels::Mono(2), Some(Quality::Standard)).is_err());
+    assert_eq!(tmp.path().read_dir().unwrap().count(), 1);
 }

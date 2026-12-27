@@ -30,7 +30,7 @@ pub(super) struct MidiOptions {
     pub bare: bool,
 }
 
-fn pcm_path(path: &Path) -> bool {
+pub(super) fn pcm_path(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|ext| {
@@ -109,7 +109,7 @@ fn short_name(name: &str) -> bool {
         && !name.starts_with('.')
         && !name.chars().any(|c| c.is_control() || "/\\:".contains(c))
 }
-fn allowed(name: &str) -> bool {
+pub(super) fn allowed(name: &str) -> bool {
     short_name(name)
         && Path::new(name)
             .extension()
@@ -341,7 +341,7 @@ impl Batch {
             // Release pinned source descriptors before opening the derived WAVs.
             let preview = batch.preview.take().ok_or("Проверьте каналы заново")?;
             if batch.stamped {
-                expected = Some(preview.expected_origins(batch.channels, anchor)?);
+                expected = Some(preview.expected_origins(batch.channels, anchor, batch.quality)?);
             }
             stage_inputs(dir, &batch.files, Some(&preview))?
         } else {
@@ -365,8 +365,15 @@ impl Batch {
                     "Для BWF с тремя и более каналами разделите звук или выберите канал".into(),
                 );
             }
-            let positions =
-                placement::positions(&stamps, rate, start, end, anchor, batch.channels)?;
+            let positions = placement::positions(
+                &stamps,
+                rate,
+                start,
+                end,
+                anchor,
+                batch.channels,
+                batch.quality,
+            )?;
             if expected.is_some_and(|shown| shown != positions) {
                 return Err("Метки BWF изменились. Проверьте позиции заново".into());
             }
@@ -581,6 +588,7 @@ fn origins(dir: &Path, names: &[String], rate: u32, start: i64, end: i64) -> Daw
         end,
         None,
         Channels::Native,
+        None,
     )?)
 }
 

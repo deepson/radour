@@ -263,3 +263,41 @@ fn outside_session_origins_can_move_together_but_invalid_groups_never_become_rea
     assert!(!d.channels_ready());
     assert!(d.channel_error().unwrap().contains("MIDI"));
 }
+
+#[test]
+fn latin_and_cyrillic_shortcuts_preserve_the_anchor_and_only_apply_to_audio_lanes() {
+    let mut d = dialog();
+    d.receive_drop(vec!["first.wav".into(), "next.wav".into()], None, 312);
+    for key in ["b", "B", "и", "И"] {
+        d.audio_key(key, true);
+        assert_eq!(d.anchor(), Some(312));
+        d.audio_key(key, false);
+        assert!(d.stamped());
+        assert_eq!(d.anchor(), None);
+        d.audio_key(key, false);
+        assert!(!d.stamped());
+    }
+    d.target = 2;
+    d.audio_key("И", true);
+    d.target = 1;
+    assert!(!d.stamped());
+    d.replace(vec!["notes.mid".into()], true);
+    d.audio_key("b", true);
+    d.replace(vec!["voice.wav".into()], true);
+    assert!(!d.stamped());
+    d.audio_key("с", false);
+    assert_eq!(d.status()["channel_mode"], "split");
+}
+
+#[test]
+fn incompatible_drop_or_converter_can_be_corrected_in_the_dialog() {
+    let mut d = dialog();
+    d.receive_drop(vec!["audio.wav".into(), "text.txt".into()], None, 777);
+    assert!(!d.channels_ready());
+    d.replace(vec!["audio.wav".into(), "music.mp3".into()], true);
+    assert!(!d.channels_ready());
+    assert!(d.channel_error().unwrap().contains('Q'));
+    d.quality = None;
+    assert!(d.channels_ready());
+    assert_eq!(d.at(), 777);
+}
