@@ -237,6 +237,7 @@ def test_window():
                 sp.run(["magick","import","-window","root",f"/test/{name}.png"],check=True)
             def drop_lane(dragfile,prefix,x1=860,y1=285):
                 import textwrap
+                items=dragfile if isinstance(dragfile,list) else [dragfile]
                 sender=sp.Popen([sys.executable,"-c",textwrap.dedent("""
                 import gi,sys
                 gi.require_version("Gtk","3.0")
@@ -252,12 +253,12 @@ def test_window():
                 box.drag_source_set(Gdk.ModifierType.BUTTON1_MASK,[],Gdk.DragAction.COPY)
                 box.drag_source_add_uri_targets()
                 def deliver(w,ctx,data,info,t):
-                    data.set_uris([sys.argv[1]])
+                    data.set_uris(sys.argv[1:])
                 box.connect("drag-data-get",deliver)
                 window.show_all()
                 print("ready",flush=True)
                 Gtk.main()
-                """),dragfile.absolute().as_uri()],stdout=sp.PIPE,text=True)
+                """),*(p.absolute().as_uri() for p in items)],stdout=sp.PIPE,text=True)
                 children.append(sender)
                 assert sender.stdout.readline().strip()=="ready"
                 time.sleep(.45)
@@ -4499,6 +4500,45 @@ def test_window():
                     assert poly.read_bytes()==original and regions()==old and src==parents()
                     poly.unlink()
                     print("PASS 3 distinct mono channels, grouped undo and redo, single channel 2 at BWF origin, exact PCM on all four outputs",flush=True)
+                    # Exact mixed-rate offsets. The earliest two 96 kHz ticks
+                    # are not individually representable at the session rate.
+                    stems=[]
+                    for num,(channels,rate,clock) in enumerate([(3,48000,1),(2,96000,1),(1,96000,2)]):
+                        name=f"У микрофона {num}.wav"
+                        write(name,channels,rate,rate//4)
+                        source=Path(name).absolute()
+                        (pool/name).rename(source)
+                        stems.append((source,stamp(source,clock)))
+                    drop_lane([p for p,_ in stems],"relative",y1=264)
+                    dialog=wait_view(lambda v:(v["import_dialog"] or {}).get("from_drop"))["import_dialog"]
+                    assert dialog["files"]==dialog["checked"]==3 and dialog["track"]==track,dialog
+                    anchor=dialog["at"]
+                    assert anchor>0 and regions()==old
+                    key("c");key("q");key("b",shift=True)
+                    wait_view(lambda v:dict(track="new",bwf_relative=True,bwf_anchor=anchor,channel_mode="split",
+                                            quality="standard").items()<=v["import_dialog"].items())
+                    expect_origins([anchor+1,anchor,anchor+1])
+                    key("Left")
+                    wait_view(lambda v:v["import_dialog"]["bwf_anchor"]==0)
+                    expect_origins([1,0,1])
+                    key("b")
+                    wait_view(lambda v:v["import_dialog"]["bwf_anchor"] is None)
+                    expect_origins([1,1,1])
+                    key("b",shift=True)
+                    wait_view(lambda v:v["import_dialog"]["bwf_anchor"]==0)
+                    expect_origins([1,0,1])
+                    shot("relative-origins")
+                    key("Return")
+                    wait_view(lambda v:not v["import_dialog"] and not v["export_busy"] and not v["busy"])
+                    assert inserted()==[(0,12000)]*2+[(1,12000)]*4,inserted()
+                    assert len(console())==strips+6
+                    call("edit.undo")
+                    assert regions()==old and src==parents() and len(console())==strips
+                    call("edit.redo")
+                    assert inserted()==[(0,12000)]*2+[(1,12000)]*4,inserted()
+                    call("edit.undo")
+                    assert regions()==old and src==parents() and all(p.read_bytes()==raw for p,raw in stems)
+                    print("PASS multiple external BWFs, one rounding after rate conversion, six tracks and grouped undo",flush=True)
                     # A separate GTK process is the drag source. The file is outside the inbox.
                     dragfile=Path("Проба с пробелами.wav").absolute()
                     shutil.copyfile(pool/a,dragfile)
