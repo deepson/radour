@@ -14,6 +14,7 @@ pub(super) struct Line {
     play: bool,
     step: bool,
     toggle: bool,
+    base: f64,
     points: Vec<(i64, f64)>,
 }
 pub(super) struct Active {
@@ -44,6 +45,7 @@ impl Line {
             play: lane.play,
             step: lane.step,
             toggle: c.toggle,
+            base: c.unit,
             points: lane.points.iter().map(|p| (p.0, p.1)).collect(),
         })
     }
@@ -352,9 +354,9 @@ impl Live {
                 .range
                 .filter(|_| self.edit.region_id() == Some(region))
                 .map(|(a, b)| ((a - start).max(0), (b - start).min(len)))
-                .filter(|(a, b)| b - a >= 4)
+                .filter(|(a, b)| b - a >= 3)
             else {
-                self.status = "Выберите участок реплики в режиме R".into();
+                self.status = "В режиме R выберите участок длиной хотя бы 3 отсчёта".into();
                 return true;
             };
             Some((a, b))
@@ -383,6 +385,38 @@ impl Live {
         true
     }
 }
+// Ctrl draws a straight segment only once the snapped endpoints differ.
+// A vertical drag at one sample still commits a single-sample step.
+impl Line {
+    fn draw(
+        &self,
+        points: &mut Vec<(i64, f64)>,
+        stroke: &mut stroke::Stroke,
+        held: bool,
+        from: Option<(i64, f64)>,
+        (at, value): (i64, f64),
+        len: i64,
+    ) -> Value {
+        if from.is_some_and(|start| stroke.push(start, (at, value))) {
+            stroke.preview(points, len, 64, |t| {
+                fx_lane::eval(&self.points, t, self.step, self.base)
+            });
+            return stroke.command("clip.fx_curve_draw");
+        }
+        if held {
+            fx_lane::hold(points, at, value, self.base);
+            return json!({"op":"clip.fx_curve_step","at":at,"value":value});
+        }
+        if points.is_empty() && at > 0 {
+            points.push((0, self.base));
+        }
+        match points.binary_search_by_key(&at, |q| q.0) {
+            Ok(i) => points[i].1 = value,
+            Err(i) => points.insert(i, (at, value)),
+        }
+        json!({"op":"clip.fx_curve_point","from":at,"at":at,"value":value})
+    }
+}
 impl Drag {
     pub(super) fn drag(&mut self, v: &mut Live, at: Point<Pixels>, finish: bool) {
         let Some(s) = v.state.as_ref() else { return };
@@ -408,7 +442,6 @@ impl Drag {
         let old = &self.src.points;
         let mut points = old.clone();
         let change;
-        let eval = |t| fx_lane::eval(old, t, self.src.step, 0.);
         if let Some(i) = self.hit {
             if !moved {
                 return;
@@ -424,41 +457,42 @@ impl Drag {
             } else {
                 let a = i.checked_sub(1).map_or(0, |j| old[j].0 + 1);
                 let b = old.get(i + 1).map_or(self.len, |p| p.0 - 1);
-                let origin = self.scale.left + self.scale.x(self.start + prior);
-                snap(px(origin + dx)).clamp(a, b)
+                let magnet = v.views.current.timing.magnet(s, self.bypass, &v.anchors);
+                let frame =
+                    self.scale
+                        .drag_curve_sample(self.start + prior, self.at.x, at.x, magnet);
+                (frame - self.start).clamp(a, b)
             };
             u = force(self.axis.level(value, dy, (self.height - 2.).max(1.)));
             points[i] = (p, u);
             change = json!({"op":"clip.fx_curve_point","from":prior,"at":p,"value":u});
         } else if let Some((a, b)) = self.range {
             let ms = v.edit.ramp_ms();
-            let ramp = ((ms as i64 * rate as i64 + 500) / 1000)
-                .max(1)
-                .min((b - a - 1) / 2);
-            points.retain(|(t, _)| *t < a || *t > b);
-            points.extend([(a, eval(a)), (a + ramp, u), (b - ramp, u), (b, eval(b))]);
-            points.sort_unstable_by_key(|p| p.0);
+            curve_selection::preview_range(
+                &mut points,
+                (a, b),
+                ms,
+                rate,
+                u,
+                self.src.step,
+                self.src.base,
+            );
             change = json!({"op":"clip.fx_curve_range","start":a,"end":b,"value":u,"ramp_ms":ms});
-        } else if self.held && !moved && self.stroke.len() == 0 {
-            fx_lane::hold(&mut points, p, u, old.first().map_or(u, |x| x.1));
-            change = json!({"op":"clip.fx_curve_step","at":p,"value":u});
-        } else if (moved || self.stroke.len() > 1)
-            && self.stroke.push(
+        } else {
+            let from = (moved || self.stroke.len() > 1).then(|| {
                 (
                     snap(self.at.x),
                     force(unit(self.height, f32::from(self.at.y) - self.top)),
-                ),
+                )
+            });
+            change = self.src.draw(
+                &mut points,
+                &mut self.stroke,
+                self.held,
+                from,
                 (p, u),
-            )
-        {
-            self.stroke.preview(&mut points, self.len, 64, eval);
-            change = self.stroke.command("clip.fx_curve_draw");
-        } else {
-            match points.binary_search_by_key(&p, |q| q.0) {
-                Ok(i) => points[i] = (p, u),
-                Err(i) => points.insert(i, (p, u)),
-            }
-            change = json!({"op":"clip.fx_curve_point","from":p,"at":p,"value":u});
+                self.len,
+            );
         }
         let line = Arc::make_mut(&mut self.preview);
         line.points = points;
@@ -476,7 +510,67 @@ impl Drag {
 }
 #[cfg(test)]
 mod tests {
-    use super::{unit, y};
+    use super::{Line, json, stroke, unit, y};
+
+    #[test]
+    fn ctrl_drag_keeps_one_sample_step_when_snapped_times_coincide() {
+        let line = Line {
+            region: "r".into(),
+            slot: "s".into(),
+            name: "test".into(),
+            port: 1,
+            play: true,
+            step: false,
+            toggle: false,
+            base: 0.125,
+            points: vec![(0, 0.25), (30, 0.5), (32, 1.), (33, 0.75), (64, 0.)],
+        };
+        let mut stroke = stroke::Stroke::new(true);
+        let mut preview = line.points.clone();
+        let start = Some((32, 0.75));
+        let cmd = line.draw(&mut preview, &mut stroke, true, start, (32, 0.), 64);
+        assert_eq!(cmd, json!({"op":"clip.fx_curve_step","at":32,"value":0.}));
+        assert_eq!(
+            preview,
+            [
+                (0, 0.25),
+                (30, 0.5),
+                (31, 0.5),
+                (32, 0.),
+                (33, 0.75),
+                (64, 0.),
+            ]
+        );
+        let mut segment = line.points.clone();
+        let cmd = line.draw(&mut segment, &mut stroke, true, start, (31, 1.), 64);
+        assert_eq!(cmd["op"], "clip.fx_curve_draw");
+        assert_eq!(cmd["times"], json!([31, 32]));
+        let mut back = line.points.clone();
+        let cmd = line.draw(&mut back, &mut stroke, true, start, (32, 0.), 64);
+        assert_eq!(cmd["op"], "clip.fx_curve_step");
+        assert_eq!(back, preview);
+        assert_eq!(stroke.len(), 0);
+
+        let empty = Line {
+            points: vec![],
+            ..line
+        };
+        let mut point = Vec::new();
+        let cmd = empty.draw(&mut point, &mut stroke, false, None, (1, 0.5), 64);
+        assert_eq!(cmd["op"], "clip.fx_curve_point");
+        assert_eq!(point, [(0, empty.base), (1, 0.5)]);
+        for at in [0, 1, 64] {
+            let mut points = Vec::new();
+            empty.draw(&mut points, &mut stroke, true, None, (at, 1.), 64);
+            assert_eq!(points.last(), Some(&(at, 1.)));
+            if at > 0 {
+                assert_eq!(points[0], (0, empty.base));
+                assert_eq!(points[points.len() - 2], (at - 1, empty.base));
+            }
+            assert!(points.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        }
+    }
+
     #[test]
     fn height_is_relative_to_whole_region_and_not_channel_count() {
         for h in [27., 48., 96., 768.] {

@@ -29,32 +29,111 @@ impl Selection {
     }
 }
 
+// A point may be between two physical pixels, or grabbed a few pixels
+// off centre. Apply pointer displacement in samples before snapping.
+impl Scale {
+    pub(super) fn drag_curve_sample(
+        self,
+        sample: i64,
+        from: Pixels,
+        to: Pixels,
+        magnet: Option<rulers::Magnet>,
+    ) -> i64 {
+        let delta = self.time(to) - self.time(from);
+        if delta == 0 {
+            return sample;
+        }
+        let at = sample + delta;
+        magnet.map_or(at, |m| m.snap(at, self))
+    }
+}
+
+fn edge(scale: Scale, x: Pixels, (a, b): (i64, i64)) -> Option<(i64, i64)> {
+    let x = f32::from(x) - scale.left;
+    let left = (scale.x(a) - x).abs();
+    let right = (scale.x(b) - x).abs();
+    // Hit areas overlap at low zoom. Keep the farther endpoint fixed.
+    (left.min(right) < 3.).then_some(if left <= right { (a, b) } else { (b, a) })
+}
+
+fn lift_delta(dy: f32, height: f32) -> f64 {
+    if dy.abs() < 1.5 {
+        return 0.;
+    }
+    let travel = fx_lane::y(0., height) - fx_lane::y(1., height);
+    f64::from(dy / travel).clamp(-1., 1.)
+}
+
+// Audio-domain projection of edit_fx_lane in tools/lab/engine/fx_automation.inc.h.
+// The two innermost knots must be distinct even when the ramps meet.
+pub(super) fn preview_range(
+    points: &mut Vec<(i64, f64)>,
+    (a, b): (i64, i64),
+    ms: usize,
+    rate: u32,
+    value: f64,
+    step: bool,
+    base: f64,
+) {
+    if b - a < 3 {
+        return;
+    }
+    let ramp = ((ms as i64 * i64::from(rate) + 500) / 1000).max(1);
+    let (left, right) = if a + ramp < b - ramp {
+        (a + ramp, b - ramp)
+    } else {
+        let middle = a + (b - a) / 2;
+        (middle, middle + 1)
+    };
+    let entry = fx_lane::eval(points, a, step, base);
+    let exit = fx_lane::eval(points, b, step, base);
+    let lo = points.partition_point(|p| p.0 < a);
+    let hi = points.partition_point(|p| p.0 <= b);
+    points.splice(
+        lo..hi,
+        [(a, entry), (left, value), (right, value), (b, exit)],
+    );
+}
+
+#[derive(Clone, Copy)]
+enum Handle {
+    Select,
+    Edge(i64),
+    Lift(f32),
+}
+
 pub(super) struct Sweep {
     target: Selection,
     first: i64,
     origin: Point<Pixels>,
     scale: Scale,
     bypass: bool,
-    lift: bool,
+    handle: Handle,
     pub delta: f64,
 }
 
 impl Sweep {
     pub fn drag(&mut self, v: &mut Live, at: Point<Pixels>, finish: bool) {
         let Some(s) = v.state.as_ref() else { return };
-        let end = s.snap.session.end;
-        let t = v.snap_pointer(self.scale, at.x, self.bypass).clamp(0, end);
         let dx = f32::from(at.x - self.origin.x);
         let dy = (f32::from(self.origin.y - at.y) * self.scale.dpi).round() / self.scale.dpi;
-        if self.lift && dx.abs() > 3. && dx.abs() > dy.abs() {
-            self.lift = false;
+        if matches!(self.handle, Handle::Lift(_)) && dx.abs() > 3. && dx.abs() > dy.abs() {
+            self.handle = Handle::Select;
         }
-        if self.lift {
-            self.delta = if dy.abs() >= 1.5 {
-                f64::from(dy / 51.5).clamp(-1., 1.)
-            } else {
-                0.
-            };
+        let t = match self.handle {
+            Handle::Edge(sample) => self
+                .scale
+                .drag_curve_sample(
+                    sample,
+                    self.origin.x,
+                    at.x,
+                    v.views.current.timing.magnet(s, self.bypass, &v.anchors),
+                )
+                .clamp(0, s.snap.session.end),
+            _ => v.snap_pointer(self.scale, at.x, self.bypass),
+        };
+        if let Handle::Lift(height) = self.handle {
+            self.delta = lift_delta(dy, height);
         } else {
             self.delta = 0.;
             self.target.span = (self.first != t).then_some((self.first.min(t), self.first.max(t)));
@@ -88,25 +167,22 @@ impl Live {
         scale: Scale,
         e: &MouseDownEvent,
     ) {
-        let end = self.state.as_ref().map_or(0, |s| s.snap.session.end);
-        let mut first = self
-            .snap_pointer(scale, e.position.x, e.modifiers.alt)
-            .clamp(0, end);
+        let mut first = self.snap_pointer(scale, e.position.x, e.modifiers.alt);
         let mut span = self
             .edit
             .curve
             .as_ref()
             .filter(|c| c.matches(route, key))
             .and_then(|c| c.span);
-        let mut lift = false;
+        let mut handle = Handle::Select;
         if let Some((a, b)) = span {
             let x = f32::from(e.position.x) - scale.left;
-            if (scale.x(a) - x).abs() < 3. {
-                first = b;
-            } else if (scale.x(b) - x).abs() < 3. {
-                first = a;
-            } else if (a..b).contains(&first) {
-                lift = true;
+            if let Some((moving, fixed)) = edge(scale, e.position.x, (a, b)) {
+                first = fixed;
+                handle = Handle::Edge(moving);
+            } else if (scale.x(a)..scale.x(b)).contains(&x) {
+                // A nearby grid line outside the span must not steal a lift.
+                handle = Handle::Lift(self.views.tracks.fx_height(route, key));
             } else {
                 span = None;
             }
@@ -121,7 +197,7 @@ impl Live {
             origin: e.position,
             scale,
             bypass: e.modifiers.alt,
-            lift,
+            handle,
             delta: 0.,
         })));
     }
@@ -159,5 +235,128 @@ impl Live {
             self.status = "Выберите участок автоматизации инструментом R".into();
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_ranges_match_native_midpoint_and_leave_neighbours_alone() {
+        let a = 51_840_000_000;
+        for (width, inside) in [(3, [1, 2]), (4, [2, 3]), (5, [2, 3]), (6, [3, 4])] {
+            let b = a + width;
+            let mut points = vec![
+                (a - 1, 0.125),
+                (a, 0.25),
+                (a + 1, 1.),
+                (b, 0.75),
+                (b + 1, 0.875),
+            ];
+            preview_range(&mut points, (a, b), 10, 48_000, 0.5, false, 0.);
+            assert_eq!(
+                points,
+                [
+                    (a - 1, 0.125),
+                    (a, 0.25),
+                    (a + inside[0], 0.5),
+                    (a + inside[1], 0.5),
+                    (b, 0.75),
+                    (b + 1, 0.875),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn range_rounds_half_samples_and_evaluates_both_edges_before_replacement() {
+        let original = [(0, 0.), (512, 1.), (1024, 0.)];
+        let mut points = original.to_vec();
+        preview_range(&mut points, (256, 896), 5, 44_100, 0.125, false, 0.);
+        assert_eq!(
+            points,
+            [
+                (0, 0.),
+                (256, 0.5),
+                (477, 0.125),
+                (675, 0.125),
+                (896, 0.25),
+                (1024, 0.),
+            ]
+        );
+        let mut step = original.to_vec();
+        preview_range(&mut step, (256, 896), 0, 48_000, 0.5, true, 0.);
+        assert_eq!(
+            step,
+            [
+                (0, 0.),
+                (256, 0.),
+                (257, 0.5),
+                (895, 0.5),
+                (896, 1.),
+                (1024, 0.),
+            ]
+        );
+        preview_range(&mut step, (0, 2), 0, 48_000, 0., true, 0.);
+        assert_eq!(step[1], (256, 0.));
+    }
+
+    #[test]
+    fn lift_tracks_the_drawn_lane_height() {
+        for h in [fx_lane::H, 190., 768.] {
+            let dy = fx_lane::y(0.25, h) - fx_lane::y(0.75, h);
+            assert_eq!(lift_delta(dy, h), 0.5);
+            assert_eq!(lift_delta(-dy, h), -0.5);
+            assert_eq!(lift_delta(1., h), 0.);
+            assert_eq!(lift_delta(h, h), 1.);
+        }
+        assert_eq!(lift_delta(4., fx_lane::H), f64::from(4_f32 / 51.5));
+    }
+
+    #[test]
+    fn overlapping_handles_keep_the_far_edge_at_sample_zoom() {
+        let scale = Scale {
+            dpi: 2.,
+            start: 51_840_000_000,
+            span: 512,
+            width: 1024.,
+            left: 80.,
+        };
+        let a = scale.start + 4;
+        let b = a + 1;
+        assert_eq!(edge(scale, px(88.5), (a, b)), Some((a, b)));
+        assert_eq!(edge(scale, px(90.), (a, b)), Some((b, a)));
+        assert_eq!(edge(scale, px(94.), (a, b)), None);
+    }
+
+    #[test]
+    fn grab_preserves_subpixel_sample_and_snaps_after_displacement() {
+        let scale = Scale {
+            dpi: 1.25,
+            start: 51_840_000_000,
+            span: 100_000,
+            width: 1000.,
+            left: 80.,
+        };
+        let sample = scale.start + 10017;
+        let grid = || Some(rulers::Magnet::Points(Arc::from([sample + 179])));
+        let from = px(181.6);
+        assert_eq!(
+            scale.drag_curve_sample(sample, from, px(181.7), grid()),
+            sample
+        );
+        assert_eq!(
+            scale.drag_curve_sample(sample, from, px(183.2), None),
+            sample + 160
+        );
+        assert_eq!(
+            scale.drag_curve_sample(sample, from, px(183.2), grid()),
+            sample + 179
+        );
+        assert_eq!(
+            scale.drag_curve_sample(sample, from, px(180.), None),
+            sample - 160
+        );
     }
 }
