@@ -2,25 +2,30 @@
 //! Saved-session analysis. Read exactly the same raw pre-strip PCM as the
 //! independent renderer, including its block boundaries and version checks.
 use super::*;
+use daw_lab_audio::loudness::profile::{LoudnessProfile, ProfilePoint};
 use daw_lab_audio::loudness::{ChannelRole, LoudnessMeter, LoudnessReport};
 use serde_json::json;
 
-fn meter(rate: u32, channels: usize, layout: Option<&str>) -> Result<LoudnessMeter> {
+fn roles(layout: &str, channels: usize) -> Result<Vec<ChannelRole>> {
     use ChannelRole::*;
+    let roles = layout
+        .split(',')
+        .map(|r| match r {
+            "F" => Ok(Front),
+            "S" => Ok(Surround),
+            "LFE" => Ok(Lfe),
+            _ => Err("Нужны роли F, S или LFE через запятую"),
+        })
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    if roles.len() != channels || roles.iter().all(|role| *role == Lfe) {
+        return Err("Проверьте роли каналов и их количество".into());
+    }
+    Ok(roles)
+}
+
+fn meter(rate: u32, channels: usize, layout: Option<&str>) -> Result<LoudnessMeter> {
     if let Some(layout) = layout {
-        let roles = layout
-            .split(',')
-            .map(|r| match r {
-                "F" => Ok(Front),
-                "S" => Ok(Surround),
-                "LFE" => Ok(Lfe),
-                _ => Err("Нужны роли F, S или LFE через запятую"),
-            })
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        if roles.len() != channels || roles.iter().all(|role| *role == Lfe) {
-            return Err("Проверьте роли каналов и их количество".into());
-        }
-        Ok(LoudnessMeter::with_roles(rate, &roles)?)
+        Ok(LoudnessMeter::with_roles(rate, &roles(layout, channels)?)?)
     } else {
         Ok(LoudnessMeter::new(rate, channels.try_into()?)?)
     }
@@ -40,21 +45,92 @@ fn measure(
     Ok(meter.finish())
 }
 
+fn profile_line(output: &mut impl std::io::Write, p: ProfilePoint) -> std::io::Result<()> {
+    writeln!(
+        output,
+        "{}",
+        json!({
+            "start":p.start,"end":p.end,"partial":p.partial,
+            "momentary_lufs":p.momentary_lufs,"short_term_lufs":p.short_term_lufs,
+            "sample_peak_dbfs":p.sample_peak_dbfs,"peak_frame":p.peak_frame,
+            "peak_channel":p.peak_channel,"full_scale_samples":p.full_scale_samples
+        })
+    )
+}
+
 pub(crate) fn analyze(
     path: &Path,
     id: &str,
     range: Option<(i64, i64)>,
     layout: Option<&str>,
+    profile: Option<&Path>,
 ) -> Result<()> {
     let s = session_for_audio(path)?;
     let mut playlist = reader(&s, id, None)?;
     let span = range.unwrap_or((0, playlist.end));
-    let report = measure(&mut playlist, s.rate, layout, span)?;
+    let mut meter = meter(s.rate, playlist.channels, layout)?;
+    let mut output = None;
+    let mut summary = None;
+    if let Some(target) = profile {
+        if !target
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl"))
+            || target.try_exists()?
+        {
+            return Err("Для профиля выберите новый файл .jsonl".into());
+        }
+        let start = span.0.try_into()?;
+        let mut sampler = if let Some(layout) = layout {
+            LoudnessProfile::with_roles(s.rate, &roles(layout, playlist.channels)?, start)?
+        } else {
+            LoudnessProfile::new(s.rate, playlist.channels.try_into()?, start)?
+        };
+        let dir = target
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+        {
+            use std::io::{BufWriter, Write};
+            let mut writer = BufWriter::new(temp.as_file_mut());
+            playlist.blocks(span, |block| {
+                meter.push_interleaved(block)?;
+                let mut status = Ok(());
+                sampler.push_interleaved(block, |point| {
+                    if status.is_ok() {
+                        status = profile_line(&mut writer, point);
+                    }
+                })?;
+                status?;
+                Ok(())
+            })?;
+            let mut status = Ok(());
+            let p = sampler.finish(|point| status = profile_line(&mut writer, point));
+            status?;
+            writer.flush()?;
+            summary = Some(
+                json!({"points":p.points,"peak_frame":p.peak_frame,"peak_channel":p.peak_channel,
+                "sample_peak_dbfs":p.sample_peak_dbfs,"full_scale_samples":p.full_scale_samples}),
+            );
+        }
+        temp.as_file().sync_all()?;
+        output = Some((temp, target));
+    } else {
+        playlist.blocks(span, |data| {
+            meter.push_interleaved(data)?;
+            Ok(())
+        })?;
+    }
+    let report = meter.finish();
     verify_inputs(&s, path, &playlist.sources)?;
-    println!(
-        "{}",
-        json!({"track":id,"start":span.0,"end":span.1,"point":"playlist","layout":layout,"levels":report})
-    );
+    if let Some((temp, target)) = output {
+        temp.persist_noclobber(target)?;
+    }
+    let mut result = json!({"track":id,"start":span.0,"end":span.1,"point":"playlist","layout":layout,"levels":report});
+    if let Some(summary) = summary {
+        result["profile"] = summary;
+    }
+    println!("{result}");
     Ok(())
 }
 
@@ -99,7 +175,7 @@ fn listen(
     rate: u32,
     span: (i64, i64),
     gain: f64,
-    mut output: Option<&mut hound::WavWriter<BufWriter<&mut File>>>,
+    mut output: Option<&mut WaveWriter<&mut File>>,
 ) -> Result<LoudnessReport> {
     let mut meter = meter(rate, src.channels, None)?;
     let mut scratch = vec![0.0; src.channels * PAGE];
@@ -110,9 +186,7 @@ fn listen(
         }
         meter.push_interleaved(block)?;
         if let Some(w) = output.as_mut() {
-            for &sample in block.iter() {
-                w.write_sample(sample)?;
-            }
+            w.write_interleaved(block)?;
         }
         Ok(())
     })?;
@@ -141,29 +215,42 @@ pub(crate) fn compare(
     let plan = compare::plan(&before_a, &before_b, fps, ceiling)?;
     let gap = u64::from(s.rate) / 2;
     let frames = plan.a.frames + gap + plan.b.frames;
-    let mut temp = if let Some(out) = out {
-        Some(destination(out, frames, a.channels)?)
-    } else {
-        None
+    let spec = Spec {
+        channels: a.channels.try_into()?,
+        rate: s.rate,
+        encoding: Encoding::F32,
+        frames,
+        time_reference: None,
+        tpdf_seed: None,
     };
+    let mut temp = out.map(destination).transpose()?;
     let mut wav = temp
         .as_mut()
-        .map(|t| float_writer(t.as_file_mut(), s.rate, a.channels))
+        .map(|t| WaveWriter::new(t.as_file_mut(), spec))
         .transpose()?;
     let after_a = listen(&mut a, s.rate, first, plan.a.gain_linear, wav.as_mut())?;
     if let Some(w) = wav.as_mut() {
-        for _ in 0..gap * u64::from(plan.channels) {
-            w.write_sample(0f32)?;
+        let silence = [0.0; PAGE];
+        let mut left = gap as usize * usize::from(plan.channels);
+        while left > 0 {
+            let n = left.min(PAGE);
+            w.write_interleaved(&silence[..n])?;
+            left -= n;
         }
     }
     let after_b = listen(&mut b, s.rate, second, plan.b.gain_linear, wav.as_mut())?;
     let measured = plan.verify(&after_a, &after_b)?;
-    wav.map(hound::WavWriter::finalize).transpose()?;
+    if let Some(w) = wav {
+        w.finish()?;
+    }
     if measured.ceiling_met == Some(false) {
         return Err("После выравнивания превышен заданный предел true peak".into());
     }
     if let Some(t) = temp.as_ref() {
         t.as_file().sync_all()?;
+        if t.as_file().metadata()?.len() != spec.file_bytes()? {
+            return Err("Не удалось полностью записать оба дубля".into());
+        }
     }
     verify_inputs(&s, path, &a.sources)?;
     for v in &b.sources {

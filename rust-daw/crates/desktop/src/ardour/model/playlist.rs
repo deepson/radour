@@ -7,6 +7,10 @@
 use super::{Region, Session, attr, child, recovery_pending, ticks};
 #[cfg(unix)]
 use daw_lab_audio::library::SourceVersion;
+use daw_lab_audio::wave::{
+    Encoding,
+    writer::{Spec, WaveWriter},
+};
 use daw_lab_audio::{
     automation::Curve,
     media::Result,
@@ -23,7 +27,6 @@ use portable::SourceVersion;
 use roxmltree::{Document, Node};
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::BufWriter;
 use std::path::Path;
 
 pub(crate) mod levels;
@@ -456,16 +459,13 @@ fn verify_inputs(s: &Session, path: &Path, sources: &[SourceVersion]) -> Result<
     Ok(())
 }
 
-fn destination(out: &Path, frames: u64, channels: usize) -> Result<tempfile::NamedTempFile> {
+fn destination(out: &Path) -> Result<tempfile::NamedTempFile> {
     if !out
         .extension()
         .is_some_and(|x| x.eq_ignore_ascii_case("wav"))
         || out.try_exists()?
     {
         return Err("Выберите новый файл .wav".into());
-    }
-    if frames == 0 || frames > (u32::MAX as u64 - 128) / (channels as u64 * 4) {
-        return Err("Нужен непустой диапазон в пределах размера WAV".into());
     }
     let dir = out
         .parent()
@@ -474,23 +474,19 @@ fn destination(out: &Path, frames: u64, channels: usize) -> Result<tempfile::Nam
     Ok(tempfile::NamedTempFile::new_in(dir)?)
 }
 
-fn float_writer(
-    file: &mut File,
-    rate: u32,
-    channels: usize,
-) -> Result<hound::WavWriter<BufWriter<&mut File>>> {
-    Ok(hound::WavWriter::new(
-        BufWriter::new(file),
-        hound::WavSpec {
-            channels: channels.try_into()?,
-            sample_rate: rate,
-            bits_per_sample: 32,
-            sample_format: hound::SampleFormat::Float,
-        },
-    )?)
+pub(crate) struct Format {
+    pub encoding: Encoding,
+    pub bwf: bool,
+    pub tpdf_seed: Option<u64>,
 }
 
-pub(crate) fn render(path: &Path, id: &str, out: &Path, range: Option<(i64, i64)>) -> Result<()> {
+pub(crate) fn render(
+    path: &Path,
+    id: &str,
+    out: &Path,
+    range: Option<(i64, i64)>,
+    format: Format,
+) -> Result<()> {
     let s = session_for_audio(path)?;
     let mut playlist = reader(&s, id, None)?;
     let (start, end) = range.unwrap_or((0, playlist.end));
@@ -498,21 +494,41 @@ pub(crate) fn render(path: &Path, id: &str, out: &Path, range: Option<(i64, i64)
     if start < 0 || end <= start {
         return Err("Нужен непустой диапазон".into());
     }
-    let mut temp = destination(out, (end - start) as u64, channels)?;
-    let mut wav = float_writer(temp.as_file_mut(), s.rate, channels)?;
+    if format.encoding == Encoding::F32 && format.tpdf_seed.is_some() {
+        return Err("Дизеринг применим только к s16 и s24".into());
+    }
+    let spec = Spec {
+        rate: s.rate,
+        channels: channels.try_into()?,
+        frames: (end - start) as u64,
+        encoding: format.encoding,
+        time_reference: format.bwf.then_some(start as u64),
+        tpdf_seed: format.tpdf_seed,
+    };
+    let expected = spec.file_bytes()?;
+    let mut temp = destination(out)?;
+    let mut wav = WaveWriter::new(temp.as_file_mut(), spec)?;
     playlist.blocks((start, end), |pcm| {
-        for &sample in pcm {
-            wav.write_sample(sample)?;
-        }
+        wav.write_interleaved(pcm)?;
         Ok(())
     })?;
-    wav.finalize()?;
+    let report = wav.finish()?;
     temp.as_file().sync_all()?;
+    if temp.as_file().metadata()?.len() != expected || report.frames != spec.frames {
+        return Err("Неполный файл после рендера".into());
+    }
     verify_inputs(&s, path, &playlist.sources)?;
     temp.persist_noclobber(out)?;
     println!(
-        "{} Гц · {} каналов · [{}, {}) · до обработки дорожки",
-        s.rate, channels, start, end
+        "{} Гц · {} каналов · [{}, {}) · до обработки дорожки · {} {:?}{} · ограничено отсчётов {}",
+        s.rate,
+        channels,
+        start,
+        end,
+        if report.rf64 { "RF64" } else { "WAV" },
+        spec.encoding,
+        if format.bwf { " BWF" } else { "" },
+        report.saturated_samples
     );
     Ok(())
 }

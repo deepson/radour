@@ -282,3 +282,113 @@ fn no_audition_when_takes_are_too_short_or_selection_is_ambiguous() {
         assert!(!dir.join("ab.wav").exists());
     }
 }
+
+#[test]
+fn export_depth_timestamp_dither_and_refusal_of_overload() {
+    let tmp = fixture();
+    let dir = tmp.path();
+    let flags = ["--bwf", "--range", "8190", "8193", "--format", "s24"];
+    let result = run(dir, &[CMD, &flags].concat(), true);
+    assert!(result.contains("I24 BWF"));
+    let wav = fs::read(dir.join("result.wav")).unwrap();
+    let off = wav.windows(4).position(|w| w == b"bext").unwrap() + 8 + 338;
+    assert_eq!(&wav[off..off + 8], &8190u64.to_le_bytes());
+    let mut pcm = hound::WavReader::new(&wav[..]).unwrap();
+    assert_eq!(pcm.spec().bits_per_sample, 24);
+    assert_eq!(pcm.duration(), 3);
+    assert_eq!(
+        pcm.samples::<i32>().collect::<Result<Vec<_>, _>>().unwrap(),
+        [262144, -2097152, 262144, -2097152, 262144, -2097152]
+    );
+
+    let export = |name, seed| {
+        let options = [name, "--tpdf-seed", seed, "--format", "s16"];
+        let args = [&CMD[..4], &options].concat();
+        run(dir, &args, true);
+        fs::read(dir.join(name)).unwrap()
+    };
+    let a = export("a.wav", "18");
+    assert_eq!(a, export("b.wav", "18"));
+    assert_ne!(a, export("c.wav", "19"));
+    let mut pcm = hound::WavReader::new(&a[..]).unwrap();
+    assert_eq!(pcm.spec().bits_per_sample, 16);
+    for (i, s) in pcm.samples::<i16>().enumerate() {
+        let target = if i < 4 {
+            0
+        } else if i % 2 == 0 {
+            1024
+        } else {
+            -8192
+        };
+        assert!(s.unwrap().abs_diff(target) <= 1);
+    }
+    let base = [&CMD[..4], &["bad.wav"]].concat();
+    for invalid in [
+        &["--format", "mp3"][..],
+        &["--tpdf-seed", "0"],
+        &["--format", "f32", "--format", "s24"],
+        &["--bwf", "--bwf"],
+        &["--format", "s16", "--tpdf-seed", "-1"],
+    ] {
+        run(dir, &[&base[..], invalid].concat(), false);
+        assert!(!dir.join("bad.wav").exists());
+    }
+    let file = dir.join("Studio.ardour");
+    let xml = fs::read_to_string(&file)
+        .unwrap()
+        .replace("scale-amplitude=\"-0.5\"", "scale-amplitude=\"-3.0\"");
+    fs::write(file, xml).unwrap();
+    run(dir, &[&base[..], &["--format", "s16"]].concat(), false);
+    assert!(!dir.join("bad.wav").exists());
+    run(dir, &base, true);
+    let mut pcm = hound::WavReader::open(dir.join("bad.wav")).unwrap();
+    assert_eq!(pcm.samples::<f32>().nth(5).unwrap().unwrap(), -1.5);
+}
+
+#[test]
+fn profile_tracks_exact_positions_even_in_an_incomplete_last_interval() {
+    let tmp = fixture();
+    let dir = tmp.path();
+    let query = [
+        "--analyze-playlist",
+        "Studio.ardour",
+        "r",
+        "--range",
+        "1",
+        "18002",
+    ];
+    let result = run(dir, &query, true);
+    let args = [&query[..], &["--profile", "peaks.jsonl"]].concat();
+    let obj: serde_json::Value = serde_json::from_str(&run(dir, &args, true)).unwrap();
+    let reference: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(obj["levels"], reference["levels"]);
+    let summary = &obj["profile"];
+    assert_eq!(summary["points"], 4);
+    assert_eq!(summary["peak_frame"], 2);
+    assert_eq!(summary["peak_channel"], 1);
+    assert_eq!(summary["full_scale_samples"], 0);
+    let raw = fs::read_to_string(dir.join("peaks.jsonl")).unwrap();
+    let rows = raw
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0]["start"], 1);
+    assert_eq!(rows[1]["peak_frame"], 4801);
+    assert_eq!(rows[2]["sample_peak_dbfs"], serde_json::Value::Null);
+    assert_eq!(rows[3]["start"], 14401);
+    assert_eq!(rows[3]["end"], 18002);
+    assert_eq!(rows[3]["partial"], true);
+    assert!(rows[3]["momentary_lufs"].is_null());
+    run(dir, &args, false);
+    assert_eq!(raw, fs::read_to_string(dir.join("peaks.jsonl")).unwrap());
+    for name in ["file.wav", "a.txt", "Studio.ardour"] {
+        run(dir, &[&query[..], &["--profile", name]].concat(), false);
+    }
+    run(
+        dir,
+        &[&query[..], &["--profile", "bad.jsonl", "--layout", "LFE"]].concat(),
+        false,
+    );
+    assert!(!dir.join("bad.jsonl").exists());
+}
