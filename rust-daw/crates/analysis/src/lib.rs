@@ -5,6 +5,7 @@
 use daw_lab_audio::loudness::LoudnessMeter;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+mod rta;
 mod selection;
 
 const MAX_BLOCK: usize = 8192;
