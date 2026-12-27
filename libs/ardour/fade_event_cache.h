@@ -30,11 +30,13 @@ public:
 
 	static FadeEventCache* current () { return slot (); }
 
+	static constexpr size_t max_points = 64;
+
 	/* Called with exactly the same event list lock as the serializer. */
 	template <class Events, class Render>
 	std::string text (Events const& events, Render render)
 	{
-		if (events.empty () || events.size () > 64 || std::locale () != std::locale::classic ()
+		if (events.empty () || events.size () > max_points || std::locale () != std::locale::classic ()
 		    || std::fegetround () != FE_TONEAREST) {
 			return render ();
 		}

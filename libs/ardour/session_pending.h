@@ -15,12 +15,13 @@
 #include <libxml/tree.h>
 #include "pbd/gstdio_compat.h"
 #include "pbd/xml++.h"
+#include "pending_fades.h"
 
 namespace ARDOUR {
 namespace PendingXML {
 
 // A single checkpoint owns all fragments, in document order. Only Writer
-// can turn PBD nodes into the stored bytes. No external/pre-escaped XML is
+// can turn PBD nodes and the typed fade tail into stored bytes. No raw XML is
 // accepted. The pointers refer to playlist parents in the very same tree.
 // Discard everything on failure. Never share fragments across edits.
 class Regions {
@@ -148,7 +149,34 @@ private:
 		return append ({start, static_cast<size_t> (end - start)});
 	}
 
-	bool node (XMLNode const& n)
+	bool property (std::string const& name, std::string const& value)
+	{
+		return valid_name (name) && append (" ") && append (name) &&
+		       append ("=\"") && escaped (value, true) && append ("\"");
+	}
+
+	bool fade_children (Fades const& fades)
+	{
+		for (size_t i = 0; i < fades.size (); ++i) {
+			auto const& fade = fades[i];
+			if (!append ("<") || !append (fade_tags[i]) || !append ("><") || !append (list_tag)) {
+				return false;
+			}
+			for (auto const& p : fade.properties) {
+				if (!property (p.name, p.value)) {
+					return false;
+				}
+			}
+			if (fade.events.empty () || !append ("><") || !append (events_tag) || !append (">") ||
+			    !escaped (fade.events, false) || !append ("</") || !append (events_tag) ||
+			    !append ("></") || !append (list_tag) || !append ("></") || !append (fade_tags[i]) || !append (">")) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	bool node (XMLNode const& n, Fades const* fades = nullptr)
 	{
 		if (n.is_content ()) {
 			return escaped (n.content (), false);
@@ -157,14 +185,13 @@ private:
 			return false;
 		}
 		for (auto const* p : n.properties ()) {
-			if (!valid_name (p->name ()) || !append (" ") || !append (p->name ()) ||
-			    !append ("=\"") || !escaped (p->value (), true) || !append ("\"")) {
+			if (!property (p->name (), p->value ())) {
 				return false;
 			}
 		}
 		const bool has_regions = regions && cursor < regions->parts.size () &&
 		                         regions->parts[cursor].playlist == &n;
-		if (n.children ().empty () && !has_regions) {
+		if (n.children ().empty () && !has_regions && !fades) {
 			return append ("/>");
 		}
 		if (!append (">")) {
@@ -179,6 +206,9 @@ private:
 			if (!node (*c)) {
 				return false;
 			}
+		}
+		if (fades && !fade_children (*fades)) {
+			return false;
 		}
 		return append ("</") && append (n.name ()) && append (">");
 	}
@@ -198,8 +228,9 @@ Regions::collect (XMLNode const& playlist, Range const& regions)
 	parts.push_back ({&playlist, {}});
 	Writer writer (parts.back ().chunks);
 	for (auto const& r : regions) {
-		std::unique_ptr<XMLNode> state (&r->get_state ());
-		if (!writer.node (*state)) {
+		std::optional<Fades> fades;
+		std::unique_ptr<XMLNode> state (&region_state (*r, fades));
+		if (!writer.node (*state, fades ? &*fades : nullptr)) {
 			valid = false;
 			return;
 		}

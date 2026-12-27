@@ -37,6 +37,9 @@
 #include "pbd/enumwriter.h"
 #include "pbd/convert.h"
 #include "pbd/progress.h"
+#include "pbd/property_list.h"
+
+#include "pending_fades.h"
 
 #include "evoral/Curve.h"
 
@@ -1159,59 +1162,94 @@ AudioRegion::get_basic_state () const
 	return node;
 }
 
+namespace {
+
+void
+add_envelope (XMLNode& node, AudioRegion const& region, AutomationList& envelope)
+{
+	XMLNode* child = node.add_child ("Envelope");
+
+	// The default is two unity points at the start and end of the region.
+	if (envelope.size () == 2 &&
+	    envelope.front ()->value == GAIN_COEFF_UNITY &&
+	    envelope.back ()->value == GAIN_COEFF_UNITY &&
+	    envelope.front ()->when == 0 &&
+	    envelope.back ()->when == timepos_t ((samplepos_t)region.length_samples ())) {
+		child->set_property ("default", "yes");
+	} else {
+		child->add_child_nocopy (envelope.get_state ());
+	}
+}
+
+using Lists = std::array<std::shared_ptr<AutomationList>, PendingXML::fade_tags.size ()>;
+
+void
+add_fades (XMLNode& node, Lists const& lists, bool default_in, bool default_out,
+           std::optional<PendingXML::Fades>* tail = nullptr)
+{
+	// Decide before writing anything. An exceptional list falls back as
+	// a group, without calling Region::state (including plugins) twice.
+	if (tail && !default_in && !default_out) {
+		auto& fades = tail->emplace ();
+		size_t i = 0;
+		while (i < lists.size () && lists[i] && PendingXML::capture_fade (*lists[i], fades[i])) {
+			++i;
+		}
+		if (i == lists.size ()) {
+			return;
+		}
+		tail->reset ();
+	}
+
+	for (size_t i = 0; i < lists.size (); ++i) {
+		if ((i == 1 || i == 3) && !lists[i]) {
+			continue; // Inverse fades are optional.
+		}
+		XMLNode* child = node.add_child (PendingXML::fade_tags[i]);
+		if ((i == 0 && default_in) || (i == 2 && default_out)) {
+			child->set_property ("default", "yes");
+		} else {
+			child->add_child_nocopy (lists[i]->get_state ());
+		}
+	}
+}
+
+} // namespace
+
 XMLNode&
 AudioRegion::state () const
 {
-	XMLNode& node (get_basic_state());
-	XMLNode *child;
+	XMLNode& node (get_basic_state ());
+	add_envelope (node, *this, *_envelope.val ());
+	add_fades (node, {_fade_in.val (), _inverse_fade_in.val (), _fade_out.val (), _inverse_fade_out.val ()},
+	           _default_fade_in, _default_fade_out);
+	return node;
+}
 
-	child = node.add_child ("Envelope");
-
-	bool default_env = false;
-
-	// If there are only two points, the points are in the start of the region and the end of the region
-	// so, if they are both at 1.0f, that means the default region.
-
-	if (_envelope->size() == 2 &&
-	    _envelope->front()->value == GAIN_COEFF_UNITY &&
-	    _envelope->back()->value==GAIN_COEFF_UNITY) {
-		if (_envelope->front()->when == 0 && _envelope->back()->when == len_as_tpos ()) {
-			default_env = true;
-		}
+XMLNode&
+PendingXML::region_state (Region& region, std::optional<Fades>& tail)
+{
+	// Preserve virtual state() for any custom region. Resolve the real
+	// registered flags rather than guessing defaults from curve shape.
+	if (typeid (region) != typeid (AudioRegion)) {
+		return region.get_state ();
+	}
+	auto& audio = static_cast<AudioRegion&> (region);
+	auto flag = [&audio] (PBD::PropertyDescriptor<bool> const& property) {
+		auto const& props = audio.properties ();
+		auto const i = props.find (property.property_id);
+		return i == props.end () ? nullptr : dynamic_cast<PBD::Property<bool> const*> (i->second);
+	};
+	auto const* default_in = flag (Properties::default_fade_in);
+	auto const* default_out = flag (Properties::default_fade_out);
+	if (!default_in || !default_out) {
+		return region.get_state ();
 	}
 
-	if (default_env) {
-		child->set_property ("default", "yes");
-	} else {
-		child->add_child_nocopy (_envelope->get_state ());
-	}
-
-	child = node.add_child (X_("FadeIn"));
-
-	if (_default_fade_in) {
-		child->set_property ("default", "yes");
-	} else {
-		child->add_child_nocopy (_fade_in->get_state ());
-	}
-
-	if (_inverse_fade_in) {
-		child = node.add_child (X_("InverseFadeIn"));
-		child->add_child_nocopy (_inverse_fade_in->get_state ());
-	}
-
-	child = node.add_child (X_("FadeOut"));
-
-	if (_default_fade_out) {
-		child->set_property ("default", "yes");
-	} else {
-		child->add_child_nocopy (_fade_out->get_state ());
-	}
-
-	if (_inverse_fade_out) {
-		child = node.add_child (X_("InverseFadeOut"));
-		child->add_child_nocopy (_inverse_fade_out->get_state ());
-	}
-
+	XMLNode& node (audio.get_basic_state ());
+	add_envelope (node, audio, *audio.envelope ());
+	add_fades (node, {audio.fade_in (), audio.inverse_fade_in (), audio.fade_out (), audio.inverse_fade_out ()},
+	           default_in->val (), default_out->val (), &tail);
 	return node;
 }
 

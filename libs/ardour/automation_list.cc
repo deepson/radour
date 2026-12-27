@@ -32,6 +32,7 @@
 
 #include "ardour/automation_list.h"
 #include "fade_event_cache.h"
+#include "pending_fades.h"
 #include "ardour/event_type_map.h"
 #include "ardour/parameter_descriptor.h"
 #include "ardour/parameter_types.h"
@@ -43,6 +44,7 @@
 #include "pbd/memento_command.h"
 #include "pbd/enumwriter.h"
 #include "pbd/types_convert.h"
+#include "pbd/utf8_utils.h"
 
 #include "pbd/i18n.h"
 
@@ -343,33 +345,104 @@ AutomationList::get_state () const
 	return state (true, true);
 }
 
+namespace {
+
+// The ordinary PBD tree and a compact fade use exactly the same fields,
+// order, conversions and policy for Write and template states.
+template <typename Node>
+void
+automation_properties (Node& root, AutomationList const& list, AutoState state, bool save_auto_state)
+{
+	root.set_property ("automation-id", EventTypeMap::instance ().to_symbol (list.parameter ()));
+	root.set_property ("id", list.id ());
+	root.set_property ("interpolation-style", list.interpolation ());
+	root.set_property ("time-domain", enum_2_string (list.time_domain ()));
+
+	if (!save_auto_state) {
+		state = Off;
+	} else if (state == Write) {
+		/* Never serialize Write. */
+		state = list.empty () ? Off : Touch;
+	}
+	root.set_property ("state", state);
+}
+
+// Caller holds the same list read lock as serialize_events().
+std::string
+event_text (AutomationList const& list)
+{
+	auto const& events = list.events ();
+	auto render = [&events] () {
+		stringstream str;
+		for (auto const* event : events) {
+			str << PBD::to_string (event->when);
+			str << ' ';
+			str << PBD::to_string (event->value);
+			str << '\n';
+		}
+		return str.str ();
+	};
+	const auto type = list.parameter ().type ();
+	auto* cache = (type == FadeInAutomation || type == FadeOutAutomation) ? FadeEventCache::current () : nullptr;
+	return cache ? cache->text (events, render) : render ();
+}
+
+// Mirror XMLNode::set_property, including UTF-8 sanitization. If conversion
+// fails or the schema changes, fall back before a single byte is emitted.
+struct FadeProperties {
+	PendingXML::Fade& fade;
+	size_t count = 0;
+	bool valid = true;
+
+	void set_property (char const* name, std::string const& value)
+	{
+		if (count < fade.properties.size ()) {
+			fade.properties[count] = {name, PBD::sanitize_utf8 (value)};
+		}
+		++count;
+	}
+
+	template <typename T>
+	void set_property (char const* name, T const& value)
+	{
+		std::string str;
+		if (PBD::to_string<T> (value, str)) {
+			set_property (name, str);
+		} else {
+			valid = false;
+		}
+	}
+};
+
+} // namespace
+
+bool
+PendingXML::capture_fade (AutomationList const& list, Fade& fade)
+{
+	if (typeid (list) != typeid (AutomationList)) {
+		return false;
+	}
+	// automation_state() takes its own read lock. Never nest that lock.
+	const AutoState state = list.automation_state ();
+	PBD::RWLock::ReaderLock lm (list.lock ());
+	const auto type = list.parameter ().type ();
+	if ((type != FadeInAutomation && type != FadeOutAutomation) || list.empty () || list.size () > FadeEventCache::max_points) {
+		return false;
+	}
+	FadeProperties props {fade};
+	automation_properties (props, list, state, true);
+	if (!props.valid || props.count != fade.properties.size ()) {
+		return false;
+	}
+	fade.events = event_text (list);
+	return !fade.events.empty ();
+}
+
 XMLNode&
 AutomationList::state (bool save_auto_state, bool need_lock) const
 {
-	XMLNode* root = new XMLNode (X_("AutomationList"));
-
-	root->set_property ("automation-id", EventTypeMap::instance().to_symbol(_parameter));
-	root->set_property ("id", id());
-	root->set_property ("interpolation-style", _interpolation);
-	root->set_property ("time-domain", enum_2_string (time_domain()));
-
-	if (save_auto_state) {
-		/* never serialize state with Write enabled - too dangerous
-		   for the user's data
-		*/
-		if (_state != Write) {
-			root->set_property ("state", _state);
-		} else {
-			if (_events.empty ()) {
-				root->set_property ("state", Off);
-			} else {
-				root->set_property ("state", Touch);
-			}
-		}
-	} else {
-		/* never save anything but Off for automation state to a template */
-		root->set_property ("state", Off);
-	}
+	XMLNode* root = new XMLNode (PendingXML::list_tag);
+	automation_properties (*root, *this, _state, save_auto_state);
 
 	if (!_events.empty()) {
 		root->add_child_nocopy (serialize_events (need_lock));
@@ -381,30 +454,15 @@ AutomationList::state (bool save_auto_state, bool need_lock) const
 XMLNode&
 AutomationList::serialize_events (bool need_lock) const
 {
-	XMLNode* node = new XMLNode (X_("events"));
+	XMLNode* node = new XMLNode (PendingXML::events_tag);
 
 	PBD::RWLock::ReaderLock lm (Evoral::ControlList::_lock, PBD::RWLock::NotLock);
 	if (need_lock) {
 		lm.acquire ();
 	}
-	auto render = [this] () {
-		stringstream str;
-		for (const_iterator xx = _events.begin (); xx != _events.end (); ++xx) {
-			str << PBD::to_string ((*xx)->when);
-			str << ' ';
-			str << PBD::to_string ((*xx)->value);
-			str << '\n';
-		}
-		return str.str ();
-	};
-	auto* cache = (_parameter.type () == FadeInAutomation || _parameter.type () == FadeOutAutomation)
-	                  ? FadeEventCache::current () : nullptr;
-
-	/* XML is a bit weird */
 
 	XMLNode* content_node = new XMLNode (X_("foo")); /* it gets renamed by libxml when we set content */
-	content_node->set_content (cache ? cache->text (_events, render) : render ());
-
+	content_node->set_content (event_text (*this));
 	node->add_child_nocopy (*content_node);
 
 	return *node;
