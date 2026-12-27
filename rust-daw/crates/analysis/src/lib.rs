@@ -93,6 +93,18 @@ pub unsafe extern "C" fn radour_lufs_push(
     ok
 }
 
+#[repr(C)]
+pub struct FinalLevels {
+    integrated: f64,
+    true_peak: f64,
+}
+impl FinalLevels {
+    const INVALID: Self = Self {
+        integrated: f64::NAN,
+        true_peak: f64::NAN,
+    };
+}
+
 /// Returns negative infinity if there is no measurable integrated level,
 /// NaN on an incomplete or damaged stream, and LUFS-I otherwise.
 /// # Safety
@@ -100,22 +112,36 @@ pub unsafe extern "C" fn radour_lufs_push(
 /// The pointer must never be used again, including after an error.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn radour_lufs_end(handle: *mut Analysis) -> f64 {
+    // SAFETY: the original, consuming single-level ABI keeps the same contract.
+    unsafe { radour_lufs_finish(handle) }.integrated
+}
+
+/// Finish the interpolator, including peaks between the last input frames.
+/// Missing readings are negative infinity. Invalid input returns two NaNs.
+/// # Safety
+/// Consumes the single owning pointer returned by begin or a null pointer.
+/// Never call end or finish twice for the same owner.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn radour_lufs_finish(handle: *mut Analysis) -> FinalLevels {
     if handle.is_null() {
-        return f64::NAN;
+        return FinalLevels::INVALID;
     }
     // SAFETY: the unique owner gives the allocation back exactly once.
     let state = unsafe { Box::from_raw(handle) };
     catch_unwind(move || {
         if state.failed || state.remaining != 0 || !state.left.is_empty() {
-            return f64::NAN;
+            return FinalLevels::INVALID;
         }
         let result = state.meter.finish();
         if result.frames != state.frames {
-            return f64::NAN;
+            return FinalLevels::INVALID;
         }
-        result.integrated_lufs.unwrap_or(f64::NEG_INFINITY)
+        FinalLevels {
+            integrated: result.integrated_lufs.unwrap_or(f64::NEG_INFINITY),
+            true_peak: result.true_peak_dbtp.unwrap_or(f64::NEG_INFINITY),
+        }
     })
-    .unwrap_or(f64::NAN)
+    .unwrap_or(FinalLevels::INVALID)
 }
 
 #[cfg(test)]
@@ -140,6 +166,43 @@ mod tests {
                 assert_eq!(radour_lufs_end(state), same);
             }
         }
+    }
+
+    #[test]
+    fn final_two_samples_are_measured_before_padding() {
+        for n in [8191, 8192, 8193] {
+            for channels in [1, 2] {
+                let state = radour_lufs_begin(48000, channels, n as u64);
+                let mut samples = vec![0.; n];
+                samples[n - 2..].fill(-1.);
+                // SAFETY: each state is fed real channels and consumed once.
+                unsafe {
+                    for chunk in samples.chunks(MAX_BLOCK) {
+                        for c in 0..channels {
+                            assert!(radour_lufs_push(
+                                state,
+                                u32::from(c),
+                                chunk.as_ptr(),
+                                chunk.len()
+                            ));
+                        }
+                    }
+                    let report = radour_lufs_finish(state);
+                    assert!(
+                        (report.true_peak - 2.08960).abs() < 0.001,
+                        "{}",
+                        report.true_peak
+                    );
+                    assert_eq!(report.integrated, f64::NEG_INFINITY);
+                }
+            }
+        }
+        // SAFETY: a null handle is explicitly supported.
+        assert!(
+            unsafe { radour_lufs_finish(std::ptr::null_mut()) }
+                .true_peak
+                .is_nan()
+        );
     }
 
     #[test]

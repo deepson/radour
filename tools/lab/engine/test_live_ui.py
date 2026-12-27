@@ -7948,6 +7948,28 @@ def test_window():
                     print("PASS short regions vs offline, 399.98/400 ms, refresh after -6 dB, silence and exact 8192 block, disjoint, invalid requests",flush=True)
                     import struct,math,wave
                     pool=saved.parent/"Import";pool.mkdir()
+                    # Two adjacent extrema at the end of each sub-range.
+                    # Keep them far from file fades and outside the next range.
+                    edges="peak-at-boundary.wav"
+                    ends=[[2048+i*24000,2048+i*24000+n] for i,n in enumerate([8191,8192,8193])]
+                    pcm=bytearray(72000*2)
+                    for _,end in ends:
+                        struct.pack_into("<hh",pcm,2*(end-2),-32768,-32768)
+                    with wave.open(str(pool/edges),"wb") as w:
+                        w.setparams((1,2,48000,0,"NONE",""))
+                        w.writeframes(pcm)
+                    old={s["id"] for s in console()}
+                    call("clip.import",files=[edges],track="new",at=0)
+                    tid,={s["id"] for s in console()}-old
+                    edge_rows=measure([tid],ranges=ends)
+                    print("RESULT true peak at boundary",[(t["analyzed"],t["sample_dbfs"],t["true_dbtp"],t["true_peak_source"]) for t in edge_rows],flush=True)
+                    assert [t["analyzed"] for t in edge_rows]==[8191,8192,8193]
+                    for t in edge_rows:
+                        assert abs(t["sample_dbfs"])<.0001 and abs(t["true_dbtp"]-2.0896)<.02,t
+                        assert t["true_peak_source"] in ("radour","ardour")
+                    call("edit.undo")
+                    assert {s["id"] for s in console()}==old
+                    print("PASS true peak at 8191/8192/8193 frames including final two extrema",flush=True)
                     tone="stereo-test.wav"
                     with wave.open(str(pool/tone),"wb") as w:
                         w.setparams((2,2,48000,0,"NONE",""))

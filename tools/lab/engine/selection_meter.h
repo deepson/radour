@@ -9,6 +9,8 @@ extern "C" {
     RadourLufs* radour_lufs_begin (uint32_t, uint16_t, uint64_t);
     bool radour_lufs_push (RadourLufs*, uint32_t, float const*, size_t);
     double radour_lufs_end (RadourLufs*);
+    struct RadourLevels { double integrated; double true_peak; };
+    RadourLevels radour_lufs_finish (RadourLufs*);
 }
 
 class SelectionMeter {
@@ -27,10 +29,10 @@ public:
         return count > 0 && count <= 8192 &&
                radour_lufs_push (state, channel, buffer, static_cast<size_t> (count));
     }
-    double finish () {
+    RadourLevels finish () {
         auto* current = state;
         state = nullptr;
-        return radour_lufs_end (current);
+        return radour_lufs_finish (current);
     }
 };
 #endif

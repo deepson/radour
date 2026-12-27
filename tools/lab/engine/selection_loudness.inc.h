@@ -74,7 +74,7 @@ struct SelectionLoudness {
         };
         analyze (ag,observe);
         auto const fallback = rust.finish ();
-        require (!std::isnan (fallback), "analysis_failed");
+        require (!std::isnan (fallback.integrated) && !std::isnan (fallback.true_peak), "analysis_failed");
 #else
         analyze (ag,nullptr);
 #endif
@@ -83,13 +83,25 @@ struct SelectionLoudness {
         require (entry.second && entry.second->n_samples==length,"analysis_failed");
         auto row=encode (*entry.second);
         row["integrated_source"] = row["integrated_lufs"].is_null () ? Json (nullptr) : Json ("ardour");
+        row["true_peak_source"] = row["true_dbtp"].is_null () ? Json (nullptr) : Json ("ardour");
 #ifdef RADOUR_RUST_ANALYSIS
         // Ardour's Vamp histogram deliberately needs 50 gated observations.
         // Leave its existing answers untouched. A short spoken line may still
         // contain valid integrated windows of at least 400 ms.
-        if (row["integrated_lufs"].is_null () && std::isfinite (fallback)) {
-            row["integrated_lufs"] = fallback;
+        if (row["integrated_lufs"].is_null () && std::isfinite (fallback.integrated)) {
+            row["integrated_lufs"] = fallback.integrated;
             row["integrated_source"] = "radour";
+        }
+        // The native true-peak filter may not flush the last few frames.
+        // A true peak below the sampled peak is impossible. Retain all
+        // consistent native results, including normal, fully gated clips.
+        if (std::isfinite (fallback.true_peak) &&
+            (row["true_dbtp"].is_null () ||
+             (row["sample_dbfs"].is_number () &&
+              row["true_dbtp"].get<double> () < row["sample_dbfs"].get<double> ()))) {
+            auto const sample=row["sample_dbfs"].is_number () ? row["sample_dbfs"].get<double> () : fallback.true_peak;
+            row["true_dbtp"] = std::max (sample,fallback.true_peak);
+            row["true_peak_source"] = "radour";
         }
 #endif
         row["track"]=track;
