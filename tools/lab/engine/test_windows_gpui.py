@@ -38,7 +38,7 @@ def run_fixture():
     parser.add_argument("--quantum", type=int, default=512, choices=(64, 128, 256, 512, 1024),
                         help="private JACK quantum for --faults (default 512)")
     parser.add_argument("--faults", choices=["dry", "native", "all", "v2-crash", "v2-hang", "v3-crash",
-                                              "v3-hang", "group-crash", "group-hang"],
+                                              "v3-hang", "v3-late", "group", "group-crash", "group-hang"],
                         help="exercise capture and export directly in libardour")
     opt = parser.parse_args()
     if opt.quarantine and (opt.embedded or opt.external or opt.faults or opt.discover_only or opt.journey):

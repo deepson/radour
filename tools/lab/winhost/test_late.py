@@ -81,7 +81,10 @@ def exercise(opt, delay, recording, expect_loss):
         failure = json.loads(rejected.read_bytes())
         assert failure["reason"] == "pcm_mismatch" and not failure["valid"], failure
         assert failure["first_bad_cycle"] == 23 and failure["block_size"] == 128, failure
-        assert failure["first_bad_calls_ns"][0] >= (2400000 if recording else 19200000), failure
+        # A stopped capture worker must leave 600 us for the rest of this
+        # 128/48k block. Playback still gets the complete 19.2 ms window.
+        lower_bound = 128*1_000_000_000//48000 - 600_000 if recording else 19_200_000
+        assert failure["first_bad_calls_ns"][0] >= lower_bound, failure
         assert failure["skipped_calls"] == sum(failure["missing_exchanges_by_slot"])
         assert failure["missing_exchanges_by_slot"][1:] == [0, 0, 0], failure
         assert 0 < failure["missing_exchanges_by_slot"][0] < 20, failure

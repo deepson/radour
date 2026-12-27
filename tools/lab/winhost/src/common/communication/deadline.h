@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "capture_budget.h"
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
@@ -77,8 +78,7 @@ struct Budget {
     static_assert(std::atomic<int64_t>::is_always_lock_free);
     static constexpr int64_t offline_ns = 2000000000;
     const bool live = std::getenv("DAWLAB_HOST_LIVE") != nullptr;
-    // Configure on setup, not for individual automation slices. During
-    // capture reserve 10% of one period for the rest of the graph.
+    // Configure on setup, not for individual automation slices.
     double rate = 48000;
     int64_t frames = 512;
     std::atomic<int64_t> period_ns{9600000};
@@ -100,7 +100,8 @@ struct Budget {
 struct AudioWindow {
     const int64_t soft, hard;
     AudioWindow(const Budget& budget, bool offline, bool playing, bool recording) noexcept
-        : soft(budget.audio_ns(offline)),
+        : soft(recording && !offline && budget.live
+                   ? capture_ns(budget.audio_ns()) : budget.audio_ns(offline)),
           hard(playing && !recording ? std::max<int64_t>(soft, 19200000) : soft) {}
 };
 
