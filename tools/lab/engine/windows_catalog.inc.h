@@ -16,18 +16,54 @@ static std::string wine_generation;
 
 // Query only already-loaded libraries from the application directory. Older
 // clients do not expose this optional diagnostic and keep their original ABI.
-static bool windows_host_failed () {
-    if (!windows_used) return false;
+struct WindowsAudio {
+    uint64_t late=0, skipped=0;
+    unsigned failed=0;
+    bool measured=false;
+};
+static WindowsAudio query_windows_audio () {
+    WindowsAudio result;
+    if (!windows_used) return result;
     auto host=fs::canonical ("/proc/self/exe").parent_path ();
+    bool missing=false;
     for (auto name : {"dawlab-vst2.so", "dawlab-vst3.so"}) {
         auto module=dlopen ((host/name).c_str (),RTLD_NOLOAD|RTLD_NOW|RTLD_LOCAL);
         if (!module) continue;
         auto failed=reinterpret_cast<unsigned (*)()> (dlsym (module,"dawlab_v1_failed_instances"));
-        bool fault=failed && failed ();
+        if (failed) result.failed+=failed ();
+        auto counts=reinterpret_cast<void (*)(uint64_t*,uint64_t*)> (dlsym (module,"dawlab_v1_audio_counts"));
+        if (counts && failed) {
+            uint64_t late=0, skipped=0;
+            counts (&late,&skipped);
+            result.late+=late;
+            result.skipped+=skipped;
+            result.measured=true;
+        } else missing=true;
         dlclose (module);
-        if (fault) return true;
     }
-    return false;
+    if (missing) result.measured=false;
+    return result;
+}
+
+static bool windows_host_failed () {
+    // Export has a private --verify process. Read fresh counters just before
+    // publication even if teardown already retired the failed instance.
+    auto audio=query_windows_audio ();
+    return audio.failed || (!windows_live && audio.skipped);
+}
+
+static void report_windows_audio (Json& result) {
+    if (!windows_used) return;
+    // Owner-thread only. Neither loader access nor JSON runs in the DSP.
+    static gint64 next=0;
+    static WindowsAudio audio;
+    auto now=g_get_monotonic_time ();
+    if (now>=next) {
+        next=now+100000;
+        audio=query_windows_audio ();
+    }
+    if (audio.measured)
+        result["windows_audio"]={{"late",audio.late},{"skipped",audio.skipped},{"failed",audio.failed}};
 }
 
 static void capture_windows_env (bool live) {
