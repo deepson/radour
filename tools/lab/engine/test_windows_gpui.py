@@ -39,7 +39,8 @@ def run_fixture():
     parser.add_argument("--quantum", type=int, default=512, choices=(64, 128, 256, 512, 1024),
                         help="private JACK quantum for --faults (default 512)")
     parser.add_argument("--faults", choices=["dry", "native", "native-late", "all", "v2-crash", "v2-hang", "v3-crash",
-                                              "v3-hang", "v3-late", "group", "group-crash", "group-hang"],
+                                              "v3-hang", "v3-late", "group", "group-crash", "group-hang",
+                                              "exceptions"],
                         help="exercise capture and export directly in libardour")
     parser.add_argument("--dry-takes", type=int, help="1–20 independent control takes for --faults dry")
     opt = parser.parse_args()
