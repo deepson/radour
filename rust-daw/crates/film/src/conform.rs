@@ -209,7 +209,7 @@ fn spans(q: &Sequence, p: &Value) -> Result<Vec<Span>> {
     }
     Ok(parts)
 }
-fn conform(s: &mut Session, p: &Value) -> Result<()> {
+fn conform(s: &mut Session, p: &Value, rate: u64) -> Result<()> {
     let parts = spans(sequence(s)?, p)?;
     let id = s.state.active_sequence.ok_or("Нет секвенции")?;
     let project = Arc::make_mut(&mut s.project);
@@ -228,6 +228,17 @@ fn conform(s: &mut Session, p: &Value) -> Result<()> {
                 piece.duration = c.end().min(b) - lo;
                 if lo != c.start {
                     piece.id = ClipId(project.alloc_id());
+                    // The host slices PCM at rounded absolute sample edges.
+                    // Rounding just the elapsed ticks can lose or repeat one
+                    // sample at a cut. Persist the exact offset in the audio
+                    // item so reopening or trimming it again uses the same PCM.
+                    if tr.kind == filmcraft_project::TrackKind::Audio {
+                        let offset =
+                            sample(c.source_in, rate) + sample(lo, rate) - sample(c.start, rate);
+                        if sample(piece.source_in, rate) != offset {
+                            piece.source_in = Tick::from_units(offset, rate as i64);
+                        }
+                    }
                     piece.link = c
                         .link
                         .map(|k| *links.entry((k, a)).or_insert_with(|| project.alloc_id()));
@@ -357,7 +368,7 @@ impl Cuts {
         match edit {
             "init" => init(&mut s, p)?,
             "undo" | "redo" | "status" => (),
-            _ => conform(&mut s, p)?,
+            _ => conform(&mut s, p, rate)?,
         }
         let mut result = summary(&s, rate)?;
         if edit != "status" {
@@ -484,5 +495,63 @@ mod tests {
         assert_eq!(read["captions"], moved["captions"]);
         assert_eq!(read["audio"], moved["audio"]);
         assert_eq!(read["video"], moved["video"]);
+    }
+
+    #[test]
+    fn splitting_appended_audio_preserves_every_pcm_sample() {
+        let temp = tempfile::tempdir().unwrap();
+        let other = temp.path().join("second.mp4");
+        let saved = temp.path().join("cut.fcproj");
+        std::fs::copy(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/grid.mp4"),
+            &other,
+        )
+        .unwrap();
+        let mut s = example();
+        let mut cuts = Cuts::default();
+        let original = cuts
+            .edit(
+                &mut s,
+                &json!({"edit":"init","rate":44100,"append":[{"path":other}]}),
+            )
+            .unwrap();
+        // 24000/1001 fps. Frame 96 starts at 176576.4 samples, frame 97
+        // at 178415.7375. Their rounded addresses are 1840 samples apart
+        // even though rounding just one frame gives 1839.
+        let edge = 178416;
+        let split = cuts
+            .edit(
+                &mut s,
+                &json!({"edit":"split","rate":44100,"frame":edge,"path":saved}),
+            )
+            .unwrap();
+        assert_eq!(split["audio"][1]["start"], 176576);
+        assert_eq!(split["audio"][1]["end"], edge);
+        assert_eq!(split["audio"][2]["start"], edge);
+        assert_eq!(split["audio"][2]["offset"], 1840);
+        assert_eq!(split["video"][2]["in_ticks"], split["frame_ticks"]);
+        // Render a synthetic ramp of source sample indices using the same
+        // start, end and offset the host receives for each linked region.
+        fn pcm(data: &Value) -> impl Iterator<Item = i64> + '_ {
+            data["audio"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .skip(1)
+                .flat_map(|c| {
+                    let first = c["offset"].as_i64().unwrap();
+                    let len = c["end"].as_i64().unwrap() - c["start"].as_i64().unwrap();
+                    first..first + len
+                })
+        }
+        assert!(pcm(&split).eq(pcm(&original)));
+        let reopened = open(saved.to_str().unwrap()).unwrap();
+        assert_eq!(summary(&reopened, 44100).unwrap()["audio"], split["audio"]);
+        for (edit, data) in [("undo", &original), ("redo", &split)] {
+            let result = cuts
+                .edit(&mut s, &json!({"edit":edit,"rate":44100}))
+                .unwrap();
+            assert_eq!(result["audio"], data["audio"]);
+        }
     }
 }
