@@ -2,6 +2,8 @@
 // Private comparator for the Rust region reader. The driver creates a fresh
 // 48 kHz stereo session and a private profile. No user sessions are opened.
 #include "ardour/audio_track.h"
+#include "ardour/audioplaylist.h"
+#include "ardour/region_factory.h"
 #include "ardour/audioregion.h"
 #include "ardour/automation_list.h"
 #include "ardour/playlist.h"
@@ -115,6 +117,93 @@ void exercise (Session &session, ostream &meta, ostream &pcm) {
         }
     }
 }
+
+void playlist_reads (Session& session, ostream& meta, ostream& pcm) {
+    PBD::LocaleGuard guard;
+    auto track = dynamic_pointer_cast<AudioTrack> (session.route_by_name ("Anna"));
+    auto playlist = dynamic_pointer_cast<AudioPlaylist> (track->playlist ());
+    auto seed = dynamic_pointer_cast<AudioRegion> (playlist->region_list ()->front ());
+    if (!seed || seed->length_samples () != 4800 || seed->n_channels () != 2)
+        throw runtime_error ("playlist seed");
+
+    const FadeShape shapes[] = {FadeLinear, FadeFast, FadeSlow, FadeConstantPower, FadeSymmetric};
+    const samplepos_t starts[] = {123, 2925, 1510, 400, 3050, 3050, 5100, 7999};
+    seed->set_position (Temporal::timepos_t (starts[0]));
+    // This catches the original double decrement independently of the
+    // Rust reader. The last sample belongs to the clip even when a disk
+    // refill starts exactly there. The next one must already be silent.
+    seed->set_fade_out_active (false);
+    seed->set_envelope_active (false);
+    seed->set_scale_amplitude (1.f);
+    seed->set_opaque (true);
+    for (int ch = 0; ch < 2; ++ch) {
+        float last = 0.f;
+        float dst[2] = {23.f, 23.f}, mix[2], gain[2];
+        if (seed->read (&last, seed->length_samples () - 1, 1, ch) != 1 || last == 0.f)
+            throw runtime_error ("need a non-silent source endpoint");
+        if (playlist->read (dst, mix, gain, Temporal::timepos_t (seed->last_sample ()),
+                            Temporal::timecnt_t (samplecnt_t (2)), ch).samples () != 2 ||
+            dst[0] != last || dst[1] != 0.f)
+            throw runtime_error ("playlist boundary sample");
+    }
+    for (int i = 1; i < 8; ++i) {
+        auto r = RegionFactory::create (seed, true);
+        r->set_length (Temporal::timecnt_t (samplecnt_t (1200 + i * 480)));
+        playlist->add_region (r, Temporal::timepos_t (starts[i]));
+    }
+    const auto ticks = Temporal::timepos_t (samplepos_t (1)).val ();
+    meta << setprecision (17);
+    for (int mode = 0; mode < 16; ++mode) {
+        auto regions = playlist->region_list ();
+        if (regions->size () != 8)
+            throw runtime_error ("playlist changed");
+        meta << "plan " << mode << ' ' << regions->size () << ' ' << ticks << '\n';
+        int i = -1;
+        for (auto& entry : *regions) {
+            ++i;
+            auto r = dynamic_pointer_cast<AudioRegion> (entry);
+            auto length = r->length_samples ();
+            r->set_muted (mode == 15 || (i + mode) % 7 == 6);
+            r->set_opaque (mode == 0 || (mode != 1 && (i + mode) % 3 != 1));
+            r->set_scale_amplitude (i == 4 ? 0.f : (i == 3 ? -0.75f : 0.27f + 0.055f * i));
+            r->set_envelope_active ((mode + i) % 4 != 3);
+            r->set_fade_in (shapes[(i + mode) % 5], 71 + 36 * i);
+            r->set_fade_out (shapes[(i + mode * 3) % 5], 183 + 49 * i);
+            r->set_fade_in_active ((i + mode) % 4 != 0);
+            r->set_fade_out_active ((i + mode) % 5 != 0);
+            meta << r->position_sample () << ' ' << length << ' ' << r->layer () << ' '
+                 << r->muted () << ' ' << r->opaque () << ' ' << r->scale_amplitude () << ' '
+                 << r->fade_in ()->back ()->when.samples () << ' '
+                 << r->fade_out ()->back ()->when.samples () << '\n';
+            curve (meta, r->envelope_active () ? r->envelope () : nullptr);
+            curve (meta, r->fade_in_active () ? r->fade_in () : nullptr);
+            curve (meta, r->fade_in_active () ? r->inverse_fade_in () : nullptr);
+            curve (meta, r->fade_out_active () ? r->fade_out () : nullptr);
+            curve (meta, r->fade_out_active () ? r->inverse_fade_out () : nullptr);
+            for (int ch = 0; ch < 2; ++ch) {
+                vector<float> src (length);
+                if (r->read (src.data (), 0, length, ch) != length)
+                    throw runtime_error ("raw playlist source");
+                pcm.write (reinterpret_cast<const char*> (src.data ()), length * sizeof (float));
+            }
+        }
+        for (int start : {0, 122, 123, 124, 193, 194, 195, 399, 402, 1510, 2925, 3049, 3050,
+                          3200, 3298, 4499, 4920, 5899, 7998, 8192, 12558, 12559, 13000}) {
+            for (int n : {1, 2, 7, 64, 128, 251, 512, 2048, 4096, 13312}) {
+                for (int ch = 0; ch < 2; ++ch) {
+                    vector<float> mix (n), gain (n), out (n, 123.f);
+                    const auto done = playlist->read (out.data (), mix.data (), gain.data (),
+                        Temporal::timepos_t (samplepos_t (start)),
+                        Temporal::timecnt_t (samplecnt_t (n)), ch);
+                    if (done.samples () != n)
+                        throw runtime_error ("short playlist read");
+                    meta << "read " << ch << ' ' << start << ' ' << n << '\n';
+                    pcm.write (reinterpret_cast<const char*> (out.data ()), n * sizeof (float));
+                }
+            }
+        }
+    }
+}
 } // namespace
 
 int main (int argc, char **argv) {
@@ -130,7 +219,9 @@ int main (int argc, char **argv) {
     int rc = 0;
     try {
         exercise (*session, meta, pcm);
-        if (!meta.flush () || !pcm.flush ())
+        ofstream plans ("playlist.txt"), audio ("playlist.f32", ios::binary);
+        playlist_reads (*session, plans, audio);
+        if (!meta.flush () || !pcm.flush () || !plans.flush () || !audio.flush ())
             throw runtime_error ("write");
     } catch (const exception &e) {
         cerr << e.what () << endl;

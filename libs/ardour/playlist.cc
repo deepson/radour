@@ -2011,9 +2011,32 @@ Playlist::regions_touched_locked (timepos_t const & start, timepos_t const & end
 {
 	std::shared_ptr<RegionList> rlist (new RegionList);
 
-	for (auto & r : regions) {
-		if (r->coverage (start, end, with_tail) != Temporal::OverlapNone) {
-			rlist->push_back (r);
+	if (with_tail) {
+		/* AudioPlaylist::read clips its reads to [start, end) in samples.
+		 * Region::coverage passes nt_last() to coverage_exclusive_ends,
+		 * subtracting a sample twice. A refill at the last sample then
+		 * skips that region altogether. Keep edit selection semantics
+		 * separate and use the exact same bounds as the disk reader. */
+		samplepos_t const lo = start.samples ();
+		samplepos_t const hi = end.samples ();
+		if (lo >= hi) {
+			return rlist;
+		}
+		for (auto const& r : regions) {
+			samplepos_t const first = r->first_sample ();
+			if (first >= hi) {
+				continue;
+			}
+			samplepos_t const limit = first + r->length_samples ();
+			if (limit > lo || r->tail ().samples () > lo - limit) {
+				rlist->push_back (r);
+			}
+		}
+	} else {
+		for (auto const& r : regions) {
+			if (r->coverage (start, end, false) != Temporal::OverlapNone) {
+				rlist->push_back (r);
+			}
 		}
 	}
 

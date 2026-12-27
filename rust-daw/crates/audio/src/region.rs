@@ -12,6 +12,8 @@
 
 use crate::automation::{Curve, PreparedCurve};
 
+pub mod playlist;
+
 /// Active fade and optional second curve applied to lower opaque layers.
 /// Both curves have the same origin. A missing inverse means 1 - forward.
 #[derive(Clone, Copy)]
