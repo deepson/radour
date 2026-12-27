@@ -79,6 +79,10 @@ impl Source {
         MediaSourceStream::new(Box::new(self.clone()), Default::default())
     }
 
+    pub(crate) fn min_block(&self) -> u64 {
+        u64::from(u16::from_be_bytes([self.prefix[8], self.prefix[9]]))
+    }
+
     pub(crate) fn max_block(&self) -> u64 {
         u64::from(u16::from_be_bytes([self.prefix[10], self.prefix[11]])).max(1)
     }
@@ -194,6 +198,21 @@ impl FlacReader {
             || frames as u64 > self.frames() - at
         {
             return Err(ErrorKind::InvalidInput.into());
+        }
+        if frames == 0 {
+            return Ok(());
+        }
+        // A validated packet covering the request cannot fail halfway. Only
+        // stage reads that need another (possibly corrupt) packet.
+        if let Some(pcm) = self.reader.packet_from(at)?.get(..frames * channels) {
+            if let Some(ch) = channel {
+                for (dst, frame) in out.iter_mut().zip(pcm.chunks_exact(channels)) {
+                    *dst = frame[ch];
+                }
+            } else {
+                out.copy_from_slice(pcm);
+            }
+            return Ok(());
         }
         self.scratch.clear();
         self.reader.read(at, at + frames as u64, |pcm| {

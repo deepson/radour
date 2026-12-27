@@ -107,3 +107,58 @@ fn complete_odd_sized_mono_data_survives_with_or_without_final_pad() {
         );
     }
 }
+
+#[test]
+fn short_reads_and_shared_scratch_do_not_mix_pcm_sources() {
+    use std::io::{self, Read, Seek, SeekFrom};
+
+    struct Pieces(Cursor<Vec<u8>>);
+    impl Read for Pieces {
+        fn read(&mut self, data: &mut [u8]) -> io::Result<usize> {
+            // Even the shortest whole stereo frame requires more than one read.
+            let n = 3.min(data.len());
+            self.0.read(&mut data[..n])
+        }
+    }
+    impl Seek for Pieces {
+        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+            self.0.seek(pos)
+        }
+    }
+
+    fn source(sign: i16) -> Pieces {
+        let mut data = stereo_16(4097 * 4);
+        for (i, dst) in data[44..].as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            dst.copy_from_slice(&(sign * (i as i16 + 1)).to_le_bytes());
+        }
+        Pieces(Cursor::new(data))
+    }
+
+    let mut left = source(-1);
+    let mut right = source(1);
+    let a = WaveLayout::inspect(&mut left).unwrap();
+    let b = WaveLayout::inspect(&mut right).unwrap();
+    let mut scratch = vec![0; a.scratch_bytes(31).unwrap()];
+    let mut pcm = [0.; 62];
+    for at in [4096, 0, 1151, 1152, 1151, 17, 4066, 1, 4095] {
+        let n = 31.min(4097 - at);
+        for (layout, file, sign) in [(a, &mut left, -1.), (b, &mut right, 1.)] {
+            layout
+                .read_interleaved(file, at as u64, &mut pcm[..2 * n], &mut scratch)
+                .unwrap();
+            for (i, &x) in pcm[..2 * n].iter().enumerate() {
+                assert_eq!(x, sign * (at * 2 + i + 1) as f32 / 32768.);
+            }
+        }
+    }
+    left.0.get_mut().pop();
+    pcm.fill(17.);
+    assert!(
+        a.read_channel(&mut left, 1, 4066, &mut pcm[..31], &mut scratch)
+            .is_err()
+    );
+    assert_eq!(pcm, [17.; 62]);
+    b.read_channel(&mut right, 1, 4096, &mut pcm[..1], &mut scratch)
+        .unwrap();
+    assert_eq!(pcm[0], 8194. / 32768.);
+}
