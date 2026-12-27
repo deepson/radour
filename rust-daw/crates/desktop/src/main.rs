@@ -27,7 +27,7 @@ const USAGE: &str = "Radour · Rust / GPUI
   daw-lab --list-takes FILE.ardour TRACK_ID
   daw-lab --analyze-playlist FILE.ardour TRACK_ID [--range START END] [--layout F,F,F,LFE,S,S] [--profile FILE.jsonl]
   daw-lab --compare-takes FILE.ardour REGION_A REGION_B --fps 60/1 [--ceiling -1] [--out AB.wav]
-  daw-lab --render-playlist FILE.ardour TRACK_ID --out FILE.wav [--range START END] [--bwf] [--format f32|s16|s24] [--tpdf-seed N] [--normalize LUFS --ceiling DBTP [--layout F,F]]
+  daw-lab --render-playlist FILE.ardour TRACK_ID --out FILE [--container wav|aiff|caf|w64] [--range START END] [--bwf] [--format f32|s16|s24] [--tpdf-seed N] [--normalize LUFS --ceiling DBTP [--layout F,F]]
 --render-playlist сохраняет аудиорегионы до микшера. Границы в отсчётах, END не включён.
   daw-lab --new NAME [--out DIR] [--mcp | --lua SCRIPT.lua]
   daw-lab --ardour FILE.ardour --live [--video VIDEO [--montage] [--append-video VIDEO [--append-subs FILE]]...] [--subs FILE.ass|FILE.srt] [--speaker REGEX] [--lead-ms N] [--latency-frames N] [--out DIR] [--mcp | --lua SCRIPT.lua]
@@ -152,7 +152,8 @@ fn run() -> media::Result<()> {
             return Err(USAGE.into());
         }
         let out = next(&mut args)?;
-        use daw_lab_audio::wave::Encoding;
+        use daw_lab_audio::wave::{Encoding, writer::Container};
+        let mut container = None;
         let mut range = None;
         let mut encoding = None;
         let mut bwf = false;
@@ -168,6 +169,14 @@ fn run() -> media::Result<()> {
                         .ok_or(USAGE)
                 };
                 range = Some((sample()?, sample()?));
+            } else if flag == "--container" && container.is_none() {
+                container = Some(match args.next().as_deref().and_then(|s| s.to_str()) {
+                    Some("wav") => Container::Wav,
+                    Some("aiff") => Container::Aiff,
+                    Some("caf") => Container::Caf,
+                    Some("w64") => Container::Wave64,
+                    _ => return Err(USAGE.into()),
+                });
             } else if flag == "--format" && encoding.is_none() {
                 encoding = Some(match args.next().as_deref().and_then(|s| s.to_str()) {
                     Some("f32") => Encoding::F32,
@@ -211,6 +220,7 @@ fn run() -> media::Result<()> {
             _ => return Err(USAGE.into()),
         };
         let format = ardour::playlist::Format {
+            container: container.unwrap_or(Container::Wav),
             normalize,
             encoding: encoding.unwrap_or(Encoding::F32),
             bwf,

@@ -519,3 +519,54 @@ fn lossless_disk_playlist_same_output_for_flac_and_pcm() {
     run(dir, &[&CMD[..4], &["broken.wav"]].concat(), false);
     assert!(!dir.join("broken.wav").exists());
 }
+
+#[test]
+fn explicit_container_includes_the_last_frame_and_never_renames_a_wave() {
+    use daw_lab_audio::wave::WaveLayout;
+    let tmp = fixture();
+    let dir = tmp.path();
+    for (container, depth, file) in [
+        ("wav", "f32", "plain.wav"),
+        ("aiff", "f32", "floating.aifc"),
+        ("aiff", "s24", "integer.aiff"),
+        ("aiff", "s16", "integer.aif"),
+        ("w64", "s24", "wide.w64"),
+        ("caf", "f32", "plain.caf"),
+        ("caf", "s16", "integer.caf"),
+    ] {
+        let options = [
+            file,
+            "--container",
+            container,
+            "--range",
+            "2",
+            "8194",
+            "--format",
+            depth,
+        ];
+        let args = [&CMD[..4], &options].concat();
+        run(dir, &args, true);
+        let mut f = fs::File::open(dir.join(file)).unwrap();
+        let wave = WaveLayout::inspect(&mut f).unwrap();
+        assert_eq!(
+            (wave.frames(), wave.channels(), wave.rate()),
+            (8192, 2, 48000)
+        );
+        let mut actual = [0.; 2];
+        wave.read_interleaved(&mut f, 8191, &mut actual, &mut [0u8; 32])
+            .unwrap();
+        assert_eq!(actual, [0.03125, -0.25]);
+        run(dir, &args, false);
+    }
+    for options in [
+        &["bad.wav", "--container", "caf"][..],
+        &["bad.aiff", "--container", "aiff"],
+        &["bad.caf", "--container", "caf", "--bwf"],
+        &["bad.w64", "--container", "w64", "--bwf"],
+        &["bad.aifc", "--container", "aiff", "--format", "s16"],
+        &["bad.wav", "--container", "unknown"],
+    ] {
+        run(dir, &[&CMD[..4], options].concat(), false);
+        assert!(!dir.join(options[0]).exists());
+    }
+}

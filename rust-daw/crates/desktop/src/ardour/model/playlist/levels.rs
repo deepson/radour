@@ -223,7 +223,9 @@ pub(crate) fn compare(
         time_reference: None,
         tpdf_seed: None,
     };
-    let mut temp = out.map(destination).transpose()?;
+    let mut temp = out
+        .map(|o| destination(o, Container::Wav, Encoding::F32))
+        .transpose()?;
     let mut wav = temp
         .as_mut()
         .map(|t| WaveWriter::new(t.as_file_mut(), spec))
@@ -304,21 +306,17 @@ impl Normalization {
         self.meter.push_interleaved(data)?;
         Ok(())
     }
-    pub(super) fn verify(self, file: &mut File, spec: Spec) -> Result<serde_json::Value> {
-        use daw_lab_audio::{loudness::normalize::TARGET_TOLERANCE_LU, wave::WaveLayout};
+    pub(super) fn verify(
+        self,
+        file: &mut File,
+        spec: Spec,
+        wave: daw_lab_audio::wave::WaveLayout,
+    ) -> Result<serde_json::Value> {
+        use daw_lab_audio::loudness::normalize::TARGET_TOLERANCE_LU;
         // The gain-only contract is for Float32. Re-read the actual encoded
         // signal separately, including integer rounding and seeded dither.
         let float = self.meter.finish();
         let verification = self.plan.verify(&float)?;
-        let wave = WaveLayout::inspect(file)?;
-        if wave.rate() != spec.rate
-            || wave.channels() != spec.channels
-            || wave.frames() != spec.frames
-            || wave.encoding() != spec.encoding
-            || wave.time_reference(file)? != spec.time_reference
-        {
-            return Err("Неверный заголовок после экспорта".into());
-        }
         let channels = usize::from(spec.channels);
         let mut encoded = meter(spec.rate, channels, self.layout.as_deref())?;
         let mut samples = vec![0.; PAGE * channels];

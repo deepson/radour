@@ -7785,6 +7785,9 @@ def test_window():
                     assert wait_view(lambda v:v["loudness_view"].get("stale"))["loudness_view"]["comparison"] is None
                     call("workspace.select_objects",regions=choices)
                     wait_view(lambda v:not v["busy"] and set(v["selection"]["regions"])==set(choices))
+                    # Xvfb has no window manager. Move focus from the top menu
+                    # to the first report tab before sending its local shortcut.
+                    click(806,268)
                     key("F5")
                     ui=ready(3)
                     assert not ui["stale"]
@@ -7832,8 +7835,9 @@ def test_window():
                         t=pair[k]
                         assert t["tab"]==i and t["frames"]==649680 and t["gain_db"]<=0
                         assert abs(t["integrated_lufs"]+t["gain_db"]-pair["target_lufs"])<1e-5
+                    click(806,268)
                     key("Right")
-                    assert ready(5)["comparison"]==pair
+                    assert ready(5)["tab"]==1 and ready(5)["comparison"]==pair
                     shot("measure-pair")
                     report(visible=False)
                     assert close()["loudness_view"]["comparison"] is None

@@ -9,7 +9,7 @@ use super::{Region, Session, attr, child, recovery_pending, ticks};
 use daw_lab_audio::library::SourceVersion;
 use daw_lab_audio::wave::{
     Encoding,
-    writer::{Spec, WaveWriter},
+    writer::{Container, Spec, WaveWriter},
 };
 use daw_lab_audio::{
     automation::Curve,
@@ -459,13 +459,24 @@ fn verify_inputs(s: &Session, path: &Path, sources: &[SourceVersion]) -> Result<
     Ok(())
 }
 
-fn destination(out: &Path) -> Result<tempfile::NamedTempFile> {
+fn destination(
+    out: &Path,
+    container: Container,
+    encoding: Encoding,
+) -> Result<tempfile::NamedTempFile> {
+    let extensions: &[&str] = match (container, encoding) {
+        (Container::Wav, _) => &["wav"],
+        (Container::Aiff, Encoding::F32) => &["aifc"],
+        (Container::Aiff, _) => &["aif", "aiff"],
+        (Container::Caf, _) => &["caf"],
+        (Container::Wave64, _) => &["w64"],
+    };
     if !out
         .extension()
-        .is_some_and(|x| x.eq_ignore_ascii_case("wav"))
+        .is_some_and(|x| extensions.iter().any(|e| x.eq_ignore_ascii_case(e)))
         || out.try_exists()?
     {
-        return Err("Выберите новый файл .wav".into());
+        return Err(format!("Выберите новый файл .{}", extensions[0]).into());
     }
     let dir = out
         .parent()
@@ -475,6 +486,7 @@ fn destination(out: &Path) -> Result<tempfile::NamedTempFile> {
 }
 
 pub(crate) struct Format {
+    pub container: Container,
     pub encoding: Encoding,
     pub bwf: bool,
     pub tpdf_seed: Option<u64>,
@@ -506,8 +518,11 @@ pub(crate) fn render(
         time_reference: format.bwf.then_some(start as u64),
         tpdf_seed: format.tpdf_seed,
     };
-    let expected = spec.file_bytes()?;
-    let mut temp = destination(out)?;
+    if format.bwf && format.container != Container::Wav {
+        return Err("Метка BWF поддерживается только в WAV и RF64".into());
+    }
+    let expected = spec.file_bytes_for(format.container)?;
+    let mut temp = destination(out, format.container, spec.encoding)?;
     let mut normalization = format
         .normalize
         .map(|(target, ceiling, layout)| {
@@ -521,7 +536,7 @@ pub(crate) fn render(
             )
         })
         .transpose()?;
-    let mut wav = WaveWriter::new(temp.as_file_mut(), spec)?;
+    let mut wav = WaveWriter::new_in(temp.as_file_mut(), spec, format.container)?;
     playlist.blocks((start, end), |pcm| {
         if let Some(n) = normalization.as_mut() {
             n.apply(pcm)?;
@@ -534,15 +549,24 @@ pub(crate) fn render(
     if temp.as_file().metadata()?.len() != expected || report.frames != spec.frames {
         return Err("Неполный файл после рендера".into());
     }
+    let layout = spec.verify_header(format.container, temp.as_file_mut())?;
+    let name = match (format.container, spec.encoding) {
+        (Container::Wav, _) if report.rf64 => "RF64",
+        (Container::Wav, _) => "WAV",
+        (Container::Aiff, Encoding::F32) => "AIFC",
+        (Container::Aiff, _) => "AIFF",
+        (Container::Caf, _) => "CAF",
+        (Container::Wave64, _) => "Wave64",
+    };
     let levels = normalization
-        .map(|n| n.verify(temp.as_file_mut(), spec))
+        .map(|n| n.verify(temp.as_file_mut(), spec, layout))
         .transpose()?;
     verify_inputs(&s, path, &playlist.sources)?;
     temp.persist_noclobber(out)?;
     if let Some(levels) = levels {
         println!(
             "{}",
-            serde_json::json!({"frames":report.frames,"rf64":report.rf64,
+            serde_json::json!({"frames":report.frames,"rf64":report.rf64,"container":name,
             "saturated_samples":report.saturated_samples,"normalization":levels})
         );
         return Ok(());
@@ -553,7 +577,7 @@ pub(crate) fn render(
         channels,
         start,
         end,
-        if report.rf64 { "RF64" } else { "WAV" },
+        name,
         spec.encoding,
         if format.bwf { " BWF" } else { "" },
         report.saturated_samples
