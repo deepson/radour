@@ -1957,6 +1957,11 @@ impl Surface {
                     json!({"token":{"type":"string","minLength":64,"maxLength":64},"track":id,"start":frame,"end":frame,"text":{"type":"string","minLength":1,"maxLength":768}}),
                 ),
                 (
+                    "review.frame",
+                    "Add a local note to the stopped linked montage. Use workspace.review.review_token and picture.frame (zero-based program frame, not samples). Supply area [left,top,right,bottom] in millionths from the top left or [0,0,1000000,1000000] for the full picture. Follows an unambiguous source position. Undo via edit.undo.",
+                    json!({"token":{"type":"string","minLength":64,"maxLength":64},"frame":frame,"area":{"type":"array","minItems":4,"maxItems":4,"items":int(0,1000000)},"text":{"type":"string","minLength":1,"maxLength":768}}),
+                ),
+                (
                     "review.resolve",
                     "Resolve or reopen one existing note at the revision returned by review.list. No media edits. Stopped. Undo via edit.undo.",
                     json!({"token":{"type":"string","minLength":64,"maxLength":64},"id":{"type":"string","minLength":32,"maxLength":32},"resolved":{"type":"boolean"}}),
@@ -2293,6 +2298,7 @@ mod live_catalog {
                         json!([[0, 60, 960, 90, 0, 64]])
                     }
                     Some("array") if spec["items"]["type"] == "array" => json!([[0, 240]]),
+                    Some("array") if spec["minItems"] == 4 => json!([0, 0, 1000000, 1000000]),
                     Some("array") => json!([0, 1]),
                     Some("boolean") => json!(false),
                     Some("string" | "integer") if spec["enum"].is_array() => {
@@ -2316,7 +2322,7 @@ mod live_catalog {
     #[test]
     fn no_remote_arming_and_strict_live_values() {
         let tools = Surface::Live.catalog();
-        assert_eq!(tools.len(), 388);
+        assert_eq!(tools.len(), 389);
         let bits = json!({"type":"integer","enum":[16,24,32]});
         assert!(Tool::valid_field(&bits, &json!(24)));
         for invalid in [json!(17), json!("24"), json!(24.5)] {
@@ -2364,6 +2370,7 @@ mod live_catalog {
         assert!(patch.validate(&data).is_err());
         let packet = json!({"track":"213","slot":"418","indices":[8,12,24],"values":[0.33,0.5,1.],"held":true});
         assert!(get("review.list").read_only);
+        assert!(!get("review.frame").read_only);
         assert!(!get("review.add").read_only && !get("review.resolve").read_only);
         let replace = get("cue.replace_text");
         let mut line = json!({"index":0,"token":"a".repeat(64),"lines":["Один", "Два"]});

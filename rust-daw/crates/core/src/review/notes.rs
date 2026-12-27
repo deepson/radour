@@ -11,6 +11,9 @@ pub const MAX_BYTES: usize = 3840;
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Target {
     Text {},
+    Frame {
+        mark: super::picture::FrameMark,
+    },
     Audio {
         start: u64,
         end: u64,
@@ -52,6 +55,11 @@ impl Note {
                 }))
         {
             return Err("Проверьте дорожку и границы замечания");
+        }
+        if let Target::Frame { mark } = &self.target
+            && !mark.valid()
+        {
+            return Err("Проверьте источник и область кадра");
         }
         self.encode().map(|_| ())
     }

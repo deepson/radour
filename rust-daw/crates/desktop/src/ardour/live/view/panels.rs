@@ -180,6 +180,9 @@ impl Live {
         // The visible cursor can be ahead of the engine during a scrub or pending locate.
         let preview = self.visible_head(self.display_sample);
         if let (Some(s), Some(video)) = (&self.state, &mut self.video) {
+            if let Some((sample, ticks)) = self.review_panel.as_ref().and_then(|p| p.still(s)) {
+                video.request_still(sample, ticks);
+            }
             video.poll(
                 w,
                 preview.max(0) as u64,

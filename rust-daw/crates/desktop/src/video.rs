@@ -70,7 +70,11 @@ pub struct Video {
     pub(crate) cuts: Vec<i64>,
     reader: Option<Reader>,
     slot: Option<Tile>,
-    last: Option<u64>,
+    last: Option<(u64, bool)>,
+    // Exact program tick requested by the local review panel. Keep separate
+    // from the asynchronous timeline strip and ordinary playback requests.
+    precise: Option<(u64, u64)>,
+    displayed_tick: Option<u64>,
     failed: bool,
     tx: mpsc::Sender<(Value, AudioMix)>,
     rx: mpsc::Receiver<Reply>,
@@ -142,6 +146,8 @@ impl Video {
                 reader: None,
                 slot: None,
                 last: None,
+                precise: None,
+                displayed_tick: None,
                 failed: false,
                 tx,
                 rx,
@@ -174,6 +180,12 @@ impl Video {
     pub fn thumbnails(&self) -> impl Iterator<Item = (i64, i64, Option<&Arc<RenderImage>>)> {
         self.strip.frames()
     }
+    pub(crate) fn request_still(&mut self, sample: u64, ticks: u64) {
+        self.precise = Some((sample, ticks));
+    }
+    pub(crate) fn still(&self, ticks: u64) -> Option<&Arc<RenderImage>> {
+        (self.displayed_tick == Some(ticks)).then_some(self.img.as_ref()?)
+    }
     pub fn thumbnail_count(&self) -> usize {
         self.strip.count()
     }
@@ -203,10 +215,11 @@ impl Video {
                             let frame = decode(&value, bytes);
                             if let Some(tile) = slot {
                                 self.strip.accept(tile, frame);
-                            } else if let Some(frame) = frame
-                                && let Some(old) = self.img.replace(frame)
-                            {
-                                let _ = w.drop_image(old);
+                            } else if let Some(frame) = frame {
+                                self.displayed_tick = value["ticks"].as_u64();
+                                if let Some(old) = self.img.replace(frame) {
+                                    let _ = w.drop_image(old);
+                                }
                             }
                         }
                         Err(e) => {
@@ -226,12 +239,16 @@ impl Video {
                 _ => (),
             }
         }
-        if visible && !self.busy {
+        let precise = self.precise.take();
+        if (visible || precise.is_some()) && !self.busy {
             // Frame edges are stored at the nearest sample, not the next sample.
             let index = ((pos as f64 + 0.5) * self.info["fps"].as_f64().unwrap_or(25.)
                 / rate as f64) as u64;
-            if self.last != Some(index) {
-                self.last = Some(index);
+            let (pos, key) = precise.map_or((pos, (index, false)), |(sample, ticks)| {
+                (sample, (ticks, true))
+            });
+            if self.last != Some(key) {
+                self.last = Some(key);
                 self.busy = self
                     .tx
                     .send((

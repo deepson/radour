@@ -65,13 +65,57 @@ pub(super) fn clock(q: &Sequence, p: &Value) -> Result<Tick> {
         Ok(t)
     }
 }
-fn summary(q: &Sequence, rate: u64) -> Result<Value> {
+// Keep paths and platform metadata private to the video process. Use the same
+// size + quick identity + stamp as FilmCraft. A missing or changed original
+// must not silently acquire the notes left on a previous read. No media I/O
+// during playback. Revalidate metadata once per item on a conform/status call.
+fn revision(project: &Project, item: filmcraft_project::ItemId) -> Option<String> {
+    let media = project.item(item)?.as_media()?;
+    if media.offline || media.proxy.is_some() {
+        return None;
+    }
+    let record = media.original()?;
+    let stamp = record.stamp?;
+    let identity = record.identity?;
+    let filmcraft_project::MediaRef::File { path } = &media.media else {
+        return None;
+    };
+    let path = Path::new(path);
+    if !path.is_absolute() || path.canonicalize().ok()? != Path::new(&record.file) {
+        return None;
+    }
+    let meta = path.metadata().ok()?;
+    if !meta.is_file()
+        || meta.len() != identity.size
+        || stamp != filmcraft_project::FileStamp::new(meta.len(), meta.modified().ok()?)
+    {
+        return None;
+    }
+    let mut revision = blake3::Hasher::new();
+    revision.update(&identity.size.to_le_bytes());
+    revision.update(&identity.fingerprint.to_le_bytes());
+    revision.update(&stamp.modified.to_le_bytes());
+    Some(revision.finalize().to_hex().to_string())
+}
+fn summary(session: &Session, rate: u64) -> Result<Value> {
+    let q = sequence(session)?;
     let end = check(q)?;
     let records = |tracks: &[filmcraft_project::Track]| {
         tracks.iter().enumerate().flat_map(|(lane,t)|t.items.iter().map(move |c|
         json!({"lane":lane,"id":c.id.0,"source":c.item.0,"name":c.name,"start":sample(c.start,rate),"end":sample(c.end(),rate),
                "offset":sample(c.source_in,rate),"ticks":c.start.0,"duration_ticks":c.duration.0,"in_ticks":c.source_in.0}))).collect::<Vec<_>>()
     };
+    let mut video = records(&q.video_tracks);
+    let mut revisions = BTreeMap::new();
+    for (row, clip) in video
+        .iter_mut()
+        .zip(q.video_tracks.iter().flat_map(|t| &t.items))
+    {
+        let version = revisions
+            .entry(clip.item.0)
+            .or_insert_with(|| revision(&session.project, clip.item));
+        row["media_revision"] = json!(version);
+    }
     let mut captions: Vec<_> = q.caption_tracks.iter().flat_map(|t| &t.captions).collect();
     captions.sort_by_key(|c| c.start);
     if captions.len() > daw_cues::MAX_CUES {
@@ -80,7 +124,7 @@ fn summary(q: &Sequence, rate: u64) -> Result<Value> {
     let rows: Vec<_>=captions.iter().map(|c|json!({"start_ms":sample(c.start,1000),"end_ms":sample(c.end(),1000),"actor":c.speaker.as_deref().unwrap_or_default(),"text":c.text})).collect();
     Ok(
         json!({"rate":rate,"fps":q.settings.frame_rate.as_f64(),"end":sample(end,rate),"ticks_per_second":TICKS_PER_SECOND,"frame_ticks":q.settings.frame_rate.frame_duration().0,
-              "video":records(&q.video_tracks),"audio":records(&q.audio_tracks),"captions":rows}),
+              "video":video,"audio":records(&q.audio_tracks),"captions":rows}),
     )
 }
 type Span = (Tick, Tick);
@@ -277,13 +321,13 @@ impl Cuts {
             "undo" | "redo" | "status" => (),
             _ => conform(&mut s, p)?,
         }
-        let mut result = summary(sequence(&s)?, rate)?;
+        let mut result = summary(&s, rate)?;
         if edit != "status" {
             if p.get("path").is_some() {
                 let path = destination(p)?;
                 exec(&mut s, "file.saveCopy", json!({"path":path}))?;
                 let read = open(path)?;
-                if summary(sequence(&read)?, rate)? != result {
+                if summary(&read, rate)? != result {
                     return Err("Не совпали данные после открытия монтажа".into());
                 }
             }
@@ -326,6 +370,24 @@ mod tests {
         ))
         .unwrap()
     }
+    #[test]
+    fn checked_revision_requires_the_same_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("input.mp4");
+        std::fs::copy(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/grid.mp4"),
+            &file,
+        )
+        .unwrap();
+        let session = open(file.to_str().unwrap()).unwrap();
+        let key = |s: &Session| summary(s, 48000).unwrap()["video"][0]["media_revision"].clone();
+        let first = key(&session);
+        assert_eq!(first.as_str().unwrap().len(), 64);
+        assert_eq!(key(&open(file.to_str().unwrap()).unwrap()), first);
+        std::fs::write(&file, b"another version").unwrap();
+        assert_eq!(key(&session), Value::Null);
+    }
+
     #[test]
     fn exact_audio_edge_under_fractional_frame_rate() {
         // 44100 / (24000/1001) has a fractional number of samples per frame.
@@ -379,7 +441,7 @@ mod tests {
         );
         assert_eq!(send("redo", 0, json!({})).unwrap()["audio"], split["audio"]);
         let saved = open(path.to_str().unwrap()).unwrap();
-        let read = summary(sequence(&saved).unwrap(), 48000).unwrap();
+        let read = summary(&saved, 48000).unwrap();
         assert_eq!(read["captions"], moved["captions"]);
         assert_eq!(read["audio"], moved["audio"]);
         assert_eq!(read["video"], moved["video"]);

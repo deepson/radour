@@ -2,11 +2,14 @@
 //! One local review list for the current snapshot. Selected rows are keyed
 //! by ID so an undo or an external status change cannot retarget a click.
 use super::*;
+mod still;
 use daw_lab_core::review::notes::{Note, Target};
+use daw_lab_core::review::picture::FULL;
 
 const PAGE: usize = 6;
 pub(super) struct Panel {
     id: String,
+    picture: Option<still::Still>,
 }
 fn notes(s: &State) -> &[Note] {
     s.notes.as_ref().map_or(&[], |d| d.book.notes())
@@ -14,6 +17,22 @@ fn notes(s: &State) -> &[Note] {
 fn caption(s: &State, target: &Target) -> String {
     match target {
         Target::Text {} => "Без привязки ко времени".into(),
+        Target::Frame { mark } => s.mark_position(mark).map_or_else(
+            || "Нет однозначной привязки к исходнику".into(),
+            |pos| {
+                let area = if mark.area == FULL {
+                    "Весь кадр"
+                } else {
+                    "Область"
+                };
+                format!(
+                    "{area}   ·   кадр {}   ·   {}   ·   источник {}",
+                    pos.frame,
+                    clock(pos.start, s.snap.session.rate),
+                    mark.source
+                )
+            },
+        ),
         Target::Audio { start, end, track } => {
             let lane = track
                 .as_ref()
@@ -42,16 +61,20 @@ impl Panel {
     }
     pub(super) fn new(s: &State) -> Self {
         Self {
+            picture: None,
             id: notes(s).last().map_or_else(String::new, |n| n.id.clone()),
         }
     }
     pub(super) fn status(&self, s: &State) -> Value {
         let rows = notes(s);
         json!({"total":rows.len(),"open":rows.iter().filter(|n|!n.resolved).count(),
-            "id":self.index(rows).map(|i|&rows[i].id)})
+            "still":self.picture.as_ref().map(still::Still::status),"id":self.index(rows).map(|i|&rows[i].id)})
     }
     pub(super) fn draw(&self, v: &Live, s: &State, cx: &Context<Live>) -> Div {
         let rows = notes(s);
+        if let Some(editor) = &self.picture {
+            return editor.draw(v, s, cx);
+        }
         let selected = self.index(rows);
         let active = selected.map(|i| &rows[i]);
         let first = selected.unwrap_or(0) / PAGE * PAGE;
@@ -88,6 +111,10 @@ impl Panel {
                         label(
                             match &n.target {
                                 Target::Text {} => "Текст".into(),
+                                Target::Frame { mark } => s.mark_position(mark).map_or_else(
+                                    || "Нет кадра".to_string(),
+                                    |p| format!("Кадр {}", p.frame),
+                                ),
                                 Target::Audio { start, .. } => clock(*start, n.rate),
                             },
                             if s.note_valid(n) { MUTED } else { GOLD },
@@ -119,17 +146,20 @@ impl Panel {
                     MUTED,
                 ));
         }
-        let audio =
-            active.is_some_and(|n| s.note_valid(n) && matches!(&n.target, Target::Audio { .. }));
+        let timed =
+            active.is_some_and(|n| s.note_valid(n) && !matches!(&n.target, Target::Text {}));
         let hint = active.map_or_else(String::new, |n| {
             if s.note_valid(n) {
                 caption(s, &n.target)
+            } else if matches!(&n.target, Target::Frame { .. }) {
+                "Кадр отсутствует, повторяется или исходник изменён".into()
             } else {
                 "Исходный диапазон недоступен".into()
             }
         });
         let can_edit = v.can_import() && s.snap.session.transport.stopped;
         let can_range = can_edit && v.note_range(s).is_some();
+        let can_frame = can_edit && v.seeking.is_none() && s.frame_mark(FULL).is_some();
         let next = first + PAGE < rows.len();
         let panel=stack().relative().left(v.modal_shift.x).top(v.modal_shift.y)
             .child(v.dialog_title(cx,"Замечания",Live::close_notes))
@@ -147,9 +177,10 @@ impl Panel {
                 .child(tool(cx,"review-text","Текст…",can_edit,|v,_,_|v.write_note(false)))
                 .child(tool(cx,"review-range","К выделению…",can_range,|v,_,_|v.write_note(true)))
                 .child(div().flex_1())
-                .child(tool(cx,"review-jump","Перейти",audio,|v,_,_|v.jump_note()))
+                .when(s.film.is_some(),|row|row.child(tool(cx,"review-frame","Кадр…",can_frame,|v,_,_|v.open_still())))
+                .child(tool(cx,"review-jump","Перейти",timed,|v,_,_|v.jump_note()))
                 .child(tool(cx,"review-status",if active.is_some_and(|n|n.resolved){"Вернуть в работу"}else{"Готово"},can_edit && active.is_some(),|v,_,_|v.resolve_note())))
-            .child(label(if !can_edit {"Для правки остановите транспорт"}else if can_range {"R  ·  К выделению     N  ·  Текст     Enter  ·  Перейти     Esc  ·  Закрыть"}else{"N  ·  Текст     Для привязки выделите один диапазон времени"},MUTED).text_size(px(11.)));
+            .child(label(if !can_edit {"Для правки остановите транспорт"}else if can_frame {"F  ·  Кадр     N  ·  Текст     R  ·  К выделению     Enter  ·  Перейти"}else if can_range {"R  ·  К выделению     N  ·  Текст     Enter  ·  Перейти     Esc  ·  Закрыть"}else{"N  ·  Текст     Для привязки выделите один диапазон времени"},MUTED).text_size(px(11.)));
         div()
             .absolute()
             .inset_0()
@@ -242,6 +273,12 @@ impl Live {
         } else {
             Target::Text {}
         };
+        self.write_target(target);
+    }
+    fn write_target(&mut self, target: Target) {
+        let Some(s) = self.state.as_deref() else {
+            return;
+        };
         let Some(token) = s.note_token() else { return };
         let heading = caption(s, &target);
         self.cue_text = Some(cue_text::Dialog::note(token, target, heading));
@@ -256,6 +293,18 @@ impl Live {
             || s.punch.is_some()
             || !s.snap.session.transport.stopped
         {
+            return;
+        }
+        if let Target::Frame { mark } = &n.target {
+            let Some(pos) = s.mark_position(mark) else {
+                return;
+            };
+            let still = still::Still::new(mark.clone(), true);
+            if let Some(panel) = self.review_panel.as_mut() {
+                panel.picture = Some(still)
+            }
+            self.reset_modal();
+            self.send(Action::Seek(pos.start as i64));
             return;
         }
         let Target::Audio { start, end, track } = &n.target else {
@@ -289,8 +338,22 @@ impl Live {
         if self.review_panel.is_none() {
             return false;
         }
+        if self
+            .review_panel
+            .as_ref()
+            .is_some_and(|p| p.picture.is_some())
+        {
+            match k.key.as_str() {
+                "escape" => self.back_to_notes(),
+                "enter" | "return" => self.describe_still(),
+                "delete" | "backspace" => self.clear_still(),
+                _ => {}
+            }
+            return true;
+        }
         match k.key.as_str() {
             "escape" => self.close_notes(),
+            "f" | "а" if !k.modifiers.control && !k.modifiers.alt => self.open_still(),
             "up" => self.step_review_note(-1),
             "down" => self.step_review_note(1),
             "pageup" => self.step_review_note(-(PAGE as isize)),

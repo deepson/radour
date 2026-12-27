@@ -4,6 +4,7 @@
 use super::{Arc, DawResult, Desk, Engine, Snapshot, State, Value, json};
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use daw_lab_core::review::notes::{Book, Note, Target};
+use daw_lab_core::review::picture::{FrameMark, Position};
 use sha2::{Digest, Sha256};
 
 pub(super) struct Document {
@@ -48,6 +49,7 @@ impl State {
             &snap.version.instance,
             snap.version.revision,
             s.review_version,
+            self.film.as_deref().map(|f| &f["key"]),
             s.rate,
             s.end,
             self.active_version(),
@@ -55,10 +57,18 @@ impl State {
         .ok()?;
         Some(format!("{:x}", Sha256::digest(bytes)))
     }
+    pub(super) fn frame_mark(&self, area: [u32; 4]) -> Option<FrameMark> {
+        let s = &self.snap.session;
+        FrameMark::at(self.film.as_deref()?, s.transport.sample, s.rate, area)
+    }
+    pub(super) fn mark_position(&self, mark: &FrameMark) -> Option<Position> {
+        mark.locate(self.film.as_deref()?, self.snap.session.rate)
+    }
     pub(super) fn note_valid(&self, n: &Note) -> bool {
         let s = &self.snap.session;
         match &n.target {
             Target::Text {} => true,
+            Target::Frame { mark } => n.rate == s.rate && self.mark_position(mark).is_some(),
             Target::Audio { end, track, .. } => {
                 n.rate == s.rate
                     && *end <= s.end as u64
@@ -77,6 +87,13 @@ impl State {
             .map(|n| {
                 let mut item = json!(n);
                 item["available"] = json!(self.note_valid(n));
+                if let Target::Frame { mark } = &n.target {
+                    item["position"] = if n.rate == self.snap.session.rate {
+                        json!(self.mark_position(mark))
+                    } else {
+                        Value::Null
+                    };
+                }
                 item
             })
             .collect();
@@ -117,16 +134,38 @@ impl Desk {
                 .ok_or("id")?;
             (note, doc.data[index].as_str())
         } else {
-            let start = change["start"].as_u64().ok_or("start")?;
-            let end = change["end"].as_u64().ok_or("end")?;
-            let track = change["track"].as_str().ok_or("track")?;
-            let target = if start == 0 && end == 0 && track == "project" {
-                Target::Text {}
+            let target = if let Some(area) = change.get("area") {
+                let area = serde_json::from_value(area.clone())?;
+                let mark = s
+                    .frame_mark(area)
+                    .ok_or("Недоступен исходный кадр или неверна область")?;
+                if change["frame"] != mark.original_frame {
+                    return Err("Позиция изменилась. Выберите кадр заново".into());
+                }
+                // Validate the original again off the UI and audio threads.
+                let (fresh, _) = self
+                    .movie
+                    .as_mut()
+                    .ok_or("Откройте связанный монтаж")?
+                    .call(&json!({"op":"conform","edit":"status","rate":snap.session.rate}))?;
+                if FrameMark::at(&fresh, transport.sample, snap.session.rate, area).as_ref()
+                    != Some(&mark)
+                {
+                    return Err("Исходник изменился. Проверьте монтаж".into());
+                }
+                Target::Frame { mark }
             } else {
-                Target::Audio {
-                    start,
-                    end,
-                    track: (track != "project").then(|| track.to_string()),
+                let start = change["start"].as_u64().ok_or("start")?;
+                let end = change["end"].as_u64().ok_or("end")?;
+                let track = change["track"].as_str().ok_or("track")?;
+                if start == 0 && end == 0 && track == "project" {
+                    Target::Text {}
+                } else {
+                    Target::Audio {
+                        start,
+                        end,
+                        track: (track != "project").then(|| track.to_string()),
+                    }
                 }
             };
             let note = doc.book.add(

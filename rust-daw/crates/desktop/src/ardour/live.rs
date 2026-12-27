@@ -1355,9 +1355,9 @@ impl Desk {
                 .state
                 .note_list(a["first"].as_u64().ok_or("first")?.try_into()?);
         }
-        if matches!(id, "review.add" | "review.resolve") {
+        if matches!(id, "review.add" | "review.frame" | "review.resolve") {
             self.execute(Action::Review(a))?;
-            let first = if id == "review.add" {
+            let first = if id != "review.resolve" {
                 self.state
                     .notes
                     .as_ref()

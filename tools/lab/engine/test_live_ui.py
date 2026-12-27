@@ -384,6 +384,38 @@ def test_window():
                 assert invoke("workspace.review",frame=0)["isError"]
                 assert call("workspace.review")["revision"]==current["revision"]
                 print("PASS read-only review frame, insert and source ticks",flush=True)
+                def review_items():
+                    return call("review.list",first=0)["items"]
+                assert len(pic["media_revision"])==64,pic
+                form=dict(frame=25,area=[0,0,1000000,1000000],token=current["review_token"],text="Take")
+                for bad in (dict(area=[0,0,1]),dict(area=[0,0,0,1]),dict(area=[0,0,2,1000001]),dict(frame=24)):
+                    assert invoke("review.frame",**dict(form,**bad))["isError"]
+                assert not review_items()
+                assert call("review.frame",**form)["total"]==1
+                assert invoke("review.frame",**form)["isError"]
+                assert review_items()[0]["position"]["start"]==48000
+                key("j",alt=True)
+                wait_view(lambda v:v["review_panel"] is not None)
+                key("f")
+                def still(v):
+                    return (v["review_panel"] or {}).get("still") or {}
+                wait_view(lambda v:still(v).get("bounds"))
+                bx,by,bw,bh=still(view())["bounds"]
+                drag(bx+bw*.75,by+bh*.70,bx+bw*.25,by+bh*.20,steps=6)
+                shot("review-still")
+                area=still(view())["area"]
+                assert all(abs(n-want)<7500 for n,want in zip(area,[250000,200000,750000,700000])),(area,bx,by,bw,bh,dpi,still(view()))
+                key("Return")
+                wait_view(lambda v:v["cue_editor"] and v["cue_editor"]["review"])
+                for char in "hand":key(char)
+                key("Return")
+                wait_view(lambda v:v["review_panel"] and v["review_panel"]["total"]==2 and not v["busy"])
+                key("Escape")
+                memo=review_items()[-1]
+                mark=memo["target"]["mark"]
+                assert memo["text"]=="hand" and mark["area"]==area and mark["source_ticks"]==pic["source_ticks"]
+                assert mark["media_revision"]==pic["media_revision"] and mark["original_insert"]==clip["id"]
+                print("PASS frame note validation, exact viewer and reverse rectangle drag",area,flush=True)
                 key("s",alt=True,shift=True)
                 time.sleep(.45)
                 assert len(picture()["video"])==3, picture()
@@ -409,6 +441,25 @@ def test_window():
                     (a,b,"Анна" if i%2==0 else "") for i,(a,b,_) in enumerate(expected)],lines
                 assert len(cut("remove")["video"])==3
                 assert cut("undo")["audio"]==result["audio"]
+                moved=review_items()[-1]
+                assert moved["available"] and moved["target"]==memo["target"],moved
+                assert moved["position"]==dict(start=76800,end=78720,frame=40,insert=result["video"][2]["id"]),moved
+                key("j",alt=True)
+                wait_view(lambda v:v["review_panel"] is not None)
+                key("Return")
+                wait_for(frame=76800,playing=False)
+                wait_view(lambda v:still(v).get("bounds") and still(v)["readonly"])
+                assert still(view())["area"]==area
+                shot("review-still-read")
+                key("Escape")
+                key("Escape")
+                assert len(cut("remove")["video"])==3
+                gone=review_items()[-1]
+                assert not gone["available"] and gone["position"] is None and gone["id"]==memo["id"],gone
+                assert cut("undo")["video"]==result["video"]
+                assert review_items()[-1]==moved
+                call("transport.seek",frame=57600)
+                print("PASS source note follows split and reorder, detaches on removal and returns on undo",flush=True)
                 wait_view(lambda v: v["thumbnails"]==8)
                 shot("montage")
                 print("PASS GPUI linked picture, audio, dialogue, trims, cuts, move, remove, history and transport guard",flush=True)
@@ -421,6 +472,10 @@ def test_window():
                     assert(daw.cue.list({first=0}).total==2)
                     local review=daw.workspace.review({})
                     assert(review.rate==48000 and review.cues.total==2)
+                    local notes=daw.review.list({first=0})
+                    assert(notes.total==2 and notes.items[2].text=="hand")
+                    assert(notes.items[2].available and notes.items[2].position.start==76800)
+                    assert(notes.items[2].target.mark.original_frame==25)
                     daw.transport.seek({frame=24000})
                     assert(daw.video.edit({edit="split"}).undo==1)
                     assert(daw.video.edit({edit="undo"})["end"]==153600)

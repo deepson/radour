@@ -2082,6 +2082,7 @@ version = "0.2.0"
 name = "daw-video"
 version = "0.2.0"
 dependencies = [
+ "blake3",
  "daw-cues",
  "filmcraft-codecs",
  "filmcraft-engine",

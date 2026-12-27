@@ -299,8 +299,12 @@ impl Dialog {
           "lines":self.draft.text.value.split('\n').count(),"warning":!self.notice.is_empty()})
     }
     fn fresh(&self, s: &State) -> bool {
-        if self.note.is_some() {
-            return s.note_token().as_ref() == Some(&self.token);
+        if let Some(target) = &self.note {
+            return s.note_token().as_ref() == Some(&self.token)
+                && match target {
+                    Target::Frame { mark } => s.frame_mark(mark.area).as_ref() == Some(mark),
+                    _ => true,
+                };
         }
         s.cues
             .as_ref()
@@ -455,15 +459,16 @@ impl Live {
             return;
         }
         let action = if let Some(target) = &d.note {
-            let (start, end, track) = match target {
-                Target::Text {} => (0, 0, "project"),
+            let mut change = match target {
+                Target::Text {} => json!({"start":0,"end":0,"track":"project"}),
                 Target::Audio { start, end, track } => {
-                    (*start, *end, track.as_deref().unwrap_or("project"))
+                    json!({"start":start,"end":end,"track":track.as_deref().unwrap_or("project")})
                 }
+                Target::Frame { mark } => json!({"frame":mark.original_frame,"area":mark.area}),
             };
-            Action::Review(
-                json!({"token":d.token,"start":start,"end":end,"track":track,"text":d.draft.text.value.as_ref()}),
-            )
+            change["token"] = json!(d.token);
+            change["text"] = json!(d.draft.text.value.as_ref());
+            Action::Review(change)
         } else {
             Action::Subtitles(Change::Replace {
                 index: d.index,
