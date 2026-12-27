@@ -11,7 +11,10 @@ from paired import schedule, verify
 
 def summarize(rows):
     pss = [r["pss_kib"] for r in rows]
+    def total(key):
+        return sum(r[key] for r in rows) if all(r.get(key) is not None for r in rows) else None
     return dict(pairs=len(rows), seconds=sum(r["seconds"] for r in rows),
+                late_replies=total("late_replies"), skipped_calls=total("skipped_calls"),
                 rejected_arms=sum(not r.get("valid", True) for r in rows),
                 mismatched_blocks=sum(r.get("mismatches", 0)-r.get("warmup_mismatches", 0) for r in rows),
                 blocks=sum(r["cycles"] for r in rows), xruns=sum(r["xruns"] for r in rows),
@@ -28,19 +31,20 @@ def summarize(rows):
                 shm_channel_copies=sum(r["shm_channel_copies"] for r in rows))
 
 
-def report(directory, seconds=300, pairs=5):
+def report(directory, seconds=300, pairs=5, blocks=(128, 64)):
     identity = None
     results = {}
     attempts = {}
     pending = []
-    for block in (128, 64):
+    for block in blocks:
         control = directory/f"{block}-control-00-native.json"
         if not control.exists():
             pending.append(control.name)
             continue
         native = json.loads(control.read_bytes())
         identity = identity or native["identity"]
-        opt = SimpleNamespace(block=block, cycles=48000*seconds//block, gui=False)
+        opt = SimpleNamespace(block=block, cycles=(48000*seconds+block-1)//block, gui=False,
+                              record_flag=native.get("record_flag", False))
         verify(native, "native", opt, identity, None)
         for view in ("closed", "open"):
             opt.gui = view == "open"
@@ -81,5 +85,10 @@ def report(directory, seconds=300, pairs=5):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
+    parser.add_argument("--blocks", type=int, nargs="+", choices=(64, 128, 256, 512, 1024), default=[128, 64])
+    parser.add_argument("--seconds", type=int, default=300)
+    parser.add_argument("--pairs", type=int, default=5)
     opt = parser.parse_args()
-    print(json.dumps(report(opt.directory), indent=2))
+    if not 1 <= opt.pairs <= 100 or opt.seconds < 1:
+        parser.error("choose 1..100 pairs and a positive duration")
+    print(json.dumps(report(opt.directory, opt.seconds, opt.pairs, opt.blocks), indent=2))

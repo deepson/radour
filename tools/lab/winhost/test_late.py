@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Negative JACK test. One late VST2 reply must not yield a successful checkpoint."""
+"""Exercise a recoverable, a capture-critical and a severely late VST2 reply."""
 import argparse
 import json
 from pathlib import Path
@@ -11,7 +11,7 @@ import benchmark
 import paired
 
 
-def delayed_fixture(probe):
+def delayed_fixture(probe, delay):
     build(probe)
     ui = paired.LAB/"ui_win_probe"
     code = (ui/"probe.c").read_text()
@@ -21,8 +21,8 @@ def delayed_fixture(probe):
     # processes an impulse, the next 375 blocks warm up the JACK client.
     code = code.replace(marker, marker + """
     static unsigned calls;
-    if (gain == .5f && ++calls == 400) Sleep(5);
-""", 1)
+    if (gain == .5f && ++calls == 400) Sleep(DELAY);
+""".replace("DELAY", str(delay)), 1)
     source = probe/"late.c"
     source.write_text(code)
     sp.run(["x86_64-w64-mingw32-gcc", "-std=c11", "-O2", "-fno-fast-math", "-I", paired.INCLUDE,
@@ -32,16 +32,21 @@ def delayed_fixture(probe):
 
 
 build = paired.compile_fixture
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--gpui", type=Path, required=True)
-    parser.add_argument("--wine", type=Path, required=True)
-    parser.add_argument("--xbin", type=Path, default=Path("/usr/bin"))
-    parser.set_defaults(gui=False, normal=True, rtkit=False, compare=False, pairs=1, limit=1,
-                        block=128, cycles=500, stop_file=None)
-    opt = parser.parse_args()
-    with tempfile.TemporaryDirectory() as work, patch.object(paired, "compile_fixture", delayed_fixture):
+
+
+def exercise(opt, delay, recording, expect_loss):
+    opt.record_flag = recording
+    with tempfile.TemporaryDirectory() as work, patch.object(
+            paired, "compile_fixture", lambda probe: delayed_fixture(probe, delay)):
         opt.results = Path(work)
+        if not expect_loss:
+            paired.run(opt, benchmark.sandbox, benchmark.DISPLAY)
+            row = json.loads((opt.results/"128-closed-01-isolated.json").read_bytes())
+            assert row["valid"] and row["late_replies"] >= 1 and not row["skipped_calls"]
+            assert row["max_call_ns_by_slot"][0] >= 2400000
+            assert not list(opt.results.glob("rejected-*.json"))
+            print("PASS complete playback reply retained and counted", delay)
+            return
         try:
             paired.run(opt, benchmark.sandbox, benchmark.DISPLAY)
         except RuntimeError as err:
@@ -54,7 +59,22 @@ if __name__ == "__main__":
         failure = json.loads(rejected.read_bytes())
         assert failure["reason"] == "pcm_mismatch" and not failure["valid"], failure
         assert failure["first_bad_cycle"] == 23 and failure["block_size"] == 128, failure
-        assert failure["first_bad_processing_ns"] >= 2400000, failure
+        assert failure["first_bad_calls_ns"][0] >= (2400000 if recording else 19200000), failure
+        assert failure["skipped_calls"] == sum(failure["missing_exchanges_by_slot"])
+        assert failure["missing_exchanges_by_slot"][1:] == [0, 0, 0], failure
         assert 0 < failure["missing_exchanges_by_slot"][0] < 20, failure
         assert failure["last_bad_cycle"] < 499, "the transient became permanent"
-        print("PASS detected late RPC before publication", json.dumps(failure))
+        print("PASS detected missing DSP", recording, delay, failure["skipped_calls"])
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--gpui", type=Path, required=True)
+    parser.add_argument("--wine", type=Path, required=True)
+    parser.add_argument("--xbin", type=Path, default=Path("/usr/bin"))
+    parser.set_defaults(gui=False, normal=True, rtkit=False, compare=False, pairs=1, limit=1,
+                        block=128, cycles=500, stop_file=None)
+    opt = parser.parse_args()
+    exercise(opt, 5, True, True)
+    exercise(opt, 5, False, False)
+    exercise(opt, 32, False, True)

@@ -120,6 +120,8 @@ def measure(opt, probe, variant, sandbox, display, identity, pair):
         gui = opt.gui and variant != "native"
         if gui:
             cmd.extend(["--setenv", "LAB_GUI_FOUR", "1"])
+        if opt.record_flag:
+            cmd.extend(["--setenv", "LAB_RECORD_FLAG", "1"])
         cmd.extend(["--chdir", "/probe", "--", "dbus-run-session", "--", "bash",
                     "-ec", display + SCRIPT, "pair", variant])
         started = time.time_ns()
@@ -155,7 +157,21 @@ def verify(row, variant, opt, identity, control, *, rejected=False):
         missing = 4*sum(losses)
     elif row.get("valid", True) is not True:
         raise ValueError("cannot count a rejected arm as valid")
-    if (row["schema"] != 2 or row["instances"] != 4 or row["warmup"] != 48000//opt.block
+    if row["schema"] == 3:
+        late, skipped = row["late_replies"], row["skipped_calls"]
+        if (row["record_flag"] is not getattr(opt, "record_flag", False)
+                or len(row["max_call_ns_by_slot"]) != 4
+                or any(type(n) is not int or n < 0 for n in row["max_call_ns_by_slot"])):
+            raise ValueError("invalid transport or per-slot timings")
+        if variant == "native":
+            if late is not None or skipped is not None:
+                raise ValueError("native control cannot have bridge counters")
+        elif (type(late) is not int or type(skipped) is not int or skipped != missing//4
+              or not 0 <= late <= 4*opt.cycles-skipped):
+            raise ValueError("DSP telemetry disagrees with per-instance copies")
+    elif row["schema"] != 2 or "record_flag" in identity:
+        raise ValueError("unknown or downgraded fixture")
+    if (row["instances"] != 4 or row["warmup"] != (48000+opt.block-1)//opt.block
             or row["seconds"] != opt.cycles * opt.block / 48000 or row["elapsed_ns"] <= 0
             or row["started_unix_ns"] >= row["ended_unix_ns"]
             or row["elapsed_ns"] + 2*opt.block*1e9/48000 < row["seconds"]*0.99e9
@@ -201,7 +217,8 @@ def run(opt, sandbox, display):
         files += [host/name for name in ("dawlab-host-vst2.so", "dawlab-vst2.so", "dawlab-wine.exe", "dawlab-wine.exe.so")]
         files += [wine/"bin/wine", wine/"bin/wineserver", HERE/"benchmark.py", HERE/"paired.py",
                   LAB/"engine/test_overdub.py", opt.xbin/"Xvfb"]
-        identity = dict(files={p.name: digest(p) for p in files}, normal=opt.normal, rtkit=opt.rtkit)
+        identity = dict(files={p.name: digest(p) for p in files}, normal=opt.normal,
+                        rtkit=opt.rtkit, record_flag=opt.record_flag)
         control = None
         new = 0
         previous_end = 0

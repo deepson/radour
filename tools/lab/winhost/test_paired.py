@@ -85,6 +85,35 @@ class Tests(unittest.TestCase):
         self.assertIsNone(result["median_pss_kib"])
         self.assertEqual((result["xruns"], result["deadline_misses"]), (0, 4))
 
+    def test_instrumented(self):
+        identity = dict(record_flag=False)
+        opt = SimpleNamespace(block=128, gui=False, cycles=112500, record_flag=False)
+        row = dict(sample(), schema=3, identity=identity, late_replies=1, skipped_calls=0,
+                   record_flag=False, max_call_ns_by_slot=[100]*4)
+        verify(row, "isolated", opt, identity, None)
+        for change in (dict(record_flag=True), dict(skipped_calls=1), dict(late_replies=None),
+                       dict(schema=2), dict(max_call_ns_by_slot=[10])):
+            with self.assertRaises(ValueError):
+                verify(dict(row, **change), "isolated", opt, identity, None)
+        self.assertEqual(summarize([row, row])["late_replies"], 2)
+        self.assertIsNone(summarize([row, sample()])["skipped_calls"])
+
+    def test_round_up_practical_quanta(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for block in (256, 512, 1024):
+                n = (48000*300+block-1)//block
+                self.assertGreaterEqual(n*block, 48000*300)
+                root = Path(folder)
+                identity = dict(record_flag=True)
+                native = dict(sample(), schema=3, identity=identity, backend="native",
+                              cycles=n, block_size=block, warmup=(48000+block-1)//block,
+                              seconds=n*block/48000, pair=0, shm_channel_copies=0,
+                              record_flag=True, late_replies=None, skipped_calls=None,
+                              max_call_ns_by_slot=[100]*4, active_dsp=[])
+                atomic_json(root/f"{block}-control-00-native.json", native)
+                result = report(root, pairs=1, blocks=[block])
+                self.assertEqual(len(result["pending"]), 4)
+
 
 if __name__ == "__main__":
     unittest.main()
