@@ -510,10 +510,32 @@ pub(super) struct Trim {
     pixels: i64,
     moved: bool,
 }
-fn fit(span: i64, width: i64, total: i64) -> (u32, u32) {
+fn fit(span: i64, width: i64, total: i64) -> (u32, u32, u8) {
     let span = span.max(1);
     let mut zoom = 1i64;
     let high = 1048576 * width;
+    if span >= total {
+        return (0, 1, 0);
+    }
+    if span > high {
+        // A long session can exceed the largest absolute resolution.
+        // Compare its neighbouring session-relative quarter stops with
+        // the absolute limit instead of jumping to that limit on first drag.
+        let level = (4. * (total as f64 / span as f64).log2()).floor() as u32;
+        let mut best = (1048576, 1, 0);
+        let mut error = span.abs_diff(high);
+        for step in level..=(level + 1).min(120) {
+            let zoom = 1u32 << (step / 4);
+            let quarters = (step % 4) as u8;
+            let base = total / i64::from(zoom);
+            let actual = (base as f64 / (f64::from(quarters) / 4.).exp2()).round() as i64;
+            if actual.abs_diff(span) < error {
+                best = (0, zoom, quarters);
+                error = actual.abs_diff(span);
+            }
+        }
+        return best;
+    }
     // One unit of the rounded resolution should move the far edge by
     // at most one physical pixel, even on a wide summary at low zoom.
     let target = total.max(width.saturating_mul(width));
@@ -524,7 +546,7 @@ fn fit(span: i64, width: i64, total: i64) -> (u32, u32) {
         zoom *= 2;
     }
     let spp = ((span.saturating_mul(zoom).saturating_add(width / 2)) / width).clamp(1, 1048576);
-    (spp as u32, zoom as u32)
+    (spp as u32, zoom as u32, 0)
 }
 impl Trim {
     fn begin(v: &Live, scale: Scale, x: Pixels, a: i64, z: i64) -> Option<Self> {
@@ -563,13 +585,8 @@ impl Trim {
         }
         self.moved = true;
         let p = &mut v.views.current;
-        if span >= self.scale.span {
-            p.timing.samples_per_pixel = 0;
-            p.zoom = 1;
-        } else {
-            (p.timing.samples_per_pixel, p.zoom) = fit(span, self.pixels, self.scale.span);
-        }
-        p.zoom_quarters = 0;
+        (p.timing.samples_per_pixel, p.zoom, p.zoom_quarters) =
+            fit(span, self.pixels, self.scale.span);
         v.camera.anchor(self.fixed, if self.left { 1. } else { 0. });
         if finish && *p != self.original {
             v.last_zoom = Some(navigation::Snapshot::new(self.original, self.start));
@@ -584,7 +601,7 @@ mod tests {
     fn wide_summary_resize_keeps_the_far_edge_within_one_physical_pixel() {
         for width in [1280, 3212, 6424] {
             for n in [168901, 348781, 742199] {
-                let (spp, zoom) = super::fit(n, width, 768000);
+                let (spp, zoom, _) = super::fit(n, width, 768000);
                 let actual = width * i64::from(spp) / i64::from(zoom);
                 assert!(actual.abs_diff(n) as i64 <= n / width);
             }
@@ -593,10 +610,42 @@ mod tests {
     #[test]
     fn fit_preserves_subsample_resolution_and_returns_to_full_zoom() {
         for n in [1i64, 2, 56, 1234, 17249, 272811, 755200] {
-            let (spp, zoom) = super::fit(n, 3200, 768000);
+            let (spp, zoom, _) = super::fit(n, 3200, 768000);
             assert!(spp > 0 && zoom.is_power_of_two());
             let actual = 3200 * i64::from(spp) / i64::from(zoom);
             assert!(actual.abs_diff(n) <= 1 + 1600 / u64::from(zoom));
+        }
+    }
+
+    #[test]
+    fn long_session_resize_does_not_jump_to_the_resolution_limit() {
+        use super::{Camera, Layout, fit};
+        use std::time::Instant;
+
+        let total = 12 * 3600 * 48000;
+        let width = 1280;
+        let mut camera = Camera::default();
+        let mut previous = total;
+        // A one-pixel resize at full zoom must stay near full zoom.
+        // Zooming further uses quarter stops, then the absolute range.
+        for pixel in (1..=width).rev() {
+            let requested = total * pixel / width;
+            let (spp, zoom, zoom_quarters) = fit(requested, width, total);
+            let layout = Layout {
+                zoom,
+                zoom_quarters,
+                ..Layout::default()
+            };
+            camera.base_span = (spp != 0).then_some(width * i64::from(spp));
+            let (_, actual, _) = camera.update(layout, 0, total, false, Instant::now());
+            assert!(actual <= previous, "{actual} > {previous}");
+            if pixel >= width - 1 {
+                assert!(actual.abs_diff(requested) <= (total / width) as u64);
+            }
+            if requested <= width * 1048576 {
+                assert!(actual.abs_diff(requested) <= (width / 2) as u64);
+            }
+            previous = actual;
         }
     }
 }
