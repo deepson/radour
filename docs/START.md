@@ -8,7 +8,7 @@
 
 ```bash
 ./run.sh --gpui --version
-tools/release/build-linux.sh --smoke
+tools/release/build-linux.sh --output "${RADOUR_GPUI:-$PWD/local/GPUI}" --smoke
 ```
 
 Ожидается `Radour 0.3` и отчёт PASS. Проверка открывает копию Base с тестовым бэкендом, проверяет шаблоны, WAV и видеопроцесс. Она не включает запись с физического микрофона.

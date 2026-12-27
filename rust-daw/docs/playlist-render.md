@@ -48,8 +48,8 @@ session=local/GPUI/examples/Studio/Studio.ardour
 Сначала сохраните несжатый WAV. Для набора, включающего FLAC, выберите целочисленный звук. Например, чтобы получить четыре варианта одной дорожки в новой папке с проверкой длительности, выполните
 
 ```sh
-./run.sh --gpui --render-playlist "$session" 213 --out line.wav --format s24
-./run.sh --gpui --encode-set line.wav --out preview --formats flac,opus,mp3,vorbis --quality high
+./run.sh --gpui --render-playlist "$session" 213 --out full-track.wav --format s24
+./run.sh --gpui --encode-set full-track.wav --out preview --formats flac,opus,mp3,vorbis --quality high
 ```
 
 Можно передать готовый WAV из другого редактора. Команда работает в Linux с локальными `/usr/bin/ffmpeg` и `/usr/bin/ffprobe`, файловой системой с атомарным переименованием без замены, поддержкой `openat2` и доступом к `/proc/self/fd`. Выберите каталог, доступный только доверенным пользователям.

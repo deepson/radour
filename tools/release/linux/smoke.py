@@ -72,6 +72,18 @@ def check(kit):
         version = (Path(__file__).resolve().parents[3] / "VERSION").read_text().strip()
         if run("daw-lab", "--version").decode().strip() != "Radour " + version:
             raise SystemExit("Unexpected Radour version")
+        # A version query must also work on a fresh read-only install, without
+        # creating exports/copies or invoking the desktop on the caller's profile.
+        version_root = dest / "version-check"
+        version_root.mkdir()
+        (version_root / "bin").symlink_to((kit / "bin").resolve(), target_is_directory=True)
+        version_script = version_root / "start.sh"
+        version_script.write_bytes((kit / "start.sh").read_bytes())
+        version_script.chmod(0o700)
+        launched = subprocess.check_output([version_script, "--version"], env=env, cwd=dest, timeout=30)
+        if launched.decode().strip() != "Radour " + version or set(version_root.iterdir()) != {
+                version_root / "bin", version_script}:
+            raise SystemExit("Launcher version query changed the installation or returned a wrong version")
         rescue(kit, dest, env)
         # Exercise the actual launcher. Offline commands cannot inherit the UI
         # defaults for --samples or --out, require JACK, or touch the XML.
