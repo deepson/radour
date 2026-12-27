@@ -149,6 +149,14 @@ impl Source {
         Ok(source)
     }
 
+    pub(super) fn payload_start(&self) -> u64 {
+        bwf::header_size(self.plan) as u64
+    }
+
+    pub(super) fn binding(&self) -> Option<blake3::Hash> {
+        self.plan.group
+    }
+
     pub(super) fn unchanged(&self) -> io::Result<()> {
         let now = self.path.symlink_metadata()?;
         let before = &self.original;

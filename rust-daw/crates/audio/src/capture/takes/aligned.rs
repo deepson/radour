@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Finite, forward, unity-speed audio punch. All channels share a clock
 //! and latency. This adapter does not control transport or measure latency.
-use super::{Config, Input, InputError, Punch, Recorder, input::Block, start_punched};
+use super::{Config, Input, InputError, Punch, Recorder, input::Block, start_bound};
 use std::{
     io::{self, ErrorKind},
     ops::Range,
@@ -78,6 +78,16 @@ pub fn start_aligned(
     punch_in: i64,
     alignment: Alignment,
 ) -> io::Result<(Recorder, AlignedInput)> {
+    start_aligned_with(path.as_ref(), config, punch_in, alignment, None)
+}
+
+pub(super) fn start_aligned_with(
+    path: &Path,
+    config: Config,
+    punch_in: i64,
+    alignment: Alignment,
+    binding: Option<blake3::Hash>,
+) -> io::Result<(Recorder, AlignedInput)> {
     config.validate()?;
     let end = config.end.ok_or(ErrorKind::InvalidInput)?;
     let session = punch_in..end;
@@ -88,7 +98,7 @@ pub fn start_aligned(
         .selection(&session)
         .filter(|range| range.start >= config.start)
         .ok_or(ErrorKind::InvalidInput)?;
-    let (recorder, input) = start_punched(
+    let (recorder, input) = start_bound(
         path,
         Config {
             start: punch_in,
@@ -99,6 +109,7 @@ pub fn start_aligned(
             end: Some(end),
             repeat_every: None,
         },
+        binding,
     )?;
     Ok((
         recorder,

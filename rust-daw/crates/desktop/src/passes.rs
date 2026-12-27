@@ -10,7 +10,11 @@ pub(crate) fn run(_: impl Iterator<Item = OsString>) -> Result<()> {
 
 #[cfg(all(unix, target_has_atomic = "64"))]
 pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
-    use daw_lab_audio::capture::takes::{PassLimits, list_passes, recover_passes, split_passes};
+    use daw_lab_audio::capture::takes::{
+        PassLimits,
+        group::{GroupLimits, list_group, recover_group},
+        list_passes, recover_passes, split_passes,
+    };
     use serde_json::{Value, json};
     use std::{
         ffi::OsStr,
@@ -20,7 +24,8 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
 
     const USAGE: &str = "Укажите одну команду и пути без дополнительных ключей\n  \
         --list-passes FILE\n  --split-passes FILE --out NEW_DIR\n  \
-        --recover-passes PARTIAL --out NEW_FILE";
+        --recover-passes PARTIAL --out NEW_FILE\n  \
+        --list-group DIR\n  --recover-group SPOOL --out NEW_DIR";
 
     // Keep native paths intact, even if an existing file has a non-UTF-8
     // name. A path beginning with two hyphens can be supplied as ./--name.
@@ -60,9 +65,66 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         format!("{hint}. {error}")
     }
 
+    fn print_json(report: &Value, published: bool) -> Result<()> {
+        let mut stdout = io::stdout().lock();
+        writeln!(stdout, "{report}")
+            .and_then(|_| stdout.flush())
+            .map_err(|error| {
+                if published {
+                    format!("Результат сохранён, но вывести отчёт JSON не удалось. {error}")
+                } else {
+                    format!("Не удалось вывести отчёт JSON. {error}")
+                }
+            })?;
+        Ok(())
+    }
+
+    fn group_error(error: io::Error) -> String {
+        let hint = match error.kind() {
+            ErrorKind::InvalidData | ErrorKind::UnexpectedEof => {
+                "Проверьте состав папки, целостность аудио и связанного плана или манифеста. Восстановление требует plan.json версии 2 и одного исходника"
+            }
+            ErrorKind::FileTooLarge => "Превышен лимит 64 ГиБ аудио или 256 КиБ метаданных",
+            ErrorKind::InvalidInput => "Выберите новую папку вне папки исходной записи",
+            ErrorKind::NotFound => "Проверьте папку группы и родительский каталог результата",
+            _ => return explain(error),
+        };
+        format!("{hint}. {error}")
+    }
+
     // Parse the whole command before creating any files. Never ignore a
     // trailing flag that might change the user's choice of destination.
     let args: Vec<_> = args.take(5).collect();
+    if args
+        .first()
+        .is_some_and(|cmd| cmd == "--list-group" || cmd == "--recover-group")
+    {
+        let limits = GroupLimits::default();
+        let (input, output, group) = match args.as_slice() {
+            [cmd, dir] if cmd == "--list-group" => {
+                let input = path(dir)?;
+                (input, None, list_group(input, limits).map_err(group_error)?)
+            }
+            [cmd, dir, flag, dest] if cmd == "--recover-group" && flag == "--out" => {
+                let (input, output) = (path(dir)?, path(dest)?);
+                (
+                    input,
+                    Some(output),
+                    recover_group(input, output, limits).map_err(group_error)?,
+                )
+            }
+            _ => return Err(USAGE.into()),
+        };
+        let mut report = json!(group);
+        report["status"] = json!(if output.is_some() {
+            "recovered"
+        } else {
+            "listed"
+        });
+        report["input"] = name(input);
+        report["output"] = output.map_or(Value::Null, name);
+        return print_json(&report, output.is_some());
+    }
     let limits = PassLimits::default();
     let (status, input, output, info) = match args.as_slice() {
         [cmd, file] if cmd == "--list-passes" => {
@@ -120,15 +182,5 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         "punch": { "start": punch.start, "end": punch.end, "repeat_every": punch.repeat_every },
         "passes": passes,
     });
-    let mut stdout = io::stdout().lock();
-    writeln!(stdout, "{report}")
-        .and_then(|_| stdout.flush())
-        .map_err(|error| {
-            if output.is_some() {
-                format!("Результат сохранён, но вывести отчёт JSON не удалось. {error}")
-            } else {
-                format!("Не удалось вывести отчёт JSON. {error}")
-            }
-        })?;
-    Ok(())
+    print_json(&report, output.is_some())
 }

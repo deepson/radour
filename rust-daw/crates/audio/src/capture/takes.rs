@@ -200,7 +200,26 @@ fn start_with<W: Write + Send + 'static>(
     window: Option<Punch>,
     wrap: impl FnOnce(File) -> W,
 ) -> io::Result<(Recorder, Input)> {
-    let plan = Plan::new(config, window)?;
+    start_plan(path, Plan::new(config, window)?, wrap)
+}
+
+fn start_bound(
+    path: &Path,
+    config: Config,
+    punch: Punch,
+    binding: Option<blake3::Hash>,
+) -> io::Result<(Recorder, Input)> {
+    let mut plan = Plan::new(config, Some(punch))?;
+    plan.group = binding;
+    start_plan(path, plan, |file| file)
+}
+
+fn start_plan<W: Write + Send + 'static>(
+    path: &Path,
+    plan: Plan,
+    wrap: impl FnOnce(File) -> W,
+) -> io::Result<(Recorder, Input)> {
+    let config = plan.config;
     let path = std::path::absolute(path)?;
     let stage = disk::stage(&path, plan)?;
     let checkpoints = journal::Checkpoints::new(plan, stage.as_file())?;
