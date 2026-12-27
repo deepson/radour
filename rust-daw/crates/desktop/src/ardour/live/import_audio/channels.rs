@@ -70,14 +70,18 @@ impl Input {
         })
     }
 
-    fn timestamp(&mut self, rate: u32) -> DawResult<Option<u64>> {
-        let raw = match &mut self.reader {
-            Reader::Wave(file, wave) => wave
-                .time_reference(file)
-                .map_err(|_| "Неоднозначная или повреждённая метка BWF")?,
+    fn reference(&mut self) -> io::Result<Option<u64>> {
+        match &mut self.reader {
+            Reader::Wave(file, wave) => wave.time_reference(file),
             #[cfg(unix)]
-            Reader::Flac(_) => None,
-        };
+            Reader::Flac(_) => Ok(None),
+        }
+    }
+
+    fn timestamp(&mut self, rate: u32) -> DawResult<Option<u64>> {
+        let raw = self
+            .reference()
+            .map_err(|_| "Неоднозначная или повреждённая метка BWF")?;
         Ok(raw
             .map(|at| time_reference(at, self.rate, rate))
             .transpose()?

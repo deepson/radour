@@ -281,15 +281,19 @@ impl Desk {
                 "Для этого формата выберите режим Ardour. Пересчёт в Rust доступен для PCM".into(),
             );
         }
+        let mut expected = None;
         let mut files = if let Some(stream) = &batch.stream {
             if n != 1 || batch.midi.is_some() || batch.quality.is_some() || batch.stamped {
                 return Err("Выберите один контейнер и одну звуковую дорожку".into());
             }
             vec![stream.stage(&batch.files[0], dir)?]
-        } else if batch.channels != Channels::Native {
+        } else if batch.channels != Channels::Native || batch.preview.is_some() {
             // Release pinned source descriptors before opening the derived WAVs.
             let preview = batch.preview.take().ok_or("Проверьте каналы заново")?;
             preview.check(&batch.files)?;
+            if batch.stamped {
+                expected = Some(preview.expected_origins(batch.channels)?);
+            }
             let files = stage_inputs(dir, &batch.files, Some(&preview))?;
             preview.check(&batch.files)?;
             files
@@ -305,13 +309,11 @@ impl Desk {
             if batch.track == "sources" || batch.midi.is_some() {
                 return Err("Для меток BWF выберите аудиодорожку или новые дорожки".into());
             }
-            Some(origins(
-                dir,
-                &files,
-                session.rate,
-                session.start,
-                session.end,
-            )?)
+            let actual = origins(dir, &files, session.rate, session.start, session.end)?;
+            if expected.is_some_and(|shown| shown != actual) {
+                return Err("Метки BWF изменились. Проверьте позиции заново".into());
+            }
+            Some(actual)
         } else {
             None
         };
@@ -529,27 +531,46 @@ fn stage_inputs(
     }
     Ok(names)
 }
+// Keep the preview and final staged-file validation in the same time domain.
+fn origin(
+    name: &str,
+    raw: std::io::Result<Option<u64>>,
+    source_rate: u32,
+    rate: u32,
+    start: i64,
+    end: i64,
+) -> Result<i64, String> {
+    use daw_lab_audio::wave::resample::time_reference;
+    let raw = raw
+        .map_err(|_| format!("{name} · неоднозначная или повреждённая метка BWF"))?
+        .ok_or_else(|| format!("{name} · нет метки BWF"))?;
+    let at = time_reference(raw, source_rate, rate)
+        .map_err(|_| format!("{name} · неверная позиция BWF"))?;
+    let limit = end.saturating_add(i64::from(rate) * 86400).min(1i64 << 48);
+    if at < start || at > limit {
+        return Err(format!("{name} · позиция BWF вне допустимых границ сессии"));
+    }
+    Ok(at)
+}
+
 // Never substitute the playhead for a missing timestamp. Read the staged
 // copy again instead of trusting paths or metadata supplied by a client.
 fn origins(dir: &Path, names: &[String], rate: u32, start: i64, end: i64) -> DawResult<Vec<i64>> {
-    use daw_lab_audio::wave::{WaveLayout, resample::time_reference};
-    let limit = end.saturating_add(i64::from(rate) * 86400).min(1i64 << 48);
+    use daw_lab_audio::wave::WaveLayout;
     names
         .iter()
         .map(|name| {
             let mut file = fs::File::open(dir.join(name))?;
             let layout = WaveLayout::inspect(&mut file)
                 .map_err(|_| format!("{name} · нужен WAV или RF64 с меткой BWF"))?;
-            let raw = layout
-                .time_reference(&mut file)
-                .map_err(|_| format!("{name} · неоднозначная или повреждённая метка BWF"))?
-                .ok_or_else(|| format!("{name} · нет метки BWF"))?;
-            let at = time_reference(raw, layout.rate(), rate)
-                .map_err(|_| format!("{name} · неверная позиция BWF"))?;
-            if at < start || at > limit {
-                return Err(format!("{name} · позиция BWF вне допустимых границ сессии").into());
-            }
-            Ok(at)
+            Ok(origin(
+                name,
+                layout.time_reference(&mut file),
+                layout.rate(),
+                rate,
+                start,
+                end,
+            )?)
         })
         .collect()
 }
