@@ -122,7 +122,7 @@ fn compare(code: i32, encoding: Encoding, channels: usize, rate: i32) -> usize {
     );
     let mut total = 0;
     let mut expected = vec![0.; frames * channels];
-    let mut actual = vec![0.; frames];
+    let mut actual = vec![0.; frames * channels];
     let mut scratch = vec![0; layout.scratch_bytes(frames).unwrap()];
     for (at, count) in [
         (frames - 1, 1),
@@ -141,6 +141,13 @@ fn compare(code: i32, encoding: Encoding, channels: usize, rate: i32) -> usize {
                 sf_readf_float(handle, expected.as_mut_ptr(), count as i64),
                 count as i64
             );
+        }
+        let n = channels * count;
+        layout
+            .read_interleaved(&mut input, at as u64, &mut actual[..n], &mut scratch)
+            .unwrap();
+        for (i, (&a, &b)) in actual[..n].iter().zip(&expected).enumerate() {
+            assert_eq!(a.to_bits(), b.to_bits(), "{context} at={at} sample {i}");
         }
         for ch in (0..channels).rev() {
             layout

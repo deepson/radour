@@ -522,3 +522,36 @@ fn one_disk_playlist_can_map_three_containers_from_different_offsets() {
         assert_eq!(&out, values);
     }
 }
+
+#[test]
+fn interleaved_reads_require_complete_frames_and_preserve_output_on_error() {
+    let mut input = Cursor::new(wave64(&[0, 0x10, 0, 0x20, 0, 0x40, 0, 0x80]));
+    let layout = WaveLayout::inspect(&mut input).unwrap();
+    let mut out = [9.; 4];
+    let mut scratch = [0; 8];
+    let count = realtime::measure(|| {
+        layout
+            .read_interleaved(&mut input, 0, &mut out, &mut scratch)
+            .unwrap();
+        layout
+            .read_interleaved(&mut input, 2, &mut [], &mut [])
+            .unwrap();
+    });
+    assert_eq!(count, 0);
+    assert_eq!(out, [0.125, 0.25, 0.5, -1.]);
+    out.fill(9.);
+    for (at, n, bytes) in [(0, 3, 8), (1, 4, 8), (0, 4, 7), (u64::MAX, 0, 0)] {
+        assert!(
+            layout
+                .read_interleaved(&mut input, at, &mut out[..n], &mut scratch[..bytes])
+                .is_err()
+        );
+    }
+    input.get_mut().pop();
+    assert!(
+        layout
+            .read_interleaved(&mut input, 0, &mut out, &mut scratch)
+            .is_err()
+    );
+    assert_eq!(out, [9.; 4]);
+}
