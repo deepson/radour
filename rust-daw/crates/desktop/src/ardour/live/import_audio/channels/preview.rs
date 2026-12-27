@@ -125,10 +125,7 @@ impl Source {
     }
     fn check(&self, path: &std::path::Path) -> DawResult<()> {
         let now = path.symlink_metadata()?;
-        if !now.is_file()
-            || self.stamp.len() != now.len()
-            || self.stamp.modified()? != now.modified()?
-        {
+        if !super::super::staging::same_file(&self.stamp, &now) {
             return Err("Файл изменился. Выберите его заново".into());
         }
         Ok(())

@@ -74,10 +74,7 @@ mod linux {
     use super::*;
     use daw_lab_audio::wave::streams;
     use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
-    use std::{
-        fs::{File, Metadata},
-        os::unix::fs::MetadataExt,
-    };
+    use std::fs::{File, Metadata};
 
     const CHANGED: &str = "Файл или звуковая дорожка изменились. Выберите файл заново";
 
@@ -112,14 +109,7 @@ mod linux {
         pub(in super::super) fn check(&self, path: &Path) -> DawResult<()> {
             let a = &self.stamp;
             let b = Self::open(path).map_err(|_| CHANGED)?.stamp;
-            if a.dev() != b.dev()
-                || a.ino() != b.ino()
-                || a.len() != b.len()
-                || a.mtime() != b.mtime()
-                || a.mtime_nsec() != b.mtime_nsec()
-                || a.ctime() != b.ctime()
-                || a.ctime_nsec() != b.ctime_nsec()
-            {
+            if !super::super::staging::same_file(a, &b) {
                 return Err(CHANGED.into());
             }
             Ok(())

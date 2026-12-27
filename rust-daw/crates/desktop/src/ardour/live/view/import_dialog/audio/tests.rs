@@ -440,3 +440,30 @@ fn rapid_four_movie_switches_keep_only_the_running_and_latest_requests() {
 }
 
 mod bwf;
+
+#[test]
+fn ordinary_import_pins_a_completed_preview_without_waiting_for_a_pending_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("voice.wav");
+    wave(&path, 1);
+    let mut d = dialog();
+    d.quality = None;
+    d.stamped = false;
+    d.replace(vec![path.clone()], true);
+    let paths = plan(&mut d);
+    assert!(d.channels_ready() && d.placement().can_submit());
+    assert!(d.width.confirmed().is_none());
+    let token = d.token.clone();
+    let preview = Preview::inspect(&paths, d.rate, d.start, d.end).unwrap();
+    d.finish_width(&token, &paths, Ok(preview));
+    let native = d.width.confirmed().unwrap();
+    d.quality = Some(Quality::High);
+    let high = d.width.confirmed().unwrap();
+    assert!(Arc::ptr_eq(&native, &high));
+    drop(d);
+    native.check(&paths).unwrap();
+    let other = tmp.path().join("replacement.wav");
+    wave(&other, 2);
+    fs::rename(other, path).unwrap();
+    assert!(native.check(&paths).is_err());
+}

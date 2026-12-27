@@ -189,6 +189,12 @@ pub(super) enum Width {
 }
 
 impl Width {
+    pub(super) fn confirmed(&self) -> Option<Arc<Preview>> {
+        match self {
+            Self::Ready(p) => Some(p.clone()),
+            _ => None,
+        }
+    }
     pub(super) fn status(&self) -> Value {
         match self {
             Self::None => Value::Null,
