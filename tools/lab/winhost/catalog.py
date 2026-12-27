@@ -66,7 +66,16 @@ def module_paths(profile, target, kind):
             contents/"x86_64-win"/(target.stem+".vst3"))
 
 
-def activate(data, prefix, targets):
+def review_key(prefix, targets):
+    """Bind the GPUI confirmation to the directory listing, without starting Wine."""
+    data = [str(prefix)]
+    for path, kind in sorted(targets.items()):
+        s = Path(path).stat()
+        data.append([path, kind, s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns])
+    return hashlib.sha256(json.dumps(data).encode()).hexdigest()
+
+
+def activate(data, prefix, targets, *, retry_failed=False, review=None):
     selected = runtime(prefix)
     check_host(ROOT)
     marker = wine.prefix_check(prefix)
@@ -92,6 +101,8 @@ def activate(data, prefix, targets):
             peer.symlink_to(target)
             with (HOST/f"dawlab-host-{kind}.so").open("rb") as src, module.open("xb") as dst:
                 shutil.copyfileobj(src, dst)
+        if review and review_key(prefix, targets) != review:
+            raise ValueError("Список VST изменился. Повторите поиск перед активацией.")
         info = dict(provider="dawlab-1", root=str(ROOT), wine=str(loader), prefix=str(prefix),
                     profile=str(profile), targets=sorted(targets), scan=dirs, environment=env)
         windows_index.publish(profile/"profile.json", info)
@@ -114,7 +125,8 @@ def activate(data, prefix, targets):
         child.update(env, HOME=str(profile/"home"), DAWLAB_HOST_DIR=str(HOST),
                      PATH=f"{HOST}:{loader.parent}:/usr/bin:/bin", LC_ALL="C.UTF-8",
                      WINEDEBUG="-all", DAWLAB_WINE_RT="0")
-        result = windows_index.index_profile(ROOT/"lib/ardour9", child, plan, verified)
+        result = windows_index.index_profile(ROOT/"lib/ardour9", child, plan, verified,
+                                             retry_failed=retry_failed)
         published = True
         return result
     finally:
@@ -132,10 +144,19 @@ def main():
     parser.add_argument("--prefix")
     op = parser.add_mutually_exclusive_group()
     op.add_argument("--sync", action="store_true")
+    parser.add_argument("--retry-failed", action="store_true")
+    parser.add_argument("--details", action="store_true")
+    parser.add_argument("--review")
     op.add_argument("--exe")
     for flag in ("prepare-default","dxvk","vkd3d"):
         parser.add_argument("--"+flag, action="store_true")
     args = parser.parse_args()
+    if args.retry_failed and not args.sync:
+        parser.error("--retry-failed requires --sync")
+    if args.details and args.exe:
+        parser.error("--details cannot install a file")
+    if args.review is not None and (not args.sync or not args.review):
+        parser.error("--review requires a selection and --sync")
     data = scan.absolute(os.environ.get("XDG_DATA_HOME") or Path.home()/".local/share")
     prefix = scan.plain(scan.absolute(args.prefix or data/"dawlab9/windows/default/pfx"))
     if args.exe:
@@ -147,7 +168,17 @@ def main():
         os.chdir(cwd)
         os.execve(cmd[0], cmd, env)
     targets = scan.discover(prefix)[1]
-    result = activate(data, prefix, targets) if args.sync else {}
+    storage = scan.storage(data, ROOT, prefix, ROOT/"runtime/wine/bin/wine")
+    if args.sync:
+        result = activate(data, prefix, targets, retry_failed=args.retry_failed, review=args.review)
+    else:
+        # Discovery never starts Wine or a scanner. The last report only
+        # suggests a separate, explicit retry gesture for this prefix.
+        previous = windows_index.previous(storage)
+        failed = [p for p in targets if previous.get(p, {}).get("quarantined") is True]
+        result = dict(quarantined=len(failed), review=review_key(prefix, targets))
+    if args.details:
+        result["files"] = windows_index.listing(prefix, targets, windows_index.previous(storage))
     print(json.dumps(dict(ok=True, activated=args.sync, prefix=str(prefix),
                           candidates=len(targets), **result)))
 
