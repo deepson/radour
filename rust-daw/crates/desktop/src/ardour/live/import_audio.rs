@@ -4,7 +4,9 @@
 use super::*;
 use daw_lab_audio::wave::resample::Quality;
 use std::fs;
+pub(super) mod channels;
 pub(super) mod streams;
+use channels::Channels;
 const LIMIT: u64 = 2 * 1024 * 1024 * 1024;
 #[derive(Clone)]
 pub(super) struct Batch {
@@ -15,6 +17,7 @@ pub(super) struct Batch {
     pub quality: Option<Quality>,
     pub stamped: bool,
     pub stream: Option<streams::Pick>,
+    pub channels: Channels,
 }
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct MidiOptions {
@@ -22,6 +25,16 @@ pub(super) struct MidiOptions {
     pub bare: bool,
 }
 
+fn pcm_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "wav" | "wave" | "bwf" | "rf64" | "w64" | "aif" | "aiff" | "aifc" | "caf"
+            )
+        })
+}
 pub(super) fn midi_path(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
@@ -184,6 +197,7 @@ impl Desk {
         }
         Ok(Batch {
             stream: None,
+            channels: Channels::Native,
             stamped,
             quality: match a.get("quality").and_then(Value::as_str) {
                 Some("standard") => Some(Quality::Standard),
@@ -226,16 +240,18 @@ impl Desk {
             .prefix(".dawlab-import-0")
             .rand_bytes(6)
             .tempdir_in(root)?;
-        if batch.quality.is_some()
-            && !batch.files.iter().all(|p| {
-                p.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
-                    matches!(
-                        ext.to_ascii_lowercase().as_str(),
-                        "wav" | "wave" | "bwf" | "rf64" | "w64" | "aif" | "aiff" | "aifc" | "caf"
-                    )
-                })
-            })
-        {
+        if batch.channels != Channels::Native {
+            if batch.midi.is_some()
+                || batch.stream.is_none() && !batch.files.iter().all(|p| channels::supported(p))
+            {
+                return Err("Для выбора каналов нужен PCM, FLAC или выбранный звук видео".into());
+            }
+            if batch.channels == Channels::Split
+                && !matches!(batch.track.as_str(), "new" | "sources")
+            {
+                return Err("Для разделения каналов выберите новые дорожки или источники".into());
+            }
+        } else if batch.quality.is_some() && !batch.files.iter().all(|p| pcm_path(p)) {
             return Err(
                 "Для этого формата выберите режим Ardour. Пересчёт в Rust доступен для PCM".into(),
             );
@@ -248,6 +264,16 @@ impl Desk {
         } else {
             stage(tmp.path(), &batch.files)?
         };
+        let mut converted = 0;
+        if batch.channels != Channels::Native {
+            (files, converted) = channels::prepare(
+                tmp.path(),
+                &files,
+                session.rate,
+                batch.quality,
+                batch.channels,
+            )?;
+        }
         let positions = if batch.stamped {
             if batch.track == "sources" || batch.midi.is_some() {
                 return Err("Для меток BWF выберите аудиодорожку или новые дорожки".into());
@@ -262,11 +288,11 @@ impl Desk {
         } else {
             None
         };
-        let converted = if let Some(q) = batch.quality {
-            convert(tmp.path(), &mut files, session.rate, q)?
-        } else {
-            0
-        };
+        if batch.channels == Channels::Native
+            && let Some(q) = batch.quality
+        {
+            converted = convert(tmp.path(), &mut files, session.rate, q)?;
+        }
         let midi = files.iter().any(|name| midi_path(Path::new(name)));
         let options = batch.midi.unwrap_or_default();
         if (midi || batch.midi.is_some()) && !files.iter().all(|name| midi_path(Path::new(name))) {
@@ -297,13 +323,18 @@ impl Desk {
             command["positions"] = json!(positions);
         }
         self.execute(Action::Clip(command))?;
-        let extra = if let Some(stream) = batch.stream {
+        let mut extra = if let Some(stream) = batch.stream {
             format!("   ·   Звук #{}", stream.selected().index)
         } else if converted > 0 {
             format!("   ·   Изменена частота · {converted}")
         } else {
             String::new()
         };
+        match batch.channels {
+            Channels::Split => extra.push_str(&format!("   ·   Монофайлов · {}", files.len())),
+            Channels::Mono(c) => extra.push_str(&format!("   ·   Только канал {c}")),
+            Channels::Native => (),
+        }
         Ok(format!(
             "Импортировано файлов · {n}{extra}   ·   Ctrl+Z отменяет всю вставку"
         ))
@@ -447,81 +478,8 @@ fn origins(dir: &Path, names: &[String], rate: u32, start: i64, end: i64) -> Daw
 // An explicit import option only. The default continues to hand originals
 // to Ardour. The temporary WAV is a staging copy, never the source file.
 fn convert(dir: &Path, names: &mut [String], rate: u32, quality: Quality) -> DawResult<usize> {
-    use daw_lab_audio::wave::{
-        Encoding,
-        writer::{Spec, WaveWriter},
-    };
-    use daw_lab_audio::wave::{
-        WaveLayout,
-        resample::{Resampler, output_frames},
-    };
-    const PAGE: usize = 4096;
-    let mut budget = LIMIT;
-    for entry in fs::read_dir(dir)? {
-        budget = budget
-            .checked_sub(entry?.metadata()?.len())
-            .ok_or("Превышен лимит импорта")?;
-    }
-    let mut count = 0;
-    for (index, name) in names.iter_mut().enumerate() {
-        let path = dir.join(&*name);
-        let mut file = fs::File::open(&path)?;
-        let wave = WaveLayout::inspect(&mut file)
-            .map_err(|_| format!("{name} · выберите штатный импорт для этого формата"))?;
-        if wave.rate() == rate {
-            continue;
-        }
-        let channels = wave.channels();
-        let frames = output_frames(wave.frames(), wave.rate(), rate)?;
-        let origin = wave
-            .time_reference(&mut file)?
-            .map(|at| daw_lab_audio::wave::resample::time_reference(at, wave.rate(), rate))
-            .transpose()?;
-        let spec = Spec {
-            rate,
-            channels,
-            frames,
-            encoding: Encoding::F32,
-            time_reference: origin.map(|at| at as u64),
-            tpdf_seed: None,
-        };
-        let bytes = spec.file_bytes()?;
-        if frames == 0 || bytes > budget {
-            return Err("Пустой результат или размер временных файлов превысит 2 ГиБ".into());
-        }
-        let stem = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .ok_or("Неверное имя")?;
-        let leaf = format!("{stem}-{}-{rate}.wav", index + 1);
-        if !allowed(&leaf) || dir.join(&leaf).try_exists()? {
-            return Err("Укоротите или измените имя для конвертации".into());
-        }
-        let mut converter = Resampler::new(wave.rate(), rate, channels, quality)?;
-        let mut samples = vec![0.0; PAGE * usize::from(channels)];
-        let mut scratch = vec![0; wave.scratch_bytes(PAGE).ok_or("Размер блока")?];
-        let dest = dir.join(&leaf);
-        let output = fs::File::create_new(&dest)?;
-        let mut writer = WaveWriter::new(output, spec)?;
-        let mut emit = |pcm: &[f32]| writer.write_interleaved(pcm);
-        let mut at = 0;
-        while at < wave.frames() {
-            let n = (wave.frames() - at).min(PAGE as u64) as usize;
-            let block = &mut samples[..n * usize::from(channels)];
-            wave.read_interleaved(&mut file, at, block, &mut scratch)?;
-            converter.process(block, &mut emit)?;
-            at += n as u64;
-        }
-        let got = converter.finish(emit)?;
-        if got != frames || writer.finish()?.frames != frames || dest.metadata()?.len() != bytes {
-            return Err("Получен неполный файл после преобразования".into());
-        }
-        budget = budget
-            .checked_sub(dest.metadata()?.len())
-            .ok_or("Превышен лимит импорта")?;
-        *name = leaf;
-        count += 1;
-    }
+    let (outputs, count) = channels::prepare(dir, names, rate, Some(quality), Channels::Native)?;
+    names.clone_from_slice(&outputs);
     Ok(count)
 }
 
