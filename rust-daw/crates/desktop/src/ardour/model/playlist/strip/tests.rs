@@ -1,19 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::{Levels, Pan, PanLevels, Strip, parse, with_levels, with_pan};
 
+mod bus;
 mod levels;
 mod pan;
 
-fn fixture(inputs: usize, outputs: usize) -> String {
-    fn io(direction: &str, count: usize) -> String {
-        let mut io = format!(r#"<IO direction="{direction}" name="Voice" default-type="audio">"#);
-        for n in 1..=count {
-            io.push_str(&format!(
-                r#"<Port name="{direction}{n}" direction="{direction}" type="audio"/>"#
-            ));
-        }
-        io + "</IO>"
+fn io(direction: &str, count: usize) -> String {
+    let mut io = format!(r#"<IO direction="{direction}" name="Voice" default-type="audio">"#);
+    for n in 1..=count {
+        io.push_str(&format!(
+            r#"<Port name="{direction}{n}" direction="{direction}" type="audio"/>"#
+        ));
     }
+    io + "</IO>"
+}
+
+fn fixture(inputs: usize, outputs: usize) -> String {
     let input = io("Input", inputs);
     let output = io("Output", outputs);
     let phase = "0".repeat(inputs);

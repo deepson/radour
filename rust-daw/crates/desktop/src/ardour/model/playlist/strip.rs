@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Read one audio strip between a prepared disk playlist and its
-//! main output ports. Never instantiate plug-ins or follow port connections.
+//! Read a track or bus from its disk or port input to the main output
+//! ports. Never instantiate plug-ins or follow port connections.
 //! State conventions: libs/ardour/{route,track,audio_track,delivery}.cc.
 use roxmltree::{Document, Node};
 
+mod bus;
 mod chain;
 mod controls;
 mod envelope;
@@ -55,6 +56,13 @@ pub(super) struct Levels {
 pub(super) struct PanLevels {
     pub(super) position: Option<Envelope>,
     pub(super) width: Option<Envelope>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Track,
+    Bus,
+    Master,
 }
 
 type Xml<'a> = Node<'a, 'a>;
@@ -111,8 +119,11 @@ fn identified<'a>(parent: Xml<'a>, tag: &'static str, id: &str) -> Check<Xml<'a>
         .ok_or_else(|| format!("Нет {tag} с выбранным ID"))
 }
 
-fn selected<'a>(root: Xml<'a>, id: &str) -> Check<Xml<'a>> {
-    if !root.has_tag_name("Session") || root.attribute("version") != Some("7003") {
+fn lookup<'a>(root: Xml<'a>, id: &str) -> Check<(Xml<'a>, Xml<'a>)> {
+    if !root.parent().is_some_and(|p| p.is_root())
+        || !root.has_tag_name("Session")
+        || root.attribute("version") != Some("7003")
+    {
         return Err("Для микса нужна сессия Ardour 7003".into());
     }
     let routes = child(root, "Routes")?;
@@ -120,6 +131,11 @@ fn selected<'a>(root: Xml<'a>, id: &str) -> Check<Xml<'a>> {
     if route.attribute("version") != Some("7003") {
         return Err("Для дорожки требуется версия 7003".into());
     }
+    Ok((routes, route))
+}
+
+fn selected<'a>(root: Xml<'a>, id: &str) -> Check<Xml<'a>> {
+    let (routes, route) = lookup(root, id)?;
     if route.attribute("default-type") != Some("audio")
         || route.has_attribute("midi-playlist")
         || !route.has_attribute("audio-playlist")
@@ -188,13 +204,58 @@ fn read(
     allow_levels: bool,
     allow_pan: bool,
 ) -> Check<(Strip, Levels, PanLevels)> {
+    let doc = document(xml)?;
+    stage(
+        selected(doc.root_element(), id)?,
+        Source::Track,
+        channels,
+        allow_levels,
+        allow_pan,
+    )
+}
+
+fn document(xml: &str) -> Check<Document<'_>> {
+    Document::parse(xml).map_err(|e| format!("Ошибка XML сессии · {e}"))
+}
+
+/// Use the same Session element across a graph of disk tracks and buses.
+pub(super) fn with_pan_root(
+    root: Node<'_, '_>,
+    id: &str,
+    channels: usize,
+) -> Check<(Strip, Levels, PanLevels)> {
+    stage(selected(root, id)?, Source::Track, channels, true, true)
+}
+
+/// The input count is the number of main audio input ports, before panning.
+pub(super) fn with_bus(xml: &str, id: &str, channels: usize) -> Check<(Strip, Levels, PanLevels)> {
+    with_bus_root(document(xml)?.root_element(), id, channels)
+}
+
+pub(super) fn with_bus_root(
+    root: Node<'_, '_>,
+    id: &str,
+    channels: usize,
+) -> Check<(Strip, Levels, PanLevels)> {
+    let (route, source) = bus::selected(root, id)?;
+    stage(route, source, channels, true, true)
+}
+
+fn stage(
+    route: Xml<'_>,
+    source: Source,
+    channels: usize,
+    allow_levels: bool,
+    allow_pan: bool,
+) -> Check<(Strip, Levels, PanLevels)> {
     if !(1..=2).contains(&channels) {
         return Err("Микс поддерживает моно и стерео".into());
     }
-    let doc = Document::parse(xml).map_err(|e| format!("Ошибка XML сессии · {e}"))?;
-    let route = selected(doc.root_element(), id)?;
-    let (trim, gain, pan, outputs) = chain::processors(route, channels)?;
-    controls::switches(route)?;
+    let (trim, gain, pan, outputs) = chain::processors(route, channels, source)?;
+    match source {
+        Source::Track => controls::switches(route)?,
+        Source::Bus | Source::Master => controls::bus_switches(route, source == Source::Master)?,
+    }
     let (position, width) = controls::pan(route)?;
     let strip = Strip {
         trim,

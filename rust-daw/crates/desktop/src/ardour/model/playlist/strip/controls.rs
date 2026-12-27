@@ -115,6 +115,28 @@ pub(super) fn switches(route: Xml<'_>) -> Check<()> {
     Ok(())
 }
 
+pub(super) fn bus_switches(route: Xml<'_>, master: bool) -> Check<()> {
+    for c in nodes(route, "Controllable") {
+        match attr(c, "name")? {
+            "solo" | "solo-iso" | "solo-safe" | "mute" | "phase" => {}
+            "mastervolume" if master => {}
+            other => return Err(format!("Неподдерживаемый регулятор шины {other:.64}")),
+        }
+    }
+    if master {
+        // Delivery::run applies this separate Amp between mute and pan.
+        // Folding it into the fader changes the order of float operations.
+        let volume = control(route, "mastervolume")?;
+        if !flag(route, "volume-applies-to-output")?
+            || attr(volume, "value")?.parse::<f64>() != Ok(1.)
+            || volume.children().any(|n| n.is_element())
+        {
+            return Err("Нужен mastervolume=1 на выходе Master (volume-applies-to-output)".into());
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn polarity(route: Xml<'_>, channels: usize) -> Check<Vec<bool>> {
     let c = control(route, "phase")?;
     let bits = attr(c, "phase-invert")?;

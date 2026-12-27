@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use super::{Check, Pan, Xml, attr, child, controls, flag, id_number, nodes, one};
+use super::{Check, Pan, Source, Xml, attr, bus, child, controls, flag, id_number, nodes, one};
 use std::collections::HashSet;
 
-fn ports<'a>(route: Xml<'a>, direction: &str) -> Check<(Xml<'a>, usize)> {
+pub(super) fn ports<'a>(route: Xml<'a>, direction: &str) -> Check<(Xml<'a>, usize)> {
     let io = one(
         nodes(route, "IO").filter(|n| n.attribute("direction") == Some(direction)),
         direction,
@@ -37,11 +37,11 @@ fn outputs(route: Xml<'_>, channels: usize) -> Check<(&str, usize)> {
     }
     let (_, inputs) = ports(route, "Input")?;
     let (output, outputs) = ports(route, "Output")?;
-    // DiskIOProcessor keeps its channel count. Delivery can expand to the
-    // output port count, but an implicit change of disk layout is unsafe.
+    // Delivery can expand to the output port count. An implicit change
+    // to the input layout would also change the polarity mask.
     if channels != inputs || outputs < inputs {
         return Err(format!(
-            "Не совпадают каналы плейлиста ({channels}), входов ({inputs}) и выходов ({outputs})"
+            "Не совпадают каналы источника ({channels}), входов ({inputs}) и выходов ({outputs})"
         ));
     }
     Ok((attr(output, "name")?, outputs))
@@ -95,7 +95,11 @@ fn empty_triggers(proc: Xml<'_>) -> Check<()> {
     Ok(())
 }
 
-pub(super) fn processors(route: Xml<'_>, channels: usize) -> Check<(f32, f32, Pan, usize)> {
+pub(super) fn processors(
+    route: Xml<'_>,
+    channels: usize,
+    source: Source,
+) -> Check<(f32, f32, Pan, usize)> {
     // Route::setup_invisible_processors places the disk reader before
     // polarity and trim. A meter is transparent at any tap. An unassigned
     // trigger box may occur immediately after the reader.
@@ -107,15 +111,29 @@ pub(super) fn processors(route: Xml<'_>, channels: usize) -> Check<(f32, f32, Pa
         "amp",
         "main-outs",
     ];
+    let track = source == Source::Track;
+    let order = if track { &ORDER[..] } else { &ORDER[2..] };
     let (name, outputs) = outputs(route, channels)?;
     let mut insert_ids = HashSet::new();
     let mut path = Vec::with_capacity(ORDER.len());
     let mut meter = false;
     let mut triggers = false;
+    let mut internal_return = false;
     for proc in nodes(route, "Processor") {
         let kind = attr(proc, "type")?;
         let active = flag(proc, "active")?;
-        if proc.has_attribute("use-user-latency") && flag(proc, "use-user-latency")? {
+        // Latent::set_state enables positive saved latency if the switch
+        // is missing. Processor::set_state may also load an external list.
+        let latency = if proc.has_attribute("use-user-latency") {
+            flag(proc, "use-user-latency")?
+        } else {
+            proc.attribute("user-latency")
+                .is_some_and(|v| v.parse::<u64>() != Ok(0))
+        };
+        if nodes(proc, "Automation").any(|n| n.has_attribute("path")) {
+            return Err("Внешний файл автоматизации процессора не поддерживается".into());
+        }
+        if latency {
             return Err(format!(
                 "У процессора {kind} задана пользовательская задержка"
             ));
@@ -124,6 +142,9 @@ pub(super) fn processors(route: Xml<'_>, channels: usize) -> Check<(f32, f32, Pa
             && !insert_ids.insert(id_number(id)?)
         {
             return Err("Повтор ID процессора".into());
+        }
+        if !track {
+            bus::processor(proc, kind)?;
         }
         if kind == "meter" && !meter {
             meter = true;
@@ -135,12 +156,19 @@ pub(super) fn processors(route: Xml<'_>, channels: usize) -> Check<(f32, f32, Pa
                 "Не подтверждён сквозной проход отключённого процессора {kind}"
             ));
         }
-        if kind == "triggerbox" && !triggers && ORDER.get(path.len()) == Some(&"polarity") {
+        // An ordinary audio bus can contain a transparent InternalReturn.
+        // bus::selected rejects incoming sends, including from other routes.
+        if source == Source::Bus && kind == "intreturn" && path.is_empty() && !internal_return {
+            internal_return = true;
+            continue;
+        }
+        if track && kind == "triggerbox" && !triggers && order.get(path.len()) == Some(&"polarity")
+        {
             empty_triggers(proc)?;
             triggers = true;
             continue;
         }
-        if ORDER.get(path.len()) != Some(&kind) {
+        if order.get(path.len()) != Some(&kind) {
             if ORDER.contains(&kind) || matches!(kind, "triggerbox" | "meter") {
                 return Err(format!("Нарушен порядок процессоров или повторён {kind}"));
             }
@@ -148,11 +176,14 @@ pub(super) fn processors(route: Xml<'_>, channels: usize) -> Check<(f32, f32, Pa
         }
         path.push(proc);
     }
-    let [_, _, _, trim, amp, main] = path[..] else {
-        return Err(format!(
-            "В тракте отсутствует процессор {}",
-            ORDER[path.len()]
-        ));
+    let (trim, amp, main) = match (track, path.as_slice()) {
+        (true, &[_, _, _, trim, amp, main]) | (false, &[_, trim, amp, main]) => (trim, amp, main),
+        _ => {
+            return Err(format!(
+                "В тракте отсутствует процессор {}",
+                order[path.len()]
+            ));
+        }
     };
     Ok((
         controls::level(trim, true)?,
