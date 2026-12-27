@@ -2,6 +2,7 @@
 //! UX-07. EditorVSummary in gtk2_ardour/editor_vsummary.cc. One rail for
 //! the visible track list, including automation, independent of transport.
 use super::*;
+use daw_control::engine::RouteGroup;
 use std::rc::Rc;
 
 pub(super) const WIDTH: f32 = 20.;
@@ -25,6 +26,29 @@ fn in_order<'a, T>(
             .get(id.as_str())
             .copied()
     })
+}
+
+struct GroupColors {
+    stripe: u32,
+    tint: Option<u32>,
+}
+
+// Preserve the first colored group stripe and, independently, the first
+// enabled route tint. Searching the membership lists per track is quadratic.
+fn group_colors(groups: &[RouteGroup]) -> HashMap<&str, GroupColors> {
+    let mut colors = HashMap::new();
+    for g in groups.iter().filter(|g| g.rgb != 0) {
+        for id in &g.tracks {
+            let entry = colors.entry(id.as_str()).or_insert(GroupColors {
+                stripe: g.rgb,
+                tint: None,
+            });
+            if g.color {
+                entry.tint.get_or_insert(g.rgb);
+            }
+        }
+    }
+    colors
 }
 
 struct Band {
@@ -69,6 +93,23 @@ impl Axis {
         ListOffset {
             item_ix,
             offset_in_item,
+        }
+    }
+    // A dense summary can have many tracks per pixel. Project their edges
+    // onto the same device grid as GPUI. Only the band covering a pixel
+    // center owns its color. Retain all logical rows for navigation.
+    fn paint_bands(&self, rail: &Rail, factor: f32, mut paint: impl FnMut(&Band, f32, f32)) {
+        let edge = |y: f64| {
+            let device = (f64::from(rail.origin) + y * rail.scale) * f64::from(factor);
+            (device - 0.5).ceil() as f32
+        };
+        let mut top = edge(0.);
+        for (i, band) in self.bands.iter().enumerate() {
+            let bottom = edge(self.bands.get(i + 1).map_or(self.total, |next| next.y));
+            if bottom > top {
+                paint(band, top / factor - rail.origin, (bottom - top) / factor);
+                top = bottom;
+            }
         }
     }
     fn rail(&self, origin: f32, height: f32, pixel: f32) -> Rail {
@@ -195,6 +236,7 @@ impl Live {
             bands: Vec::with_capacity(ids.len()),
             total: 0.,
         };
+        let colors = group_colors(&s.music.groups);
         for t in in_order(ids, &s.music.console, |t| &t.id) {
             let h = self.lane_size(s, &t.id, height);
             let fx = self
@@ -203,21 +245,19 @@ impl Live {
                 .filter(|e| e.find(t).is_some())
                 .map(|e| self.views.tracks.fx_height(&t.id, e))
                 .sum::<f32>();
-            let color = Self::route_tint(s, t);
-            let group = s
-                .music
-                .groups
-                .iter()
-                .find(|g| g.tracks.contains(&t.id) && g.rgb != 0)
-                .map(|g| g.rgb);
-            a.push(h + fx, color, group);
+            let group = colors.get(t.id.as_str());
+            let color = group
+                .and_then(|g| g.tint)
+                .unwrap_or_else(|| mixer::color(t));
+            a.push(h + fx, color, group.map(|g| g.stripe));
         }
         let expected = f32::from(self.scroll.viewport_bounds().size.height);
         let padding = a.padding(expected);
         let axis = Rc::new(a);
         let grab = axis.clone();
         let scroll = self.scroll.clone();
-        let pixel = 1. / self.factor;
+        let factor = self.factor;
+        let pixel = 1. / factor;
         let bar = div()
             .absolute()
             .right_0()
@@ -279,12 +319,9 @@ impl Live {
                                     ));
                                 }
                             };
-                        for (i, band) in axis.bands.iter().enumerate() {
-                            let top = (band.y * rail.scale) as f32;
-                            let bottom = (axis.bands.get(i + 1).map_or(axis.total, |n| n.y)
-                                * rail.scale) as f32;
+                        axis.paint_bands(&rail, factor, |band, top, height| {
                             let l = if let Some(c) = band.group {
-                                paint(w, 0., top, 2., bottom - top, c << 8 | 0xff);
+                                paint(w, 0., top, 2., height, c << 8 | 0xff);
                                 2.
                             } else {
                                 0.
@@ -294,10 +331,10 @@ impl Live {
                                 l,
                                 top,
                                 WIDTH - l,
-                                (bottom - top - pixel).max(pixel),
+                                (height - pixel).max(pixel),
                                 band.color << 8 | 0x9f,
                             );
-                        }
+                        });
                         let top = rail.top(axis.offset(scroll.logical_scroll_top()));
                         let thumb = rail.thumb;
                         paint(w, 0., top, WIDTH, thumb, 0xffffff22);
