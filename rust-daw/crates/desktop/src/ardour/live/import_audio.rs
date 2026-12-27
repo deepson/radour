@@ -495,6 +495,24 @@ fn stage(dir: &Path, files: &[PathBuf]) -> DawResult<Vec<String>> {
     stage_inputs(dir, files, None)
 }
 
+// Some FFmpeg versions can return success after logging a decoder error
+// and writing only the good packets. At loglevel error any diagnostic is a
+// failed import. Drain stderr before wait without buffering the whole log.
+fn run_decoder(cmd: &mut std::process::Command) -> DawResult<()> {
+    let mut child = cmd
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|_| "Для декодирования этого формата нужен FFmpeg")?;
+    let mut diagnostics = child.stderr.take().expect("piped decoder stderr");
+    let bytes = std::io::copy(&mut diagnostics, &mut std::io::sink());
+    drop(diagnostics);
+    let status = child.wait()?;
+    if !status.success() || !matches!(bytes, Ok(0)) {
+        return Err("FFmpeg не смог прочитать аудиодорожку".into());
+    }
+    Ok(())
+}
+
 fn stage_inputs(
     dir: &Path,
     files: &[PathBuf],
@@ -518,13 +536,18 @@ fn stage_inputs(
             if remaining < 4096 {
                 return Err("Нет места для преобразования в пределах 2 ГиБ".into());
             }
-            let status = std::process::Command::new("ffmpeg")
+            let mut decoder = std::process::Command::new("ffmpeg");
+            decoder
                 .args([
                     "-nostdin",
                     "-loglevel",
                     "error",
                     "-n",
                     "-xerror",
+                    "-max_error_rate",
+                    "0",
+                    "-err_detect",
+                    "explode",
                     "-protocol_whitelist",
                     "file",
                     "-format_whitelist",
@@ -547,12 +570,8 @@ fn stage_inputs(
                     "-fs",
                 ])
                 .arg(remaining.to_string())
-                .arg(dir.join(wave))
-                .status()
-                .map_err(|_| "Для декодирования этого формата нужен FFmpeg")?;
-            if !status.success() {
-                return Err("FFmpeg не смог прочитать аудиодорожку".into());
-            }
+                .arg(dir.join(wave));
+            run_decoder(&mut decoder)?;
             let mut file = staging::open(&dir.join(wave))?;
             let n = file.metadata()?.len();
             if n == 0 || n >= remaining {
@@ -735,6 +754,16 @@ mod tests {
             let link = tmp.path().join("Link.sf2");
             std::os::unix::fs::symlink(src, &link).unwrap();
             assert!(stage_soundfont(&file, &link).is_err());
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn reject_decoder_diagnostics_even_on_zero_exit() {
+        let run = |program| run_decoder(std::process::Command::new("sh").args(["-c", program]));
+        run("exit 0").unwrap();
+        for program in ["exit 1", "echo 'Invalid AAC packet' >&2; exit 0"] {
+            assert!(run(program).unwrap_err().to_string().contains("FFmpeg"));
         }
     }
 
