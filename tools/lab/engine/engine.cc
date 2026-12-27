@@ -1329,7 +1329,7 @@ public:
 		}
 		// MIDI import and every other clip edit still require a stopped transport.
 		if (live && op == "clip.edit" && args[5].is_object () &&
-		    args[5].contains ("op") && args[5]["op"] == "clip.import_batch" &&
+		    args[5].contains ("op") && (args[5]["op"] == "clip.import_batch" || args[5]["op"] == "clip.import_stamped") &&
 		    args[5].contains ("midi") && args[5]["midi"] == false && graph_editable ()) {
 			clip_edit (args[5], revision);
 			return snapshot ();

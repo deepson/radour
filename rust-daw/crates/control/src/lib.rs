@@ -582,8 +582,13 @@ impl Surface {
                 ),
                 (
                     "clip.import_pcm",
-                    "Copy selected PCM audio from clip.inbox using explicit offline Rust conversion to the session rate. Choose standard or high quality. Converted files are float WAV without BWF timestamps. Same rate bypasses conversion. One undo.",
+                    "Copy selected PCM audio from clip.inbox using explicit offline Rust conversion to the session rate. Choose standard or high quality. Converted files are float WAV. Valid BWF TimeReference is rescaled but placement uses at. Same rate bypasses conversion. One undo.",
                     json!({"track":id,"at":frame,"quality":{"type":"string","enum":["standard","high"]},"files":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":128}}}),
+                ),
+                (
+                    "clip.import_bwf",
+                    "Place each stamped WAV/RF64 at its BWF TimeReference in the session sample clock. A track ID or new. An absent, invalid or out-of-range timestamp aborts the whole batch. No implicit playhead fallback.",
+                    json!({"track":id,"quality":{"type":"string","enum":["native","standard","high"]},"files":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":128}}}),
                 ),
                 (
                     "clip.import_midi",
@@ -2404,7 +2409,7 @@ mod live_catalog {
     #[test]
     fn no_remote_arming_and_strict_live_values() {
         let tools = Surface::Live.catalog();
-        assert_eq!(tools.len(), 403);
+        assert_eq!(tools.len(), 404);
         let bits = json!({"type":"integer","enum":[16,24,32]});
         assert!(Tool::valid_field(&bits, &json!(24)));
         for invalid in [json!(17), json!("24"), json!(24.5)] {
@@ -2642,6 +2647,12 @@ mod live_catalog {
         assert!(pcm.validate(&files).is_ok());
         files["quality"] = json!("auto");
         assert!(pcm.validate(&files).is_err());
+        let bwf = get("clip.import_bwf");
+        assert!(!bwf.read_only);
+        let mut stamped = json!({"track":"new","quality":"native","files":["field.wav"]});
+        assert!(bwf.validate(&stamped).is_ok());
+        stamped["at"] = json!(0);
+        assert!(bwf.validate(&stamped).is_err());
         let midi = get("clip.import_midi");
         assert!(!midi.read_only);
         let mut placement = json!({"track":"new","at":0,"files":["Band.mid"],"instrument":"reasonable","split":false});

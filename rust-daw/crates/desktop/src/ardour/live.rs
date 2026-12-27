@@ -1242,7 +1242,7 @@ impl Desk {
             _ => {
                 let clock = matches!(&cmd,Action::Music(a) if a["op"]=="music.clock");
                 let topology = matches!(&cmd,Action::Console(a) if a["op"]=="console.room" || a["op"]=="console.create" || a["op"]=="console.create_at" || a["op"]=="device.create_pair" || a["op"]=="console.duplicate" || a["op"]=="console.remove_tracks" || a["op"]=="console.playlist" || a["op"]=="console.playlists" || a["op"]=="console.freeze")
-                    || matches!(&cmd,Action::Clip(a) if a["op"]=="clip.import_batch" && a["track"]=="new");
+                    || matches!(&cmd,Action::Clip(a) if (a["op"]=="clip.import_batch" || a["op"]=="clip.import_stamped") && a["track"]=="new");
                 // The processor list and the clip overlay expose the same GainControl.
                 // Match by processor ID. Plugin port 0 and send gain are unrelated.
                 let fader_curve = matches!(&cmd,Action::Console(a)
@@ -1667,8 +1667,12 @@ impl Desk {
                 }
                 "transport.play" => Action::Play(a["playing"].as_bool().ok_or("playing")?),
                 "transport.seek" => Action::Seek(a["frame"].as_i64().ok_or("frame")?),
-                "clip.import" | "clip.import_midi" | "clip.import_pcm" => {
-                    Action::Import(self.incoming(&a, id == "clip.import_midi")?)
+                "clip.import" | "clip.import_midi" | "clip.import_pcm" | "clip.import_bwf" => {
+                    Action::Import(self.incoming(
+                        &a,
+                        id == "clip.import_midi",
+                        id == "clip.import_bwf",
+                    )?)
                 }
                 name if name.starts_with("clip.") || name.starts_with("automation.") => {
                     let mut edit = a;

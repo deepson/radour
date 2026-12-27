@@ -21,6 +21,7 @@ pub(super) struct Dialog {
     head: i64,
     context: bool,
     origin: bool,
+    stamped: bool,
     note: String,
 }
 
@@ -43,8 +44,11 @@ impl Dialog {
     fn at(&self) -> i64 {
         if self.origin { self.start } else { self.head }
     }
+    fn stamped(&self) -> bool {
+        self.stamped && self.target != 2 && !self.midi()
+    }
     pub fn status(&self) -> Value {
-        json!({"files":self.choices.len(),"checked":self.checked.len(),"track":self.dest(),"at":self.at(),"midi":self.midi(),"quality":match self.quality {Some(Quality::Standard)=>"standard",Some(Quality::High)=>"high",None=>"native"},"summary":self.summary,"split":self.options.split,"instrument":if self.options.bare{"none"}else{"reasonable"}})
+        json!({"files":self.choices.len(),"checked":self.checked.len(),"track":self.dest(),"bwf":self.stamped(),"at":(!self.stamped()).then(||self.at()),"midi":self.midi(),"quality":match self.quality {Some(Quality::Standard)=>"standard",Some(Quality::High)=>"high",None=>"native"},"summary":self.summary,"split":self.options.split,"instrument":if self.options.bare{"none"}else{"reasonable"}})
     }
     fn mark(&mut self, i: usize) {
         if i >= self.choices.len() {
@@ -153,8 +157,10 @@ impl Dialog {
                 .truncate(),
             );
         }
-        let hint = if self.quality.is_some() && !self.midi() && self.note.is_empty() {
-            "Другие частоты → WAV float без метаданных BWF   ·   Q меняет режим"
+        let hint = if self.stamped() && self.note.is_empty() {
+            "BWF  ·  Каждый файл встанет по своей метке.  Без метки импорт не начнётся."
+        } else if self.quality.is_some() && !self.midi() && self.note.is_empty() {
+            "Другие частоты → WAV float  ·  Из BWF сохраняется только время  ·  Q меняет режим"
         } else if self.note.is_empty() {
             "Копирование в сессию  ·  до 16 файлов и 2 ГиБ  ·  ↑↓  Пробел  Tab  Enter"
         } else {
@@ -267,9 +273,10 @@ impl Dialog {
                             cx,
                             "import-session",
                             "В начало сессии",
-                            self.origin,
+                            self.origin && !self.stamped(),
                             |v, _, _| {
                                 if let Some(d) = &mut v.import_dialog {
+                                    d.stamped = false;
                                     d.origin = true
                                 }
                             },
@@ -286,13 +293,27 @@ impl Dialog {
                                 },
                                 self.head
                             ),
-                            !self.origin,
+                            !self.origin && !self.stamped(),
                             |v, _, _| {
                                 if let Some(d) = &mut v.import_dialog {
+                                    d.stamped = false;
                                     d.origin = false
                                 }
                             },
-                        )),
+                        ))
+                        .when(!self.midi(), |b| {
+                            b.child(tool(
+                                cx,
+                                "import-bwf",
+                                "Метка BWF · B",
+                                self.stamped(),
+                                |v, _, _| {
+                                    if let Some(d) = &mut v.import_dialog {
+                                        d.stamped = true;
+                                    }
+                                },
+                            ))
+                        }),
                 )
             })
             .child(
@@ -467,6 +488,7 @@ impl Live {
             head: s.snap.session.transport.sample,
             context: false,
             origin: true,
+            stamped: false,
             note: String::new(),
         });
         let file = s.model.file.clone();
@@ -531,7 +553,7 @@ impl Live {
             self.status = "Завершите запись, экспорт или правку перед импортом".into();
             return;
         }
-        self.import_files(paths, track, at, None, None);
+        self.import_files(paths, track, at, None, None, false);
     }
     fn import_files(
         &mut self,
@@ -540,10 +562,12 @@ impl Live {
         at: i64,
         midi: Option<MidiOptions>,
         quality: Option<Quality>,
+        stamped: bool,
     ) {
         self.status = "Копирую файлы в рабочую сессию…".into();
         self.send(Action::Import(Batch {
             files: paths.to_vec(),
+            stamped,
             quality,
             midi,
             track,
@@ -567,9 +591,14 @@ impl Live {
             .collect::<Vec<_>>();
         let midi = d.midi().then_some(d.options);
         let quality = if midi.is_none() { d.quality } else { None };
+        let stamped = d.stamped();
+        if !self.can_import() {
+            self.status = "Завершите запись, экспорт или правку перед импортом".into();
+            return;
+        }
         self.import_dialog = None;
-        if (midi.is_some() || quality.is_some()) && self.can_import() {
-            self.import_files(&files, track, at, midi, quality);
+        if midi.is_some() || quality.is_some() || stamped {
+            self.import_files(&files, track, at, midi, quality, stamped);
         } else {
             self.drop_audio(&files, track, at);
         }
@@ -596,7 +625,13 @@ impl Live {
             }
             "s" | "ы" if d.midi() => d.options.split = !d.options.split,
             "i" | "ш" if d.midi() && d.target == 0 => d.options.bare = !d.options.bare,
-            "left" | "right" => d.origin = !d.origin,
+            "b" | "и" if !d.midi() && !k.modifiers.control && d.target != 2 => {
+                d.stamped = !d.stamped
+            }
+            "left" | "right" => {
+                d.stamped = false;
+                d.origin = !d.origin;
+            }
             "tab" => {
                 let step = if k.modifiers.shift { 2 } else { 1 };
                 d.target = (d.target + step) % 3;

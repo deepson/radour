@@ -959,7 +959,7 @@ void clip_edit (Json const& a, uint64_t& revision) {
     require (a.is_object () && a.contains ("op") && a["op"].is_string ());
     auto op = a["op"].get<std::string> ();
     require ((requested_scene < 0 && !capture && stopped ()) ||
-             (op == "clip.import_batch" && a.contains ("midi") && a["midi"]==false && graph_editable ()), "stop_first");
+             ((op == "clip.import_batch" || op == "clip.import_stamped") && a.contains ("midi") && a["midi"]==false && graph_editable ()), "stop_first");
     auto frame = [&] (char const* k) {
         require (a.contains (k) && a[k].is_number_unsigned () && a[k].get<uint64_t> () <= (1ULL<<48), "clip_frame");
         return a[k].get<samplepos_t> ();
@@ -1151,7 +1151,7 @@ void clip_edit (Json const& a, uint64_t& revision) {
         edit_ranges (lane_ids (a),selection_spans (a),a["mode"],revision);
         return;
     }
-    if (op=="clip.import_batch") return import_audio (a,frame ("at"),revision);
+    if (op=="clip.import_batch" || op=="clip.import_stamped") return import_audio (a,frame ("at"),revision);
     if (op=="clip.place") {
         require (a.contains ("region") && a["region"].is_string () &&
                  a.contains ("track") && a["track"].is_string ());

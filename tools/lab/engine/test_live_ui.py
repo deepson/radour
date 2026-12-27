@@ -4279,6 +4279,53 @@ def test_window():
                     call("edit.undo")
                     assert regions()==old
                     print("PASS Ctrl+I, file selection, placement at playhead and one undo",flush=True)
+                    def stamp(path,frame):
+                        pcm=path.read_bytes()
+                        pos=pcm.index(b"data")
+                        bext=bytearray(602)
+                        struct.pack_into("<Q",bext,338,frame)
+                        raw=bytearray(pcm[:pos]+b"bext"+struct.pack("<I",len(bext))+bext+pcm[pos:])
+                        struct.pack_into("<I",raw,4,len(raw)-8)
+                        path.write_bytes(raw)
+                        return raw
+                    stamped_a=stamp(pool/a,790000)
+                    stamped_b=stamp(pool/b,0)
+                    raw_half=stamp(pool/half,110250)
+                    def stamped(names,destination=track,quality="high"):
+                        return invoke("clip.import_bwf",track=destination,files=names,quality=quality)
+                    assert stamped([a,"bad.wav"])["isError"]
+                    assert stamped([half],"sources")["isError"]
+                    assert stamped([half],quality="low")["isError"]
+                    write("unstamped.wav",1,48000,4800)
+                    assert stamped([a,"unstamped.wav"])["isError"]
+                    (pool/"unstamped.wav").unlink()
+                    assert regions()==old and src==parents() and call("session.status")["end"]==end
+                    assert not stamped([a,half,b])["isError"]
+                    assert inserted()==[(0,24000),(120000,24000),(790000,48000)],inserted()
+                    assert call("session.status")["end"]==max(end,838000)
+                    call("edit.undo")
+                    assert regions()==old and src==parents() and call("session.status")["end"]==end
+                    call("edit.redo")
+                    assert inserted()==[(0,24000),(120000,24000),(790000,48000)]
+                    call("edit.undo")
+                    assert not stamped([half,a],"new",quality="native")["isError"]
+                    assert inserted()==[(120000,24000),(790000,48000)]
+                    assert len(console())==strips+2
+                    call("edit.undo")
+                    assert len(console())==strips and regions()==old
+                    control(True);key("i");control(False)
+                    wait_view(lambda v: (v["import_dialog"] or {}).get("files")==4)
+                    key("space");key("Down");key("Down");key("space");key("Tab");key("b")
+                    key("q");key("q")
+                    wait_view(lambda v:dict(track=track,bwf=True,at=None,checked=2,quality="high").items()<=v["import_dialog"].items())
+                    shot("import-stamped")
+                    key("Return")
+                    wait_view(lambda v:not v["import_dialog"] and not v["export_busy"] and not v["busy"])
+                    assert inserted()==[(120000,24000),(790000,48000)],inserted()
+                    call("edit.undo")
+                    assert regions()==old and src==parents()
+                    assert [stamped_a,stamped_b,raw_half]==[(pool/p).read_bytes() for p in (a,b,half)]
+                    print("PASS BWF zero, 44.1 kHz conversion, out-of-order origins, GUI Ctrl+I B, mixed batch refusal, range undo and redo",flush=True)
                     # A separate GTK process is the drag source. The file is outside the inbox.
                     dragfile=Path("Проба с пробелами.wav").absolute()
                     shutil.copyfile(pool/a,dragfile)
@@ -7706,7 +7753,18 @@ def test_window():
                     assert len(p[0]["histogram"])==540
                     original=p[0]
                     call("workspace.select_objects",regions=choices)
-                    click(120,39);click(272,314);click(630,324)
+                    click(120,39)
+                    assert view()["menu"]==2
+                    key("Home")
+                    for _ in range(14):
+                        if view()["menu_path"]==[13]: break
+                        key("Down")
+                    assert view()["menu_path"]==[13],view()["menu_path"]
+                    key("Right")
+                    assert view()["menu_path"]==[13,0],view()["menu_path"]
+                    key("Down")
+                    assert view()["menu_path"]==[13,1],view()["menu_path"]
+                    key("Return")
                     ui=ready(2)
                     assert [s["region"] for s in ui["rows"]]==[s["region"] for s in p]
                     shot("measure-regions")
