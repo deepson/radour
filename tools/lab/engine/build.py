@@ -13,6 +13,7 @@ HERE = Path(__file__).resolve().parent
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("out", type=Path, help="private output directory for the host and its lib/ links")
 parser.add_argument("--tree", type=Path, default=HERE.parents[2], help="matching configured Ardour source tree")
+parser.add_argument("--rust-analysis", type=Path, help="link the Radour sample observer against the matching libardour tree")
 parser.add_argument("--installed", action="store_true", help="load Waf runtime relative to the installed engine")
 parser.add_argument("--check-read-mask", action="store_true", help="compare audio playlist reads with native range subtraction")
 parser.add_argument("--check-vst3-display", action="store_true", help="check the LSP VST3 meter and mesh protocol")
@@ -87,6 +88,9 @@ for lib in ["ardour", "evoral", "temporal", "pbd"]:
 cmd += subprocess.check_output(["pkg-config", "--libs", "giomm-2.4", "libxml-2.0", "sndfile", "fftw3f", "zlib"], text=True).split()
 if any(d.startswith("VST3_SUPPORT") for d in cache["DEFINES"]):
     cmd.append("-lX11")
+if args.rust_analysis and not (args.check_read_mask or args.check_vst3_display):
+    cmd += ["-DRADOUR_RUST_ANALYSIS", args.rust_analysis.resolve(strict=True),
+            "-Wl,--gc-sections", "-Wl,--exclude-libs,libradour_analysis.a", "-ldl", "-lm"]
 cmd += ["-Wl,--disable-new-dtags,-rpath,$ORIGIN/lib", "-Wl,-rpath-link," + str(links), "-o", out / "dawlab-engine"]
 if args.check_read_mask or args.check_vst3_display:
     binary = out / ("test-vst3-display" if args.check_vst3_display else "test-read-mask")

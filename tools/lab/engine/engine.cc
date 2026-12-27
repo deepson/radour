@@ -132,6 +132,8 @@ using namespace ARDOUR;
 using namespace std::chrono_literals;
 using Json = nlohmann::json;
 
+#include "selection_meter.h"
+
 namespace {
 
 struct Rejected {

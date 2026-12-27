@@ -7741,6 +7741,7 @@ def test_window():
                     time.sleep(.8)
                     shot("measure-open")
                     assert list(map(values,rows))==reference
+                    assert all(t["integrated_source"]=="ardour" for t in rows)
                     current=ready(1)
                     assert current["comparison"] is None
                     assert [s["track"] for s in current["rows"]]==ids
@@ -7765,6 +7766,11 @@ def test_window():
                     assert len(p)==2 and len(p[0]["peaks"][0])==800 and len(p[0]["spectrum_hex"])==320000
                     assert len(p[0]["histogram"])==540
                     original=p[0]
+                    # Independent offline --compare-takes of the two isolated Studio regions.
+                    print("RESULT short LUFS-I",[(s["analyzed"],s["integrated_source"],s["integrated_lufs"]) for s in p],flush=True)
+                    assert [s["analyzed"] for s in p]==[52800,129600]
+                    assert all(s["integrated_source"]=="radour" for s in p)
+                    assert all(abs(s["integrated_lufs"]-level)<.001 for s,level in zip(p,(-32.398293,-33.437511)))
                     call("workspace.select_objects",regions=choices)
                     click(120,39)
                     assert view()["menu"]==2
@@ -7780,6 +7786,8 @@ def test_window():
                     key("Return")
                     ui=ready(2)
                     assert [s["region"] for s in ui["rows"]]==[s["region"] for s in p]
+                    assert all(s["integrated_source"]=="radour" for s in ui["rows"])
+                    assert abs(ui["comparison"]["target_lufs"]-p[1]["integrated_lufs"])<.001
                     shot("measure-regions")
                     call("clip.level",tracks=ids[:1],regions=[original["region"]],db=-6)
                     assert wait_view(lambda v:v["loudness_view"].get("stale"))["loudness_view"]["comparison"] is None
@@ -7792,6 +7800,7 @@ def test_window():
                     ui=ready(3)
                     assert not ui["stale"]
                     assert abs(ui["rows"][0]["levels"]["sample_dbfs"]-original["sample_dbfs"]+6)<.001
+                    assert abs(ui["rows"][0]["levels"]["integrated_lufs"]-original["integrated_lufs"]+6)<.001
                     call("edit.undo")
                     report(visible=False);close()
                     assert invoke("clip.loudness",tracks=ids,regions=[],ranges=[[0,1],[2,3],[4,5]],graphs=False)["isError"]
@@ -7800,7 +7809,10 @@ def test_window():
                     print("RESULT silence",one,flush=True)
                     assert [r["analyzed"] for r in one]==[1,8192]
                     assert all(r["sample_dbfs"] is None and r["integrated_lufs"] is None for r in one)
-                    print("PASS individual region, refresh after -6 dB, silent one-sample and exact 8192 block, disjoint, invalid requests",flush=True)
+                    short=[measure(ids[:1],ranges=[[118320,end]])[0] for end in (137519,137520)]
+                    assert short[0]["integrated_lufs"] is None and short[0]["integrated_source"] is None
+                    assert short[1]["integrated_source"]=="radour" and short[1]["integrated_lufs"] is not None
+                    print("PASS short regions vs offline, 399.98/400 ms, refresh after -6 dB, silence and exact 8192 block, disjoint, invalid requests",flush=True)
                     import struct,math,wave
                     pool=saved.parent/"Import";pool.mkdir()
                     tone="stereo-test.wav"
