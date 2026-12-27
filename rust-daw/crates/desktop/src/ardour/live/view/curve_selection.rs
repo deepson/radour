@@ -64,6 +64,37 @@ fn lift_delta(dy: f32, height: f32) -> f64 {
     f64::from(dy / travel).clamp(-1., 1.)
 }
 
+// Audio-domain projection of edit_fx_lane in tools/lab/engine/fx_automation.inc.h.
+// The two innermost knots must be distinct even when the ramps meet.
+pub(super) fn preview_range(
+    points: &mut Vec<(i64, f64)>,
+    (a, b): (i64, i64),
+    ms: usize,
+    rate: u32,
+    value: f64,
+    step: bool,
+    base: f64,
+) {
+    if b - a < 3 {
+        return;
+    }
+    let ramp = ((ms as i64 * i64::from(rate) + 500) / 1000).max(1);
+    let (left, right) = if a + ramp < b - ramp {
+        (a + ramp, b - ramp)
+    } else {
+        let middle = a + (b - a) / 2;
+        (middle, middle + 1)
+    };
+    let entry = fx_lane::eval(points, a, step, base);
+    let exit = fx_lane::eval(points, b, step, base);
+    let lo = points.partition_point(|p| p.0 < a);
+    let hi = points.partition_point(|p| p.0 <= b);
+    points.splice(
+        lo..hi,
+        [(a, entry), (left, value), (right, value), (b, exit)],
+    );
+}
+
 #[derive(Clone, Copy)]
 enum Handle {
     Select,
@@ -210,6 +241,66 @@ impl Live {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_ranges_match_native_midpoint_and_leave_neighbours_alone() {
+        let a = 51_840_000_000;
+        for (width, inside) in [(3, [1, 2]), (4, [2, 3]), (5, [2, 3]), (6, [3, 4])] {
+            let b = a + width;
+            let mut points = vec![
+                (a - 1, 0.125),
+                (a, 0.25),
+                (a + 1, 1.),
+                (b, 0.75),
+                (b + 1, 0.875),
+            ];
+            preview_range(&mut points, (a, b), 10, 48_000, 0.5, false, 0.);
+            assert_eq!(
+                points,
+                [
+                    (a - 1, 0.125),
+                    (a, 0.25),
+                    (a + inside[0], 0.5),
+                    (a + inside[1], 0.5),
+                    (b, 0.75),
+                    (b + 1, 0.875),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn range_rounds_half_samples_and_evaluates_both_edges_before_replacement() {
+        let original = [(0, 0.), (512, 1.), (1024, 0.)];
+        let mut points = original.to_vec();
+        preview_range(&mut points, (256, 896), 5, 44_100, 0.125, false, 0.);
+        assert_eq!(
+            points,
+            [
+                (0, 0.),
+                (256, 0.5),
+                (477, 0.125),
+                (675, 0.125),
+                (896, 0.25),
+                (1024, 0.),
+            ]
+        );
+        let mut step = original.to_vec();
+        preview_range(&mut step, (256, 896), 0, 48_000, 0.5, true, 0.);
+        assert_eq!(
+            step,
+            [
+                (0, 0.),
+                (256, 0.),
+                (257, 0.5),
+                (895, 0.5),
+                (896, 1.),
+                (1024, 0.),
+            ]
+        );
+        preview_range(&mut step, (0, 2), 0, 48_000, 0., true, 0.);
+        assert_eq!(step[1], (256, 0.));
+    }
 
     #[test]
     fn lift_tracks_the_drawn_lane_height() {

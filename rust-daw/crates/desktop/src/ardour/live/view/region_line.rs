@@ -14,6 +14,7 @@ pub(super) struct Line {
     play: bool,
     step: bool,
     toggle: bool,
+    base: f64,
     points: Vec<(i64, f64)>,
 }
 pub(super) struct Active {
@@ -44,6 +45,7 @@ impl Line {
             play: lane.play,
             step: lane.step,
             toggle: c.toggle,
+            base: c.unit,
             points: lane.points.iter().map(|p| (p.0, p.1)).collect(),
         })
     }
@@ -352,9 +354,9 @@ impl Live {
                 .range
                 .filter(|_| self.edit.region_id() == Some(region))
                 .map(|(a, b)| ((a - start).max(0), (b - start).min(len)))
-                .filter(|(a, b)| b - a >= 4)
+                .filter(|(a, b)| b - a >= 3)
             else {
-                self.status = "Выберите участок реплики в режиме R".into();
+                self.status = "В режиме R выберите участок длиной хотя бы 3 отсчёта".into();
                 return true;
             };
             Some((a, b))
@@ -408,7 +410,7 @@ impl Drag {
         let old = &self.src.points;
         let mut points = old.clone();
         let change;
-        let eval = |t| fx_lane::eval(old, t, self.src.step, 0.);
+        let eval = |t| fx_lane::eval(old, t, self.src.step, self.src.base);
         if let Some(i) = self.hit {
             if !moved {
                 return;
@@ -424,23 +426,29 @@ impl Drag {
             } else {
                 let a = i.checked_sub(1).map_or(0, |j| old[j].0 + 1);
                 let b = old.get(i + 1).map_or(self.len, |p| p.0 - 1);
-                let origin = self.scale.left + self.scale.x(self.start + prior);
-                snap(px(origin + dx)).clamp(a, b)
+                let magnet = v.views.current.timing.magnet(s, self.bypass, &v.anchors);
+                let frame =
+                    self.scale
+                        .drag_curve_sample(self.start + prior, self.at.x, at.x, magnet);
+                (frame - self.start).clamp(a, b)
             };
             u = force(self.axis.level(value, dy, (self.height - 2.).max(1.)));
             points[i] = (p, u);
             change = json!({"op":"clip.fx_curve_point","from":prior,"at":p,"value":u});
         } else if let Some((a, b)) = self.range {
             let ms = v.edit.ramp_ms();
-            let ramp = ((ms as i64 * rate as i64 + 500) / 1000)
-                .max(1)
-                .min((b - a - 1) / 2);
-            points.retain(|(t, _)| *t < a || *t > b);
-            points.extend([(a, eval(a)), (a + ramp, u), (b - ramp, u), (b, eval(b))]);
-            points.sort_unstable_by_key(|p| p.0);
+            curve_selection::preview_range(
+                &mut points,
+                (a, b),
+                ms,
+                rate,
+                u,
+                self.src.step,
+                self.src.base,
+            );
             change = json!({"op":"clip.fx_curve_range","start":a,"end":b,"value":u,"ramp_ms":ms});
         } else if self.held && !moved && self.stroke.len() == 0 {
-            fx_lane::hold(&mut points, p, u, old.first().map_or(u, |x| x.1));
+            fx_lane::hold(&mut points, p, u, self.src.base);
             change = json!({"op":"clip.fx_curve_step","at":p,"value":u});
         } else if (moved || self.stroke.len() > 1)
             && self.stroke.push(
