@@ -170,6 +170,13 @@ struct Hold {
     remaining: u64,
 }
 
+#[derive(Clone, Copy)]
+enum Release {
+    Off,
+    Native(f32),
+    Elapsed(f64),
+}
+
 impl Hold {
     fn advance(&mut self, frames: u64) {
         self.remaining = self.remaining.saturating_sub(frames);
@@ -204,14 +211,15 @@ impl Channel {
         };
     }
 
-    fn fall(&mut self, falloff: f32) {
-        self.peak_db = if falloff == 0.0 {
-            None
-        } else {
-            self.peak_db
-                .map(|level| decay(level, falloff))
-                .filter(|&level| level >= -120.0)
-        };
+    fn fall(&mut self, release: Release) {
+        self.peak_db = self.peak_db.and_then(|level| {
+            let next = match release {
+                Release::Off => return None,
+                Release::Native(step) => decay(level, step),
+                Release::Elapsed(step) => level - step,
+            };
+            ((next as f32) >= -120.0).then_some(next)
+        });
     }
 
     fn read(&mut self, mode: Mode) -> MeterReading {
@@ -337,10 +345,11 @@ impl MeterBank {
                 }
             }
         }
-        self.idle_remainder = 0;
+        // A callback contributes an integer frame count. It must not
+        // discard elapsed sub-frame time carried by the idle clock.
         self.buffer_frames += u64::from(count);
         let release_buffer = self.buffer_frames > u64::from(self.rate) * 21 / 1000;
-        let falloff = self.falloff(u64::from(count));
+        let falloff = self.release(u64::from(count), false);
         let hold = (u64::from(self.settings.hold_ms) * u64::from(self.rate)).div_ceil(1000);
         let mode = self.mode;
         for (c, ch) in self.channels.iter_mut().enumerate() {
@@ -392,23 +401,38 @@ impl MeterBank {
         Ok(())
     }
 
-    fn falloff(&self, frames: u64) -> f32 {
-        f32::from(self.settings.falloff_tenths) / 10.0 * frames as f32 / self.rate as f32
+    fn release(&self, frames: u64, idle: bool) -> Release {
+        let speed = self.settings.falloff_tenths;
+        if speed == 0 {
+            Release::Off
+        } else if idle || frames < 64 || speed < 66 {
+            // Idle ticks may be arbitrarily short. Keep the fractional
+            // decrement also for tiny buffers and custom release rates
+            // below the slowest native preset (6.6 dB/s).
+            Release::Elapsed(f64::from(speed) * frames as f64 / (10.0 * f64::from(self.rate)))
+        } else {
+            Release::Native(f32::from(speed) / 10.0 * frames as f32 / self.rate as f32)
+        }
     }
 
     /// When no PCM is arriving, consume elapsed time once, never in addition
     /// to audio callbacks. The current level is sampled at the end of the gap.
     /// Pending interval readings are discarded, the latched maximum remains.
-    /// Fractional frames carry over between consecutive idle ticks.
+    /// Fractional frames carry over between idle ticks, even when whole
+    /// audio frames arrive between pauses. A full reset clears this clock.
     pub fn advance_idle(&mut self, elapsed: Duration) {
         let ticks = elapsed.as_nanos() * u128::from(self.rate) + u128::from(self.idle_remainder);
         self.idle_remainder = (ticks % 1_000_000_000) as u64;
-        let frames = (ticks / 1_000_000_000).min(u128::from(u64::MAX)) as u64;
+        let elapsed_frames = ticks / 1_000_000_000;
+        // At saturation every release has ended. Preserve the low two
+        // bits so the next real sample still has its correct group phase.
+        let frames =
+            u64::try_from(elapsed_frames).unwrap_or((u64::MAX - 3) | (elapsed_frames as u64 & 3));
         if frames == 0 {
             return;
         }
         self.buffer_frames = 0;
-        let falloff = self.falloff(frames);
+        let falloff = self.release(frames, true);
         for ch in &mut self.channels {
             ch.interval = Interval {
                 indicator: ch.detector.idle(self.mode, frames),
