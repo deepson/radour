@@ -2,6 +2,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
@@ -60,6 +61,12 @@ private:
 	char buffer[32768];
 	size_t used = 0;
 
+	// A playlist often repeats the same four fade curves. Own a few
+	// validated text nodes for this fragment only. Each region's XML
+	// is destroyed before the next region is built.
+	std::array<std::string, 4> plain_text;
+	size_t next_text = 0;
+
 	bool drain ()
 	{
 		if (fragment) {
@@ -94,6 +101,15 @@ private:
 
 	bool escaped (std::string const& s, bool attribute)
 	{
+		// Quotes, tabs and line feeds have different rules in attributes.
+		const bool remember = fragment && !attribute && s.size () >= 256 && s.size () <= 4096;
+		if (remember) {
+			for (auto const& text : plain_text) {
+				if (text == s) {
+					return append (s);
+				}
+			}
+		}
 		const char* start = s.data ();
 		const char* end = start + s.size ();
 		for (const char* p = start; p < end; ++p) {
@@ -124,6 +140,10 @@ private:
 				return false;
 			}
 			start = p + 1;
+		}
+		// An escape advances start. Only reuse exact, unescaped input.
+		if (remember && start == s.data ()) {
+			plain_text[next_text++ % plain_text.size ()] = s;
 		}
 		return append ({start, static_cast<size_t> (end - start)});
 	}

@@ -21,6 +21,14 @@ require (bool ok, const char* message)
 	}
 }
 
+static string
+read_bytes (string const& path)
+{
+	ifstream f (path, ios::binary);
+	require (bool (f), "read failed");
+	return string (istreambuf_iterator<char> (f), istreambuf_iterator<char> ());
+}
+
 static void
 same_state (XMLTree& tree, string const& dest)
 {
@@ -73,18 +81,70 @@ test_regions (string const& dest)
 	const string fast = dest + "/blocks.xml";
 	require (write_pending (a, plain), "ordinary write failed");
 	require (write_pending (b, fast, &blocks), "region write failed");
-	auto read = [] (string const& path) {
-		ifstream f (path, ios::binary);
-		require (bool (f), "read failed");
-		return string (istreambuf_iterator<char> (f), istreambuf_iterator<char> ());
-	};
-	require (read (plain) == read (fast), "regions changed serialized bytes");
-	require (!write_pending (a, fast, &blocks), "unconsumed region data accepted");
+	require (read_bytes (plain) == read_bytes (fast), "regions changed serialized bytes");
+	const string rejected = dest + "/rejected.tmp";
+	require (!write_pending (a, rejected, &blocks), "unconsumed region data accepted");
 
 	TestRegion bad {7, false};
 	Regions invalid;
 	invalid.collect (*b.root (), std::vector<TestRegion*> {&bad});
-	require (!write_pending (b, fast, &invalid), "malformed region data accepted");
+	require (!write_pending (b, rejected, &invalid), "malformed region data accepted");
+}
+
+struct TextRegion {
+	string text;
+	bool mirror = false;
+
+	XMLNode& get_state () const {
+		auto* r = new XMLNode ("Region");
+		r->add_child ("events")->add_content (text);
+		if (mirror) {
+			// A valid text node may still need escaping in an attribute.
+			r->add_child ("Extra")->set_property ("value", text);
+		}
+		return *r;
+	}
+};
+
+static void
+test_repeated_text (string const& dest)
+{
+	XMLTree a, b;
+	auto* plain = a.set_root (new XMLNode ("Playlist"));
+	auto* packed = b.set_root (new XMLNode ("Playlist"));
+	Regions blocks;
+	{
+		vector<TextRegion> input;
+		for (size_t length : {255, 256, 257, 4095, 4096, 4097}) {
+			// Four recurring fades, a changed suffix and repeated escapes.
+			// Exercise replacement and cross several output chunks.
+			auto add = [&] (string const& tail) {
+				input.push_back ({string (length - tail.size (), 'x') + tail, true});
+			};
+			for (int i = 0; i < 5; ++i) {
+				add ("0.01\n");
+				add ("0.02\n");
+				add ("Фейд\t\"🌿\n");
+				add ("0.04\n");
+			}
+			add ("0.05\n");
+			add ("\r\n<&>]]>");
+			add ("\r\n<&>]]>");
+		}
+		vector<TextRegion*> rows;
+		for (auto& r : input) {
+			plain->add_child_nocopy (r.get_state ());
+			rows.push_back (&r);
+		}
+		blocks.collect (*packed, rows);
+	}
+	const string expected = dest + "/plain-text.xml";
+	const string actual = dest + "/packed-text.xml";
+	require (write_pending (a, expected), "plain text write failed");
+	require (write_pending (b, actual, &blocks), "packed text write failed");
+	require (read_bytes (expected) == read_bytes (actual), "repeated text changed XML bytes");
+	XMLTree reopened;
+	require (reopened.read (actual) && reopened.root () && *reopened.root () == *plain, "repeated text did not round-trip");
 }
 
 static void
@@ -183,6 +243,20 @@ test_rejection (string const& dest)
 	for (auto const& s : invalid) {
 		text->set_content (s);
 		require (!write_pending (tree, out), "Invalid XML content accepted");
+		// Corrupt the suffix of a repeated record after crossing a chunk
+		// boundary. The earlier, complete chunks must not be published.
+		for (size_t length : {256, 4096}) {
+			XMLTree packed;
+			packed.set_root (new XMLNode ("Playlist"));
+			TextRegion valid {string (length, 'x')};
+			TextRegion bad {string (length - s.size (), 'x') + s};
+			vector<TextRegion*> rows (128, &valid);
+			rows.push_back (&bad);
+			Regions blocks;
+			blocks.collect (*packed.root (), rows);
+			require (!write_pending (packed, out, &blocks), "Invalid repeated region text accepted");
+			require (read_bytes (out).empty (), "invalid fragment wrote partial XML");
+		}
 	}
 	text->set_content ("valid");
 	node->set_property ("test", "ok");
@@ -231,19 +305,30 @@ close_file (void* ptr)
 }
 
 static void
+check_sink (XMLNode const& root, Regions const* blocks, int fault)
+{
+	Sink sink {fault};
+	cookie_io_functions_t callbacks {};
+	callbacks.write = &store;
+	callbacks.close = &close_file;
+	auto* stream = fopencookie (&sink, "wb", callbacks);
+	require (stream, "Failed to create test sink");
+	require (write_and_close (root, stream, blocks) == (fault == 0), "Incorrect write result");
+	require (sink.closed == 1, "Stream not closed exactly once");
+}
+
+static void
 test_failures ()
 {
+	XMLNode playlist ("Playlist");
+	Regions blocks;
+	TextRegion repeated {string (4095, 'x') + "\n"};
+	blocks.collect (playlist, vector<TextRegion*> (24, &repeated));
 	for (int fault : {0, 1, 2, 3, 4}) {
-		Sink sink {fault};
 		XMLNode root ("Session");
 		root.add_content (string (fault == 1 ? 12 : 80000, 'A'));
-		cookie_io_functions_t callbacks {};
-		callbacks.write = &store;
-		callbacks.close = &close_file;
-		auto* stream = fopencookie (&sink, "wb", callbacks);
-		require (stream, "Failed to create test sink");
-		require (write_and_close (root, stream) == (fault == 0), "Incorrect write result");
-		require (sink.closed == 1, "Stream not closed exactly once");
+		check_sink (root, nullptr, fault);
+		check_sink (playlist, &blocks, fault);
 	}
 }
 #endif
@@ -258,6 +343,7 @@ main (int argc, char** argv)
 	test_property_lookup ();
 	test_values (dest);
 	test_regions (dest);
+	test_repeated_text (dest);
 	test_rejection (dest);
 #ifdef __GLIBC__
 	test_failures ();
