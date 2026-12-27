@@ -191,25 +191,31 @@ impl Live {
                 ruler.then_some((scale.start as f64, scale.span as f64)),
                 &mut self.status,
             );
-            if let Some(handle) = self.float {
-                let frame = video.img.clone();
-                let text = subtitle(s, preview);
-                let _ = handle.update(cx, |m, w, cx| {
-                    let changed = match (&m.frame, &frame) {
-                        (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
-                        (None, None) => false,
-                        _ => true,
-                    };
-                    if changed || m.line != text {
-                        if changed && let Some(old) = m.frame.take() {
-                            let _ = w.drop_image(old);
-                        }
-                        m.frame = frame;
-                        m.line = text;
-                        cx.notify();
+        }
+        // The detached window owns another image reference and caption.
+        // A replaced or failed decoder must also clear that window.
+        if let Some(handle) = self.float {
+            let (frame, text) = self
+                .state
+                .as_ref()
+                .zip(self.video.as_ref())
+                .map(|(s, video)| (video.img.clone(), subtitle(s, preview)))
+                .unwrap_or_default();
+            let _ = handle.update(cx, |m, w, cx| {
+                let changed = match (&m.frame, &frame) {
+                    (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
+                    (None, None) => false,
+                    _ => true,
+                };
+                if changed || m.line != text {
+                    if changed && let Some(old) = m.frame.take() {
+                        let _ = w.drop_image(old);
                     }
-                });
-            }
+                    m.frame = frame;
+                    m.line = text;
+                    cx.notify();
+                }
+            });
         }
     }
     pub(super) fn side_panel(&self, cx: &Context<Self>, s: &State, p: Layout, height: f32) -> Div {
