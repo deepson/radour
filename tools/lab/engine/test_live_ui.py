@@ -17457,10 +17457,11 @@ def test_window():
         assert "null" in output().lower()
         print("PASS GPUI switches master to selected JACK outputs", flush=True)
         # Base has a visible master above the recording track. Account for
-        # transport + toolbar, cue controls, four rulers and dialogue strip.
+        # transport + toolbar, four rulers and dialogue strip. The cue
+        # controls share the existing toolbar in this compact layout.
         layout=call("workspace.status")["layout"]
         assert layout["timing"]["master"] and layout["timing"]["dialogue"]
-        click(246, 137+36+4*17+28+53+12)
+        click(246, 137+4*17+28+53+12)
         assert call("cue.list", first=0)["track"] == track
         key("Right", alt=True)
         wait_for(frame=3600, selected_cue=0, playing=False)
