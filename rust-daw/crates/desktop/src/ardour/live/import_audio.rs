@@ -244,10 +244,25 @@ impl Desk {
             .parent()
             .ok_or("Нет папки сессии")?
             .to_owned();
-        with_stage(&root, |dir| self.import_from_stage(batch, dir))
+        let result = with_stage(&root, |dir| self.import_from_stage(batch, dir));
+        if let Err(error) = &result
+            && let Some(io) = error.downcast_ref::<std::io::Error>()
+        {
+            if io.kind() == std::io::ErrorKind::StorageFull {
+                return Err("Не хватает места на диске для импорта".into());
+            }
+            #[cfg(unix)]
+            if io.raw_os_error().is_some_and(|code| {
+                use rustix::io::Errno;
+                code == Errno::MFILE.raw_os_error() || code == Errno::NFILE.raw_os_error()
+            }) {
+                return Err("Слишком много открытых файлов. Уменьшите набор для импорта".into());
+            }
+        }
+        result
     }
 
-    fn import_from_stage(&mut self, batch: Batch, dir: &Path) -> DawResult<String> {
+    fn import_from_stage(&mut self, mut batch: Batch, dir: &Path) -> DawResult<String> {
         let session = &self.state.snap.session;
         let n = batch.files.len();
         if batch.channels != Channels::Native {
@@ -272,9 +287,10 @@ impl Desk {
             }
             vec![stream.stage(&batch.files[0], dir)?]
         } else if batch.channels != Channels::Native {
-            let preview = batch.preview.as_ref().ok_or("Проверьте каналы заново")?;
+            // Release pinned source descriptors before opening the derived WAVs.
+            let preview = batch.preview.take().ok_or("Проверьте каналы заново")?;
             preview.check(&batch.files)?;
-            let files = stage_inputs(dir, &batch.files, Some(preview))?;
+            let files = stage_inputs(dir, &batch.files, Some(&preview))?;
             preview.check(&batch.files)?;
             files
         } else {
