@@ -184,6 +184,20 @@ impl Book {
         &self.0
     }
 
+    /// Only for opening the list. An explicit selection must stay on its
+    /// own ID even after resolving the note or undoing its creation.
+    pub fn initial_note(&self) -> Option<&Note> {
+        self.0
+            .iter()
+            .rev()
+            .find(|n| !n.resolved)
+            .or_else(|| self.0.last())
+    }
+
+    pub fn index_of(&self, id: &str) -> Option<usize> {
+        self.0.iter().position(|n| n.id == id)
+    }
+
     pub fn add(
         &self,
         instance: &str,
@@ -213,12 +227,8 @@ impl Book {
         Ok(next)
     }
     pub fn resolve(&self, id: &str, resolved: bool) -> Result<Note, &'static str> {
-        let mut next = self
-            .0
-            .iter()
-            .find(|n| n.id == id)
-            .ok_or("Замечание не найдено")?
-            .clone();
+        let index = self.index_of(id).ok_or("Замечание не найдено")?;
+        let mut next = self.0[index].clone();
         if next.resolved == resolved {
             return Err("Статус уже установлен");
         }
@@ -276,6 +286,54 @@ mod tests {
             one
         );
     }
+    #[test]
+    fn opening_prefers_the_last_open_note_but_explicit_ids_never_fall_back() {
+        let empty = Book::default();
+        assert_eq!(empty.initial_note(), None);
+        let mut rows: Vec<_> = (0..8)
+            .map(|rev| {
+                empty
+                    .add("i", rev, 48000, "Одинаковый текст", audio(0, 1))
+                    .unwrap()
+            })
+            .collect();
+        let all_open = Book::load(rows.clone()).unwrap();
+        assert_eq!(all_open.initial_note(), rows.last());
+        let selected = rows[7].id.clone();
+        rows[7] = all_open.resolve(&selected, true).unwrap();
+        rows[6] = all_open.resolve(&rows[6].id, true).unwrap();
+        let mixed = Book::load(rows.clone()).unwrap();
+        assert_eq!(mixed.initial_note(), Some(&rows[5]));
+        assert_eq!(mixed.index_of(&selected), Some(7));
+        rows.pop();
+        let undone = Book::load(rows).unwrap();
+        assert_eq!(undone.index_of(&selected), None);
+        assert!(undone.resolve(&selected, false).is_err());
+        let done = Book::load(mixed.notes().iter().cloned().map(|n| Note {
+            resolved: true,
+            ..n
+        }))
+        .unwrap();
+        assert_eq!(done.initial_note().unwrap().id, selected);
+        assert_eq!(
+            mixed.resolve(&selected, false).unwrap(),
+            all_open.notes()[7]
+        );
+    }
+
+    #[test]
+    fn a_split_or_a_copy_cannot_inherit_the_wrong_take() {
+        let sources = ["31".to_string()];
+        let mark = super::TakeMark::new("10", &sources, 100, 40, 100, [150, 151]).unwrap();
+        // Split at 150. The old ID no longer covers the sample. The new
+        // right-hand region and a copy have the sample but different IDs.
+        assert!(mark.locate("10", &sources, 100, 40, 50).is_none());
+        assert!(mark.locate("11", &sources, 150, 90, 50).is_none());
+        assert!(mark.locate("12", &sources, 100, 40, 100).is_none());
+        assert!(mark.locate("10", &["32".into()], 100, 40, 100).is_none());
+        assert_eq!(mark.locate("10", &sources, 100, 40, 100), Some([150, 151]));
+    }
+
     #[test]
     fn invalid_or_duplicate_entries_do_not_become_a_partial_book() {
         let b = Book::default();
