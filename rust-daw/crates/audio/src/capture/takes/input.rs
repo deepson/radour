@@ -1,0 +1,261 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::{Config, InputError, Loss, Progress};
+use rtrb::{Consumer, Producer, RingBuffer};
+use std::sync::{
+    Arc,
+    atomic::{
+        AtomicBool, AtomicI64, AtomicU8, AtomicU64, AtomicUsize,
+        Ordering::{AcqRel, Acquire, Relaxed, Release},
+    },
+};
+
+// One producer, one disk worker. Stop closes admission but cannot revoke
+// the producer's one in-flight reservation. Only the producer clears BUSY.
+const BUSY: u8 = 1;
+const STOP: u8 = 2;
+
+#[derive(Default)]
+pub(super) struct Shared {
+    gate: AtomicU8,
+    accepted: AtomicU64,
+    pub written: AtomicU64,
+    high_water: AtomicUsize,
+    pub io_failed: AtomicBool,
+    fault: AtomicU8,
+    observed: AtomicI64,
+    rejected: AtomicUsize,
+}
+
+impl Shared {
+    pub fn stop(&self) {
+        self.gate.fetch_or(STOP, AcqRel);
+    }
+
+    pub fn closed(&self) -> bool {
+        self.gate.load(Acquire) == STOP
+    }
+
+    pub fn progress(&self, config: Config) -> Progress {
+        let gate = self.gate.load(Acquire);
+        let cause = match self.fault.load(Acquire) {
+            x if x == InputError::Shape as u8 => Some(InputError::Shape),
+            x if x == InputError::Sample as u8 => Some(InputError::Sample),
+            x if x == InputError::Overrun as u8 => Some(InputError::Overrun),
+            x if x == InputError::Discontinuity as u8 => Some(InputError::Discontinuity),
+            x if x == InputError::Xrun as u8 => Some(InputError::Xrun),
+            x if x == InputError::Disconnected as u8 => Some(InputError::Disconnected),
+            _ => None,
+        };
+        let written = self.written.load(Acquire);
+        let accepted = self.accepted.load(Acquire);
+        Progress {
+            accepted,
+            written,
+            high_water: self.high_water.load(Relaxed),
+            stopping: gate & STOP != 0,
+            io_failed: self.io_failed.load(Acquire),
+            loss: cause.map(|cause| Loss {
+                cause,
+                expected: config.start + accepted as i64,
+                observed: self.observed.load(Relaxed),
+                frames: self.rejected.load(Relaxed),
+            }),
+        }
+    }
+}
+
+pub(super) type Sample = [u8; 4];
+
+/// Move to one audio thread. Only push_* and xrun belong in the callback.
+/// Release the endpoint off the audio thread, after requesting Stop.
+pub struct Input {
+    config: Config,
+    queue: Producer<Sample>,
+    shared: Arc<Shared>,
+    next: i64,
+}
+
+enum Block<'a> {
+    Planar(&'a [&'a [f32]]),
+    Interleaved(&'a [f32]),
+}
+
+impl Input {
+    pub(super) fn prepare(config: Config, shared: Arc<Shared>) -> (Self, Consumer<Sample>) {
+        let slots = config.queue_frames * usize::from(config.channels);
+        let (mut queue, mut consumer) = RingBuffer::new(slots);
+        // Touch every slot before handing the queue to the audio thread.
+        queue.write_chunk(slots).unwrap().commit_all();
+        consumer.read_chunk(slots).unwrap().commit_all();
+        (
+            Self {
+                config,
+                queue,
+                shared,
+                next: config.start,
+            },
+            consumer,
+        )
+    }
+
+    fn enter(&self) -> Result<(), InputError> {
+        self.shared
+            .gate
+            .compare_exchange(0, BUSY, AcqRel, Acquire)
+            .map(|_| ())
+            .map_err(|_| InputError::Stopped)
+    }
+
+    fn reject(&self, cause: InputError, at: i64, frames: usize) -> InputError {
+        self.shared.rejected.store(frames, Relaxed);
+        self.shared.observed.store(at, Relaxed);
+        self.shared.fault.store(cause as u8, Release);
+        self.shared.gate.store(STOP, Release);
+        cause
+    }
+
+    /// Free queue capacity in whole frames. Offline producers may pace
+    /// themselves with this value. Never spin or sleep in a live callback.
+    pub fn free_frames(&self) -> usize {
+        self.queue.slots() / usize::from(self.config.channels)
+    }
+
+    /// Report a gap detected by the driver even if its timestamps advance
+    /// continuously. Use 0 for an unknown number of lost frames.
+    pub fn xrun(&mut self, missing: usize) -> Result<(), InputError> {
+        self.enter()?;
+        self.reject(InputError::Xrun, self.next, missing);
+        Ok(())
+    }
+
+    /// One equally long slice per input. The slice order is the file order.
+    /// `at` is the absolute position of frame 0, after latency compensation.
+    /// Returns the accepted length, clipped at Config::end if necessary.
+    pub fn push_planar(&mut self, at: i64, planes: &[&[f32]]) -> Result<usize, InputError> {
+        self.enter()?;
+        let n = planes.first().map_or(0, |p| p.len());
+        if planes.len() != usize::from(self.config.channels) || planes.iter().any(|p| p.len() != n)
+        {
+            return Err(self.reject(InputError::Shape, at, n));
+        }
+        self.push(at, n, Block::Planar(planes))
+    }
+
+    /// Complete interleaved frames. Same timing and Stop rules as push_planar.
+    pub fn push_interleaved(&mut self, at: i64, samples: &[f32]) -> Result<usize, InputError> {
+        self.enter()?;
+        let width = usize::from(self.config.channels);
+        let n = samples.len() / width;
+        if !samples.len().is_multiple_of(width) {
+            return Err(self.reject(InputError::Shape, at, n));
+        }
+        self.push(at, n, Block::Interleaved(samples))
+    }
+
+    fn push(&mut self, at: i64, n: usize, block: Block<'_>) -> Result<usize, InputError> {
+        if n == 0 || n > self.config.max_block {
+            return Err(self.reject(InputError::Shape, at, n));
+        }
+        let count = self
+            .config
+            .end
+            .map_or(n, |end| (end - self.next).min(n as i64) as usize);
+        let Some(next) = self
+            .next
+            .checked_add(count as i64)
+            .filter(|_| at == self.next)
+        else {
+            return Err(self.reject(InputError::Discontinuity, at, count));
+        };
+        let width = usize::from(self.config.channels);
+        let free = self.free_frames();
+        if count > free {
+            return Err(self.reject(InputError::Overrun, at, count));
+        }
+
+        // Slots cannot disappear between this producer's check and reserve.
+        // Capacity, commits and disk reads are always multiples of a frame.
+        let mut chunk = self.queue.write_chunk(count * width).unwrap();
+        let (first, second) = chunk.as_mut_slices();
+        let frames = first
+            .chunks_exact_mut(width)
+            .chain(second.chunks_exact_mut(width));
+        for (frame, row) in frames.enumerate() {
+            for (channel, out) in row.iter_mut().enumerate() {
+                let x = match block {
+                    Block::Planar(p) => p[channel][frame],
+                    Block::Interleaved(data) => data[frame * width + channel],
+                };
+                if !super::super::valid_sample(x) {
+                    // Nothing reaches the consumer, including prior channels.
+                    drop(chunk);
+                    return Err(self.reject(InputError::Sample, at, count));
+                }
+                *out = x.to_le_bytes();
+            }
+        }
+        self.next = next;
+        let level = self.config.queue_frames - free + count;
+        let status = &self.shared;
+        if level > status.high_water.load(Relaxed) {
+            status.high_water.store(level, Relaxed);
+        }
+        status
+            .accepted
+            .store((next - self.config.start) as u64, Release);
+        chunk.commit_all();
+        if self.config.end == Some(next) {
+            status.gate.store(STOP, Release);
+        } else {
+            status.gate.fetch_and(!BUSY, Release);
+        }
+        Ok(count)
+    }
+}
+
+impl Drop for Input {
+    fn drop(&mut self) {
+        if self.enter().is_ok() {
+            self.reject(InputError::Disconnected, self.next, 0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capture::takes::start;
+
+    #[test]
+    fn stop_between_admission_and_commit_waits_for_the_last_frame() {
+        let config = Config {
+            channels: 2,
+            rate: 48000,
+            start: 17,
+            max_block: 8,
+            queue_frames: 8,
+            end: None,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("in-flight.wav");
+        let (recorder, mut input) = start(&path, config).unwrap();
+        input.enter().unwrap();
+        recorder.request_stop();
+        assert!(!recorder.shared.closed());
+        assert_eq!(input.push(17, 1, Block::Interleaved(&[0.5, -1.])), Ok(1));
+        assert!(recorder.shared.closed());
+        assert_eq!(
+            input.push_interleaved(18, &[0., 0.]),
+            Err(InputError::Stopped)
+        );
+        assert_eq!(recorder.finish().unwrap().progress.written, 1);
+        let mut reader = hound::WavReader::open(path).unwrap();
+        assert_eq!(
+            reader
+                .samples::<f32>()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap(),
+            [0.5, -1.]
+        );
+    }
+}
