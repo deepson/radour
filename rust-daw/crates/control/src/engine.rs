@@ -595,6 +595,10 @@ pub struct PortInsert {
 }
 #[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
 pub struct Slot {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub soundfont: String,
+    #[serde(default)]
+    pub soundfont_missing: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port_insert: Option<Box<PortInsert>>,
     #[serde(default)]
@@ -1008,6 +1012,8 @@ pub type Pattern = Vec<Vec<u16>>;
 
 #[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
 pub struct Music {
+    #[serde(default)]
+    pub soundfonts: Vec<String>,
     /// Eight session banks, None means stored in an unsupported format.
     #[serde(default)]
     pub patterns: Vec<Option<Pattern>>,
@@ -1143,6 +1149,8 @@ impl Music {
                                 && AuxSend::same(x.aux.as_ref(), y.aux.as_ref())
                                 && PinLayout::same_saved(x.pins.as_deref(), y.pins.as_deref())
                                 && x.alias == y.alias
+                                && x.soundfont == y.soundfont
+                                && x.soundfont_missing == y.soundfont_missing
                                 && x.uri == y.uri
                                 && x.enabled == y.enabled
                                 && x.frozen == y.frozen
@@ -1727,6 +1735,7 @@ impl Engine {
                 op @ ("console.pin_wire"
                 | "console.pin_map"
                 | "console.instrument"
+                | "console.soundfont"
                 | "console.midi_filter"
                 | "console.midi_chase"
                 | "console.scene_link"
@@ -1768,6 +1777,7 @@ impl Engine {
                     "console.midi_filter" | "console.midi_chase" | "console.scene_link" => {
                         "unsupported_midi_event"
                     }
+                    "console.soundfont" => "missing_fluidsynth",
                     _ => "unsupported_pin_map",
                 }
                 .into(),
@@ -2265,6 +2275,11 @@ fi
                         Err(Error::Rejected { code, version }) if code == "unsupported_pin_map" && version == v));
                     assert_eq!(e.next, 2);
                 }
+                assert!(
+                    matches!(e.console_edit(&v,json!({"op":"console.soundfont"})),
+                    Err(Error::Rejected { code, version }) if code == "missing_fluidsynth" && version == v)
+                );
+                assert_eq!(e.next, 2);
                 for op in [
                     "console.midi_filter",
                     "console.midi_chase",

@@ -278,6 +278,7 @@ void pin_edit (Json const& a, Strip const& r, Insert const& fx, uint64_t& revisi
     } else if (a["op"]=="console.pin_count") {
         require (a.contains ("count") && a["count"].is_number_unsigned () && a["count"]<=64,"incompatible_pins");
         count=a["count"].get<uint32_t> ();
+        require (count<=1 || !is_fluid (fx),"soundfont_duplicate");
         if ((!count && !previous.manual) || (count==fx->get_count () && previous.manual)) return;
         require (!count || (uint64_t (fx->natural_input_streams ().n_total ())+fx->natural_output_streams ().n_total ())*count<=512,"incompatible_pins");
     } else if (a["op"]=="console.pin_sidechain") {

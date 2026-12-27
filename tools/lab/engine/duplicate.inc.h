@@ -96,6 +96,8 @@ void change_routes (Json const& a,uint64_t& revision) {
         }
         for (auto const& p:visible_chain (r)) {
             auto fx=std::dynamic_pointer_cast<PluginInsert> (p);
+            // The route template would reference another insert's bank.
+            require (removing || !is_fluid (fx),"soundfont_duplicate");
             require (!std::dynamic_pointer_cast<PortInsert> (p),"insert_protected");
             require ((!std::dynamic_pointer_cast<Send> (p) || aux (p)) && (!fx || !fx->has_sidechain ()),"duplicate_sidechain");
         }

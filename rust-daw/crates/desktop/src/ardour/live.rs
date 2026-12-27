@@ -40,6 +40,7 @@ enum Action {
     FxWave(fx_wave::Request),
     Import(import_audio::Batch),
     Review(Value),
+    SoundFont(PathBuf, String, String),
     Subtitles(cues::Change),
     Branch(String, bool),
     Sample(Audition),
@@ -936,6 +937,21 @@ impl Desk {
             Action::Branch(..) | Action::Record(..) | Action::Import(_) | Action::Scene(_)
         ) {
             self.state.pending_fader = None;
+        }
+        if let Action::SoundFont(path, route, slot) = cmd {
+            if !self
+                .engine
+                .hello()
+                .ops
+                .iter()
+                .any(|op| op == "console.soundfont")
+            {
+                return Err("Эта сборка движка не поддерживает ACE Fluid Synth".into());
+            }
+            let file = import_audio::stage_soundfont(&self.state.model.file, &path)?;
+            return self.execute(Action::Console(
+                json!({"op":"console.soundfont","route":route,"slot":slot,"file":file}),
+            ));
         }
         if let Action::Import(batch) = cmd {
             return self.import_audio(batch);
@@ -2002,6 +2018,17 @@ fn edit_hint(code: &str) -> Option<&'static str> {
         "mpe_resolution" => "Две точки MPE попадут в один тик. Увеличьте длину ноты",
         "note_conflict" | "ambiguous_note" => "Исходная нота изменилась. Выберите её заново",
         "pattern_conflict" => "Паттерн изменился или сохранён в другом формате",
+        "missing_fluidsynth" => "Эта сборка движка не поддерживает ACE Fluid Synth",
+        "soundfont_missing" => {
+            "Нет банка SoundFont. Выберите другой SF2 в меню инструмента перед сохранением или экспортом"
+        }
+        "invalid_soundfont" => "Выберите обычный файл SF2 до 512 МиБ в папке Import",
+        "soundfont_copy" => "Не удалось создать копию банка в каталоге инструмента",
+        "soundfont_duplicate" => {
+            "Для второй копии создайте MIDI-дорожку и назначьте ей банк SF2 отдельно"
+        }
+        "soundfont_state" => "В проекте нет сохранённого банка ACE Fluid Synth",
+        "soundfont_load" => "ACE Fluid Synth не удалось загрузить банк SF2",
         "invalid_pattern" => "Проверьте параметры ряда и длину раздела",
         "empty_pattern" => "В разделе нет шагов с нотами",
         "pattern_tail" => "Конец раздела обрезает ноту. Увеличьте длину раздела",

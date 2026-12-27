@@ -4892,6 +4892,19 @@ def test_window():
                     run_path("/midi_chase.py")["exercise"](
                         call,invoke,key,wait_view,wait_for,children,click,width,app,launch,references)
                     return
+                if os.getenv("SOUNDFONT")=="1":
+                    from runpy import run_path
+                    def reopen_soundfont(saved):
+                        nonlocal app
+                        app=sp.Popen(launch[:3]+[str(saved.absolute()),"--live","--mcp"],stdin=sp.PIPE,stdout=sp.PIPE,text=True)
+                        children.append(app)
+                        rpc("initialize",dict(protocolVersion="2025-11-25",capabilities={},clientInfo=dict(name="live",version="1")))
+                        rpc("notifications/initialized",{},True)
+                        wait_for(recording=False,playing=False)
+                        return app
+                    run_path("/soundfont.py")["exercise"](
+                        call,invoke,key,view,wait_view,wait_for,children,click,width,app,launch,references,shot,reopen_soundfont,control)
+                    return
                 if os.getenv("SEQUENCER")=="1":
                     from runpy import run_path
                     run_path("/sequencer.py")["exercise"](
@@ -17297,7 +17310,7 @@ def test_window():
         x.XCloseDisplay(display)
 
 
-def check_workspace(root, report, edits=False, plugins=False, sends=False, lanes=False, levels=False, pins=False, strokes=False, exports=False, dense=False, region_fx=False, region_line=False, fx_slices=False, vcas=False, loudness=False, insert_pass=False, insert_bank=False, gain_strip=False, import_midi=False, insert_chain=False, vst_bank=False, host=None, track_freeze=False, lsp_vst=False, grips=False, io_plug=False, matrix=False, midi_bus=False):
+def check_workspace(root, report, edits=False, plugins=False, sends=False, lanes=False, levels=False, pins=False, strokes=False, exports=False, dense=False, region_fx=False, region_line=False, fx_slices=False, vcas=False, loudness=False, insert_pass=False, insert_bank=False, gain_strip=False, import_midi=False, insert_chain=False, vst_bank=False, host=None, track_freeze=False, lsp_vst=False, grips=False, io_plug=False, matrix=False, midi_bus=False, soundfont=False):
     """Match the edited copy to stock Ardour, then isolate the audible effect of order."""
     import hashlib
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
@@ -17307,7 +17320,17 @@ def check_workspace(root, report, edits=False, plugins=False, sends=False, lanes
         return [r.get("name") for r in ET.parse(f).findall(
             "Routes/Route[@name='Ника']/Processor[@type='lv2']")]
     files=list(report.glob("dawlab-*/Studio/Studio.ardour"))
-    if midi_bus:
+    if soundfont:
+        def has_bank(path):
+            return ET.parse(path).find("Routes/Route/Processor[@unique-id='urn:ardour:a-fluidsynth']") is not None
+        original,=[p for p in files if not has_bank(p)]
+        labels=[(p,ET.parse(p).find("Routes/Route/Processor[@unique-id='urn:ardour:a-fluidsynth']/Extra/RadourSoundFont").get("name"))
+                for p in files if has_bank(p)]
+        via=[p for p,name in labels if name=="Lab.sf2"]
+        assert [name for p,name in labels].count("Other.sf2")==1
+        assert len(via)==2
+        edited=via[0]
+    elif midi_bus:
         def has_instrument_bus(path):
             return ET.parse(path).find("Routes/Route[@name='Ensemble']") is not None
         original,=[p for p in files if not has_instrument_bus(p)]
@@ -17603,8 +17626,8 @@ def check_workspace(root, report, edits=False, plugins=False, sends=False, lanes
                 sp.run([system/"utils/ardour9-export",*args],check=True,env=env,timeout=90,capture_output=True)
             return payload(out,"float",768000)
         stock=reference("stock")
-        if matrix or midi_bus:
-            label="MIDI bus" if midi_bus else "live matrix change"
+        if matrix or midi_bus or soundfont:
+            label="ACE Fluid Synth" if soundfont else "MIDI bus" if midi_bus else "live matrix change"
             assert stock==data,label+" master differs from stock"
             edited=original
             baseline=reference("stereo")
@@ -17938,8 +17961,9 @@ def run():
     parser.add_argument("--midi-scenes",action="store_true",help="MIDI-08 marker editing, locate and native Scene out")
     parser.add_argument("--midi-sysex",action="store_true",help="MIDI-07 private SysEx capture, wire replay and trace filters")
     parser.add_argument("--midi-chase",action="store_true",help="MIDI-04 locate with active notes, sustain and Panic")
-    parser.add_argument("--midi-gtk",type=Path,help="Studio test prefix for an independent GTK replay of --midi-ensemble, --midi-sysex, --midi-replace, --step-entry, --sequencer or --midi-scenes")
+    parser.add_argument("--midi-gtk",type=Path,help="Studio test prefix for an independent GTK replay of --midi-ensemble, --midi-sysex, --midi-replace, --step-entry, --sequencer, --soundfont or --midi-scenes")
     parser.add_argument("--note-inspector",action="store_true",help="ROLL-04/05/07 note list, velocity ramp, strum and transforms")
+    parser.add_argument("--soundfont",action="store_true",help="ACE Fluid Synth, local banks, MIDI programs and sixteen-channel playback")
     parser.add_argument("--sequencer",action="store_true",help="F8 session patterns, 16:15 cycles and independent MIDI sections")
     parser.add_argument("--step-entry",action="store_true",help="F8 step capture with virtual and external MIDI, triplets and chords")
     parser.add_argument("--mpe",action="store_true",help="MPE voice editing, channel picker, SMF and Lua")
@@ -18064,13 +18088,13 @@ def run():
         if not args.workspace or not args.launcher or args.dpi!=2:
             parser.error("--key-ports requires --workspace --launcher --dpi 2")
         args.parity=True
-    wire_cases=[name for name in ("midi_sysex","midi_chase","midi_ensemble","midi_scenes","midnam","midi_replace","step_entry","sequencer") if getattr(args,name)]
+    wire_cases=[name for name in ("midi_sysex","midi_chase","midi_ensemble","midi_scenes","midnam","midi_replace","step_entry","sequencer","soundfont") if getattr(args,name)]
     if wire_cases:
         if not (args.workspace and args.launcher and args.dpi==2) or args.capture_run or len(wire_cases)>1:
             parser.error("Choose one MIDI wire test and --workspace --launcher --dpi 2")
         args.parity=True
-    if args.midi_gtk and not (args.midi_ensemble or args.midi_sysex or args.midi_scenes or args.midi_replace or args.step_entry or args.sequencer):
-        parser.error("--midi-gtk requires --midi-ensemble, --midi-sysex, --midi-replace, --step-entry, --sequencer or --midi-scenes")
+    if args.midi_gtk and not (args.midi_ensemble or args.midi_sysex or args.midi_scenes or args.midi_replace or args.step_entry or args.sequencer or args.soundfont):
+        parser.error("--midi-gtk requires --midi-ensemble, --midi-sysex, --midi-replace, --step-entry, --sequencer, --soundfont or --midi-scenes")
     if args.note_inspector:
         if not (args.workspace and args.launcher and args.dpi==2) or args.capture_run:
             parser.error("--note-inspector requires independent --workspace --launcher --dpi 2")
@@ -18189,7 +18213,7 @@ def run():
                     "--ro-bind",Path(__file__).with_name("test_"+scenario+".py").resolve(),"/"+scenario+".py",
                     "--setenv",scenario.upper(),"1"]
             if args.midi_gtk:
-                if args.midi_sysex or args.midi_scenes or args.midi_replace or args.step_entry or args.sequencer:
+                if args.midi_sysex or args.midi_scenes or args.midi_replace or args.step_entry or args.sequencer or args.soundfont:
                     cmd+=["--ro-bind",Path(__file__).with_name("test_midi_ensemble.py").resolve(),"/midi_ensemble.py"]
                 studio=args.midi_gtk.resolve(strict=True)
                 backends="lib/ardour9/backends"
@@ -18472,7 +18496,7 @@ def run():
                 from video_test import verify
                 verify(args.tree.resolve(), args.fixture.resolve().parent/"bin/daw-video", root)
             if args.pcm:
-                check_workspace(args.tree.resolve(),root/"exports",args.edits,args.plugins,args.sends,args.strip_lanes or args.strip_pass,args.levels,args.pins,args.strokes,args.exports,args.dense,args.region_fx,args.region_line,args.fx_slices,args.vcas,args.loudness,args.insert_pass,args.insert_bank,args.gain_strip,args.import_midi,args.insert_chain,args.vst_bank,args.host.resolve(),args.track_freeze,args.lsp_vst,grips=args.grips,io_plug=args.io_plug,matrix=args.matrix,midi_bus=args.midi_bus)
+                check_workspace(args.tree.resolve(),root/"exports",args.edits,args.plugins,args.sends,args.strip_lanes or args.strip_pass,args.levels,args.pins,args.strokes,args.exports,args.dense,args.region_fx,args.region_line,args.fx_slices,args.vcas,args.loudness,args.insert_pass,args.insert_bank,args.gain_strip,args.import_midi,args.insert_chain,args.vst_bank,args.host.resolve(),args.track_freeze,args.lsp_vst,grips=args.grips,io_plug=args.io_plug,matrix=args.matrix,midi_bus=args.midi_bus,soundfont=args.soundfont)
         finally:
             if args.report:
                 shutil.copytree(root/"exports",args.report)

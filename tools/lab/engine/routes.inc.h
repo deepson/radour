@@ -6,22 +6,32 @@ void change_instrument (Strip const& r, Insert const& fx, Json const& a, uint64_
     require (graph_editable () && stopped () && !capture && requested_scene<0,"stop_first");
     require (std::dynamic_pointer_cast<MidiTrack> (r) && r->the_instrument ()==fx &&
              !r->strict_io () && !fx->has_sidechain () && fx->get_count ()==1,"instrument_wiring");
-    bool octet=a.contains ("instrument") && a["instrument"]=="octet";
+    bool fluid=a["op"]=="console.soundfont";
+    bool octet=!fluid && a.contains ("instrument") && a["instrument"]=="octet";
     uint32_t width=octet ? 16 : 2;
-    require ((octet || (a.contains ("instrument") && a["instrument"]=="reasonable")) &&
-             a.contains ("outputs") && a["outputs"].is_number_unsigned () &&
-             a["outputs"]==width,"incompatible_pins");
+    if (fluid) require (has_fluid () && a.contains ("file") && a["file"].is_string (), "invalid_soundfont");
+    else require ((octet || (a.contains ("instrument") && a["instrument"]=="reasonable")) &&
+                  a.contains ("outputs") && a["outputs"].is_number_unsigned () &&
+                  a["outputs"]==width,"incompatible_pins");
     std::string const drum="urn:dawlab:octet", synth="https://community.ardour.org/node/7596";
-    require (fx->plugin ()->unique_id ()==(octet ? synth : drum) &&
-             r->n_outputs ().n_audio ()==(octet ? 2u : 16u) &&
+    auto from=fx->plugin ()->unique_id ();
+    auto to=fluid ? std::string (fluid_uri) : octet ? drum : synth;
+    require ((fluid ? (from==synth || from==fluid_uri) : octet ? from==synth : from==drum || from==fluid_uri) &&
+             r->n_outputs ().n_audio ()==(from==drum ? 16u : 2u) &&
              fx->output_streams ()==r->n_outputs (),"instrument_wiring");
-    auto plug=find_plugin (session,octet ? drum : synth,LV2);
-    require (plug && plug->unique_id ()==(octet ? drum : synth),"missing_plugin");
+    if (fluid || from==fluid_uri) require (!fx->custom_cfg () && !holding_keys (), "instrument_wiring");
+    auto plug=find_plugin (session,to,LV2);
+    require (plug && plug->unique_id ()==to,"missing_plugin");
     auto fresh=std::make_shared<PluginInsert> (session,*r,plug);
     auto id=fx->id ().to_s (), next=fresh->id ().to_s ();
+    auto bank=fluid ? a["file"].get<std::string> () : std::string ();
+    if (fluid) {
+        require (sf2_name (bank), "invalid_soundfont");
+        fresh->extra_xml (fluid_name,true)->set_property ("name",bank);
+    }
     auto original=r->n_outputs ();
     auto bypass=r->panner_shell ()->bypassed ();
-    edit ({[this,r,id,next,original,width,octet,bypass,fresh,restore=std::shared_ptr<XMLNode> ()](double forward) mutable {
+    edit ({[this,r,id,next,original,width,octet,bypass,bank,fresh,restore_missing=false,restore=std::shared_ptr<XMLNode> ()](double forward) mutable {
         require (graph_editable () && stopped () && !capture && requested_scene<0,"stop_first");
         auto old=pin_target (r,forward ? id : next);
         require (old==r->the_instrument () && !old->has_sidechain (),"instrument_wiring");
@@ -49,7 +59,12 @@ void change_instrument (Strip const& r, Insert const& fx, Json const& a, uint64_
             sub->set_owner (nullptr);
             return sub;
         };
+        auto const missing=missing_sf2 (session,old);
+        if (!fresh && !restore_missing && attr (*restore,"unique-id")==fluid_uri)
+            require (sf2_header (fs::path (session.plugins_dir ()) / (forward ? next : id) / "state1" / "Bank.sf2"),"soundfont_missing");
+        StagedBank staged;
         auto sub=fresh ? fresh : recreate (*restore);
+        if (fresh && !bank.empty ()) stage_sf2 (staged,file.path ().parent_path (),next,bank);
         require (sub->id ().to_s ()==(forward ? next : id),"plugin_state");
         auto before=r->n_outputs ();
         auto saved=std::shared_ptr<XMLNode> (&old->get_state ());
@@ -64,13 +79,20 @@ void change_instrument (Strip const& r, Insert const& fx, Json const& a, uint64_
             ports.set_audio (desired);
             require (sub->output_streams ()==ports,"incompatible_pins");
             resize (ports);
+            if (is_fluid (sub) && !restore_missing)
+                await_sf2 (owner,session,sub,!!fresh);
         } catch (...) {
             auto prev=recreate (*saved);
             require (!r->replace_processor (sub,prev),"plugin_state");
             resize (before);
+            if (is_fluid (prev) && !missing_sf2 (session,prev)) await_sf2 (owner,session,prev,false);
+            refresh_instruments ();
+            await_graph ();
             throw;
         }
-        r->panner_shell ()->set_bypassed (forward ? octet : bypass);
+        staged.file.clear ();
+        restore_missing=missing;
+        r->panner_shell ()->set_bypassed (forward && width!=original.n_audio () ? octet : bypass);
         refresh_instruments ();
         fresh.reset ();
         restore=std::move (saved);

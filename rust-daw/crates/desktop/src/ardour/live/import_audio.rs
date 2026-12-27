@@ -86,6 +86,56 @@ fn allowed(name: &str) -> bool {
             })
 }
 
+// Only a local file picker may supply a path. Keep the private inbox
+// independent of the original and never overwrite a namesake.
+pub(super) fn stage_soundfont(project: &Path, src: &Path) -> DawResult<String> {
+    use std::io::Read;
+    let name = src
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| {
+            !n.starts_with('.')
+                && n.len() <= 200
+                && n.len() > 4
+                && !n.chars().any(|c| c.is_control() || c == ':' || c == '\\')
+                && n.to_ascii_lowercase().ends_with(".sf2")
+        })
+        .ok_or("Нужен файл SoundFont с расширением .sf2")?;
+    let meta = src.symlink_metadata()?;
+    if !meta.is_file() || !(128..=512 * 1024 * 1024).contains(&meta.len()) {
+        return Err("Нужен обычный файл SF2 до 512 МиБ".into());
+    }
+    let mut input = fs::File::open(src)?;
+    let mut header = [0; 12];
+    input.read_exact(&mut header)?;
+    if &header[..4] != b"RIFF"
+        || &header[8..] != b"sfbk"
+        || u64::from(u32::from_le_bytes(header[4..8].try_into().unwrap())) + 8 != meta.len()
+    {
+        return Err("Проверьте заголовок SF2".into());
+    }
+    let dir = project.with_file_name("Import");
+    if !dir.try_exists()? {
+        fs::create_dir(&dir)?;
+    }
+    if !dir.symlink_metadata()?.is_dir() {
+        return Err("Папка Import недоступна".into());
+    }
+    let dest = dir.join(name);
+    if src != dest {
+        let mut staged = tempfile::NamedTempFile::new_in(&dir)?;
+        let mut stream = header.as_slice().chain(input).take(meta.len() + 1);
+        if std::io::copy(&mut stream, &mut staged)? != meta.len() {
+            return Err("Размер банка изменился".into());
+        }
+        staged.as_file().sync_all()?;
+        staged
+            .persist_noclobber(dest)
+            .map_err(|_| "В Import уже есть такой банк или папка недоступна")?;
+    }
+    Ok(name.into())
+}
+
 pub(super) fn inbox(file: &Path) -> DawResult<Vec<PathBuf>> {
     inbox_matching(file, allowed)
 }
@@ -562,6 +612,39 @@ mod tests {
                 )
                 .is_err()
             );
+        }
+    }
+
+    #[test]
+    fn soundfont_stage_checks_header_and_keeps_existing_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("Demo.ardour");
+        let src = tmp.path().join("Тембр.SF2");
+        let dest = tmp.path().join("Import/Тембр.SF2");
+        let mut data = [0; 128];
+        data[..12].copy_from_slice(b"RIFFx\0\0\0sfbk");
+        fs::write(&src, data).unwrap();
+        assert_eq!(stage_soundfont(&file, &src).unwrap(), "Тембр.SF2");
+        assert_eq!(stage_soundfont(&file, &dest).unwrap(), "Тембр.SF2");
+        let mut other = data;
+        other[64] = 37;
+        fs::write(&src, other).unwrap();
+        assert!(stage_soundfont(&file, &src).is_err());
+        assert_eq!(fs::read(&dest).unwrap(), data);
+        for name in [".A.sf2", "A:2.sf2", "A.sf3", "A.sf2\n"] {
+            let path = tmp.path().join(name);
+            fs::write(&path, data).unwrap();
+            assert!(stage_soundfont(&file, &path).is_err());
+        }
+        let short = tmp.path().join("Wrong.sf2");
+        other[4] = 119;
+        fs::write(&short, other).unwrap();
+        assert!(stage_soundfont(&file, &short).is_err());
+        #[cfg(unix)]
+        {
+            let link = tmp.path().join("Link.sf2");
+            std::os::unix::fs::symlink(src, &link).unwrap();
+            assert!(stage_soundfont(&file, &link).is_err());
         }
     }
 
