@@ -23,6 +23,7 @@ fn dialog() -> Dialog {
         quality: Some(Quality::High),
         summary: String::new(),
         inspected: None,
+        midi_views: Vec::new(),
         inspecting: None,
         picking: None,
         audio: Audio::None,

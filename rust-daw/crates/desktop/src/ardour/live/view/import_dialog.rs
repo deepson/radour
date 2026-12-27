@@ -2,7 +2,7 @@
 //! Audio import uses session-relative files only when invoked remotely.
 //! The picker and native DnD are local capabilities.
 use super::super::import_audio::{
-    Batch, MidiOptions,
+    Batch, MidiOptions, MidiPreview,
     channels::{Channels, Preview, supported},
     midi_info, midi_path, streams,
 };
@@ -29,6 +29,7 @@ pub(super) struct Dialog {
     quality: Option<Quality>,
     summary: String,
     inspected: Option<Arc<PathBuf>>,
+    midi_views: Vec<Arc<MidiPreview>>,
     inspecting: Option<Task<()>>,
     picking: Option<Arc<()>>,
     audio: Audio,
@@ -102,6 +103,9 @@ impl Dialog {
             self.checked.insert(i);
         }
         if count != self.checked.len() {
+            if count > self.checked.len() {
+                self.forget_midi(i);
+            }
             self.picking = None;
             self.reset_channels();
         }
@@ -459,6 +463,7 @@ impl Dialog {
     fn replace(&mut self, paths: Vec<PathBuf>, select: bool) {
         self.picking = None;
         self.inspected = None;
+        self.midi_views.clear();
         self.summary.clear();
         self.note.clear();
         self.reset_channels();
@@ -536,6 +541,7 @@ impl Live {
             quality: None,
             summary: String::new(),
             inspected: None,
+            midi_views: Vec::new(),
             inspecting: None,
             picking: None,
             audio: Audio::None,
@@ -624,6 +630,7 @@ impl Live {
             stamped: false,
             quality: None,
             midi: None,
+            midi_views: Vec::new(),
             stream: None,
             channels: Channels::Native,
             preview: None,
@@ -657,6 +664,7 @@ impl Live {
         // unfinished probe never delays a native import at the playhead.
         let preview = d.width.confirmed();
         let midi = d.midi().then_some(d.options);
+        let midi_views = d.chosen_midi(&files);
         // Never send a container through the legacy first-track path on error.
         let Ok(stream) = d.audio.confirmed(&files) else {
             return;
@@ -679,6 +687,7 @@ impl Live {
                 track,
                 at,
                 midi,
+                midi_views,
                 quality,
                 stamped,
                 stream,

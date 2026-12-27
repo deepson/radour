@@ -15,6 +15,7 @@ pub(super) struct Batch {
     pub track: String,
     pub at: i64,
     pub midi: Option<MidiOptions>,
+    pub midi_views: Vec<Arc<MidiPreview>>,
     pub quality: Option<Quality>,
     pub stamped: bool,
     pub stream: Option<streams::Pick>,
@@ -42,7 +43,27 @@ pub(super) fn midi_path(path: &Path) -> bool {
         .and_then(|e| e.to_str())
         .is_some_and(|s| s.eq_ignore_ascii_case("mid") || s.eq_ignore_ascii_case("midi"))
 }
-pub(super) fn midi_info(path: &Path) -> DawResult<daw_lab_core::midi::SmfInfo> {
+// Retain the identity and small parsed summary, never the source bytes.
+pub(super) struct MidiPreview {
+    pub path: PathBuf,
+    pub info: daw_lab_core::midi::SmfInfo,
+    stamp: fs::Metadata,
+    file: fs::File,
+}
+
+impl MidiPreview {
+    pub(super) fn check(&self) -> DawResult<()> {
+        if staging::same_file(&self.stamp, &self.file.metadata()?)
+            && staging::same_file(&self.stamp, &self.path.symlink_metadata()?)
+        {
+            Ok(())
+        } else {
+            Err("Файл MIDI изменился. Выберите его заново".into())
+        }
+    }
+}
+
+pub(super) fn midi_info(path: &Path) -> DawResult<MidiPreview> {
     use std::io::Read;
     let metadata = path.symlink_metadata()?;
     if !metadata.is_file() || !(1..=64 * 1024 * 1024).contains(&metadata.len()) {
@@ -73,7 +94,12 @@ pub(super) fn midi_info(path: &Path) -> DawResult<daw_lab_core::midi::SmfInfo> {
     if info.parts == 0 {
         return Err("В файле нет канальных событий MIDI".into());
     }
-    Ok(info)
+    Ok(MidiPreview {
+        path: path.into(),
+        info,
+        stamp: metadata,
+        file: input,
+    })
 }
 
 fn short_name(name: &str) -> bool {
@@ -216,6 +242,7 @@ impl Desk {
                 None if !stamped => None,
                 _ => return Err("Неизвестный режим конвертации".into()),
             },
+            midi_views: Vec::new(),
             midi: midi.then(|| MidiOptions {
                 bare: a["instrument"] == "none",
                 split: a["split"] == true,
@@ -303,7 +330,14 @@ impl Desk {
             }
             stage_inputs(dir, &batch.files, Some(&preview))?
         } else {
-            stage(dir, &batch.files)?
+            for shown in &batch.midi_views {
+                shown.check()?;
+            }
+            let staged = stage(dir, &batch.files)?;
+            for shown in batch.midi_views.drain(..) {
+                shown.check()?;
+            }
+            staged
         };
         let mut converted = 0;
         if batch.channels != Channels::Native {
@@ -337,7 +371,7 @@ impl Desk {
             let mut events = 0;
             let mut sources = 0;
             for name in &files {
-                let info = midi_info(&dir.join(name))?;
+                let info = midi_info(&dir.join(name))?.info;
                 parts += if options.split {
                     info.split_parts
                 } else {
