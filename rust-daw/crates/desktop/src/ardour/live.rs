@@ -1667,7 +1667,7 @@ impl Desk {
                 }
                 "transport.play" => Action::Play(a["playing"].as_bool().ok_or("playing")?),
                 "transport.seek" => Action::Seek(a["frame"].as_i64().ok_or("frame")?),
-                "clip.import" | "clip.import_midi" => {
+                "clip.import" | "clip.import_midi" | "clip.import_pcm" => {
                     Action::Import(self.incoming(&a, id == "clip.import_midi")?)
                 }
                 name if name.starts_with("clip.") || name.starts_with("automation.") => {

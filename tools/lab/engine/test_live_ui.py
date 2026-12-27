@@ -4251,8 +4251,25 @@ def test_window():
                     call("edit.undo")
                     assert src==parents()
                     print("PASS parallel new channels, 44.1 kHz conversion, range extension and source library",flush=True)
+                    before=(pool/half).read_bytes()
+                    def rust_import(*names,quality="high"):
+                        return invoke("clip.import_pcm",files=list(names),track=track,at=120000,quality=quality)
+                    assert rust_import(half,quality="bogus")["isError"]
+                    assert rust_import(half,"bad.wav")["isError"]
+                    assert regions()==old and src==parents()
+                    for q in ["standard","high"]:
+                        assert not rust_import(half,a,quality=q)["isError"]
+                        assert inserted()==[(120000,24000),(144000,48000)],inserted()
+                        assert (pool/half).read_bytes()==before
+                        call("edit.undo")
+                        assert regions()==old and src==parents()
+                    print("PASS Rust SRC 44.1 to 48, native rate bypass, grouped undo and bad batch refusal",flush=True)
                     control(True);key("i");control(False)
                     wait_view(lambda v: (v["import_dialog"] or {}).get("files")==4)
+                    assert view()["import_dialog"]["quality"]=="native"
+                    for mode in ["standard","high","native","standard","high"]:
+                        key("q")
+                        wait_view(lambda v:v["import_dialog"]["quality"]==mode)
                     key("space");key("Down");key("space");key("Tab");key("Right")
                     assert dict(files=4,checked=2,track=track,at=120000).items()<=view()["import_dialog"].items(),view()["import_dialog"]
                     shot("import-dialog")
@@ -7665,6 +7682,7 @@ def test_window():
                     shot("measure-open")
                     assert list(map(values,rows))==reference
                     current=ready(1)
+                    assert current["comparison"] is None
                     assert [s["track"] for s in current["rows"]]==ids
                     assert [values(s["levels"]) for s in current["rows"]]==reference
                     for row in current["rows"]:
@@ -7693,7 +7711,7 @@ def test_window():
                     assert [s["region"] for s in ui["rows"]]==[s["region"] for s in p]
                     shot("measure-regions")
                     call("clip.level",tracks=ids[:1],regions=[original["region"]],db=-6)
-                    assert wait_view(lambda v:v["loudness_view"].get("stale"))
+                    assert wait_view(lambda v:v["loudness_view"].get("stale"))["loudness_view"]["comparison"] is None
                     call("workspace.select_objects",regions=choices)
                     key("F5")
                     ui=ready(3)
@@ -7733,6 +7751,21 @@ def test_window():
                     report(visible=False);close()
                     call("edit.undo")
                     print("PASS full 8-tab stereo payload, unequal channel peaks preserved",flush=True)
+                    call("workspace.select_ranges",tracks=ids[:2],ranges=ranges)
+                    report(refresh=True)
+                    pair=ready(5)["comparison"]
+                    assert pair["rate"]==48000 and pair["change"]=="equal" and pair["delta_samples"]==0,pair
+                    assert abs(pair["delta_lu"]-(rows[1]["integrated_lufs"]-rows[0]["integrated_lufs"]))<1e-5,pair
+                    for i,k in enumerate(["a","b"]):
+                        t=pair[k]
+                        assert t["tab"]==i and t["frames"]==649680 and t["gain_db"]<=0
+                        assert abs(t["integrated_lufs"]+t["gain_db"]-pair["target_lufs"])<1e-5
+                    key("Right")
+                    assert ready(5)["comparison"]==pair
+                    shot("measure-pair")
+                    report(visible=False)
+                    assert close()["loudness_view"]["comparison"] is None
+                    print("PASS two-track A/B, matched reference without any gain increase, closed and stale views clear it",flush=True)
                     call("session.save")
                     click(width-17,14)
                     assert app.wait(timeout=12)==0

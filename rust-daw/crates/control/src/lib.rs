@@ -581,6 +581,11 @@ impl Surface {
                     json!({"track":id,"at":frame,"files":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":128}}}),
                 ),
                 (
+                    "clip.import_pcm",
+                    "Copy selected PCM audio from clip.inbox using explicit offline Rust conversion to the session rate. Choose standard or high quality. Converted files are float WAV without BWF timestamps. Same rate bypasses conversion. One undo.",
+                    json!({"track":id,"at":frame,"quality":{"type":"string","enum":["standard","high"]},"files":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":128}}}),
+                ),
+                (
                     "clip.import_midi",
                     "Copy metrical SMF from clip.inbox. New parallel tracks, current MIDI track ID for consecutive placement, or sources. Split each track by channel if requested. Use the existing tempo map.",
                     json!({"track":id,"at":frame,"files":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":128}},"instrument":{"enum":["none","reasonable"],"type":"string"},"split":{"type":"boolean"}}),
@@ -2399,7 +2404,7 @@ mod live_catalog {
     #[test]
     fn no_remote_arming_and_strict_live_values() {
         let tools = Surface::Live.catalog();
-        assert_eq!(tools.len(), 402);
+        assert_eq!(tools.len(), 403);
         let bits = json!({"type":"integer","enum":[16,24,32]});
         assert!(Tool::valid_field(&bits, &json!(24)));
         for invalid in [json!(17), json!("24"), json!(24.5)] {
@@ -2631,6 +2636,12 @@ mod live_catalog {
                 .is_err()
         );
         assert!(get("clip.inbox").read_only);
+        let pcm = get("clip.import_pcm");
+        assert!(!pcm.read_only);
+        let mut files = json!({"track":"new","at":0,"quality":"high","files":["voice.wav"]});
+        assert!(pcm.validate(&files).is_ok());
+        files["quality"] = json!("auto");
+        assert!(pcm.validate(&files).is_err());
         let midi = get("clip.import_midi");
         assert!(!midi.read_only);
         let mut placement = json!({"track":"new","at":0,"files":["Band.mid"],"instrument":"reasonable","split":false});
