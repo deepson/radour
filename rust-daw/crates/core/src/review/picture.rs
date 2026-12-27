@@ -45,6 +45,60 @@ pub(super) fn clip_index(items: &[Value], pos: u64) -> Option<usize> {
     (pos < items[i]["end"].as_u64()?).then_some(i)
 }
 
+struct SourceRange {
+    source: u64,
+    first: u64,
+    end: u64,
+    row: usize,
+}
+
+/// Temporary lookup for checking a list of notes in one snapshot. The
+/// source intervals of V1 splits can occur in any order on the timeline.
+/// Overlaps need the full ambiguity checks in FrameMark::locate.
+pub struct FrameIndex<'a> {
+    film: &'a Value,
+    ranges: Vec<SourceRange>,
+}
+
+impl<'a> FrameIndex<'a> {
+    pub fn new(film: &'a Value) -> Option<Self> {
+        let items = film["video"].as_array()?;
+        let mut ranges = Vec::with_capacity(items.len());
+        for (row, item) in items.iter().enumerate() {
+            let first = item["in_ticks"].as_u64()?;
+            let duration = item["duration_ticks"].as_u64().filter(|n| *n > 0)?;
+            ranges.push(SourceRange {
+                source: item["source"].as_u64()?,
+                first,
+                end: first.checked_add(duration)?,
+                row,
+            });
+        }
+        ranges.sort_unstable_by_key(|r| (r.source, r.first));
+        if ranges
+            .windows(2)
+            .any(|p| p[0].source == p[1].source && p[0].end > p[1].first)
+        {
+            return None;
+        }
+        Some(Self { film, ranges })
+    }
+
+    pub fn locate(&self, mark: &FrameMark, rate: u32) -> Option<Position> {
+        let i = self
+            .ranges
+            .partition_point(|r| (r.source, r.first) <= (mark.source, mark.source_ticks))
+            .checked_sub(1)?;
+        let range = &self.ranges[i];
+        if range.source != mark.source || mark.source_ticks >= range.end {
+            return None;
+        }
+        // Keep the same media, timebase and ownership checks as a single
+        // seek. The index only narrows the set of possible candidates.
+        mark.locate_rows(self.film, rate, std::iter::once(range.row))
+    }
+}
+
 impl FrameMark {
     pub fn valid(&self) -> bool {
         let [l, t, r, b] = self.area;
@@ -82,6 +136,15 @@ impl FrameMark {
     /// The V1 editor splits, moves and trims. It does not duplicate items.
     /// Refuse ambiguous copies, off-grid starts and incompatible timebases.
     pub fn locate(&self, film: &Value, rate: u32) -> Option<Position> {
+        self.locate_rows(film, rate, 0..film["video"].as_array()?.len())
+    }
+
+    fn locate_rows(
+        &self,
+        film: &Value,
+        rate: u32,
+        rows: impl Iterator<Item = usize>,
+    ) -> Option<Position> {
         if !self.valid()
             || rate == 0
             || film["rate"] != rate
@@ -92,7 +155,8 @@ impl FrameMark {
         }
         let mut found = None;
         let items = film["video"].as_array()?;
-        for (index, clip) in items.iter().enumerate() {
+        for index in rows {
+            let clip = items.get(index)?;
             if clip["source"] != self.source {
                 continue;
             }
@@ -175,6 +239,55 @@ mod tests {
             {"id":2,"source":11,"start":3203,"end":8008,"ticks":UNIT*2,"in_ticks":UNIT*12,"duration_ticks":UNIT*3, "media_revision":"2".repeat(64)}
         ]})
     }
+    #[test]
+    fn indexed_and_linear_positions_agree_across_reordered_split_boundaries() {
+        use super::FrameIndex;
+        let revision = "1".repeat(64);
+        let clips: Vec<_> = (0..4096u64)
+            .map(|i| {
+                json!({
+                    "start":i*1920, "end":(i+1)*1920, "ticks":i*1000,
+                    "duration_ticks":1000, "in_ticks":(4095-i)*1000, "id":i+1,
+                    "source":1, "media_revision":revision
+                })
+            })
+            .collect();
+        let film = json!({"rate":48000,"frame_ticks":1000,"ticks_per_second":25000,"end":4096*1920,"video":clips});
+        let index = FrameIndex::new(&film).unwrap();
+        let mut mark = FrameMark::at(&film, 0, 48000, FULL).unwrap();
+        for i in (0..4096u64).step_by(8) {
+            mark.source_ticks = i * 1000;
+            let position = index.locate(&mark, 48000);
+            assert_eq!(position, mark.locate(&film, 48000));
+            assert_eq!(position.unwrap().frame, 4095 - i);
+        }
+        for tick in [1, 999, 4096000, u64::MAX] {
+            mark.source_ticks = tick;
+            assert_eq!(index.locate(&mark, 48000), None);
+        }
+        mark.source_ticks = 0;
+        assert_eq!(index.locate(&mark, 44100), None);
+        mark.media_revision = "2".repeat(64);
+        assert_eq!(index.locate(&mark, 48000), None);
+    }
+
+    #[test]
+    fn repeated_or_incomplete_sources_require_the_full_lookup() {
+        use super::FrameIndex;
+        let mut film = cut();
+        let mark = FrameMark::at(&film, 0, 48000, FULL).unwrap();
+        let index = FrameIndex::new(&film).unwrap();
+        assert_eq!(index.locate(&mark, 48000), mark.locate(&film, 48000));
+        film["video"][1]["source"] = json!(10);
+        film["video"][1]["in_ticks"] = json!(UNIT * 7);
+        assert!(FrameIndex::new(&film).is_none());
+        assert_eq!(mark.locate(&film, 48000), None);
+        for value in [json!(null), json!(u64::MAX)] {
+            film["video"][1]["in_ticks"] = value;
+            assert!(FrameIndex::new(&film).is_none());
+        }
+    }
+
     #[test]
     fn survives_split_and_move_but_not_a_replacement_or_guess() {
         let mut f = cut();
