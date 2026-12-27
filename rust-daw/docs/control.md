@@ -45,6 +45,9 @@
 | `review.add` | [Замечание](review.md#замечания-к-звуку-и-тексту) с явными `start`, `end`, `track`, текстом `text` до 768 символов и `token` из списка или `review_token` из контекста. Нули и `project` дают текстовую заметку |
 | `review.take` | [Замечание к дублю](review.md#замечание-к-дублю) по `region`, `start`, `end`, `text` и `token` из `review.list`. Границы в отсчётах сессии внутри региона. Текущее положение после переноса возвращает `review.list`. |
 | `review.cue` | [Замечание к реплике](review.md#замечание-к-реплике) во встроенных субтитрах. Передайте `token` из `review.list`, `index` и `cue_token` из строки `cue.list` и `text`. |
+| `review.copy_frame` | Чтение открытого замечания по `id`. Вернёт строку `packet` с координатами и текстом, до 4096 байт. Без системного буфера обмена |
+| `review.preview_frame` | По `packet` из предыдущего монтажа возвращает локальные `position`, `note` и `token` без изменения сессии |
+| `review.paste_frame` | [Подтвердить перенос](review.md#одно-замечание-в-двух-монтажах) теми же `packet`, `token` и `frame = position.frame`. Транспорт остановлен. Локальная отмена через `edit.undo` |
 | `review.frame` | [Область кадра](review.md#область-кадра) в связанном монтаже по `token`, `frame` из `workspace.review.picture`, `area` в миллионных долях и `text`. Текущая позиция возвращается в `review.list` |
 | `review.resolve` | Задайте `id`, актуальный `token` и `resolved` для закрытия или повторного открытия. Изменения списка доступны при остановке, участвуют в `edit.undo` и сохраняются через `session.save` |
 | `cue.inbox` | Возвращает `files`, список обычных SRT, ASS, SSA из папки Import рабочей сессии |

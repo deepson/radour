@@ -1442,6 +1442,17 @@ impl Desk {
         if id == "music.snapshot" {
             return Ok(serde_json::to_value(self.state.music.as_ref())?);
         }
+        if id == "review.copy_frame" {
+            return Ok(
+                json!({"packet": self.state.copy_frame_note(a["id"].as_str().ok_or("id")?)?}),
+            );
+        }
+        if id == "review.preview_frame" {
+            let (note, position) = self
+                .state
+                .preview_frame_note(a["packet"].as_str().ok_or("packet")?)?;
+            return Ok(json!({"note":note, "position":position, "token":self.state.note_token()}));
+        }
         if id == "review.list" {
             return self
                 .state
@@ -1449,7 +1460,12 @@ impl Desk {
         }
         if matches!(
             id,
-            "review.add" | "review.frame" | "review.take" | "review.cue" | "review.resolve"
+            "review.add"
+                | "review.frame"
+                | "review.take"
+                | "review.cue"
+                | "review.resolve"
+                | "review.paste_frame"
         ) {
             self.execute(Action::Review(a))?;
             let first = if id != "review.resolve" {

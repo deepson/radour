@@ -415,7 +415,31 @@ def test_window():
                 mark=memo["target"]["mark"]
                 assert memo["text"]=="hand" and mark["area"]==area and mark["source_ticks"]==pic["source_ticks"]
                 assert mark["media_revision"]==pic["media_revision"] and mark["original_insert"]==clip["id"]
-                print("PASS frame note validation, exact viewer and reverse rectangle drag",area,flush=True)
+                packet=call("review.copy_frame",id=memo["id"])["packet"]
+                assert all(x not in packet for x in ["/test/",".mp4","/workspace/"])
+                assert invoke("review.preview_frame",packet=packet)["isError"]
+                key("j",alt=True)
+                wait_view(lambda v:(v["review_panel"] or {}).get("id")==memo["id"])
+                control(True);key("c");control(False)
+                key("Escape")
+                call("edit.undo")
+                assert len(review_items())==1
+                key("j",alt=True)
+                wait_view(lambda v:(v["review_panel"] or {}).get("total")==1)
+                def paste():
+                    control(True);key("v");control(False)
+                    wait_view(lambda v:(v["review_panel"] or {}).get("paste_frame")==25)
+                paste()
+                shot("review-paste")
+                key("Escape")
+                assert len(review_items())==1
+                paste()
+                key("Return")
+                wait_view(lambda v:(v["review_panel"] or {}).get("total")==2 and not v["busy"])
+                key("Escape")
+                assert review_items()[-1]["id"]==memo["id"]
+                assert review_items()[-1]["target"]==memo["target"]
+                print("PASS frame note validation, exact viewer, reverse rectangle drag, clipboard preview, cancel and confirm",area,flush=True)
                 key("s",alt=True,shift=True)
                 time.sleep(.45)
                 assert len(picture()["video"])==3, picture()
@@ -489,6 +513,53 @@ def test_window():
                 click(width-17,14)
                 assert script.wait(timeout=12)==0
                 print("PASS reopened bound project without media arguments via Lua",flush=True)
+                # Independent working copy, the same source is now placed second.
+                # Never reuse the first project's item ID or timeline coordinates.
+                previous=set(Path("exports").glob("dawlab-*/Base/Base.ardour"))
+                second=launch[:5]+["--video",str(media/"B.mp4"),"--subs","/test/B.srt",
+                                   "--append-video",str(media/"A.mp4"),"--append-subs","/test/A.ass"]
+                app=sp.Popen(second+["--mcp"],stdin=sp.PIPE,stdout=sp.PIPE,text=True)
+                children.append(app)
+                rpc("initialize",dict(protocolVersion="2025-11-25",capabilities={},clientInfo=dict(name="live",version="1")))
+                rpc("notifications/initialized",{},True)
+                assert not review_items()
+                assert invoke("review.preview_frame",packet="{}")["isError"]
+                plan=call("review.preview_frame",packet=packet)
+                target=picture()["video"][1]
+                pos=plan["position"]
+                assert pos["start"]==target["start"]+48000 and pos["frame"]!=25,plan
+                assert plan["note"]["target"]["mark"]["source"]==target["source"]!=mark["source"]
+                assert plan["note"]["target"]["mark"]["area"]==area
+                args=dict(packet=packet,token=plan["token"],frame=pos["frame"])
+                for bad in [dict(token="0"*64),dict(frame=25)]:
+                    assert invoke("review.paste_frame",**dict(args,**bad))["isError"]
+                assert not review_items()
+                pasted=call("review.paste_frame",**args)
+                assert pasted["total"]==1 and pasted["items"][0]["id"]==memo["id"]
+                assert invoke("review.paste_frame",**dict(args,token=pasted["token"]))["isError"]
+                call("edit.undo")
+                assert not review_items()
+                call("edit.redo")
+                assert review_items()[0]["position"]==pos
+                call("review.resolve",id=memo["id"],resolved=True,token=call("review.list",first=0)["token"])
+                wait_view(lambda v:not v["busy"])
+                click(width-17,14)
+                assert app.wait(timeout=12)==0
+                branch,=set(Path("exports").glob("dawlab-*/Base/Base.ardour"))-previous
+                for file,frame,closed in [(branch,pos["frame"],"true"),(saved,40,"false")]:
+                    Path("check-id.lua").write_text("""
+                        local notes=daw.review.list({first=0})
+                        local item=notes.items[notes.total]
+                        assert(item.id=="%s" and item.position.frame==%d and item.resolved==%s)
+                        return item.position.frame
+                    """%(memo["id"],frame,closed))
+                    script=sp.Popen(launch[:3]+[str(file.absolute()),"--live","--lua","/test/check-id.lua"],stdout=sp.PIPE,text=True)
+                    children.append(script)
+                    assert float(script.stdout.readline())==frame
+                    time.sleep(.8)
+                    click(width-17,14)
+                    assert script.wait(timeout=12)==0
+                print("PASS one review ID in independent cuts, changed source IDs, separate status, undo and Lua reopen",flush=True)
                 Path("demo.lua").write_text("""
                     local v=daw.video.snapshot({})
                     assert(v["end"]==960960 and #v.audio==1 and #v.video==2)

@@ -2003,6 +2003,21 @@ impl Surface {
                     json!({"token":{"type":"string","minLength":64,"maxLength":64},"frame":frame,"area":{"type":"array","minItems":4,"maxItems":4,"items":int(0,1000000)},"text":{"type":"string","minLength":1,"maxLength":768}}),
                 ),
                 (
+                    "review.copy_frame",
+                    "Read one open picture note as an opaque local packet for another cut of the same original. No paths, pixels or system clipboard access.",
+                    json!({"id":{"type":"string","minLength":32,"maxLength":32}}),
+                ),
+                (
+                    "review.preview_frame",
+                    "Check a review.copy_frame packet in this linked cut. Returns the local position, note and token. No mutation. Rejects repeated, cropped or missing pictures.",
+                    json!({"packet":{"type":"string","minLength":1,"maxLength":4096}}),
+                ),
+                (
+                    "review.paste_frame",
+                    "Attach one open picture note in this stopped cut. Confirm the same packet, token and position.frame from review.preview_frame. Retains the shared ID, statuses remain local. Undo via edit.undo.",
+                    json!({"packet":{"type":"string","minLength":1,"maxLength":4096},"frame":frame,"token":{"type":"string","minLength":64,"maxLength":64}}),
+                ),
+                (
                     "review.resolve",
                     "Resolve or reopen one existing note at the revision returned by review.list. No media edits. Stopped. Undo via edit.undo.",
                     json!({"token":{"type":"string","minLength":64,"maxLength":64},"id":{"type":"string","minLength":32,"maxLength":32},"resolved":{"type":"boolean"}}),
@@ -2071,6 +2086,8 @@ impl Surface {
                         name,
                         "cue.list"
                             | "review.list"
+                            | "review.copy_frame"
+                            | "review.preview_frame"
                             | "cue.inbox"
                             | "workspace.rta_frame"
                             | "workspace.response_frame"
@@ -2364,7 +2381,7 @@ mod live_catalog {
     #[test]
     fn no_remote_arming_and_strict_live_values() {
         let tools = Surface::Live.catalog();
-        assert_eq!(tools.len(), 397);
+        assert_eq!(tools.len(), 400);
         let bits = json!({"type":"integer","enum":[16,24,32]});
         assert!(Tool::valid_field(&bits, &json!(24)));
         for invalid in [json!(17), json!("24"), json!(24.5)] {
@@ -2468,6 +2485,9 @@ mod live_catalog {
         assert!(patch.validate(&data).is_err());
         let packet = json!({"track":"213","slot":"418","indices":[8,12,24],"values":[0.33,0.5,1.],"held":true});
         assert!(get("review.list").read_only);
+        assert!(get("review.copy_frame").read_only);
+        assert!(get("review.preview_frame").read_only);
+        assert!(!get("review.paste_frame").read_only);
         assert!(!get("review.take").read_only);
         assert!(!get("review.cue").read_only);
         assert!(!get("review.frame").read_only);
