@@ -23,10 +23,12 @@ fn dialog() -> Dialog {
         quality: Some(Quality::High),
         summary: String::new(),
         inspected: None,
+        inspecting: None,
+        picking: None,
         audio: Audio::None,
         channels: Channels::Native,
         width: Width::None,
-        checking_width: false,
+        checking_width: None,
         probing: None,
         start: 0,
         end: 480000,
@@ -288,7 +290,7 @@ fn plan(d: &mut Dialog) -> Arc<Vec<PathBuf>> {
     let Width::Loading(paths) = &d.width else {
         panic!("no channel preview")
     };
-    d.checking_width = true;
+    d.checking_width = Some(gpui::Task::ready(()));
     paths.clone()
 }
 
@@ -348,7 +350,7 @@ fn channel_preview_tracks_selection_identity_and_keeps_rejected_choices_editable
     let current = plan(&mut d);
     assert!(!Arc::ptr_eq(&current, &old));
     assert!(!d.finish_width(&dialog().token, &current, Err("closed".into())));
-    assert!(d.checking_width);
+    assert!(d.checking_width.is_some());
     d.finish_width(
         &token,
         &old,
@@ -402,8 +404,8 @@ fn a_failed_preview_preserves_native_import_and_blocks_only_explicit_channel_con
 
 #[test]
 fn rapid_four_movie_switches_keep_only_the_running_and_latest_requests() {
-    let permit = super::ProbeSlot::claim().unwrap();
-    assert!(super::ProbeSlot::claim().is_none());
+    let permit = super::super::jobs::VIDEO.claim().unwrap();
+    assert!(super::super::jobs::VIDEO.claim().is_none());
     let mut d = dialog();
     d.replace(
         ["a.mkv", "b.mp4", "c.mov", "d.webm"]
@@ -433,13 +435,14 @@ fn rapid_four_movie_switches_keep_only_the_running_and_latest_requests() {
     d.finish_probe(&running, Err("outdated".into()));
     let latest = d.plan_probe().unwrap();
     assert_eq!(latest.upgrade().unwrap().as_ref(), &d.choices[3]);
-    assert!(super::ProbeSlot::claim().is_some());
+    assert!(super::super::jobs::VIDEO.claim().is_some());
     drop(d);
     assert!(latest.upgrade().is_none());
     assert!(previous.upgrade().is_none());
 }
 
 mod bwf;
+mod jobs;
 
 #[test]
 fn ordinary_import_pins_a_completed_preview_without_waiting_for_a_pending_one() {

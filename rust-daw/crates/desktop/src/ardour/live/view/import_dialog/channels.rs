@@ -207,20 +207,19 @@ impl Width {
 
 impl Dialog {
     pub(super) fn selected_paths(&self) -> Vec<PathBuf> {
-        self.choices
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| self.checked.contains(i))
-            .map(|(_, p)| p.clone())
+        let mut selected: Vec<_> = self.checked.iter().copied().collect();
+        selected.sort_unstable();
+        selected
+            .into_iter()
+            .map(|i| self.choices[i].clone())
             .collect()
     }
     pub(super) fn plan_width(&mut self) {
         if self.checked.is_empty() || self.audio.active() || !matches!(self.width, Width::None) {
             return;
         }
-        let paths = self.selected_paths();
-        if paths.iter().all(|p| supported(p)) {
-            self.width = Width::Loading(Arc::new(paths));
+        if self.checked.iter().all(|&i| supported(&self.choices[i])) {
+            self.width = Width::Loading(Arc::new(self.selected_paths()));
         }
     }
     pub(super) fn finish_width(
@@ -232,7 +231,7 @@ impl Dialog {
         if !Arc::ptr_eq(&self.token, token) {
             return false;
         }
-        self.checking_width = false;
+        self.checking_width = None;
         if let Width::Loading(current) = &self.width
             && Arc::ptr_eq(current, request)
         {
@@ -254,28 +253,29 @@ impl Live {
         let Width::Loading(request) = &d.width else {
             return;
         };
-        if d.checking_width {
+        if d.checking_width.is_some() {
             return;
         }
-        d.checking_width = true;
         let token = d.token.clone();
-        let request = request.clone();
         let (rate, start, end) = (d.rate, d.start, d.end);
-        let job = cx.background_spawn(async move {
-            let result = Preview::inspect(&request, rate, start, end).map_err(|e| e.to_string());
-            (request, result)
+        let job = jobs::HEADERS.run(cx, Arc::downgrade(request), move |paths| {
+            Preview::inspect(paths, rate, start, end).map_err(|e| e.to_string())
         });
-        cx.spawn(async move |this, cx| {
-            let (request, result) = job.await;
+        d.checking_width = Some(cx.spawn(async move |this, cx| {
+            let result = job.await;
             let _ = this.update(cx, |v, cx| {
                 if let Some(d) = &mut v.import_dialog
-                    && d.finish_width(&token, &request, result)
+                    && Arc::ptr_eq(&d.token, &token)
                 {
+                    if let Some((request, result)) = result {
+                        d.finish_width(&token, &request, result);
+                    } else {
+                        d.checking_width = None;
+                    }
                     v.refresh_width(cx);
                     cx.notify();
                 }
             });
-        })
-        .detach();
+        }));
     }
 }

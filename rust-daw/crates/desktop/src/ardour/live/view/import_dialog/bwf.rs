@@ -94,11 +94,12 @@ impl Dialog {
             },
             Width::None => {
                 if let Some(path) = self
-                    .choices
+                    .checked
                     .iter()
-                    .enumerate()
-                    .find(|(i, p)| self.checked.contains(i) && !supported(p))
-                    .map(|(_, p)| p)
+                    .copied()
+                    .filter(|&i| !supported(&self.choices[i]))
+                    .min()
+                    .map(|i| &self.choices[i])
                 {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
                     Placement::Error(format!("{name} · нужен WAV или RF64 с меткой BWF"))
