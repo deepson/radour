@@ -12,6 +12,7 @@ import tempfile
 import time
 
 from test_live import Peer
+from dry_trace import inspect as dry_trace
 
 HOST = Path("/kit/GPUI/host")
 LEVELS = [.25, .5]
@@ -30,7 +31,7 @@ def duplicate(source):
 def open_peer(session, live):
     p = Peer.__new__(Peer)
     env = dict(os.environ, DAWLAB_HOST_LIVE="1", DAWLAB_HOST_DATA_HOME=os.environ["XDG_DATA_HOME"])
-    if os.environ.get("TEST_FAULTS") not in ("native", "dry"):
+    if os.environ.get("TEST_FAULTS") not in ("native", "native-late", "dry"):
         env["DAWLAB_WINDOWS_DATA_HOME"] = os.environ["XDG_DATA_HOME"]
     p.p = sp.Popen([HOST/"dawlab-engine", session, "--live" if live else "--verify"], env=env,
                    stdin=sp.PIPE, stdout=sp.PIPE)
@@ -208,7 +209,7 @@ def position(source):
     return xruns, frames
 
 
-def record(session, fault, grouped, source, resume=False):
+def record(session, fault, grouped, source, resume=False, series=None):
     native = bool(fault and fault[0] == "ACE")
     field = "native_audio" if native else "windows_audio"
     if fault:
@@ -238,7 +239,7 @@ def record(session, fault, grouped, source, resume=False):
     if fault:
         inject(hosts[module], sig)
         if resume:
-            assert sig == signal.SIGSTOP and not grouped and module == MODULES[1]
+            assert sig == signal.SIGSTOP and not grouped and module in ("ACE", MODULES[1])
             time.sleep(.025)
             inject(hosts[module], signal.SIGCONT)
             time.sleep(.14)
@@ -293,24 +294,19 @@ def record(session, fault, grouped, source, resume=False):
     path, = [x for x in set(audio.iterdir())-original if x.suffix.lower() == ".wav"]
     data = read_pcm(path)
     assert row["length"] > 24000 and row["offset"] + row["length"] <= len(data), (row, len(data))
-    first = int(data[0]*1048576)
-    assert 1 <= first <= 524287, first
-    discontinuities = []
-    wrong = 0
-    previous = first-1
-    for i, value in enumerate(data):
-        expected = (first-1+i) % 524287 + 1
-        current = value*1048576
-        wrong += current != expected
-        if current != previous%524287 + 1 and len(discontinuities) < 8:
-            discontinuities.append((i, previous, current, expected))
-        previous = current
-    print("Dry PCM check", len(data), "samples", wrong, "wrong", "first jumps", discontinuities,
-          "xruns engine/source", capture_xruns, last_xruns-start_xruns, flush=True)
-    assert not discontinuities and wrong == 0, (wrong, discontinuities)
-    assert capture_xruns == 0 and start_xruns == last_xruns, (capture_xruns, start_xruns, mid_xruns, last_xruns)
-    print("PASS dry WAV", (module, sig.name) if fault else "control", len(data), "samples", "xruns", capture_xruns,
-          "hosts", hosts, "sha256", hashlib.sha256(data).hexdigest(), flush=True)
+    trace = dry_trace(data)
+    trace.update(engine_xruns=capture_xruns, source_xruns=last_xruns-start_xruns,
+                 sha256=hashlib.sha256(data).hexdigest())
+    ok = not trace["events"] and trace["wrong"] == capture_xruns == trace["source_xruns"] == 0
+    print("DRY", json.dumps(dict(trace, ok=ok), sort_keys=True), flush=True)
+    if series is not None:
+        assert not fault
+        series.append(ok)
+    else:
+        assert ok, trace
+    if ok:
+        print("PASS dry WAV", (module, sig.name) if fault else "control", len(data), "samples",
+              "xruns", capture_xruns, "hosts", hosts, "sha256", trace["sha256"], flush=True)
     # Check the auto-saved copy itself, including the recovered processor
     # state, then mute just the new take to compare to the pre-fault mix.
     reopened = open_peer(f, True)
@@ -330,12 +326,12 @@ def exercise(directory, mode):
         raise RuntimeError("private fixture only")
     quantum = os.environ["TEST_QUANTUM"]
     assert int(quantum) in (64, 128, 256, 512, 1024)
-    if mode == "v3-late":
+    if mode in ("v3-late", "native-late"):
         assert int(quantum) <= 512, "25 ms test pulse needs a sufficiently short quantum"
     print("Private JACK quantum", quantum, flush=True)
     if mode == "dry":
         session = duplicate(Path("/examples/Studio/Studio.ardour"))
-    elif mode == "native":
+    elif mode in ("native", "native-late"):
         session = fixture(native=True)
         reference = render(session, native=True)
         directory.mkdir(parents=True, exist_ok=True)
@@ -358,7 +354,18 @@ def exercise(directory, mode):
         sp.run(["pw-link", output, "synthetic-input:input_MONO"], check=True, timeout=5)
         try:
             if mode == "dry":
-                record(session, None, False, source)
+                count = int(os.environ.get("TEST_DRY_TAKES", 1))
+                assert 1 <= count <= 20
+                series = []
+                for i in range(count):
+                    print("RUN dry control", i+1, "of", count, flush=True)
+                    record(session, None, False, source, series=series)
+                assert len(series) == count and all(series), series
+                return
+            if mode == "native-late":
+                saved = record(session, ("ACE", signal.SIGSTOP), False, source, resume=True)
+                assert render(saved, native=True) == reference, "late ACE changed the recovered mix"
+                print("PASS ACE resumed during capture, controls, dry WAV and exact render", flush=True)
                 return
             if mode == "v3-late":
                 saved = record(session, (MODULES[1], signal.SIGSTOP), False, source, resume=True)
