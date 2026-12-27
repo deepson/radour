@@ -78,6 +78,7 @@
 #include "ardour/midi_region.h"
 #include "ardour/midi_source.h"
 #include "ardour/midi_track.h"
+#include "ardour/midi_scene_change.h"
 #include "ardour/smf_source.h"
 #include "ardour/triggerbox.h"
 #include "ardour/route_group.h"
@@ -1476,6 +1477,7 @@ public:
 		if (live) {
 			ops.push_back ("film.sync");
 			ops.push_back ("music.edit");
+			ops.push_back ("location.midi_scene");
 			ops.push_back ("music.expression");
 			ops.push_back ("music.mpe");
 			ops.push_back ("music.mpe_quantize");
@@ -1514,6 +1516,7 @@ public:
 			ops.push_back ("console.instrument");
 			ops.push_back ("console.midi_filter");
 			ops.push_back ("console.midi_chase");
+			ops.push_back ("console.scene_link");
 			ops.push_back ("console.port_hints");
 			ops.push_back ("console.preview");
 			ops.push_back ("console.meter_preferences");

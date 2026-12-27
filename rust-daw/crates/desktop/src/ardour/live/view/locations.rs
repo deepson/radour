@@ -4,10 +4,41 @@
 //! Keep location IDs across owner updates. A draft rejects stale coordinates.
 use super::*;
 use auxiliary::Chrome;
-use daw_control::engine::{Marker, MarkerKind};
+use daw_control::engine::{Marker, MarkerKind, MidiScene};
+
+// Like the GTK marker editor, display channel, bank and program from 1.
+// Zero suppresses the corresponding bank or program message.
+fn read_scene(text: &str) -> Option<MidiScene> {
+    let mut fields = text.split_whitespace();
+    let mut number = |lo, hi| {
+        fields
+            .next()?
+            .parse::<i32>()
+            .ok()
+            .filter(|n| (lo..=hi).contains(n))
+    };
+    let channel = number(1, 16)? - 1;
+    let bank = number(0, 16384)? - 1;
+    let program = number(0, 128)? - 1;
+    fields.next().is_none().then_some(MidiScene {
+        channel,
+        bank,
+        program,
+    })
+}
+
+fn scene_text(scene: &MidiScene) -> String {
+    format!(
+        "{} {} {}",
+        scene.channel + 1,
+        scene.bank + 1,
+        scene.program + 1
+    )
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Field {
+    MidiScene,
     Disc(&'static str),
     Name,
     Start,
@@ -23,6 +54,7 @@ impl Field {
                 .and_then(|d| d.get(key))
                 .cloned()
                 .unwrap_or_default(),
+            Self::MidiScene => m.midi_scene.as_ref().map(scene_text).unwrap_or_default(),
             Self::Name => m.name.clone(),
             Self::Start => m.frame.to_string(),
             Self::End => m.end.to_string(),
@@ -35,7 +67,7 @@ impl Field {
             Self::Start => (n, m.end),
             Self::End => (m.frame, n),
             Self::Length => (m.frame, m.frame.checked_add(n)?),
-            Self::Name | Self::Disc(_) => return None,
+            Self::Name | Self::Disc(_) | Self::MidiScene => return None,
         };
         (a >= 0 && b <= limit && a <= b && (m.kind != MarkerKind::Range || b > a)).then_some((a, b))
     }
@@ -182,12 +214,21 @@ impl Locations {
                     .chain(&m.ranges)
                     .chain(&m.cycle)
                     .chain(&m.punch_range)
-                    .any(|p| same(p, &d.old))
+                    .any(|p| same(p, &d.old) && (d.field != Field::MidiScene || p.kind==MarkerKind::Position))
                 {
                     return false;
                 }
                 cx.notify();
-                if let Field::Disc(key)=d.field {
+                if d.field == Field::MidiScene {
+                    let Some(scene)=read_scene(&d.text) else {
+                        return false;
+                    };
+                    if d.old.midi_scene.as_ref()!=Some(&scene) {
+                        v.send(Action::Music(json!({"op":"location.midi_scene","id":d.old.id,
+                            "channel":scene.channel,"bank":scene.bank,"program":scene.program})));
+                    }
+                    true
+                } else if let Field::Disc(key)=d.field {
                     v.send(Action::Music(json!({"op":"location.cd_text","id":d.old.id,"key":key,"value":d.text.trim()})));
                     true
                 }else if d.field == Field::Name {
@@ -256,7 +297,9 @@ impl Locations {
                     if !text.is_empty()
                         && !text.chars().any(|c| c.is_control())
                         && (matches!(d.field, Field::Name | Field::Disc(_))
-                            || text.bytes().all(|c| c.is_ascii_digit()))
+                            || text.bytes().all(|c| {
+                                c.is_ascii_digit() || (d.field == Field::MidiScene && c == b' ')
+                            }))
                     {
                         if d.replace {
                             d.text.clear()
@@ -352,7 +395,7 @@ impl Locations {
         .border_color(rgb(if draft.is_some() { ui.accent } else { ui.edge }))
         .when(name, |b| b.flex_1())
         .when(!name, |b| {
-            b.w(px(82.))
+            b.w(px(if field == Field::MidiScene { 132. } else { 82. }))
                 .flex_none()
                 .text_center()
                 .font_family("DejaVu Sans Mono")
@@ -442,6 +485,13 @@ impl Locations {
                 },
             ));
         }
+        if m.kind == MarkerKind::Position && (m.configurable || m.midi_scene.is_some()) {
+            let text = m.midi_scene.as_ref().map_or_else(
+                || "Сцена MIDI…".into(),
+                |sc| format!("MIDI · {}", scene_text(sc)),
+            );
+            line = line.child(self.cell(ui, cx, m, Field::MidiScene, text));
+        }
         if m.configurable && m.kind != MarkerKind::Cue {
             for (key, caption, width, on, active) in [
                 (
@@ -463,7 +513,7 @@ impl Locations {
                     continue;
                 }
                 let id = m.id.clone();
-                line = line.child(if active && m.editable {
+                line = line.child(if active && m.editable && m.midi_scene.is_none() {
                     Self::button(ui, cx, caption, width, on, move |v| {
                         v.send(Action::Music(
                             json!({"op":"location.flag","id":id,"flag":key,"enabled":!on}),
@@ -705,6 +755,7 @@ fn same(m: &Marker, old: &Marker) -> bool {
         && m.editable
         && m.name == old.name
         && m.cd_info == old.cd_info
+        && m.midi_scene == old.midi_scene
 }
 impl Render for Locations {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -758,6 +809,8 @@ impl Render for Locations {
         let status = if let Some(d) = self.draft.as_ref() {
             if d.error {
                 "Проверьте значение и границы. Если метка изменилась, нажмите Esc и выберите её заново."
+            } else if d.field == Field::MidiScene {
+                "Сцена MIDI   ·   канал 1–16   банк 0–16384   программа 0–128   ·   Разделяйте пробелом. 0 пропускает команду, два нуля снимают сцену."
             } else if matches!(d.field, Field::Disc(_)) {
                 "Сведения о CD   ·   Enter применить   ·   Esc отменить"
             } else if d.field == Field::Name {
@@ -810,5 +863,38 @@ impl Render for Locations {
                     ),
             );
         body
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{read_scene, scene_text};
+
+    #[test]
+    fn marker_scene_numbers_match_gtk() {
+        for (value, ch, bank, program) in [
+            ("1 0 0", 0, -1, -1),
+            ("16 16384 128", 15, 16383, 127),
+            ("13 259 11", 12, 258, 10),
+        ] {
+            let patch = read_scene(value).unwrap();
+            assert_eq!(
+                (patch.channel, patch.bank, patch.program),
+                (ch, bank, program)
+            );
+            assert_eq!(scene_text(&patch), value);
+        }
+        for bad in [
+            "",
+            "13",
+            "0 1 1",
+            "17 0 1",
+            "1 0 129",
+            "1 16385 128",
+            "1 2 3 4",
+            "1 -1 0",
+        ] {
+            assert!(read_scene(bad).is_none());
+        }
     }
 }

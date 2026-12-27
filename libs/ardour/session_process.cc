@@ -90,8 +90,6 @@ Session::process (pframes_t nframes)
 		_silent = false;
 	}
 
-	samplepos_t transport_at_start = _transport_sample;
-
 	setup_thread_local_variables ();
 
 	if (non_realtime_work_pending()) {
@@ -172,18 +170,6 @@ Session::process (pframes_t nframes)
 
 	_engine.main_thread()->drop_buffers ();
 
-	/* deliver MIDI clock. Note that we need to use the transport sample
-	 * position at the start of process(), not the value at the end of
-	 * it. We may already have ticked() because of a transport state
-	 * change, for example.
-	 */
-
-	try {
-		_scene_changer->run (transport_at_start, transport_at_start + nframes);
-	} catch (...) {
-		/* don't bother with a message */
-	}
-
 	SendFeedback (); /* EMIT SIGNAL */
 }
 
@@ -217,6 +203,12 @@ Session::no_roll (pframes_t nframes)
 	// need ordinary process cycles before the first offline callback.
 	if (cold_export_waiting ()) {
 		return 0;
+	}
+
+	/* A stopped locate queues the new bank and program via AsyncMIDIPort.
+	 * Publish those events before a route reads its monitored input. */
+	if (auto out = scene_output_port ()) {
+		out->flush_buffers (nframes);
 	}
 	std::shared_ptr<GraphChain> graph_chain = _graph_chain;
 	if (graph_chain) {
@@ -262,6 +254,20 @@ Session::process_routes (pframes_t nframes, bool& need_butler)
 	}
 
 	_global_locate_pending = locate_pending();
+
+	/* Deliver Scene out before any dependent MIDI input is read. Each
+	 * subcycle covers its own half-open range, not the whole JACK cycle.
+	 * During latency preroll the transport position does not advance. */
+	if (!_remaining_latency_preroll && end_sample > start_sample) {
+		try {
+			_scene_changer->run (start_sample, end_sample);
+			if (auto out = scene_output_port ()) {
+				out->flush_buffers (nframes);
+			}
+		} catch (...) {
+			/* Keep the process callback running if delivery fails. */
+		}
+	}
 
 	std::shared_ptr<GraphChain> graph_chain = _graph_chain;
 	if (graph_chain) {

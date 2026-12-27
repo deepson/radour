@@ -39,6 +39,7 @@
 		}
 		std::sort (result.begin (),result.end ());
 		if (input && type==DataType::MIDI && session.vkbd_output_port ()) result.push_back (virtual_port);
+		if (input && type==DataType::MIDI && session.scene_output_port ()) result.push_back (scene_port);
 		return result;
 	}
 

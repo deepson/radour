@@ -19,10 +19,10 @@ fn binding(k: &str) -> Option<usize> {
     KEYS.iter().zip(RU).position(|(&a, b)| a == k || b == k)
 }
 pub(super) fn caption(name: &str) -> String {
-    if name == PORT {
-        TITLE.into()
-    } else {
-        name.into()
+    match name {
+        PORT => TITLE.into(),
+        "Scene out" => "Сцены MIDI · Scene out".into(),
+        _ => name.into(),
     }
 }
 

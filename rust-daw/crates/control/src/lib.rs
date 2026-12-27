@@ -89,6 +89,11 @@ impl Surface {
                     json!({}),
                 ),
                 (
+                    "location.midi_scene",
+                    "Set an Ardour position marker's Scene out change on stopped transport. MIDI channel 0..15, bank (MSB*128+LSB) 0..16383 and program 0..127. -1 omits a message. Set both to -1 to remove the scene and keep the marker.",
+                    json!({"id":id,"channel":int(0,15),"bank":int(-1,16383),"program":int(-1,127)}),
+                ),
+                (
                     "location.add",
                     "Add an Ardour position (equal start/end) or range in session samples. Get IDs from music.snapshot.",
                     json!({"start":frame,"end":frame,"name":{"type":"string","minLength":1,"maxLength":128}}),
@@ -1210,6 +1215,11 @@ impl Surface {
                     "console.parameter",
                     "Set a writable effect control using a normalized interface value.",
                     json!({"route":id,"slot":id,"index":int(0,65535),"value":{"type":"number","minimum":0,"maximum":1}}),
+                ),
+                (
+                    "console.scene_link",
+                    "Connect Ardour Scene out to a track MIDI input or disconnect it. Channel is the zero-based port, not the MIDI channel. Stopped, internal only, undoable, no auto-monitoring.",
+                    json!({"route":id,"channel":int(0,255),"enabled":{"type":"boolean"}}),
                 ),
                 (
                     "console.keyboard_link",
@@ -2337,7 +2347,7 @@ mod live_catalog {
     #[test]
     fn no_remote_arming_and_strict_live_values() {
         let tools = Surface::Live.catalog();
-        assert_eq!(tools.len(), 392);
+        assert_eq!(tools.len(), 394);
         let bits = json!({"type":"integer","enum":[16,24,32]});
         assert!(Tool::valid_field(&bits, &json!(24)));
         for invalid in [json!(17), json!("24"), json!(24.5)] {
@@ -2346,6 +2356,20 @@ mod live_catalog {
 
         assert!(tools.iter().all(|t| !t.name.starts_with("take.")));
         let get = |name: &str| tools.iter().find(|t| t.name == name).unwrap();
+        let scene = get("location.midi_scene");
+        let patch = json!({"id":"100","channel":15,"bank":16383,"program":127});
+        assert!(scene.validate(&patch).is_ok());
+        for (field, bad) in [
+            ("channel", 16),
+            ("channel", -1),
+            ("bank", -2),
+            ("bank", 16384),
+            ("program", 128),
+        ] {
+            let mut invalid = patch.clone();
+            invalid[field] = json!(bad);
+            assert!(scene.validate(&invalid).is_err());
+        }
         let view = get("workspace.midi_view");
         assert!(view.validate(&json!({"kind":"sysex","channel":-1})).is_ok());
         assert!(view.validate(&json!({"kind":"cc","channel":16})).is_err());

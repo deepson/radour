@@ -753,6 +753,9 @@ pub struct Strip {
     pub midi_outputs: u32,
     #[serde(default)]
     pub midi_patch: Vec<(u32, String, u32)>,
+    /// Session-owned Scene out only. Never expose a device name here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scene_inputs: Vec<u32>,
     #[serde(default, skip_serializing)]
     pub midi_external_in: Vec<(u32, String)>,
     #[serde(default, skip_serializing)]
@@ -825,7 +828,15 @@ pub enum MarkerKind {
     Section,
 }
 #[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
+pub struct MidiScene {
+    pub channel: i32,
+    pub bank: i32,
+    pub program: i32,
+}
+#[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
 pub struct Marker {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub midi_scene: Option<MidiScene>,
     #[serde(default)]
     pub cd_info: Option<std::collections::BTreeMap<String, String>>,
     #[serde(default)]
@@ -1089,6 +1100,7 @@ impl Music {
                         && l.io_processors.iter().all(|p| r.io_processors.iter().any(|q| p.same_saved(q)))
                         && l.patch == r.patch
                         && l.midi_patch == r.midi_patch
+                        && l.scene_inputs == r.scene_inputs
                         && l.midi_inputs == r.midi_inputs
                         && l.midi_outputs == r.midi_outputs
                         && (l.lane_driven(2) || l.mute == r.mute)
@@ -1702,6 +1714,7 @@ impl Engine {
                 | "console.instrument"
                 | "console.midi_filter"
                 | "console.midi_chase"
+                | "console.scene_link"
                 | "console.patch_bank"
                 | "console.pin_memory"
                 | "console.pin_ports"
@@ -1737,7 +1750,9 @@ impl Engine {
         {
             return Err(Error::Rejected {
                 code: match op {
-                    "console.midi_filter" | "console.midi_chase" => "unsupported_midi_event",
+                    "console.midi_filter" | "console.midi_chase" | "console.scene_link" => {
+                        "unsupported_midi_event"
+                    }
                     _ => "unsupported_pin_map",
                 }
                 .into(),
@@ -1763,7 +1778,11 @@ impl Engine {
     }
     pub fn music_edit(&mut self, v: &Version, edit: Value) -> Result<Snapshot> {
         if let Some(
-            op @ ("music.expression" | "music.program" | "music.mpe" | "music.mpe_quantize"),
+            op @ ("location.midi_scene"
+            | "music.expression"
+            | "music.program"
+            | "music.mpe"
+            | "music.mpe_quantize"),
         ) = edit["op"].as_str()
             && !self.hello().ops.iter().any(|name| name == op)
         {
@@ -2216,12 +2235,17 @@ fi
                         Err(Error::Rejected { code, version }) if code == "unsupported_pin_map" && version == v));
                     assert_eq!(e.next, 2);
                 }
-                for op in ["console.midi_filter", "console.midi_chase"] {
+                for op in [
+                    "console.midi_filter",
+                    "console.midi_chase",
+                    "console.scene_link",
+                ] {
                     assert!(matches!(e.console_edit(&v,json!({"op":op})),
                         Err(Error::Rejected { code, version }) if code == "unsupported_midi_event" && version == v));
                     assert_eq!(e.next, 2);
                 }
                 for op in [
+                    "location.midi_scene",
                     "music.expression",
                     "music.program",
                     "music.mpe",
