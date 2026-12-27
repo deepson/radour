@@ -248,7 +248,7 @@ Json music () const {
 	auto mode=session.config.get_record_mode ();
 	return {{"properties",properties ()},{"punch_in",session.config.get_punch_in ()}, {"punch_out",session.config.get_punch_out ()},
 	        {"auto_input",session.config.get_auto_input ()}, {"session_monitor",int (session.config.get_session_monitoring ())}, {"record_mode",mode==RecLayered ? "layered" : mode==RecSoundOnSound ? "sound_on_sound" : "replace"},
-	        {"bpm", tempo.quarter_notes_per_minute ()}, {"tempos", tempos}, {"meter", {meter.divisions_per_bar (), meter.note_value ()}},
+	        {"patterns", pattern_snapshot ()}, {"bpm", tempo.quarter_notes_per_minute ()}, {"tempos", tempos}, {"meter", {meter.divisions_per_bar (), meter.note_value ()}},
 	        {"simple", map->n_tempos () == 1 && map->n_meters () == 1 && tempo.note_type () == 4},
 	        {"output_db",session.master_volume () ? Json (accurate_coefficient_to_dB (session.master_volume ()->get_value ())) : Json (nullptr)},
             {"output_post",session.master_out () && session.master_out ()->volume_applies_to_output ()},
@@ -374,6 +374,7 @@ void make_midi_region (Json const& a, uint64_t& revision) {
 #include "session_options.inc.h"
 #include "mpe.inc.h"
 #include "note_batch.inc.h"
+#include "patterns.inc.h"
 #include "section.inc.h"
 #include "midi_clips.inc.h"
 #include "midi_expression.inc.h"
@@ -426,6 +427,7 @@ void music_edit (Json const& a, uint64_t& revision) {
 	}
 	if (a["op"].get<std::string> ().rfind ("session.",0)==0) return settings_edit (a,revision);
 	if (a["op"] == "arrangement.edit") return arrangement_edit (a,revision);
+	if (a["op"] == "music.pattern_store") return pattern_store (a, revision);
 	if (a["op"] == "music.region") return make_midi_region (a, revision);
 	if (a["op"]=="music.transfer" || a["op"]=="music.trim" || a["op"]=="music.split" ||
 	    a["op"]=="music.delete" || a["op"]=="music.flag" || a["op"]=="music.rename") {
@@ -523,6 +525,7 @@ void music_edit (Json const& a, uint64_t& revision) {
 	std::shared_ptr<MidiRegion> clip;
 	midi_regions ([&] (auto, auto c) { if (a["clip"] == c->id ().to_s ()) clip = c; });
 	require (clip && !clip->locked () && clip->midi_source ()->writable () && clip->model (), "protected_clip");
+	if (a["op"]=="music.sequence") return sequence (a, clip, revision);
 	if (a["op"]=="music.notes" || a["op"]=="music.quantize" || a["op"]=="music.mpe" || a["op"]=="music.mpe_quantize")
 		return note_batch (a,clip,revision);
 	auto m = clip->model ();

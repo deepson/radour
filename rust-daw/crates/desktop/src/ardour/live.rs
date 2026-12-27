@@ -1530,6 +1530,8 @@ impl Desk {
                 | "music.mpe_quantize"
                 | "music.quantize"
                 | "music.notes"
+                | "music.pattern_store"
+                | "music.sequence"
                 | "music.change"
                 | "music.remove"
                 | "music.bus"
@@ -1947,6 +1949,11 @@ fn edit_hint(code: &str) -> Option<&'static str> {
         "mpe_occupied" => "В этом месте канал MPE занят другой нотой или её событиями",
         "mpe_resolution" => "Две точки MPE попадут в один тик. Увеличьте длину ноты",
         "note_conflict" | "ambiguous_note" => "Исходная нота изменилась. Выберите её заново",
+        "pattern_conflict" => "Паттерн изменился или сохранён в другом формате",
+        "invalid_pattern" => "Проверьте параметры ряда и длину раздела",
+        "empty_pattern" => "В разделе нет шагов с нотами",
+        "pattern_tail" => "Конец раздела обрезает ноту. Увеличьте длину раздела",
+        "pattern_limit" => "За одну операцию можно вставить до 1024 нот",
         "note_overlap" => "Перекрытие нот одной высоты и канала",
         "outside_clip" => "Ноты выходят за границу MIDI-региона",
         "release_velocity" => "Сохраните исходную скорость отпускания ноты",

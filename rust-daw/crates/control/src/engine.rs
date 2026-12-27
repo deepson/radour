@@ -981,8 +981,13 @@ pub struct SessionProperties {
     pub file: String,
     pub bits: u8,
 }
+pub type Pattern = Vec<Vec<u16>>;
+
 #[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
 pub struct Music {
+    /// Eight session banks, None means stored in an unsupported format.
+    #[serde(default)]
+    pub patterns: Vec<Option<Pattern>>,
     // Local worker configuration. Never include a prefix path in Lua/MCP replies.
     #[serde(default, skip_serializing)]
     pub windows_prefix: Option<PathBuf>,
@@ -1152,6 +1157,7 @@ impl Music {
             && self.meter == b.meter
             && self.simple == b.simple
             && self.scenes == b.scenes
+            && self.patterns == b.patterns
             && self.clips == b.clips
             && self.buses.len() == b.buses.len()
             && self
@@ -1754,6 +1760,8 @@ impl Engine {
         if let Some(
             op @ ("location.midi_scene"
             | "music.expression"
+            | "music.pattern_store"
+            | "music.sequence"
             | "music.program"
             | "music.mpe"
             | "music.mpe_quantize"),
@@ -2226,6 +2234,8 @@ fi
                 for op in [
                     "location.midi_scene",
                     "music.expression",
+                    "music.pattern_store",
+                    "music.sequence",
                     "music.program",
                     "music.mpe",
                     "music.mpe_quantize",
