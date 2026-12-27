@@ -63,6 +63,95 @@ pub enum DurationChange {
     Shorter,
 }
 
+/// One measured programme length and LUFS-I, with no inferred peak or
+/// short-term data. Use the same channel layout and meter for both inputs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MeasuredLevel {
+    pub frames: u64,
+    pub integrated_lufs: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct LevelTrim {
+    pub frames: u64,
+    pub integrated_lufs: f64,
+    pub gain_db: f64,
+}
+
+/// Relative comparison without a peak constraint. Deltas are B minus A.
+/// The video difference is absent when there is no exact editing frame rate.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct LevelMatch {
+    pub rate: u32,
+    pub fps: Option<[u32; 2]>,
+    pub a: LevelTrim,
+    pub b: LevelTrim,
+    pub target_lufs: f64,
+    pub delta_lu: f64,
+    pub change: DurationChange,
+    pub delta_samples: i64,
+    pub delta_ms: f64,
+    pub delta_video_frames: Option<i64>,
+}
+
+/// Match two integrated readings by attenuation only. For a true peak
+/// ceiling and post-render verification use [plan] with full reports.
+pub fn match_levels(
+    rate: u32,
+    a: MeasuredLevel,
+    b: MeasuredLevel,
+    fps: Option<[u32; 2]>,
+) -> Result<LevelMatch, ComparisonError> {
+    use ComparisonError::*;
+    if fps.is_some_and(|[n, d]| n == 0 || d == 0) {
+        return Err(InvalidFrameRate);
+    }
+    for (take, level) in [(Take::A, a), (Take::B, b)] {
+        if !(8000..=384000).contains(&rate) || !level.integrated_lufs.is_finite() {
+            return Err(InvalidReport(take));
+        }
+        if level.frames < u64::from((4 * rate + 5) / 10) {
+            return Err(TooShort(take));
+        }
+        if level.integrated_lufs < -70.0 {
+            return Err(TooQuiet(take));
+        }
+    }
+    // Subtract before converting. Even durations above 2^53 can differ by
+    // one sample. The largest numerator here uses 64 + 32 bits.
+    let delta = i128::from(b.frames) - i128::from(a.frames);
+    let delta_samples = i64::try_from(delta).map_err(|_| DurationOverflow)?;
+    let delta_video_frames = if let Some([num, den]) = fps {
+        let denominator = i128::from(rate) * i128::from(den);
+        let rounded = (delta.abs() * i128::from(num) + denominator / 2) / denominator;
+        Some(i64::try_from(delta.signum() * rounded).map_err(|_| DurationOverflow)?)
+    } else {
+        None
+    };
+    let target_lufs = a.integrated_lufs.min(b.integrated_lufs);
+    let trim = |input: MeasuredLevel| LevelTrim {
+        frames: input.frames,
+        integrated_lufs: input.integrated_lufs,
+        gain_db: target_lufs - input.integrated_lufs,
+    };
+    Ok(LevelMatch {
+        rate,
+        fps,
+        a: trim(a),
+        b: trim(b),
+        target_lufs,
+        delta_lu: b.integrated_lufs - a.integrated_lufs,
+        change: match delta_samples {
+            0 => DurationChange::Equal,
+            1.. => DurationChange::Longer,
+            _ => DurationChange::Shorter,
+        },
+        delta_samples,
+        delta_ms: delta_samples as f64 * 1000.0 / f64::from(rate),
+        delta_video_frames,
+    })
+}
+
 /// Original measurements and total trim. Multiply every channel by
 /// gain_linear once, in f64, then round the product to f32 for playback.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -190,10 +279,6 @@ pub fn plan(
     ceiling_dbtp: Option<f64>,
 ) -> Result<ComparisonPlan, ComparisonError> {
     use ComparisonError::*;
-    let [num, den] = fps;
-    if num == 0 || den == 0 {
-        return Err(InvalidFrameRate);
-    }
     if ceiling_dbtp.is_some_and(|v| !v.is_finite()) {
         return Err(InvalidCeiling);
     }
@@ -208,23 +293,13 @@ pub fn plan(
     let mut a = read(Take::A, a)?;
     let mut b = read(Take::B, b)?;
 
-    // Subtract before converting. Even durations above 2^53 can differ by
-    // one sample. The largest numerator here uses 64 + 32 bits.
-    let delta = i128::from(b.frames) - i128::from(a.frames);
-    let delta_samples = i64::try_from(delta).map_err(|_| DurationOverflow)?;
-    let denominator = i128::from(rate) * i128::from(den);
-    let rounded = (delta.abs() * i128::from(num) + denominator / 2) / denominator;
-    let delta_video_frames =
-        i64::try_from(delta.signum() * rounded).map_err(|_| DurationOverflow)?;
-    let change = match delta_samples {
-        0 => DurationChange::Equal,
-        1.. => DurationChange::Longer,
-        _ => DurationChange::Shorter,
+    let level = |take: TakePlan| MeasuredLevel {
+        frames: take.frames,
+        integrated_lufs: take.integrated_lufs,
     };
-
-    let quieter = a.integrated_lufs.min(b.integrated_lufs);
-    a.gain_db = quieter - a.integrated_lufs;
-    b.gain_db = quieter - b.integrated_lufs;
+    let balance = match_levels(rate, level(a), level(b), Some(fps))?;
+    a.gain_db = balance.a.gain_db;
+    b.gain_db = balance.b.gain_db;
     let peak = (a.true_peak_dbtp + a.gain_db).max(b.true_peak_dbtp + b.gain_db);
     let common_gain_db = match ceiling_dbtp {
         // Small shared margin for rounding the products to f32. It is not
@@ -232,7 +307,7 @@ pub fn plan(
         Some(limit) if peak > limit => limit - peak - 0.00001,
         _ => 0.0,
     };
-    let target_lufs = quieter + common_gain_db;
+    let target_lufs = balance.target_lufs + common_gain_db;
     if target_lufs <= -70.0 {
         return Err(TargetBelowGate);
     }
@@ -246,10 +321,10 @@ pub fn plan(
         fps,
         a,
         b,
-        change,
-        delta_samples,
-        delta_ms: delta_samples as f64 * 1000.0 / f64::from(rate),
-        delta_video_frames,
+        change: balance.change,
+        delta_samples: balance.delta_samples,
+        delta_ms: balance.delta_ms,
+        delta_video_frames: balance.delta_video_frames.ok_or(InvalidFrameRate)?,
         target_lufs,
         common_gain_db,
         ceiling_dbtp,

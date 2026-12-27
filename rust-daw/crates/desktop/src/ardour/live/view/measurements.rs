@@ -10,6 +10,8 @@ use daw_control::engine::Loudness;
 use serde::Deserialize;
 use std::sync::mpsc::{self, Receiver};
 
+mod comparison;
+
 const WIDTH: usize = 800;
 const HEIGHT: usize = 200;
 #[derive(Deserialize)]
@@ -71,6 +73,7 @@ pub(super) struct Measurements {
     request: Option<Receiver<Result<Value, String>>>,
     report: Option<Report>,
     error: Option<String>,
+    fps: Option<[u32; 2]>,
     generation: u64,
     tab: usize,
     log: bool,
@@ -85,6 +88,9 @@ impl Measurements {
         o["tab"] = json!(self.tab);
         o["logarithmic"] = json!(self.log);
         o["rectified"] = json!(self.rect);
+        o["comparison"] = self
+            .comparison(revision)
+            .map_or(Value::Null, |v| v.status());
         if let Some(r) = &self.report {
             o["stale"] = json!(r.revision != revision);
             o["rows"]=json!(r.rows.iter().map(|t|json!({"track":t.track,"region":t.region,"start":t.start,"end":t.end,"name":t.name,"levels":t.levels,"channels":t.peaks.len(),"checks":export::checks(&t.levels)})).collect::<Vec<_>>());
@@ -100,8 +106,10 @@ impl Measurements {
             self.request = None;
             self.report = None;
             self.error = None;
+            self.fps = None;
             return;
         }
+        self.fps = s.and_then(|s| comparison::film_rate(s.film.as_deref()?, s.model.rate));
         if let Some(rx) = &self.request {
             let reply = match rx.try_recv() {
                 Ok(v) => v,
@@ -444,29 +452,32 @@ impl WindowReport {
         let mut bottom = pack().h(px(27.)).w_full().flex_none().px_1().pr(px(19.));
         if let Some(r) = &m.report {
             let mut tabs = pack().h(px(24.)).w_full().flex_none();
+            let pair = m.comparison(s.snap.version.revision);
             for (i, t) in r.rows.iter().enumerate() {
+                let caption = if pair.is_some() {
+                    format!("{}  {}", if i == 0 { "A" } else { "B" }, t.name)
+                } else {
+                    format!("{}  {}", i + 1, t.name)
+                };
                 tabs = tabs.child(
-                    Self::button(
-                        ui,
-                        cx,
-                        format!("{}  {}", i + 1, t.name),
-                        i == m.tab,
-                        move |v| {
-                            if v.measurements
-                                .report
-                                .as_ref()
-                                .is_some_and(|r| i < r.rows.len())
-                            {
-                                v.measurements.tab = i;
-                            }
-                        },
-                    )
+                    Self::button(ui, cx, caption, i == m.tab, move |v| {
+                        if v.measurements
+                            .report
+                            .as_ref()
+                            .is_some_and(|r| i < r.rows.len())
+                        {
+                            v.measurements.tab = i;
+                        }
+                    })
                     .flex_1()
                     .min_w_0()
                     .truncate(),
                 );
             }
             root = root.child(tabs);
+            if let Some(pair) = pair {
+                root = root.child(pair.view(ui, m.tab));
+            }
             let t = &r.rows[m.tab];
             let levels = &t.levels;
             root = root.child(
