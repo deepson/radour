@@ -80,7 +80,7 @@ void advance_export (bool cancel=false) {
     if (!delivery) return;
     auto& job=*delivery;
     auto status=job.status;
-    if (status->running () && (cancel || windows_host_failed ())) status->abort ();
+    if (status->running () && (cancel || windows_host_failed () || native_host_failed ())) status->abort ();
     if (status->running ()) {
         auto done=samplecnt_t (status->processed_samples);
         export_result["done"]=std::max<samplecnt_t> (0,std::min (done,job.frames));
@@ -93,6 +93,9 @@ void advance_export (bool cancel=false) {
     if (windows_host_failed ()) {
         export_result["state"]="failed";
         export_result["reason"]="windows_host_failed";
+    } else if (native_host_failed ()) {
+        export_result["state"]="failed";
+        export_result["reason"]="native_host_failed";
     } else if (status->errors ()) export_result["state"]="failed";
     else if (cancel || status->aborted ()) export_result["state"]="cancelled";
     else {

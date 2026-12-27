@@ -1316,8 +1316,11 @@ impl Live {
                     cx.notify();
                 }
                 Event::Meter(levels, observed_at) => {
-                    if self.host.audio != levels.windows_audio {
+                    if self.host.audio != levels.windows_audio
+                        || self.host.native_audio != levels.native_audio
+                    {
                         self.host.audio = levels.windows_audio;
+                        self.host.native_audio = levels.native_audio;
                         cx.notify();
                     }
                     if let Some(frame) = levels.spectrum_trace

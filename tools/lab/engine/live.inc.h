@@ -512,6 +512,7 @@ void connect_click () {
 			return session.have_rec_enabled_track ();
 		}, "record arm timeout");
 		prepare_recovery ();
+		native_audio.recording.store (true);
 		Config->set_stop_at_session_end (out);
 		if (counting || record_lead) {
 			// These two libardour commands enable record and write pending
@@ -616,6 +617,7 @@ void connect_click () {
 			tracks=session.get_tracks ();
 		}
 		capture.reset ();
+		native_audio.recording.store (false);
 		midi_writer.reset ();
 		if (end>0) extend_range (session.locations ()->session_range_location (),end);
 		file.save (session,true);

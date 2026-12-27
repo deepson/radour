@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Real libardour capture, Windows VST and export in test_windows_gpui's private namespaces."""
+"""Real libardour capture, Windows VST, ACE and export in private namespaces."""
 import array
 import hashlib
 import json
@@ -17,6 +17,7 @@ HOST = Path("/kit/GPUI/host")
 LEVELS = [.25, .5]
 FRAMES = 768000
 MODULES = ("ClickProbe.dll", "ClickProbe3.vst3")
+ACE = "urn:ardour:a-reverb"
 
 
 def duplicate(source):
@@ -28,8 +29,10 @@ def duplicate(source):
 
 def open_peer(session, live):
     p = Peer.__new__(Peer)
-    p.p = sp.Popen([HOST/"dawlab-engine", session, "--live" if live else "--verify"],
-                   env=dict(os.environ, DAWLAB_HOST_LIVE="1", DAWLAB_WINDOWS_DATA_HOME=os.environ["XDG_DATA_HOME"]),
+    env = dict(os.environ, DAWLAB_HOST_LIVE="1", DAWLAB_HOST_DATA_HOME=os.environ["XDG_DATA_HOME"])
+    if os.environ.get("TEST_FAULTS") not in ("native", "dry"):
+        env["DAWLAB_WINDOWS_DATA_HOME"] = os.environ["XDG_DATA_HOME"]
+    p.p = sp.Popen([HOST/"dawlab-engine", session, "--live" if live else "--verify"], env=env,
                    stdin=sp.PIPE, stdout=sp.PIPE)
     p.n = p.rev = 0
     p.token = ""
@@ -43,34 +46,43 @@ def master(p):
     return next(row for row in p.call("music.snapshot")["console"] if row["name"] == "Master")
 
 
-def slots(p):
+def slots(p, native=False):
+    if native:
+        return [s for s in master(p)["slots"] if s["uri"] == ACE]
     return [s for s in master(p)["slots"] if s["windows"]]
 
 
-def levels(p):
-    return [s["controls"][0]["value"] for s in slots(p)]
+def levels(p, native=False):
+    return [s["controls"][0]["value"] for s in slots(p, native)]
 
 
-def set_gain(p, index, value):
-    item = slots(p)[index]
+def set_gain(p, index, value, native=False):
+    item = slots(p, native)[index]
     p.call("console.edit", dict(op="console.value", route=master(p)["id"], slot=item["id"],
                                 index=item["controls"][0]["index"], value=value))
     deadline = time.monotonic() + 1
-    while levels(p)[index] != value:
-        assert time.monotonic() < deadline, (index, value, slots(p))
+    while levels(p, native)[index] != value:
+        assert time.monotonic() < deadline, (index, value, slots(p, native))
         time.sleep(.025)
 
 
-def fixture():
+def fixture(native=False):
     session = duplicate(Path("/examples/Studio/Studio.ardour"))
     p = open_peer(session, True)
-    effects = p.call("music.snapshot")["effects"]
-    for fmt in ("Windows VST2", "Windows VST3"):
-        effect, = [e for e in effects if e.get("format") == fmt]
-        p.call("console.edit", dict(op="console.insert", route=master(p)["id"], uri=effect["uri"], post=False))
+    if native:
+        assert "native_audio" not in p.call("transport.status")
+        uris = [ACE, ACE]
+    else:
+        effects = p.call("music.snapshot")["effects"]
+        uris = []
+        for fmt in ("Windows VST2", "Windows VST3"):
+            effect, = [e for e in effects if e.get("format") == fmt]
+            uris.append(effect["uri"])
+    for uri in uris:
+        p.call("console.edit", dict(op="console.insert", route=master(p)["id"], uri=uri, post=False))
     for i, value in enumerate(LEVELS):
-        set_gain(p, i, value)
-    assert levels(p) == LEVELS, levels(p)
+        set_gain(p, i, value, native)
+    assert levels(p, native) == LEVELS, levels(p, native)
     p.call("session.save")
     p.close()
     return session
@@ -96,6 +108,27 @@ def targets(grouped):
             continue
     assert set(result) == set(MODULES) and len(set(result.values())) == (1 if grouped else 2), result
     return result
+
+
+def native_targets(p):
+    # Never accept a PID from argv or a session. Exactly two workers in this
+    # fixture must belong to this particular child engine in the private PID ns.
+    assert Path(__file__) == Path("/winhost/faults.py") and Path.cwd() == Path("/test")
+    assert os.environ["HOME"] == "/test/home" and not Path("/dev/snd").exists()
+    worker = HOST/"dawlab-native-worker"
+    assert Path("/proc/1/root/kit/GPUI/host/dawlab-native-worker").samefile(worker)
+    parent = Path("/proc", str(p.p.pid))
+    assert (parent/"exe").samefile(HOST/"dawlab-engine")
+    ids = set()
+    for children in (parent/"task").glob("*/children"):
+        try:
+            ids.update(map(int, children.read_text().split()))
+        except FileNotFoundError:
+            pass
+    ids = [pid for pid in sorted(ids) if Path("/proc", str(pid), "exe").exists()
+           and Path("/proc", str(pid), "exe").samefile(worker)]
+    assert len(ids) == 2, ids
+    return {"ACE": ids[0], "neighbor": ids[1]}
 
 
 def inject(pid, sig):
@@ -129,15 +162,15 @@ def read_pcm(path):
     return array.array("f", data)
 
 
-def render(session, fault=None, grouped=False, pause=False):
+def render(session, fault=None, grouped=False, pause=False, native=False):
     f = duplicate(session)
     p = open_peer(f, False)
-    assert levels(p) == LEVELS, levels(p)
+    assert levels(p, native) == LEVELS, levels(p, native)
     if pause:
         fault = (MODULES[0], signal.SIGSTOP)
     if fault:
         module, sig = fault
-        pid = targets(grouped)[module]
+        pid = (native_targets(p) if native else targets(grouped))[module]
     job = p.call("export.start", dict(start=0, end=FRAMES, format="wav", bits=32, normalize=False,
                                       dither=False, peak=-1., label="Fault", routes=[]))
     sent = 0
@@ -155,7 +188,8 @@ def render(session, fault=None, grouped=False, pause=False):
     if pause:
         assert sent, job
     elif fault:
-        assert sent and job["state"] == "failed" and job.get("reason") == "windows_host_failed", (sent, job)
+        reason = "native_host_failed" if native else "windows_host_failed"
+        assert sent and job["state"] == "failed" and job.get("reason") == reason, (sent, job)
         assert not job.get("files") and not (f.parent/"export/Fault").exists(), job
         print("PASS export rejected", module, sig.name, sent, job["reason"], flush=True)
         close_faulted(p, pid, sig, grouped)
@@ -175,16 +209,18 @@ def position(source):
 
 
 def record(session, fault, grouped, source):
+    native = bool(fault and fault[0] == "ACE")
+    field = "native_audio" if native else "windows_audio"
     if fault:
         module, sig = fault
     f = duplicate(session)
     audio = f.parent/"interchange/Studio/audiofiles"
     original = set(audio.iterdir())
     p = open_peer(f, True)
-    assert levels(p) == (LEVELS if fault else [])
+    assert levels(p, native) == (LEVELS if fault else [])
     before = p.call("session.regions")
     port, = p.call("live.ports")["inputs"]
-    hosts = targets(grouped) if fault else {}
+    hosts = native_targets(p) if native else targets(grouped) if fault else {}
     p.call("transport.seek", 0)
     start_xruns, start_frame = position(source)
     assert p.call("take.start", port, 0)["transport"]["recording"]
@@ -192,7 +228,9 @@ def record(session, fault, grouped, source):
     middle = p.call("transport.status")
     assert middle["recording"] and middle["sample"] > 0
     if fault:
-        counts = middle["windows_audio"]
+        counts = middle[field]
+        if native:
+            assert counts["instances"] == 2, counts
         assert counts["failed"] == 0, counts
     else:
         assert "windows_audio" not in middle
@@ -203,7 +241,7 @@ def record(session, fault, grouped, source):
     end = p.call("transport.status")
     assert end["recording"] and end["sample"] > middle["sample"] + 12000
     if fault:
-        after = end["windows_audio"]
+        after = end[field]
         assert after["failed"] == (2 if grouped else 1), after
         assert after["skipped"] > counts["skipped"] and after["late"] >= counts["late"], after
         print("PASS visible during recording", after, flush=True)
@@ -217,12 +255,18 @@ def record(session, fault, grouped, source):
     rows = p.call("session.regions")
     assert len(rows) == len(before) + 1
     row, = [r for r in rows if r["id"] not in {b["id"] for b in before}]
-    if fault:
+    if native:
+        assert Path("/proc", str(hosts["neighbor"]), "exe").samefile(HOST/"dawlab-native-worker")
+        # Both sets of controls still belong to libardour after DSP loss.
+        for i in range(2):
+            set_gain(p, i, .75, True)
+            set_gain(p, i, LEVELS[i], True)
+    elif fault:
         displays = [s["controls"][0]["display"] for s in slots(p)]
         failed = [d == "VST ERR" for d in displays]
         assert failed == [grouped or m == module for m in MODULES], displays
         print("PASS failed slots visible", failed, flush=True)
-    if fault and not grouped:
+    if fault and not grouped and not native:
         neighbor = 1-MODULES.index(module)
         assert Path("/proc", str(hosts[MODULES[neighbor]]), "maps").exists()
         set_gain(p, neighbor, .75)
@@ -246,9 +290,9 @@ def record(session, fault, grouped, source):
     # Check the auto-saved copy itself, including the recovered processor
     # state, then mute just the new take to compare to the pre-fault mix.
     reopened = open_peer(f, True)
-    assert levels(reopened) == (LEVELS if fault else []), levels(reopened)
+    assert levels(reopened, native) == (LEVELS if fault else []), levels(reopened, native)
     if fault:
-        assert reopened.call("transport.status")["windows_audio"]["failed"] == 0
+        assert reopened.call("transport.status")[field]["failed"] == 0
     assert row in reopened.call("session.regions")
     reopened.call("mixer.mute", row["track_id"], True)
     reopened.call("session.save")
@@ -265,6 +309,13 @@ def exercise(directory, mode):
     print("Private JACK quantum", quantum, flush=True)
     if mode == "dry":
         session = duplicate(Path("/examples/Studio/Studio.ardour"))
+    elif mode == "native":
+        session = fixture(native=True)
+        reference = render(session, native=True)
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory/"host.json").write_text('{"isolate_reverb":true}')
+        assert render(session, native=True) == reference, "isolated ACE changed reference mix"
+        print("PASS direct/isolated ACE render", len(reference), hashlib.sha256(reference).hexdigest(), flush=True)
     else:
         (directory/"host.json").write_text('{"group":0,"realtime":false}')
         result = json.loads(sp.check_output([HOST/"dawlab-windows", "--sync"]))
@@ -282,6 +333,15 @@ def exercise(directory, mode):
         try:
             if mode == "dry":
                 record(session, None, False, source)
+                return
+            if mode == "native":
+                for sig in (signal.SIGKILL, signal.SIGSTOP):
+                    fault = ("ACE", sig)
+                    saved = record(session, fault, False, source)
+                    assert render(saved, native=True) == reference, "recovered recording changed reference mix"
+                    render(saved, fault, native=True)
+                    assert render(saved, native=True) == reference, "recovered export changed reference mix"
+                    print("PASS ACE", sig.name, "restored slots and exact PCM", len(reference), flush=True)
                 return
             for grouped in (False, True):
                 if grouped:

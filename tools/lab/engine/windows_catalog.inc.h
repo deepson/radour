@@ -91,9 +91,9 @@ static std::string private_data (fs::path const& path, size_t max_size) {
 // Keep the verified scanner module and its .v?i untouched. A live engine
 // gets its own adapters, peer links and policy, also for verification/render.
 // No shared writable dawlab.toml in another DAW's profile.
-static Json bridge_settings () {
+static Json bridge_settings (fs::path const& data=wine_data) {
     try {
-        auto cfg=Json::parse (private_data (wine_data/"dawlab9/windows/host.json",262144));
+        auto cfg=Json::parse (private_data (data/"dawlab9/windows/host.json",262144));
         if (!cfg.is_object () || (cfg.contains ("realtime") && !cfg["realtime"].is_boolean ())) return Json::object ();
         auto valid=[](Json const& n) {return n.is_number_unsigned () && n<=2;};
         if (cfg.contains ("group") && !valid (cfg["group"])) return Json::object ();

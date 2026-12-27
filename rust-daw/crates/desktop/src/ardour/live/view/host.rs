@@ -9,15 +9,15 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
 
-use daw_control::engine::WindowsAudio;
+use daw_control::engine::{NativeAudio, PluginAudio, WindowsAudio};
 
-fn audio_warning(a: WindowsAudio) -> Option<String> {
+fn audio_warning(name: &str, a: PluginAudio) -> Option<String> {
     if a.failed > 0 {
-        Some(format!("VST сбой {}", a.failed))
+        Some(format!("{name} сбой {}", a.failed))
     } else if a.skipped > 0 {
-        Some(format!("VST обход {}", a.skipped))
+        Some(format!("{name} обход {}", a.skipped))
     } else if a.late > 0 {
-        Some(format!("VST поздно {}", a.late))
+        Some(format!("{name} поздно {}", a.late))
     } else {
         None
     }
@@ -25,17 +25,28 @@ fn audio_warning(a: WindowsAudio) -> Option<String> {
 
 impl Live {
     pub(super) fn host_audio_alert(&self, compact: bool) -> Option<Stateful<Div>> {
-        let a = self.host.audio?;
-        let text = audio_warning(a)?;
+        let families = [
+            ("VST", self.host.audio),
+            ("ACE", self.host.native_audio.map(|n| n.counts)),
+        ];
+        let (name, a) = families
+            .into_iter()
+            .filter_map(|(name, stats)| Some((name, stats?)))
+            .max_by_key(|(_, a)| (a.failed > 0, a.skipped > 0, a.late > 0))?;
+        let text = audio_warning(name, a)?;
         let ink = match (compact, a.failed > 0 || a.skipped > 0) {
             (true, _) => self.colors().alert(),
             (false, true) => RED,
             (false, false) => GOLD,
         };
-        let hint: SharedString = format!(
-            "Windows VST с запуска движка\nПоздних ответов со звуком  {}\nВызовов без обработки  {}\nСейчас отключено мостов  {}\nСчитаются вызовы всех вставок. Целостность записи проверяйте отдельно.",
-            a.late, a.skipped, a.failed
-        ).into();
+        let mut hint = String::new();
+        for (name, stats) in families {
+            if let Some(a) = stats {
+                hint.push_str(&format!("{name} с запуска движка\nПоздних ответов со звуком  {}\nВызовов без обработки  {}\nСейчас отключено мостов  {}\n", a.late, a.skipped, a.failed));
+            }
+        }
+        hint.push_str("Считаются вызовы всех вставок. Целостность записи проверяйте отдельно.");
+        let hint: SharedString = hint.into();
         Some(
             label(text, ink)
                 .id(if compact { "vst-bottom" } else { "vst-top" })
@@ -61,6 +72,7 @@ fn directory() -> Option<PathBuf> {
 pub(super) struct Settings {
     pub realtime: bool,
     pub group: u8,
+    pub isolate_reverb: bool,
     pub exceptions: std::collections::BTreeMap<String, u8>,
     pub system: bool,
     pub thumbnails: bool,
@@ -72,6 +84,7 @@ impl Default for Settings {
         Self {
             realtime: true,
             group: 0,
+            isolate_reverb: false,
             exceptions: Default::default(),
             system: false,
             thumbnails: true,
@@ -509,6 +522,7 @@ impl Panel {
 pub(super) struct Rack {
     owner: WindowHandle<Live>,
     pub(super) audio: Option<WindowsAudio>,
+    pub(super) native_audio: Option<NativeAudio>,
     key_target: Rc<Cell<Option<u64>>>,
     pub settings: Settings,
     observed: std::sync::Weak<daw_control::engine::Music>,
@@ -529,6 +543,7 @@ impl Rack {
         Self {
             owner,
             audio: None,
+            native_audio: None,
             key_target: Default::default(),
             updates,
             pictures,
@@ -594,6 +609,7 @@ impl Rack {
             );
         status["private"] = json!(self.private());
         status["audio"] = json!(self.audio);
+        status["native_audio"] = json!(self.native_audio);
         status["settings"] = json!(self.settings);
         status["editors"] = Value::Array(self.panels.iter().map(Panel::status).collect());
         status
@@ -1360,7 +1376,7 @@ impl Live {
         self.host.message = match next.save() {
             Ok(()) => {
                 self.host.settings = next;
-                "Сохранено. Загрузчик, группы и тип окон применятся при открытии сессии.".into()
+                "Сохранено. Настройки процессов и окон применятся при открытии сессии.".into()
             }
             Err(e) => format!("Настройки не сохранены · {e}"),
         };
@@ -1414,6 +1430,11 @@ impl Live {
                 &["Выкл.", "Собирать при поиске"][..],
                 p.thumbnails as usize,
             ),
+            (
+                "ACE Reverb",
+                &["В движке", "Отдельный процесс"][..],
+                p.isolate_reverb as usize,
+            ),
         ];
         for (i, (name, choices, n)) in opts.iter().enumerate() {
             let mut line = row(name);
@@ -1430,7 +1451,8 @@ impl Live {
                             2 => p.system = j > 0,
                             3 => p.zoom = j as u8,
                             4 => p.fps = if j == 0 { 15 } else { 30 },
-                            _ => p.thumbnails = j > 0,
+                            5 => p.thumbnails = j > 0,
+                            _ => p.isolate_reverb = j > 0,
                         });
                         cx.notify()
                     },
@@ -1493,19 +1515,21 @@ mod tests {
     #[test]
     fn distinguish_late_audio_from_bypassed_calls_and_current_faults() {
         let mut a = WindowsAudio::default();
-        assert!(audio_warning(a).is_none());
+        assert!(audio_warning("VST", a).is_none());
         a.late = 4;
-        assert_eq!(audio_warning(a).as_deref(), Some("VST поздно 4"));
+        assert_eq!(audio_warning("VST", a).as_deref(), Some("VST поздно 4"));
         a.skipped = 2;
-        assert_eq!(audio_warning(a).as_deref(), Some("VST обход 2"));
+        assert_eq!(audio_warning("VST", a).as_deref(), Some("VST обход 2"));
         a.failed = 1;
-        assert_eq!(audio_warning(a).as_deref(), Some("VST сбой 1"));
+        assert_eq!(audio_warning("VST", a).as_deref(), Some("VST сбой 1"));
+        assert_eq!(audio_warning("ACE", a).as_deref(), Some("ACE сбой 1"));
     }
 
     #[test]
     fn isolate_unless_explicitly_grouped() {
         let missing: Settings = serde_json::from_str("{}").unwrap();
         assert_eq!(missing.group, 0);
+        assert!(!missing.isolate_reverb);
         let old: Settings =
             serde_json::from_str(r#"{"group":1,"exceptions":{"unstable":0}}"#).unwrap();
         assert_eq!(old.group, 1);

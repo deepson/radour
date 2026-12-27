@@ -190,18 +190,27 @@ pub struct SpectrumTrace {
     pub hz: Vec<f32>,
     pub tenths: std::collections::BTreeMap<String, Vec<i16>>,
 }
-/// Calls across all Windows slots in this worker. Several slots can skip the
+/// Calls across one family of slots in this worker. Several slots can skip the
 /// same period. Neither counter is a JACK xrun or a count of lost input frames.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
-pub struct WindowsAudio {
+pub struct PluginAudio {
     pub late: u64,
     pub skipped: u64,
     pub failed: u32,
+}
+pub type WindowsAudio = PluginAudio;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+pub struct NativeAudio {
+    pub instances: u32,
+    #[serde(flatten)]
+    pub counts: PluginAudio,
 }
 #[derive(Deserialize)]
 pub struct LiveMeter {
     #[serde(default)]
     pub windows_audio: Option<WindowsAudio>,
+    #[serde(default)]
+    pub native_audio: Option<NativeAudio>,
     #[serde(default)]
     pub windows_changed: bool,
     #[serde(default)]
@@ -1366,6 +1375,12 @@ impl Engine {
         }
         let mut cmd = Command::new(program.canonicalize()?);
         cmd.arg(copy).env_clear();
+        if (live || matches!(mode, Mode::Verify | Mode::Render))
+            && let Some(data) = windows_data_home()
+        {
+            // The local native-host policy still applies with Wine disabled.
+            cmd.env("DAWLAB_HOST_DATA_HOME", data);
+        }
         if (live || matches!(mode, Mode::Verify | Mode::Render))
             && std::env::var_os("DAWLAB_DISABLE_WINDOWS").as_deref()
                 != Some(std::ffi::OsStr::new("1"))
