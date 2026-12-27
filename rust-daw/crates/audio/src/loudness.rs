@@ -2,15 +2,17 @@
 //! Streaming, offline programme loudness and peak measurement for f32 PCM.
 //! Feed one continuous range at its actual sample rate, in chronological
 //! order. No automatic gain, resampling, mixing or clipping. The meter grows
-//! two histories of gated powers (at most 20 f64 values per second) and sorts
+//! two histories of window powers (at most 20 f64 values per second) and sorts
 //! one on completion. Run it on a worker, outside the audio callback.
 //! For a fixed-memory time series use [profile::LoudnessProfile].
+//! For a two-pass, gain-only Float32 render use [normalize::plan].
 //!
 //! See doc/lab/lanes/loudness-03.md for equations and differential tests.
 
 pub mod compare;
 mod filter;
 mod gates;
+pub mod normalize;
 pub mod profile;
 
 use filter::{Interpolator, KWeight, Peaks};
@@ -232,6 +234,10 @@ impl LoudnessMeter {
     /// Flush the interpolators, apply the two independent relative gates
     /// and return final readings. No zero-padding of the loudness windows.
     pub fn finish(self) -> LoudnessReport {
+        self.finish_with_powers().0
+    }
+
+    fn finish_with_powers(self) -> (LoudnessReport, Vec<f64>) {
         let channels = self.channels.len() as u16;
         let mut sample = 0.0_f64;
         let mut interpolated = 0.0_f64;
@@ -243,7 +249,7 @@ impl LoudnessMeter {
         let db = |v: f64| (v > 0.0).then(|| 20.0 * v.log10());
         let m = self.windows.momentary;
         let s = self.windows.short_term;
-        LoudnessReport {
+        let report = LoudnessReport {
             frames: self.frames,
             rate: self.rate,
             channels,
@@ -255,6 +261,7 @@ impl LoudnessMeter {
             range_lu: s.range(),
             sample_peak_dbfs: db(sample),
             true_peak_dbtp: db(interpolated),
-        }
+        };
+        (report, m.powers)
     }
 }

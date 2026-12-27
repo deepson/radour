@@ -4,6 +4,11 @@ use super::LoudnessError;
 use std::collections::VecDeque;
 
 const OFFSET: f64 = -0.691;
+pub(super) const GATE_LUFS: f64 = -70.0;
+
+fn absolute_threshold() -> f64 {
+    10.0_f64.powf((GATE_LUFS - OFFSET) / 10.0)
+}
 
 pub(super) fn loudness(power: f64) -> Option<f64> {
     (power > 0.0).then(|| OFFSET + 10.0 * power.log10())
@@ -23,7 +28,7 @@ struct Segment {
 pub(super) struct Window {
     last: f64,
     max: f64,
-    above_absolute: Vec<f64>,
+    pub(super) powers: Vec<f64>,
 }
 
 impl Window {
@@ -31,7 +36,7 @@ impl Window {
         self.last = power;
         self.max = self.max.max(self.last);
         if self.last > threshold {
-            self.above_absolute.push(self.last);
+            self.powers.push(self.last);
         }
     }
 
@@ -43,21 +48,31 @@ impl Window {
         loudness(self.max)
     }
 
-    fn gate(mut self, divisor: f64) -> Option<Vec<f64>> {
-        if self.above_absolute.is_empty() {
-            return None;
-        }
-        let threshold = mean(&self.above_absolute) / divisor;
-        self.above_absolute.retain(|&x| x > threshold);
-        Some(self.above_absolute)
-    }
-
-    pub fn integrated(self) -> Option<f64> {
-        loudness(mean(&self.gate(10.0)?))
+    pub fn integrated(&self) -> Option<f64> {
+        let above = |threshold: f64| {
+            let mut sum = 0.0;
+            let mut n = 0_usize;
+            for &power in &self.powers {
+                if power > threshold {
+                    sum += power;
+                    n += 1;
+                }
+            }
+            (n > 0).then(|| sum / n as f64)
+        };
+        let gate = absolute_threshold();
+        let relative = above(gate)? / 10.0;
+        loudness(above(gate.max(relative))?)
     }
 
     pub fn range(self) -> Option<f64> {
-        let mut powers = self.gate(100.0)?;
+        // Short-term history already excludes windows at or below -70 LUFS.
+        let mut powers = self.powers;
+        if powers.is_empty() {
+            return None;
+        }
+        let threshold = mean(&powers) / 100.0;
+        powers.retain(|&x| x > threshold);
         powers.sort_unstable_by(f64::total_cmp);
         // Nearest cumulative count, as in the FFmpeg histogram. A tiny
         // sample can round down to rank zero. Use the first actual value
@@ -139,7 +154,7 @@ impl Windows {
     pub fn new(rate: u32) -> Self {
         Self {
             rolling: Rolling::new(rate),
-            threshold: 10.0_f64.powf((-70.0 - OFFSET) / 10.0),
+            threshold: absolute_threshold(),
             momentary: Window::default(),
             short_term: Window::default(),
         }
@@ -151,7 +166,7 @@ impl Windows {
         let additional = frames / (self.rolling.rate / 10) as usize + 1;
         for window in [&mut self.momentary, &mut self.short_term] {
             window
-                .above_absolute
+                .powers
                 .try_reserve(additional)
                 .map_err(|_| LoudnessError::HistoryFull)?;
         }
@@ -162,8 +177,9 @@ impl Windows {
         if !self.rolling.push(power) {
             return false;
         }
-        self.momentary
-            .measure(self.rolling.power(MOMENTARY), self.threshold);
+        // A later gain can bring quiet windows above the absolute gate.
+        // Retain every positive 400 ms power for two-pass normalization.
+        self.momentary.measure(self.rolling.power(MOMENTARY), 0.0);
         self.short_term
             .measure(self.rolling.power(SHORT_TERM), self.threshold);
         true
@@ -179,7 +195,7 @@ mod tests {
         // The middle value passes the -20 LU gate, but misses -10 LU.
         // The last one is above -70 LUFS and misses both relative gates.
         let window = || Window {
-            above_absolute: vec![1.0, 0.02, 0.0001],
+            powers: vec![1.0, 0.02, 0.0001],
             ..Window::default()
         };
         assert_eq!(window().integrated(), Some(OFFSET));
@@ -192,19 +208,24 @@ mod tests {
         for _ in 0..80000 {
             windows.push(windows.threshold * 0.5);
         }
-        assert_eq!(windows.momentary.above_absolute.len(), 0);
-        assert_eq!(windows.short_term.above_absolute.len(), 0);
+        assert_eq!(windows.momentary.powers.len(), 97);
+        assert_eq!(windows.momentary.integrated(), None);
+        assert!(windows.short_term.powers.is_empty());
         for _ in 0..8000 {
             windows.push(windows.threshold * 1.9);
         }
-        assert_eq!(windows.momentary.above_absolute.len(), 9);
-        assert_eq!(windows.short_term.above_absolute.len(), 0);
+        assert_eq!(windows.momentary.powers.len(), 107);
+        let mut surviving = windows.momentary.powers.clone();
+        surviving.retain(|&x| x > windows.threshold);
+        assert_eq!(surviving.len(), 9);
+        assert_eq!(windows.momentary.integrated(), loudness(mean(&surviving)));
+        assert!(windows.short_term.powers.is_empty());
     }
 
     #[test]
     fn range_uses_the_cumulative_count_at_each_percentile() {
         let powers = Window {
-            above_absolute: (1..=20).rev().map(f64::from).collect(),
+            powers: (1..=20).rev().map(f64::from).collect(),
             ..Window::default()
         };
         assert_eq!(powers.range(), Some(10.0 * (19.0_f64 / 2.0).log10()));
@@ -222,8 +243,8 @@ mod tests {
                 }
             }
             assert_eq!(ticks, 200);
-            assert_eq!(windows.momentary.above_absolute.len(), 197);
-            assert_eq!(windows.short_term.above_absolute.len(), 171);
+            assert_eq!(windows.momentary.powers.len(), 197);
+            assert_eq!(windows.short_term.powers.len(), 171);
             assert_eq!(windows.momentary.integrated(), Some(OFFSET));
             assert_eq!(windows.short_term.range(), Some(0.0));
         }
