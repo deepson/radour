@@ -2,7 +2,29 @@
 //! One explicit audio selection per container. Only the current request
 //! can complete, even when the same path is deselected and reselected.
 use super::*;
+use std::sync::{
+    Weak,
+    atomic::{AtomicBool, Ordering},
+};
 use streams::Pick;
+
+// An already running external query can outlive a closed window. Keep at most
+// one such query in flight, including across rapid closes and reopens.
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+struct ProbeSlot;
+impl ProbeSlot {
+    fn claim() -> Option<Self> {
+        ACTIVE
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .ok()
+            .map(|_| Self)
+    }
+}
+impl Drop for ProbeSlot {
+    fn drop(&mut self) {
+        ACTIVE.store(false, Ordering::Release);
+    }
+}
 
 #[derive(Default)]
 pub(super) enum Audio {
@@ -141,8 +163,16 @@ impl Dialog {
             self.audio = Audio::Loading(Arc::new(path.clone()));
         }
     }
+    fn plan_probe(&mut self) -> Option<Weak<PathBuf>> {
+        self.select_audio();
+        match &self.audio {
+            Audio::Loading(request) if self.probing.is_none() => Some(Arc::downgrade(request)),
+            _ => None,
+        }
+    }
+
     fn finish_probe(&mut self, request: &Arc<PathBuf>, result: Result<Pick, String>) {
-        self.probing = false;
+        self.probing = None;
         if let Audio::Loading(current) = &self.audio
             && Arc::ptr_eq(current, request)
         {
@@ -159,34 +189,43 @@ impl Live {
         let Some(d) = &mut self.import_dialog else {
             return;
         };
-        d.select_audio();
-        // Keep only the newest selection queued when marks change rapidly.
-        let Audio::Loading(request) = &d.audio else {
+        let Some(request) = d.plan_probe() else {
             return;
         };
-        if d.probing {
-            return;
-        }
-        d.probing = true;
         let token = d.token.clone();
-        let request = request.clone();
+        let executor = cx.background_executor().clone();
         let job = cx.background_spawn(async move {
+            let _slot = loop {
+                if request.strong_count() == 0 {
+                    return None;
+                }
+                if let Some(slot) = ProbeSlot::claim() {
+                    break slot;
+                }
+                executor.timer(Duration::from_millis(32)).await;
+            };
+            let request = request.upgrade()?;
             let result = Pick::probe(&request).map_err(|e| e.to_string());
-            (request, result)
+            Some((request, result))
         });
-        cx.spawn(async move |this, cx| {
-            let (request, result) = job.await;
+        // The dialog owns the task. Dropping it cancels any queued job, and
+        // repeated marks replace only the pending path stored in Audio.
+        d.probing = Some(cx.spawn(async move |this, cx| {
+            let result = job.await;
             let _ = this.update(cx, |v, cx| {
                 if let Some(d) = &mut v.import_dialog
                     && Arc::ptr_eq(&d.token, &token)
                 {
-                    d.finish_probe(&request, result);
+                    if let Some((request, result)) = result {
+                        d.finish_probe(&request, result);
+                    } else {
+                        d.probing = None;
+                    }
                     v.refresh_audio(cx);
                     cx.notify();
                 }
             });
-        })
-        .detach();
+        }));
     }
 }
 
