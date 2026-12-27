@@ -88,6 +88,13 @@ fn check_output(bytes: u64, limits: PassLimits) -> io::Result<()> {
     Ok(())
 }
 
+// A controlled failure can leave a correctly sealed prefix in a pending
+// file. A good checksum alone is not consent to treat it as a final take.
+fn pending_name(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.as_encoded_bytes().ends_with(b".partial"))
+}
+
 // The source stays open and shared-locked from validation to publication.
 // Recheck identity and change time to catch writers ignoring the lock.
 struct Source {
@@ -102,8 +109,17 @@ struct Source {
 impl Source {
     fn open(path: &Path, limits: PassLimits, finalized: bool) -> io::Result<Self> {
         let path = std::path::absolute(path)?;
-        if !finalized && path.extension().is_none_or(|s| s != "partial") {
-            return Err(ErrorKind::InvalidInput.into());
+        if finalized && pending_name(&path) {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "Recover pending take first",
+            ));
+        }
+        if !finalized && !pending_name(&path) {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "Expected a .partial file",
+            ));
         }
         let mut file = disk::open_source(&path)?;
         file.try_lock_shared()?;
@@ -152,19 +168,27 @@ impl Source {
 }
 
 /// Check the finalized Radour header, schedule, complete PCM and checksum.
+/// Use recover_passes first for any .partial, even a sealed prefix.
 /// This reads the entire input on a worker, never on an audio thread.
 pub fn list_passes(file: impl AsRef<Path>, limits: PassLimits) -> io::Result<PassInfo> {
     Ok(Source::open(file.as_ref(), limits, true)?.info)
 }
 
 /// Salvage the newest verified prefix from an abandoned .partial file
-/// to a fresh BWF retaining the pass table. Never edits the original.
+/// to a fresh BWF retaining the pass table. The output name must not end
+/// in .partial. Never edits the original.
 pub fn recover_passes(
     partial: impl AsRef<Path>,
     out_file: impl AsRef<Path>,
     limits: PassLimits,
 ) -> io::Result<PassInfo> {
     let dest = std::path::absolute(out_file)?;
+    if pending_name(&dest) {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "Reserved .partial suffix on output",
+        ));
+    }
     disk::fresh_parent(&dest)?;
     let mut src = Source::open(partial.as_ref(), limits, false)?;
     let frames = src.info.passes.frames();
