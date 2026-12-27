@@ -14,6 +14,7 @@ use std::io::{self, Error, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
+pub(crate) use audio::Reader as LibraryReader;
 pub use audio::{Format, Metadata, Preview};
 pub use scan::{Report, Scan};
 

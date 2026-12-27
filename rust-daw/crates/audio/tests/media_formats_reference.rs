@@ -333,3 +333,131 @@ fn exports_match_libsndfile_and_ffprobe_including_bwf_and_sparse_rf64() {
     }
     println!("{total} independent WAV/BWF/RF64 checks with libsndfile and ffprobe");
 }
+
+fn compare_flac(encoding: Encoding, channels: usize, rate: i32, frames: usize) -> usize {
+    use daw_lab_audio::wave::flac::FlacReader;
+    use std::io::{Seek, SeekFrom};
+    let format = 0x170000 | if encoding == Encoding::I16 { 2 } else { 3 };
+    let file = NamedTempFile::new().unwrap();
+    write(&file, format, frames, rate, channels);
+    let mut input = file.reopen().unwrap();
+    let reference = file.reopen().unwrap();
+    let context = format!("{encoding:?}, {channels} ch, {rate} Hz, {frames} frames");
+    let mut info = Info::default();
+    let mut expected = vec![0.; frames * channels];
+    // SAFETY: Independent borrowed descriptor and room for every interleaved frame.
+    unsafe {
+        let handle = sf_open_fd(reference.as_raw_fd(), 0x10, &mut info, 0);
+        assert!(!handle.is_null());
+        assert_eq!(
+            (info.channels as usize, info.rate, info.frames as usize),
+            (channels, rate, frames)
+        );
+        assert_eq!(
+            sf_readf_float(handle, expected.as_mut_ptr(), info.frames),
+            info.frames
+        );
+        assert_eq!(sf_close(handle), 0);
+    }
+    assert!(WaveLayout::inspect(&mut input).is_err());
+    let saved = input.stream_position().unwrap();
+    let mut reader = FlacReader::open(&input).unwrap_or_else(|e| panic!("open {context}: {e}"));
+    assert_eq!(
+        (
+            reader.channels() as usize,
+            reader.rate(),
+            reader.frames(),
+            reader.encoding()
+        ),
+        (channels, rate as u32, frames as u64, encoding)
+    );
+    assert_eq!(
+        reader.bits_per_sample(),
+        if encoding == Encoding::I16 { 16 } else { 24 }
+    );
+    assert_eq!(input.stream_position().unwrap(), saved);
+    input.seek(SeekFrom::Start(7)).unwrap();
+    file.close().unwrap();
+    let mut at = 0;
+    let mut total = 0;
+    let mut compare = |at: usize, count: usize, channel: Option<usize>| {
+        let reference = &expected[at * channels..(at + count) * channels];
+        let stride = if channel.is_none() { channels } else { 1 };
+        let mut out = vec![f32::NAN; count * stride];
+        if let Some(ch) = channel {
+            reader.read_channel(ch as u16, at as u64, &mut out)
+        } else {
+            reader.read_interleaved(at as u64, &mut out)
+        }
+        .unwrap_or_else(|e| panic!("{context} {at}+{count}, channel {channel:?}: {e}"));
+        for (i, s) in out.iter().enumerate() {
+            let index = channel.map_or(i, |ch| i * channels + ch);
+            assert_eq!(
+                s.to_bits(),
+                reference[index].to_bits(),
+                "{context} {at}+{count}, offset {index}"
+            );
+        }
+        total += out.len();
+    };
+    for block in [1, 23, 128, 4095, 2, 8192, 1027].into_iter().cycle() {
+        let n = block.min(frames - at);
+        compare(at, n, None);
+        at += n;
+        if at == frames {
+            break;
+        }
+    }
+    for i in [
+        frames - 1,
+        0,
+        4096,
+        4095,
+        8193,
+        1,
+        4097,
+        8192,
+        4096,
+        0,
+        frames / 2,
+    ] {
+        let at = i.min(frames - 1);
+        let count = (frames - at).min(311);
+        compare(at, count, None);
+        for ch in 0..channels {
+            compare(at, count, Some(ch));
+        }
+    }
+    for i in 0usize..32 {
+        let at = ((i + 1) * 81_113_191) % frames;
+        compare(at, (frames - at).min(1013), None);
+    }
+    assert_eq!(input.stream_position().unwrap(), 7);
+    total
+}
+
+#[test]
+fn flac_samples_match_libsndfile_after_sequential_and_random_reads() {
+    let mut samples = 0;
+    let mut files = 0;
+    for encoding in [Encoding::I16, Encoding::I24] {
+        for (ch, hz, frames) in [
+            (1, 8000, 1),
+            (2, 44100, 127),
+            (1, 48000, 4095),
+            (2, 96000, 4096),
+            (3, 44100, 4097),
+            (4, 48000, 8192),
+            (5, 32000, 8193),
+            (6, 88200, 16384),
+            (7, 96000, 16543),
+            (8, 192000, 32768),
+            (2, 48000, 131_075),
+            (1, 44100, 131_071),
+        ] {
+            samples += compare_flac(encoding, ch, hz, frames);
+            files += 1;
+        }
+    }
+    eprintln!("FLAC vs libsndfile: {files} files, {samples} exact samples");
+}

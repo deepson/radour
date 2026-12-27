@@ -10,6 +10,8 @@ use std::io::{self, Read, Seek, SeekFrom};
 
 mod aiff;
 mod caf;
+#[cfg(unix)]
+pub mod flac;
 pub mod resample;
 mod riff;
 pub mod writer;
