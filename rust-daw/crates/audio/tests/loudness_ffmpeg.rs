@@ -176,3 +176,62 @@ fn stereo_steps_before_and_after_master_gain() {
     assert!((b.true_peak_dbtp.unwrap() - a.true_peak_dbtp.unwrap() - gain_db).abs() < 1e-10);
     assert_eq!(a.range_lu, b.range_lu);
 }
+
+#[test]
+#[ignore = "requires FFmpeg with ebur128, true peak and ametadata"]
+fn audition_gain_is_checked_on_rendered_samples_with_both_meters() {
+    use daw_lab_audio::loudness::compare::plan;
+    let measure = |pcm: &[f32]| {
+        let mut meter = LoudnessMeter::new(48000, 1).unwrap();
+        meter.push_interleaved(pcm).unwrap();
+        meter.finish()
+    };
+    let render = |data: &[f32], gain: f64| {
+        data.iter()
+            .map(|&x| (f64::from(x) * gain) as f32)
+            .collect::<Vec<_>>()
+    };
+    let test = |a: Vec<f32>, b: Vec<f32>, limit| {
+        let p = plan(&measure(&a), &measure(&b), [60, 1], limit).unwrap();
+        let out_a = render(&a, p.a.gain_linear);
+        let out_b = render(&b, p.b.gain_linear);
+        let check = p.verify(&measure(&out_a), &measure(&out_b)).unwrap();
+        let [left, right] = [&out_a, &out_b].map(|pcm| {
+            let values = reference(48000, "mono", pcm);
+            let last = |key| values.iter().rev().find(|(k, _)| k == key).unwrap().1;
+            // FFmpeg exports linear peaks rounded to 0.001. At very low
+            // levels use only its LUFS-I metadata for the gate comparison.
+            if let Some(ceiling) = limit {
+                let peak = 20.0 * last("true_peak").log10();
+                println!("FFmpeg true peak {peak:.6} dBTP");
+                assert!(peak.is_finite() && peak <= ceiling && peak > ceiling - 0.01);
+            }
+            last("I")
+        });
+        let independent = right - left;
+        println!(
+            "Residual Rust {:.6} LU, FFmpeg {independent:.6} LU",
+            check.residual_lu
+        );
+        assert!((check.residual_lu - independent).abs() < 0.02);
+        check
+    };
+    let high = |n, amp| {
+        (0..n)
+            .map(|i| (amp * fade(i, n) * (TAU * (i as f64 + 0.5) / 4.0).sin()) as f32)
+            .collect()
+    };
+    let limited = test(high(48000, 1.1), high(81600, 0.99), Some(-1.0));
+    assert_eq!(limited.ceiling_met, Some(true));
+    assert!(limited.residual_lu.abs() < 1e-5);
+
+    let tone = |n, amp| {
+        (0..n)
+            .map(|i| (amp * (TAU * i as f64 / 48.0).sin()) as f32)
+            .collect::<Vec<_>>()
+    };
+    let mut stepped = tone(96000, 0.5);
+    stepped.extend(tone(96000, 0.2));
+    let gated = test(tone(192000, 0.0006), stepped, None);
+    assert!(gated.residual_lu > 1.0);
+}
