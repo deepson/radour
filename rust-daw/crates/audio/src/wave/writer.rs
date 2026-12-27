@@ -1,10 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Offline WAV/RF64 export with an exact frame count known up front.
+//! Offline WAV/RF64, AIFF/AIFC, CAF and Wave64 export with an exact frame count known up front.
 //! Supply a fresh, empty staging sink. Only publish it after [WaveWriter::finish]
 //! succeeds and the caller's own durability and source checks have passed.
 //! This is separate from capture, which must seal an initially unknown length.
-use super::{Encoding, Endian, Format};
+use super::Encoding;
 use std::io::{self, ErrorKind, Write};
+
+mod header;
+
+/// Choose the file container explicitly. Only WAV carries BWF TimeReference.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Container {
+    /// RIFF or RF64 depending on the exact file size.
+    Wav,
+    /// AIFF for integers, AIFC fl32 for floating point, all big-endian.
+    Aiff,
+    /// CAF v1 with interleaved little-endian LPCM.
+    Caf,
+    /// Sony Wave64. Distinct from RF64.
+    Wave64,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Spec {
@@ -28,117 +43,6 @@ pub struct Report {
     pub saturated_samples: u64,
 }
 
-struct Size {
-    file: u64,
-    data: u64,
-    rf64: bool,
-}
-
-impl Spec {
-    /// Exact byte count, including any RF64 ds64 chunk and final word padding.
-    pub fn file_bytes(&self) -> io::Result<u64> {
-        Ok(self.size()?.file)
-    }
-
-    fn size(&self) -> io::Result<Size> {
-        let format = Format::new(
-            self.rate,
-            u32::from(self.channels),
-            self.encoding,
-            Endian::Little,
-        )
-        .map_err(|_| ErrorKind::InvalidInput)?;
-        if self.frames == 0
-            || !matches!(self.encoding, Encoding::F32 | Encoding::I16 | Encoding::I24)
-            || (self.encoding == Encoding::F32 && self.tpdf_seed.is_some())
-            || self.time_reference.is_some_and(|at| {
-                at.checked_add(self.frames)
-                    .is_none_or(|end| end > i64::MAX as u64)
-            })
-        {
-            return Err(ErrorKind::InvalidInput.into());
-        }
-        let data = self
-            .frames
-            .checked_mul(format.stride() as u64)
-            .ok_or(ErrorKind::FileTooLarge)?;
-        // RIFF + fmt + data header. Float also has cbSize and a fact chunk.
-        let mut header = if self.encoding == Encoding::F32 {
-            58
-        } else {
-            44
-        };
-        if self.time_reference.is_some() {
-            header += 610;
-        }
-        let file = data
-            .checked_add(header + (data & 1))
-            .ok_or(ErrorKind::FileTooLarge)?;
-        let rf64 = file > u64::from(u32::MAX);
-        let file = file
-            .checked_add(if rf64 { 36 } else { 0 })
-            .filter(|&n| n <= i64::MAX as u64)
-            .ok_or(ErrorKind::FileTooLarge)?;
-        Ok(Size { file, data, rf64 })
-    }
-
-    fn header(&self, out: &mut Vec<u8>, size: &Size) {
-        let len = size.file - 8;
-        if size.rf64 {
-            out.extend(b"RF64");
-            out.extend(u32::MAX.to_le_bytes());
-            out.extend(b"WAVEds64");
-            out.extend(28u32.to_le_bytes());
-            out.extend(len.to_le_bytes());
-            out.extend(size.data.to_le_bytes());
-            out.extend(self.frames.to_le_bytes());
-            out.extend(0u32.to_le_bytes());
-        } else {
-            out.extend(b"RIFF");
-            out.extend((len as u32).to_le_bytes());
-            out.extend(b"WAVE");
-        }
-        // Match Radour's Float32 take headers. Keep physical channel order
-        // without guessing speaker assignments from the channel count.
-        let float = self.encoding == Encoding::F32;
-        let width = self.encoding.width() as u16;
-        let alignment = self.channels * width;
-        out.extend(b"fmt ");
-        out.extend(if float { 18u32 } else { 16 }.to_le_bytes());
-        out.extend(if float { 3u16 } else { 1 }.to_le_bytes());
-        out.extend(self.channels.to_le_bytes());
-        out.extend(self.rate.to_le_bytes());
-        out.extend((self.rate * u32::from(alignment)).to_le_bytes());
-        out.extend(alignment.to_le_bytes());
-        out.extend((8 * width).to_le_bytes());
-        if float {
-            out.extend(0u16.to_le_bytes());
-            out.extend(b"fact");
-            out.extend(4u32.to_le_bytes());
-            out.extend(u32::try_from(self.frames).unwrap_or(u32::MAX).to_le_bytes());
-        }
-        if let Some(at) = self.time_reference {
-            let mut bext = [0u8; 602];
-            bext[..13].copy_from_slice(b"Radour export");
-            bext[256..262].copy_from_slice(b"Radour");
-            bext[338..346].copy_from_slice(&at.to_le_bytes());
-            out.extend(b"bext");
-            out.extend((bext.len() as u32).to_le_bytes());
-            out.extend(bext);
-        }
-        out.extend(b"data");
-        out.extend(
-            if size.rf64 {
-                u32::MAX
-            } else {
-                size.data as u32
-            }
-            .to_le_bytes(),
-        );
-        debug_assert_eq!(out.len() as u64 + size.data + (size.data & 1), size.file);
-    }
-}
-
 // SplitMix64 for deterministic audio dither. Separate state per physical
 // channel. Subtract two uniform 32-bit halves for +/- one quantisation step.
 fn tpdf(state: &mut u64) -> f64 {
@@ -152,22 +56,28 @@ fn tpdf(state: &mut u64) -> f64 {
 
 const BUFFER: usize = 32768;
 
-#[must_use = "finish the staged WAV before publishing it"]
+#[must_use = "finish the staged audio file before publishing it"]
 pub struct WaveWriter<W> {
     sink: W,
     spec: Spec,
     report: Report,
     pad: bool,
+    big_endian: bool,
     failed: bool,
     states: Option<[u64; 64]>,
     buffer: Vec<u8>,
 }
 
 impl<W: Write> WaveWriter<W> {
-    pub fn new(mut sink: W, spec: Spec) -> io::Result<Self> {
-        let size = spec.size()?;
+    pub fn new(sink: W, spec: Spec) -> io::Result<Self> {
+        Self::new_in(sink, spec, Container::Wav)
+    }
+
+    /// Validate the complete format before writing any bytes to a fresh sink.
+    pub fn new_in(mut sink: W, spec: Spec, container: Container) -> io::Result<Self> {
+        let size = spec.size(container)?;
         let mut buffer = Vec::with_capacity(BUFFER);
-        spec.header(&mut buffer, &size);
+        spec.header(&mut buffer, container, &size);
         sink.write_all(&buffer)?;
         buffer.clear();
         Ok(Self {
@@ -178,7 +88,8 @@ impl<W: Write> WaveWriter<W> {
                 rf64: size.rf64,
                 saturated_samples: 0,
             },
-            pad: size.data & 1 == 1,
+            pad: size.pad,
+            big_endian: container == Container::Aiff,
             failed: false,
             states: spec
                 .tpdf_seed
@@ -222,11 +133,16 @@ impl<W: Write> WaveWriter<W> {
             if !sample.is_finite() {
                 return Err(io::Error::new(
                     ErrorKind::InvalidData,
-                    "Non-finite WAV sample",
+                    "Non-finite PCM sample",
                 ));
             }
             if self.spec.encoding == Encoding::F32 {
-                self.buffer.extend_from_slice(&sample.to_le_bytes());
+                let bytes = if self.big_endian {
+                    sample.to_be_bytes()
+                } else {
+                    sample.to_le_bytes()
+                };
+                self.buffer.extend_from_slice(&bytes);
             } else {
                 if sample.abs() > 1. {
                     return Err(io::Error::new(
@@ -242,7 +158,12 @@ impl<W: Write> WaveWriter<W> {
                     (f64::from(sample) * f64::from(scale) + noise).round_ties_even() as i32;
                 let code = rounded.clamp(-scale, scale - 1);
                 self.report.saturated_samples += u64::from(code != rounded);
-                self.buffer.extend_from_slice(&code.to_le_bytes()[..width]);
+                if self.big_endian {
+                    self.buffer
+                        .extend_from_slice(&code.to_be_bytes()[4 - width..]);
+                } else {
+                    self.buffer.extend_from_slice(&code.to_le_bytes()[..width]);
+                }
             }
             if self.buffer.len() + width > BUFFER {
                 self.sink.write_all(&self.buffer)?;
