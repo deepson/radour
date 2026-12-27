@@ -1190,6 +1190,12 @@ impl Surface {
                     json!({"route":id,"channel":int(0,255),"enabled":{"type":"boolean"}}),
                 ),
                 (
+                    "console.midi_filter",
+                    "Set the native MIDI track channel filter for input (before recording) or playback (clips before instrument). Bit 0 is channel 1, bit 15 is channel 16. Use 65535 for all, any mask for filter, exactly one bit for force. Stop and disarm recording first.",
+                    json!({"route":id,"source":{"type":"string","enum":["input","playback"]},
+                           "mode":{"type":"string","enum":["all","filter","force"]},"mask":int(0,65535)}),
+                ),
+                (
                     "console.midi_patch",
                     "Set one internal MIDI connection from route/out to target/in. Zero-based MIDI ports, no external devices.",
                     json!({"route":id,"out":int(0,255),"target":id,"in":int(0,255),"enabled":{"type":"boolean"}}),
@@ -2246,7 +2252,7 @@ mod live_catalog {
     #[test]
     fn no_remote_arming_and_strict_live_values() {
         let tools = Surface::Live.catalog();
-        assert_eq!(tools.len(), 377);
+        assert_eq!(tools.len(), 378);
         let bits = json!({"type":"integer","enum":[16,24,32]});
         assert!(Tool::valid_field(&bits, &json!(24)));
         for invalid in [json!(17), json!("24"), json!(24.5)] {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Private JACK client for test_live_ui.py --midi-return. It never connects
-// any ports. Keep sample offsets, transpose by five, and send on channel 6.
+// any ports. Read only channel 16. Return on channel 6, plus a decoy on 9.
 #include <jack/jack.h>
 #include <jack/midiport.h>
 #include <cstdio>
@@ -19,11 +19,17 @@ static int process (jack_nframes_t n, void*) {
         jack_midi_event_t e;
         if (jack_midi_event_get (&e,input,i) || e.size!=3) continue;
         auto event=e.buffer;
-        if ((event[0]&15)!=0) continue;
-        unsigned char data[3]={static_cast<unsigned char> (event[0]|5),event[1],event[2]};
-        if ((event[0]==0x80 || event[0]==0x90) && data[1]<=122) data[1]+=5;
-        else if (event[0]==0xb0 && data[1]==1) data[1]=74;
+        if ((event[0]&15)!=15) continue;
+        auto status=event[0]&0xf0;
+        unsigned char data[3]={static_cast<unsigned char> (status|5),event[1],event[2]};
+        if ((status==0x80 || status==0x90) && data[1]<=122) data[1]+=5;
+        else if (status==0xb0 && data[1]==1) data[1]=74;
         else continue;
+        if (jack_midi_event_write (output,e.time,data,3)) return 1;
+        // A second channel carries an identifiable note/CC at exactly
+        // the same offset. Only the channel selector should exclude it.
+        data[0]=status|8;
+        data[1]=(status==0xb0) ? 73 : 24;
         if (jack_midi_event_write (output,e.time,data,3)) return 1;
     }
     return 0;

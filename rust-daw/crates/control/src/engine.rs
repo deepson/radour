@@ -652,7 +652,19 @@ impl PortEffect {
     }
 }
 #[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
+pub struct MidiChannelFilter {
+    pub mode: String,
+    pub mask: u16,
+}
+#[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
+pub struct MidiFilters {
+    pub input: MidiChannelFilter,
+    pub playback: MidiChannelFilter,
+}
+#[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
 pub struct Strip {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub midi_filter: Option<MidiFilters>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub io_processors: Vec<PortEffect>,
     /// Disconnected names stay local, just like live external endpoints.
@@ -1031,6 +1043,7 @@ impl Music {
                         && l.color == r.color
                         && l.meter_point == r.meter_point
                         && l.meter_type == r.meter_type
+                        && l.midi_filter == r.midi_filter
                         && l.io_processors.len() == r.io_processors.len()
                         && l.io_processors.iter().all(|p| r.io_processors.iter().any(|q| p.same_saved(q)))
                         && l.patch == r.patch
@@ -1630,6 +1643,7 @@ impl Engine {
                 op @ ("console.pin_wire"
                 | "console.pin_map"
                 | "console.instrument"
+                | "console.midi_filter"
                 | "console.patch_bank"
                 | "console.pin_memory"
                 | "console.pin_ports"
@@ -2090,6 +2104,7 @@ fi
                     json!({"op":"console.pin_map"}),
                     json!({"op":"console.pin_wire"}),
                     json!({"op":"console.instrument"}),
+                    json!({"op":"console.midi_filter"}),
                     json!({"op":"console.patch_bank"}),
                     json!({"op":"console.pin_mix"}),
                     json!({"op":"console.pin_ports"}),
