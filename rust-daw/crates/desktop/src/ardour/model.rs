@@ -15,7 +15,10 @@ use std::{
 };
 pub(crate) use xruns::CaptureMarks;
 
-const MAX_XML: u64 = 64 * 1024 * 1024;
+// A compact 15k-region session grows from 3 MiB to ~74 MiB when Ardour
+// writes the full set of default region curves after the first take.
+const MAX_XML_MIB: u64 = 128;
+const MAX_XML: u64 = MAX_XML_MIB * 1024 * 1024;
 type Span = Range<usize>;
 
 #[derive(Clone, Debug)]
@@ -79,7 +82,7 @@ pub struct Session {
     pub recovery: bool,
     pub file: PathBuf,
     pub(super) clock: u64,
-    pub(super) xml: Arc<str>,
+    pub(super) xml: Arc<String>,
     pub(super) route_heights: HashMap<String, u16>,
     pub(super) stacked_routes: HashSet<String>,
     undo: Vec<(usize, State)>,
@@ -138,14 +141,45 @@ fn recovery_pending(root: &Path) -> Result<bool> {
 }
 fn read_xml(p: &Path) -> Result<String> {
     regular(p)?;
-    let mut xml = String::new();
-    fs::File::open(p)?
-        .take(MAX_XML + 1)
-        .read_to_string(&mut xml)?;
+    let file = fs::File::open(p)?;
+    let len = file.metadata()?.len();
+    let too_large = || format!("XML сессии больше {MAX_XML_MIB} МиБ");
+    if len > MAX_XML {
+        return Err(too_large().into());
+    }
+    let mut xml = String::with_capacity(len as usize + 64);
+    file.take(MAX_XML + 1).read_to_string(&mut xml)?;
     if xml.len() as u64 > MAX_XML {
-        return Err("XML сессии больше 64 МиБ".into());
+        return Err(too_large().into());
+    }
+    // roxmltree estimates allocation sizes using these two byte counts.
+    // Bound the additional budget for expanded snapshots before parsing.
+    if xml.len() > 64 * 1024 * 1024
+        && (xml.bytes().filter(|&b| b == b'<').count() > 2 * 1024 * 1024
+            || xml.bytes().filter(|&b| b == b'=').count() > 4 * 1024 * 1024)
+    {
+        return Err("Слишком сложная структура XML большой сессии".into());
     }
     Ok(xml)
+}
+
+// Avoid allocating and decoding another session-sized buffer at each
+// preflight, especially when publishing normalized renders or copies.
+fn matches_snapshot(path: &Path, snapshot: &[u8]) -> Result<bool> {
+    regular(path)?;
+    let mut file = fs::File::open(path)?;
+    if file.metadata()?.len() != snapshot.len() as u64 {
+        return Ok(false);
+    }
+    let mut buf = [0; 32 * 1024];
+    for expected in snapshot.chunks(buf.len()) {
+        let block = &mut buf[..expected.len()];
+        file.read_exact(block)?;
+        if block != expected {
+            return Ok(false);
+        }
+    }
+    Ok(file.read(&mut buf[..1])? == 0)
 }
 fn gain(s: &str) -> Result<f32> {
     let g = s.parse::<f32>()?;
@@ -180,7 +214,7 @@ impl Session {
         }
         let media = media.ok_or("Нет interchange для сессии")?;
         let recovery = recovery_pending(root)?;
-        let xml: Arc<str> = read_xml(&file)?.into();
+        let xml = Arc::new(read_xml(&file)?);
         let doc = Document::parse(&xml)?;
         let session = doc.root_element();
         if !session.has_tag_name("Session") || attr(session, "version")? != "7003" {
@@ -611,7 +645,7 @@ fn copy_assets(from: &Path, to: &Path) -> Result<()> {
 
 impl Session {
     pub fn same_file(&self, path: &Path) -> Result<bool> {
-        Ok(read_xml(path)? == *self.xml)
+        matches_snapshot(path, self.xml.as_bytes())
     }
     pub fn save_copy(&self, parent: &Path) -> Result<PathBuf> {
         let root = self.file.parent().unwrap();
@@ -620,7 +654,7 @@ impl Session {
             return Err("Папка экспорта внутри исходной сессии".into());
         }
         let unchanged = || -> Result<()> {
-            if read_xml(&self.file)? != *self.xml {
+            if !self.same_file(&self.file)? {
                 return Err("Исходный снимок изменился. Откройте его заново".into());
             }
             Ok(())
@@ -657,5 +691,39 @@ impl Session {
         unchanged()?;
         let _ = tmp.keep();
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn preflight_checks_both_sides_of_each_buffer_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("snap.ardour");
+        let bytes = vec![b'X'; 65537];
+        fs::write(&path, &bytes).unwrap();
+        assert!(matches_snapshot(&path, &bytes).unwrap());
+        for pos in [0, 32767, 32768, 65535, 65536] {
+            let mut other = bytes.clone();
+            other[pos] = b'Y';
+            assert!(!matches_snapshot(&path, &other).unwrap());
+        }
+        assert!(!matches_snapshot(&path, &bytes[..65536]).unwrap());
+        fs::write(&path, &bytes[..65536]).unwrap();
+        assert!(!matches_snapshot(&path, &bytes).unwrap());
+    }
+
+    #[test]
+    fn reject_oversize_sparse_xml_before_decoding() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        file.as_file().set_len(MAX_XML + 1).unwrap();
+        assert!(
+            read_xml(file.path())
+                .unwrap_err()
+                .to_string()
+                .contains("128 МиБ")
+        );
     }
 }
