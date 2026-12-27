@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use super::{Levels, Pan, Strip, parse, with_levels};
+use super::{Levels, Pan, PanLevels, Strip, parse, with_levels, with_pan};
 
 mod levels;
+mod pan;
 
 fn fixture(inputs: usize, outputs: usize) -> String {
     fn io(direction: &str, count: usize) -> String {
@@ -75,6 +76,10 @@ fn selection(xml: &str, channels: usize) -> Strip {
         with_levels(xml, "119", channels).unwrap(),
         (strip.clone(), Levels::default())
     );
+    assert_eq!(
+        with_pan(xml, "119", channels).unwrap(),
+        (strip.clone(), Levels::default(), PanLevels::default())
+    );
     strip
 }
 
@@ -85,6 +90,7 @@ fn rejects(changes: &[(&str, &str, &str)]) {
         for err in [
             parse(&bad, "119", 2).expect_err(to),
             with_levels(&bad, "119", 2).expect_err(to),
+            with_pan(&bad, "119", 2).expect_err(to),
         ] {
             assert!(err.contains(expected), "{from} → {to} · {err}");
         }

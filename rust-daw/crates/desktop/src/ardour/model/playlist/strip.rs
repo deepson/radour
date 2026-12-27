@@ -32,18 +32,25 @@ pub(super) struct Strip {
 
 /// Absolute AudioTime positions in session superclock ticks. Two distinct
 /// points can fall in the same sample. Preserve the automation list's doubles.
-/// An empty Play list uses the descriptor's normal gain (1.0) on both stages.
-/// Only None uses the static Controllable value.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Envelope {
     pub(super) ticks: Vec<(i64, f64)>,
     pub(super) mode: String,
 }
 
+/// Empty Play envelopes use unity. Only None uses the static level.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Levels {
     pub(super) gain: Option<Envelope>,
     pub(super) trim: Option<Envelope>,
+}
+
+/// Play always supplies position. Stereo also reads width, even if one
+/// list has no points. Empty lists use 0.5 for position and 0.0 for width.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct PanLevels {
+    pub(super) position: Option<Envelope>,
+    pub(super) width: Option<Envelope>,
 }
 
 type Xml<'a> = Node<'a, 'a>;
@@ -150,16 +157,31 @@ fn selected<'a>(root: Xml<'a>, id: &str) -> Check<Xml<'a>> {
 /// `channels` is the number of source channels in the prepared playlist.
 /// The output count comes from the saved route, independently of its wiring.
 pub(super) fn parse(xml: &str, id: &str, channels: usize) -> Result<Strip, String> {
-    read(xml, id, channels, false).map(|(strip, _)| strip)
+    read(xml, id, channels, false, false).map(|(strip, _, _)| strip)
 }
 
 /// Allow Play automation for the selected track's gain and trim. Strip
 /// retains the saved static settings even if an envelope drives the level.
 pub(super) fn with_levels(xml: &str, id: &str, channels: usize) -> Result<(Strip, Levels), String> {
-    read(xml, id, channels, true)
+    read(xml, id, channels, true, false).map(|(strip, levels, _)| (strip, levels))
 }
 
-fn read(xml: &str, id: &str, channels: usize, allow_levels: bool) -> Check<(Strip, Levels)> {
+/// Accept the synchronized Play group written by Pannable in Ardour 7003.
+pub(super) fn with_pan(
+    xml: &str,
+    id: &str,
+    channels: usize,
+) -> Result<(Strip, Levels, PanLevels), String> {
+    read(xml, id, channels, true, true)
+}
+
+fn read(
+    xml: &str,
+    id: &str,
+    channels: usize,
+    allow_levels: bool,
+    allow_pan: bool,
+) -> Check<(Strip, Levels, PanLevels)> {
     if !(1..=2).contains(&channels) {
         return Err("Микс поддерживает моно и стерео".into());
     }
@@ -178,6 +200,14 @@ fn read(xml: &str, id: &str, channels: usize, allow_levels: bool) -> Check<(Stri
         pan,
         outputs,
     };
-    let levels = envelope::read(route, allow_levels, super::MAX_EVENTS)?;
-    Ok((strip, levels))
+    let (levels, panning) = envelope::read(
+        route,
+        allow_levels,
+        allow_pan.then_some(pan),
+        super::MAX_EVENTS,
+    )?;
+    if panning.position.is_some() && pan != Pan::Stereo && width != 0. {
+        return Err("Для автоматизации моно и баланса нужна нулевая ширина".into());
+    }
+    Ok((strip, levels, panning))
 }

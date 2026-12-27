@@ -12,11 +12,11 @@ fn play(parameter: &str, id: u64, style: &str, events: &str) -> String {
     )
 }
 
-fn gain(style: &str, events: &str) -> String {
+pub(super) fn gain(style: &str, events: &str) -> String {
     change(&fixture(2, 2), GAIN_OFF, &play("gain", 141, style, events))
 }
 
-fn trim(xml: &str, events: &str) -> String {
+pub(super) fn trim(xml: &str, events: &str) -> String {
     let control = r#"<Controllable name="trimcontrol" value="1.125"/>"#;
     let list = play("trim", 143, "Logarithmic", events);
     change(
@@ -239,6 +239,6 @@ fn the_two_envelopes_share_one_point_budget() {
     let xml = trim(&gain("Linear", "a0 1 a1 0.875 a2 0.5"), "a3 1 a4 0.375");
     let document = Document::parse(&xml).unwrap();
     let route = selected(document.root_element(), "119").unwrap();
-    assert!(envelope::read(route, true, 5).is_ok());
-    assert!(envelope::read(route, true, 4).is_err());
+    assert!(envelope::read(route, true, None, 5).is_ok());
+    assert!(envelope::read(route, true, None, 4).is_err());
 }
