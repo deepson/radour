@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Read one static audio strip between a prepared disk playlist and its
+//! Read one audio strip between a prepared disk playlist and its
 //! main output ports. Never instantiate plug-ins or follow port connections.
 //! State conventions: libs/ardour/{route,track,audio_track,delivery}.cc.
 use roxmltree::{Document, Node};
 
 mod chain;
 mod controls;
+mod envelope;
 #[cfg(test)]
 mod tests;
 
@@ -27,6 +28,22 @@ pub(super) struct Strip {
     pub(super) width: f64,
     pub(super) pan: Pan,
     pub(super) outputs: usize,
+}
+
+/// Absolute AudioTime positions in session superclock ticks. Two distinct
+/// points can fall in the same sample. Preserve the automation list's doubles.
+/// An empty Play list uses the descriptor's normal gain (1.0) on both stages.
+/// Only None uses the static Controllable value.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Envelope {
+    pub(super) ticks: Vec<(i64, f64)>,
+    pub(super) mode: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Levels {
+    pub(super) gain: Option<Envelope>,
+    pub(super) trim: Option<Envelope>,
 }
 
 type Xml<'a> = Node<'a, 'a>;
@@ -85,7 +102,7 @@ fn identified<'a>(parent: Xml<'a>, tag: &'static str, id: &str) -> Check<Xml<'a>
 
 fn selected<'a>(root: Xml<'a>, id: &str) -> Check<Xml<'a>> {
     if !root.has_tag_name("Session") || root.attribute("version") != Some("7003") {
-        return Err("Для статического микса нужна сессия Ardour 7003".into());
+        return Err("Для микса нужна сессия Ardour 7003".into());
     }
     let routes = child(root, "Routes")?;
     let route = identified(routes, "Route", id)?;
@@ -133,15 +150,25 @@ fn selected<'a>(root: Xml<'a>, id: &str) -> Check<Xml<'a>> {
 /// `channels` is the number of source channels in the prepared playlist.
 /// The output count comes from the saved route, independently of its wiring.
 pub(super) fn parse(xml: &str, id: &str, channels: usize) -> Result<Strip, String> {
+    read(xml, id, channels, false).map(|(strip, _)| strip)
+}
+
+/// Allow Play automation for the selected track's gain and trim. Strip
+/// retains the saved static settings even if an envelope drives the level.
+pub(super) fn with_levels(xml: &str, id: &str, channels: usize) -> Result<(Strip, Levels), String> {
+    read(xml, id, channels, true)
+}
+
+fn read(xml: &str, id: &str, channels: usize, allow_levels: bool) -> Check<(Strip, Levels)> {
     if !(1..=2).contains(&channels) {
-        return Err("Статический микс поддерживает моно и стерео".into());
+        return Err("Микс поддерживает моно и стерео".into());
     }
     let doc = Document::parse(xml).map_err(|e| format!("Ошибка XML сессии · {e}"))?;
     let route = selected(doc.root_element(), id)?;
     let (trim, gain, pan, outputs) = chain::processors(route, channels)?;
-    controls::static_only(route)?;
+    controls::switches(route)?;
     let (position, width) = controls::pan(route)?;
-    Ok(Strip {
+    let strip = Strip {
         trim,
         gain,
         invert: controls::polarity(route, channels)?,
@@ -150,5 +177,7 @@ pub(super) fn parse(xml: &str, id: &str, channels: usize) -> Result<Strip, Strin
         width,
         pan,
         outputs,
-    })
+    };
+    let levels = envelope::read(route, allow_levels, super::MAX_EVENTS)?;
+    Ok((strip, levels))
 }
