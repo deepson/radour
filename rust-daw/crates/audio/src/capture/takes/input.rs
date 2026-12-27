@@ -22,6 +22,7 @@ pub(super) struct Shared {
     high_water: AtomicUsize,
     pub io_failed: AtomicBool,
     fault: AtomicU8,
+    driver_fault: AtomicU8,
     observed: AtomicI64,
     rejected: AtomicUsize,
 }
@@ -35,15 +36,36 @@ impl Shared {
         self.gate.load(Acquire) == STOP
     }
 
+    /// A backend notification can race the audio callback. Only close
+    /// admission here. The callback owns its in-flight block and diagnostics.
+    #[cfg(target_os = "linux")]
+    pub fn driver_failure(&self, cause: InputError) {
+        // A Stop requested during a callback still accepts that block.
+        // Keep driver faults until the producer has actually gone idle.
+        if self.gate.fetch_or(STOP, AcqRel) != STOP {
+            let _ = self
+                .driver_fault
+                .compare_exchange(0, cause as u8, Release, Relaxed);
+        }
+    }
+
     pub fn progress(&self, config: Config) -> Progress {
         let gate = self.gate.load(Acquire);
-        let cause = match self.fault.load(Acquire) {
+        let driver = self.driver_fault.load(Acquire);
+        let code = if driver == 0 {
+            self.fault.load(Acquire)
+        } else {
+            driver
+        };
+        let cause = match code {
             x if x == InputError::Shape as u8 => Some(InputError::Shape),
             x if x == InputError::Sample as u8 => Some(InputError::Sample),
             x if x == InputError::Overrun as u8 => Some(InputError::Overrun),
             x if x == InputError::Discontinuity as u8 => Some(InputError::Discontinuity),
             x if x == InputError::Xrun as u8 => Some(InputError::Xrun),
             x if x == InputError::Disconnected as u8 => Some(InputError::Disconnected),
+            x if x == InputError::ClockChanged as u8 => Some(InputError::ClockChanged),
+            x if x == InputError::Stalled as u8 => Some(InputError::Stalled),
             _ => None,
         };
         let written = self.written.load(Acquire);
@@ -57,8 +79,16 @@ impl Shared {
             loss: cause.map(|cause| Loss {
                 cause,
                 expected: config.start + accepted as i64,
-                observed: self.observed.load(Relaxed),
-                frames: self.rejected.load(Relaxed),
+                observed: if driver == 0 {
+                    self.observed.load(Relaxed)
+                } else {
+                    config.start + accepted as i64
+                },
+                frames: if driver == 0 {
+                    self.rejected.load(Relaxed)
+                } else {
+                    0
+                },
             }),
         }
     }
@@ -225,6 +255,31 @@ impl Drop for Input {
 mod tests {
     use super::*;
     use crate::capture::takes::start;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn driver_xrun_during_the_final_in_flight_callback_is_not_hidden_by_stop() {
+        let config = Config {
+            channels: 2,
+            rate: 48000,
+            start: 17,
+            max_block: 8,
+            queue_frames: 8,
+            end: None,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("final-xrun.wav");
+        let (recorder, mut input) = start(&path, config).unwrap();
+        input.enter().unwrap();
+        recorder.request_stop();
+        recorder.shared.driver_failure(InputError::Xrun);
+        recorder.shared.driver_failure(InputError::Disconnected);
+        assert_eq!(input.push(17, 1, Block::Interleaved(&[0.5, -1.])), Ok(1));
+        let failure = recorder.finish().unwrap_err();
+        assert_eq!(failure.progress.loss.unwrap().cause, InputError::Xrun);
+        assert_eq!(failure.partial.unwrap().frames(), 1);
+        assert!(!path.exists());
+    }
 
     #[test]
     fn stop_between_admission_and_commit_waits_for_the_last_frame() {
