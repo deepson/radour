@@ -82,8 +82,22 @@ pub(super) struct Sheet {
     pub visible: bool,
     rate: i64,
     offset: i64,
-    ends: Arc<[i64]>,
     actors: Arc<Actors>,
+    times: Arc<Times>,
+    previous: Option<(Arc<Times>, Arc<[usize]>)>,
+}
+
+#[derive(PartialEq)]
+struct Filter {
+    pattern: String,
+    role: String,
+    offset: i64,
+}
+
+#[derive(Default)]
+struct Times {
+    filter: Option<Filter>,
+    ends: Box<[i64]>,
 }
 
 // Keep one representative ordinal per distinct spelling, including the
@@ -244,7 +258,8 @@ impl Sheet {
             visible: true,
             rate,
             offset: 0,
-            ends: Arc::from([]),
+            times: Arc::default(),
+            previous: None,
         })
     }
 
@@ -357,25 +372,53 @@ impl Sheet {
         } else {
             String::new()
         };
-        let ids = self
-            .actors
-            .matches(&self.rows, &opt.pattern, &role, opt.offset)?;
+        let filter = Filter {
+            pattern: opt.pattern.clone(),
+            role,
+            offset: opt.offset,
+        };
+        // Reuse the current and previous filter on project/track toggles.
+        // Keep a fresh ID allocation even on hits: pending menu actions use
+        // Arc::ptr_eq to reject requests from an earlier scope.
+        if self.times.filter.as_ref() == Some(&filter) {
+            self.ids = self.ids.as_ref().into();
+        } else {
+            let (times, ids) = if let Some((times, ids)) = &self.previous
+                && times.filter.as_ref() == Some(&filter)
+            {
+                (times.clone(), Arc::from(ids.as_ref()))
+            } else {
+                let ids = self.actors.matches(
+                    &self.rows,
+                    &filter.pattern,
+                    &filter.role,
+                    filter.offset,
+                )?;
+                let base = ids.len().next_power_of_two();
+                let mut ends = vec![i64::MIN; 2 * base];
+                for (i, &id) in ids.iter().enumerate() {
+                    ends[base + i] = self.frame(self.rows[id].end_ms + filter.offset);
+                }
+                for node in (1..base).rev() {
+                    ends[node] = ends[node * 2].max(ends[node * 2 + 1]);
+                }
+                let times = Times {
+                    filter: Some(filter),
+                    ends: ends.into_boxed_slice(),
+                };
+                (Arc::new(times), ids.into())
+            };
+            self.previous = Some((
+                std::mem::replace(&mut self.times, times),
+                std::mem::replace(&mut self.ids, ids),
+            ));
+        }
         self.offset = opt.offset;
-        self.ids = ids.into();
         self.scope = id.to_string();
         self.lead = opt.lead;
         self.visible = opt.visible;
         self.selected = None;
         self.through = None;
-        let base = self.ids.len().next_power_of_two();
-        let mut ends = vec![i64::MIN; 2 * base];
-        for i in 0..self.ids.len() {
-            ends[base + i] = self.bounds(i).1;
-        }
-        for node in (1..base).rev() {
-            ends[node] = ends[node * 2].max(ends[node * 2 + 1]);
-        }
-        self.ends = ends.into();
         Ok(())
     }
     pub fn window(&self, start: i64, end: i64) -> impl DoubleEndedIterator<Item = usize> + '_ {
@@ -385,7 +428,7 @@ impl Sheet {
             0
         };
         Intersections {
-            ends: &self.ends,
+            ends: &self.times.ends,
             left: start,
             rows: 0..last,
         }
@@ -445,14 +488,17 @@ impl Sheet {
             (next < self.ids.len()).then_some(next)
         }
     }
+    fn frame(&self, ms: i64) -> i64 {
+        (ms.max(0) * self.rate + 500) / 1000
+    }
+
     fn bounds_index(&self, idx: usize) -> (i64, i64, i64) {
-        let frame = |ms: i64| (ms.max(0) * self.rate + 500) / 1000;
         let r = &self.rows[idx];
         let start = r.start_ms + self.offset;
         (
-            frame(start),
-            frame(r.end_ms + self.offset),
-            frame(start - i64::from(self.lead)),
+            self.frame(start),
+            self.frame(r.end_ms + self.offset),
+            self.frame(start - i64::from(self.lead)),
         )
     }
     pub fn row(&self, i: usize) -> &Cue {
@@ -1086,5 +1132,40 @@ mod lookup_tests {
         assert_eq!(s.ids.len(), actors.len());
         s.scope("", "Б").unwrap();
         assert_eq!(s.ids.len(), actors.len());
+    }
+
+    #[test]
+    fn cached_track_and_project_keep_distinct_menu_ids_and_current_settings() {
+        let mut s = book(vec![row(0, 20, 30), row(1, 30, 40), row(2, 50, 60)], 48_000);
+        let project = s.times.clone();
+        let project_ids = s.ids.clone();
+        s.scope("role", "").unwrap();
+        let filtered = s.times.clone();
+        let filtered_ids = s.ids.clone();
+        s.anchor(0, Some(3000));
+        s.scope("", "").unwrap();
+        assert!(Arc::ptr_eq(&s.times, &project));
+        assert!(!Arc::ptr_eq(&s.ids, &project_ids));
+        assert!(s.selected.is_none() && s.through.is_none());
+        let policy = Arc::make_mut(&mut s.settings).get_mut("role").unwrap();
+        policy.lead = 1;
+        policy.visible = false;
+        s.scope("role", "").unwrap();
+        assert!(Arc::ptr_eq(&s.times, &filtered));
+        assert!(!Arc::ptr_eq(&s.ids, &filtered_ids));
+        assert!(!s.visible);
+        assert_eq!(s.bounds(0), (480, 960, 432));
+        let current = s.ids.clone();
+        s.scope("role", "").unwrap();
+        assert!(!Arc::ptr_eq(&s.ids, &current));
+        Arc::make_mut(&mut s.settings)
+            .get_mut("role")
+            .unwrap()
+            .offset = -30;
+        s.scope("role", "").unwrap();
+        assert!(!Arc::ptr_eq(&s.times, &filtered));
+        assert_eq!(s.ids.as_ref(), [2]);
+        assert_eq!(s.bounds(0), (960, 1440, 912));
+        assert_eq!(s.window(1440, 1441).next(), None);
     }
 }
