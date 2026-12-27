@@ -45,6 +45,22 @@ impl Preview {
         Ok(result)
     }
 
+    pub(in super::super) fn cursor(
+        &self,
+        index: usize,
+        path: &std::path::Path,
+    ) -> DawResult<std::fs::File> {
+        use std::io::Seek;
+        let (_, source) = self
+            .sources
+            .get(index)
+            .filter(|(original, _)| original == path)
+            .ok_or("Порядок файлов изменился")?;
+        let mut input = source.cursor()?;
+        input.rewind()?;
+        Ok(input)
+    }
+
     pub fn check(&self, paths: &[PathBuf]) -> DawResult<()> {
         if self.sources.len() != paths.len() {
             return Err("Набор файлов изменился".into());
