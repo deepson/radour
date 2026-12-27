@@ -89,17 +89,22 @@ fn webm_cannot_fall_back_to_the_first_track_after_a_stale_or_failed_probe() {
     assert!(d.status()["stream"].is_null());
 }
 
+fn lists_fd_input(bytes: &[u8]) -> bool {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .map(str::trim)
+        .take_while(|line| *line != "Output:")
+        .skip_while(|line| *line != "Input:")
+        .any(|line| line == "fd")
+}
+
 fn fd_input(program: &str) -> bool {
     Command::new(program)
         .env_clear()
         .args(["-hide_banner", "-protocols"])
         .output()
         .is_ok_and(|list| {
-            list.status.success()
-                && String::from_utf8_lossy(&list.stdout)
-                    .lines()
-                    .take_while(|line| line.trim() != "Output:")
-                    .any(|line| line.trim() == "fd")
+            list.status.success() && (lists_fd_input(&list.stdout) || lists_fd_input(&list.stderr))
         })
 }
 
