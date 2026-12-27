@@ -12,6 +12,7 @@
 //! <https://github.com/Ardour/ardour/blob/22ed8656c2533e325322ff11831448e5123e0d4b/libs/pbd/pbd/control_math.h#L27-L122>
 use serde::{Deserialize, Serialize};
 mod vector;
+pub(crate) use vector::MAX_TICK;
 pub use vector::PreparedCurve;
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Curve {

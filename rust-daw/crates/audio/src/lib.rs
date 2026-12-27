@@ -6,6 +6,7 @@ mod instrument;
 #[cfg(unix)]
 pub mod library;
 pub mod media;
+pub mod region;
 pub mod routing;
 use daw_lab_core::{Edit, Param, Span};
 use std::sync::Arc;

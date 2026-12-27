@@ -32,7 +32,7 @@ pub struct PreparedCurve {
     upper: f64,
     knots: Vec<Knot>,
 }
-const MAX_TICK: i64 = (1_i64 << 53) - 1;
+pub(crate) const MAX_TICK: i64 = (1_i64 << 53) - 1;
 
 fn tangent(a: Knot, b: Knot, c: Knot) -> f64 {
     if a.y == b.y || b.y == c.y {
