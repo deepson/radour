@@ -6,7 +6,14 @@ mod probe {
         platform::JackHost,
         traits::{DeviceTrait, HostTrait, StreamTrait},
     };
-    use daw_lab_audio::capture::takes::{Config, InputError, PassTable, Punch, jack::JackCapture};
+    use daw_lab_audio::{
+        capture::takes::{
+            Alignment, Config, InputError, PassTable, Punch,
+            group::{self, ArmSet, GroupFailure, GroupLimits, Manifest, Track},
+            jack::{JackCapture, JackGroup, JackSession},
+        },
+        wave::WaveLayout,
+    };
     use std::{
         env, fs,
         path::Path,
@@ -76,45 +83,18 @@ mod probe {
     enum Case {
         Complete,
         Loop,
+        Aligned,
         Manual,
         Abort,
         Corrupt,
         Shutdown,
     }
 
-    fn run(channels: usize, case: Case) {
-        let dest = format!("take-{channels}-{case:?}.wav");
-        let config = Config {
-            rate: 48000,
-            channels: channels as u16,
-            max_block: 2048,
-            queue_frames: 65536,
-            start: START,
-            end: match case {
-                Case::Complete => Some(START + FRAMES),
-                Case::Loop => Some(START + 113 + 4 * 1307 + 500),
-                _ => None,
-            },
-        };
-        let punched = matches!(
-            case,
-            Case::Loop | Case::Manual | Case::Corrupt | Case::Shutdown
-        );
-        let mut take = if punched {
-            JackCapture::prepare_punched(
-                &dest,
-                config,
-                Punch {
-                    start: START + 113,
-                    end: Some(START + 1113),
-                    repeat_every: Some(1307),
-                },
-            )
-        } else {
-            JackCapture::prepare(&dest, config)
-        }
-        .unwrap();
-        let inputs: Vec<_> = take.port_hints().collect();
+    fn patch(
+        channels: usize,
+        inputs: &[String],
+    ) -> (<Device as DeviceTrait>::Stream, Arc<AtomicBool>) {
+        assert_eq!(inputs.len(), channels);
         let device = Device::default_output_device("RadourProbe", false, false).unwrap();
         let outputs: Vec<_> = (0..channels)
             .map(|i| format!("RadourProbe_out:out_{i}"))
@@ -155,7 +135,7 @@ mod probe {
                 "automatic connection on {port}"
             );
         }
-        for (source, sink) in outputs.iter().rev().zip(&inputs) {
+        for (source, sink) in outputs.iter().rev().zip(inputs) {
             assert!(
                 Command::new("jack_connect")
                     .args([source, sink])
@@ -165,7 +145,7 @@ mod probe {
             );
         }
         let after = graph();
-        for (source, sink) in outputs.iter().rev().zip(&inputs) {
+        for (source, sink) in outputs.iter().rev().zip(inputs) {
             assert_eq!(links(&after, sink), [source.as_str()]);
         }
         output.play().unwrap();
@@ -174,6 +154,11 @@ mod probe {
             assert!(Instant::now() < deadline, "source did not start");
             thread::sleep(Duration::from_millis(5));
         }
+        (output, corrupt)
+    }
+
+    fn drive<R>(take: &mut JackSession<R>, case: Case, corrupt: &AtomicBool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(8);
         assert_eq!(take.poll().accepted, 0);
         take.record().unwrap();
         assert!(take.record().is_err());
@@ -189,20 +174,60 @@ mod probe {
             {
                 triggered = true;
                 match case {
-                    Case::Complete | Case::Loop => {}
+                    Case::Complete | Case::Loop | Case::Aligned => {}
                     Case::Manual => take.request_stop(),
-                    Case::Abort => {
-                        take.abort().unwrap();
-                        assert!(!Path::new(&dest).exists());
-                        println!("PASS Abort {channels} inputs, no published file");
-                        return;
-                    }
+                    Case::Abort => return true,
                     Case::Corrupt => corrupt.store(true, Release),
                     Case::Shutdown => fs::write("stop-private-server", b"stop").unwrap(),
                 }
             }
             assert!(Instant::now() < deadline, "capture stalled: {status:?}");
             thread::sleep(Duration::from_millis(5));
+        }
+        triggered
+    }
+
+    fn run(channels: usize, case: Case) {
+        let dest = format!("take-{channels}-{case:?}.wav");
+        let config = Config {
+            rate: 48000,
+            channels: channels as u16,
+            max_block: 2048,
+            queue_frames: 65536,
+            start: START,
+            end: match case {
+                Case::Complete => Some(START + FRAMES),
+                Case::Loop => Some(START + 113 + 4 * 1307 + 500),
+                _ => None,
+            },
+        };
+        let punched = matches!(
+            case,
+            Case::Loop | Case::Manual | Case::Corrupt | Case::Shutdown
+        );
+        let mut take = if punched {
+            JackCapture::prepare_punched(
+                &dest,
+                config,
+                Punch {
+                    start: START + 113,
+                    end: Some(START + 1113),
+                    repeat_every: Some(1307),
+                },
+            )
+        } else {
+            JackCapture::prepare(&dest, config)
+        }
+        .unwrap();
+        let inputs: Vec<_> = take.port_hints().collect();
+        let (output, corrupt) = patch(channels, &inputs);
+        let triggered = drive(&mut take, case, &corrupt);
+        if case == Case::Abort {
+            assert!(triggered);
+            take.abort().unwrap();
+            assert!(!Path::new(&dest).exists());
+            println!("PASS Abort {channels} inputs, no published file");
+            return;
         }
         assert!(!Path::new(&dest).exists());
         let result = take.finish();
@@ -254,6 +279,167 @@ mod probe {
         }
     }
 
+    fn selection(channels: usize) -> ArmSet {
+        let track = |id: &str, inputs| Track {
+            id: id.into(),
+            inputs,
+            armed: false,
+            record_safe: false,
+        };
+        let tracks = match channels {
+            2 => vec![
+                track("left", vec![0]),
+                track("safe", vec![0, 1]),
+                track("right", vec![1]),
+            ],
+            6 => vec![
+                track("left", vec![0]),
+                track("safe", vec![2, 3]),
+                track("room", vec![5, 1]),
+                track("right", vec![4]),
+            ],
+            _ => unreachable!(),
+        };
+        let ids: Vec<_> = tracks.iter().map(|t| t.id.clone()).collect();
+        let mut arm = ArmSet::new(channels as u16, tracks).unwrap();
+        arm.set_record_safe("safe", true).unwrap();
+        let report = arm
+            .arm_group(&ids.iter().map(String::as_str).collect::<Vec<_>>(), true)
+            .unwrap();
+        assert_eq!(report.protected, ["safe"]);
+        arm
+    }
+
+    fn verify_group(dest: &Path, arm: &ArmSet, case: Case, frames: u64) {
+        let manifest = Manifest::read(dest).unwrap();
+        let aligned = case == Case::Aligned;
+        let start = START + if aligned { 150 * 1024 + 113 } else { 0 };
+        assert_eq!(manifest.start, start);
+        assert_eq!(manifest.frames, frames);
+        assert_eq!(manifest.arming().unwrap(), *arm);
+        assert_eq!(manifest.files.len() + 1, arm.tracks().len());
+        assert!(!dest.join("track-0002.wav").exists());
+        let mut origin = None;
+        let mut count = 0;
+        for (track, file) in arm.tracks().iter().filter(|t| t.armed).zip(&manifest.files) {
+            assert_eq!(file.id, track.id);
+            let path = dest.join(&file.name);
+            let mut wav = fs::File::open(&path).unwrap();
+            let layout = WaveLayout::inspect(&mut wav).unwrap();
+            assert_eq!(layout.time_reference(&mut wav).unwrap(), Some(start as u64));
+            let mut reader = hound::WavReader::open(&path).unwrap();
+            let mut pcm = reader.samples::<f32>();
+            for frame in 0..frames as usize {
+                for &port in &track.inputs {
+                    let got = pcm.next().unwrap().unwrap();
+                    let first = *origin.get_or_insert((got * 524288.) as usize & 65535);
+                    let channel = usize::from(arm.inputs() - 1 - port);
+                    assert_eq!(
+                        got.to_bits(),
+                        sample(first + frame, channel).to_bits(),
+                        "track {} port {port}, frame {frame}",
+                        track.id
+                    );
+                    count += 1;
+                }
+            }
+            assert!(pcm.next().is_none());
+        }
+        let offset = origin.unwrap() % 1024;
+        assert_eq!(offset, if aligned { 113 + 281 } else { 0 });
+        println!(
+            "PASS group {case:?} {} inputs, {} tracks, {frames} frames, {count} samples, first offset {offset}, no auto-links",
+            arm.inputs(),
+            manifest.files.len()
+        );
+    }
+
+    fn run_group(channels: usize, case: Case) {
+        let dir = format!("group-{channels}-{case:?}");
+        let dest = Path::new(&dir);
+        let arm = selection(channels);
+        // More than three seconds of pre-roll prove the watchdog tracks
+        // physical callbacks. The final JACK block has one selected frame.
+        const PREROLL: i64 = 150 * 1024;
+        const OUT: i64 = START + PREROLL + 14 * 1024 + 1 - 281;
+        const IN: i64 = START + PREROLL + 113;
+        let config = Config {
+            rate: 48000,
+            channels: channels as u16,
+            max_block: 2048,
+            queue_frames: 65536,
+            start: START,
+            end: match case {
+                Case::Complete => Some(START + FRAMES),
+                Case::Aligned => Some(OUT),
+                _ => None,
+            },
+        };
+        let mut take = if case == Case::Aligned {
+            JackGroup::prepare_aligned(
+                dest,
+                config,
+                &arm,
+                IN,
+                Alignment::ExistingMaterial {
+                    capture: 281,
+                    playback: 148,
+                },
+            )
+        } else {
+            JackGroup::prepare(dest, config, &arm)
+        }
+        .unwrap();
+        let inputs: Vec<_> = take.port_hints().collect();
+        let (output, corrupt) = patch(channels, &inputs);
+        let triggered = drive(&mut take, case, &corrupt);
+        assert!(!dest.exists());
+        if case == Case::Abort {
+            assert!(triggered);
+            take.abort().unwrap();
+            assert!(!dest.exists());
+            println!("PASS group Abort {channels} inputs, no published directory");
+            return;
+        }
+        let result = take.finish();
+        drop(output);
+        if matches!(case, Case::Corrupt | Case::Shutdown) {
+            let GroupFailure::Capture(failure) = result.unwrap_err() else {
+                panic!("unexpected group publication error");
+            };
+            assert!(triggered && !dest.exists());
+            let loss = failure.progress.loss.unwrap();
+            assert_eq!(loss.expected, START + failure.progress.received as i64);
+            if case == Case::Corrupt {
+                assert_eq!(loss.cause, InputError::Sample);
+            } else {
+                assert!(matches!(
+                    loss.cause,
+                    InputError::Disconnected | InputError::Stalled | InputError::Xrun
+                ));
+            }
+            let prefix = failure.partial.unwrap();
+            let spool = prefix.path().parent().unwrap();
+            let restored = format!("saved-group-{case:?}");
+            let info = group::recover_group(spool, &restored, GroupLimits::default()).unwrap();
+            assert!(info.recovered && info.partial);
+            assert_eq!(info.frames, prefix.frames());
+            assert!(!dest.exists());
+            println!("PASS group recovery after {loss:?}");
+            verify_group(Path::new(&restored), &arm, case, info.frames);
+        } else {
+            let saved = result.unwrap();
+            let frames = saved.progress.written;
+            match case {
+                Case::Complete => assert_eq!(frames, FRAMES as u64),
+                Case::Aligned => assert_eq!(frames, (OUT - IN) as u64),
+                Case::Manual => assert!(triggered && frames >= 8192),
+                _ => unreachable!(),
+            }
+            verify_group(&saved.path, &arm, case, frames);
+        }
+    }
+
     pub fn private() {
         // The outer launcher mounts this binary and nothing from the host
         // project or user profile. Refuse an ordinary cargo run.
@@ -294,6 +480,37 @@ mod probe {
         );
         assert!(!Path::new(invalid).exists());
         println!("PASS incompatible sample rate and period rejected");
+        if env::args().nth(1).as_deref() == Some("--group") {
+            let arm = selection(2);
+            for invalid in [
+                Config {
+                    rate: 44100,
+                    ..config
+                },
+                Config {
+                    max_block: 1,
+                    ..config
+                },
+            ] {
+                assert!(JackGroup::prepare("invalid-group", invalid, &arm).is_err());
+                assert!(!Path::new("invalid-group").exists());
+                assert!(!fs::read_dir(".").unwrap().any(|e| {
+                    e.unwrap()
+                        .file_name()
+                        .as_encoded_bytes()
+                        .starts_with(b".radour-group-")
+                }));
+            }
+            println!("PASS group incompatible sample rate and period rejected, no spool");
+            run_group(2, Case::Complete);
+            run_group(6, Case::Complete);
+            run_group(6, Case::Aligned);
+            run_group(2, Case::Manual);
+            run_group(6, Case::Abort);
+            run_group(6, Case::Corrupt);
+            run_group(6, Case::Shutdown);
+            return;
+        }
         run(2, Case::Complete);
         run(6, Case::Complete);
         run(6, Case::Loop);

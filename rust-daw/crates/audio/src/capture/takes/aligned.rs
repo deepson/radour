@@ -136,6 +136,11 @@ pub struct AlignedInput {
 }
 
 impl AlignedInput {
+    #[cfg(target_os = "linux")]
+    pub(super) fn driver_state(&self) -> (Config, std::sync::Arc<super::Shared>) {
+        self.input.driver_state()
+    }
+
     pub(super) fn select_ports(&mut self, width: u16, order: &[u16]) {
         self.input.select_ports(width, order);
     }

@@ -144,6 +144,11 @@ impl Input {
         self.ports[..order.len()].copy_from_slice(order);
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn driver_state(&self) -> (Config, Arc<Shared>) {
+        (self.plan.config, self.shared.clone())
+    }
+
     fn enter(&self) -> Result<(), InputError> {
         self.shared
             .gate

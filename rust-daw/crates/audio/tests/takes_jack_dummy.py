@@ -25,7 +25,7 @@ def close(child):
             child.wait(timeout=3)
 
 
-def private():
+def private(group):
     if (Path(__file__) != Path("/takes-test.py") or Path("/dev/snd").exists()
             or Path.home() != ROOT / "home"
             or Path(os.environ["XDG_RUNTIME_DIR"]) != ROOT / "runtime"):
@@ -56,7 +56,7 @@ context.properties = {
         names = {node.get("info", {}).get("props", {}).get("node.name") for node in nodes}
         if "Dummy-Driver" not in names:
             raise RuntimeError("missing dummy driver")
-        probe = sp.Popen(["pw-jack", "/takes-dummy"])
+        probe = sp.Popen(["pw-jack", "/takes-dummy"] + (["--group"] if group else []))
         deadline = time.monotonic() + 35
         while not Path("stop-private-server").exists():
             if probe.poll() is not None or time.monotonic() >= deadline:
@@ -70,7 +70,7 @@ context.properties = {
         close(server)
 
 
-def launch(binary):
+def launch(binary, group):
     args = ["bwrap", "--die-with-parent", "--new-session", "--unshare-net",
             "--unshare-pid", "--unshare-ipc", "--clearenv"]
     for path in ("/usr", "/etc", "/bin", "/lib", "/lib64"):
@@ -86,11 +86,15 @@ def launch(binary):
         "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "LANG", "C.UTF-8",
         "--chdir", "/tmp", "--", "python3", "-IB", "/takes-test.py", "--private",
     ])
+    if group:
+        args.append("--group")
     sp.run(args, timeout=60, check=True)
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--private"]:
-        private()
+    if len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], ["--group"]):
+        raise SystemExit("usage: takes_jack_dummy.py BINARY [--group]")
+    if sys.argv[1] == "--private":
+        private(len(sys.argv) == 3)
     else:
-        launch(*sys.argv[1:])
+        launch(sys.argv[1], len(sys.argv) == 3)
