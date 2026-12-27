@@ -2257,7 +2257,7 @@ mod live_catalog {
     #[test]
     fn no_remote_arming_and_strict_live_values() {
         let tools = Surface::Live.catalog();
-        assert_eq!(tools.len(), 378);
+        assert_eq!(tools.len(), 379);
         let bits = json!({"type":"integer","enum":[16,24,32]});
         assert!(Tool::valid_field(&bits, &json!(24)));
         for invalid in [json!(17), json!("24"), json!(24.5)] {
@@ -2267,6 +2267,11 @@ mod live_catalog {
         assert!(tools.iter().all(|t| !t.name.starts_with("take.")));
         let get = |name: &str| tools.iter().find(|t| t.name == name).unwrap();
         let packet = json!({"track":"213","slot":"418","indices":[8,12,24],"values":[0.33,0.5,1.],"held":true});
+        let filter = get("console.midi_filter");
+        let mut channel = json!({"route":"213","source":"input","mode":"filter","mask":65535});
+        assert!(filter.validate(&channel).is_ok());
+        channel["mask"] = json!(65536);
+        assert!(filter.validate(&channel).is_err());
         let review = get("workspace.select_xrun");
         assert!(review.validate(&json!({"forward":true})).is_ok());
         assert!(review.validate(&json!({"forward":1})).is_err());
