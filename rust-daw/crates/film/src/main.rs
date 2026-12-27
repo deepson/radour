@@ -123,6 +123,14 @@ fn mixed_export(src: &Session, p: &Value) -> Result<Value> {
         .map_err(|e| format!("Не удалось сохранить MP4 на этом диске: {e}"))?;
     Ok(json!({"path":path,"end":end}))
 }
+fn trim_clip(q: &filmcraft_project::Sequence, snap: Tick) -> Option<&filmcraft_project::TrackItem> {
+    // Track::item_at includes the left edge. Trimming needs the first
+    // track with a clip strictly spanning the requested frame.
+    q.video_tracks
+        .iter()
+        .filter_map(|t| t.item_at(snap))
+        .find(|c| c.start < snap)
+}
 fn call(s: &mut Session, p: &Value, local: bool) -> Result<(Value, Vec<u8>)> {
     let op = p["op"].as_str().ok_or("op")?;
     let v = match op {
@@ -151,12 +159,7 @@ fn call(s: &mut Session, p: &Value, local: bool) -> Result<(Value, Vec<u8>)> {
             let t = ticks(p)?;
             let q = s.active_sequence().ok_or("Нет секвенции")?;
             let snap = q.settings.frame_rate.snap_nearest(t);
-            let clip = q
-                .video_tracks
-                .iter()
-                .flat_map(|t| t.items.iter())
-                .find(|c| c.start < snap && snap < c.start + c.duration)
-                .ok_or("Для подрезки выбери точку внутри клипа")?;
+            let clip = trim_clip(q, snap).ok_or("Для подрезки выбери точку внутри клипа")?;
             let side = p["edge"].as_str().unwrap_or("out");
             let delta = match side {
                 "in" => snap - clip.start,

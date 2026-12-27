@@ -252,6 +252,32 @@ fn summary(session: &Session, rate: u64) -> Result<Value> {
     )
 }
 type Span = (Tick, Tick);
+// Before the edit, validated picture spans are ordered and half-open.
+fn span_at(parts: &[Span], t: Tick) -> Option<usize> {
+    let i = parts.partition_point(|&(_, end)| end <= t);
+    let &(start, _) = parts.get(i)?;
+    (start <= t).then_some(i)
+}
+
+/// Index of the first item that can intersect the next source span. Advance
+/// once along each sorted lane, retaining a clip or cue that crosses a cut.
+/// A neighbour swap makes one backward jump, confined to the visited prefix.
+fn cut_search<T>(source: &[T], mut end: impl FnMut(&T) -> Tick) -> impl FnMut(Tick) -> usize {
+    let mut first = 0;
+    let mut previous = Tick::MIN;
+    move |at| {
+        if at < previous {
+            first = source[..first].partition_point(|c| end(c) <= at);
+        } else {
+            while first < source.len() && end(&source[first]) <= at {
+                first += 1;
+            }
+        }
+        previous = at;
+        first
+    }
+}
+
 fn spans(q: &Sequence, p: &Value, end: Tick) -> Result<Vec<Span>> {
     let t = clock(q, p)?;
     if t < Tick::ZERO || t >= end {
@@ -262,10 +288,7 @@ fn spans(q: &Sequence, p: &Value, end: Tick) -> Result<Vec<Span>> {
         .iter()
         .map(|c| (c.start, c.end()))
         .collect();
-    let i = parts
-        .iter()
-        .position(|&(a, b)| a <= t && t < b)
-        .ok_or("Нет клипа")?;
+    let i = span_at(&parts, t).ok_or("Нет клипа")?;
     let (a, b) = parts[i];
     match p["edit"].as_str().ok_or("edit")? {
         "split" | "in" | "out" => {
@@ -303,10 +326,10 @@ fn conform(s: &mut Session, p: &Value, rate: u64) -> Result<()> {
     let mut links = BTreeMap::new();
     for tr in q.video_tracks.iter_mut().chain(&mut q.audio_tracks) {
         let old = std::mem::take(&mut tr.items);
+        let mut from = cut_search(&old, |c| c.end());
         let mut dest = Tick::ZERO;
         for &(a, b) in &parts {
-            let from = old.partition_point(|c| c.end() <= a);
-            for c in old[from..].iter().take_while(|c| c.start < b) {
+            for c in old[from(a)..].iter().take_while(|c| c.start < b) {
                 let lo = c.start.max(a);
                 let mut piece = c.clone();
                 piece.start = dest + (lo - a);
@@ -336,10 +359,10 @@ fn conform(s: &mut Session, p: &Value, rate: u64) -> Result<()> {
     }
     for tr in &mut q.caption_tracks {
         let old = std::mem::take(&mut tr.captions);
+        let mut from = cut_search(&old, |c| c.end());
         let mut dest = Tick::ZERO;
         for &(a, b) in &parts {
-            let from = old.partition_point(|c| c.end() <= a);
-            for c in old[from..].iter().take_while(|c| c.start < b) {
+            for c in old[from(a)..].iter().take_while(|c| c.start < b) {
                 let lo = c.start.max(a);
                 let mut piece = c.clone();
                 piece.start = dest + (lo - a);
@@ -557,6 +580,7 @@ impl Cuts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod lookup;
     mod validation;
     fn example() -> Session {
         open(concat!(
