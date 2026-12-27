@@ -240,3 +240,57 @@ fn window_includes_spline_neighbours_and_fractional_knots() {
     other.knots[2] = 2.1;
     assert!(!original.same_window(&other, 3, 4));
 }
+
+#[test]
+fn runs_match_single_sample_lookup_at_fractional_and_coincident_events() {
+    for mode in ["linear", "step", "gain", "log", "spline"] {
+        for n in 0..=8 {
+            let mut curve = Curve {
+                points: vec![
+                    (-9, 0.),
+                    (0, 0.1),
+                    (12, 0.8),
+                    (12, 0.4),
+                    (13, 0.4),
+                    (27, 0.),
+                    (28, 1.),
+                    (101, 2.),
+                ],
+                knots: vec![-9., 0., 11.6, 12.2, 12.51, 26.99, 28., 101.],
+                mode: mode.into(),
+                upper: 2.,
+            };
+            curve.points.truncate(n);
+            curve.knots.truncate(n);
+            for _ in 0..2 {
+                let mut g = [0.3; 141];
+                curve.multiply(-15, &mut g);
+                for (j, v) in g.iter().copied().enumerate() {
+                    let t = j as i64 - 15;
+                    assert_eq!(v.to_bits(), (0.3 * curve.at(t)).to_bits(), "{mode} {t} {n}");
+                }
+                curve.knots.clear();
+            }
+        }
+    }
+}
+
+#[test]
+fn projection_preserves_overlapping_fades_and_sample_order_across_chunks() {
+    for len in [1024, 2012, 4105, 5509, 6242, 8100] {
+        let mut state = shape(len);
+        for on in 0..8 {
+            state.in_on = on & 1 != 0;
+            state.out_on = on & 2 != 0;
+            state.enabled = on & 4 != 0;
+            let at = 7;
+            let mut data = vec![-0.625_f32; (len - at) as usize];
+            state.apply(at, len, &mut data);
+            for (j, x) in data.iter().enumerate() {
+                let t = j as i64 + at;
+                let scalar = -0.625 * state.factor(t, len);
+                assert_eq!(x.to_bits(), scalar.to_bits(), "at {t} of {len}, flags {on}");
+            }
+        }
+    }
+}

@@ -65,39 +65,116 @@ impl Curve {
             self.inner(i)
         }
     }
-    pub fn at(&self, t: i64) -> f64 {
-        let i = if self.knots.len() == self.points.len() {
+    pub(super) fn after(&self, t: i64) -> usize {
+        if self.knots.len() == self.points.len() {
             self.knots.partition_point(|&x| x <= t as f64)
         } else {
             self.points.partition_point(|p| p.0 <= t)
-        };
-        if i == 0 {
-            return self.points.first().map_or(1., |p| p.1);
         }
-        let x = self.x(i - 1);
+    }
+
+    fn span(&self, i: usize) -> Span {
+        if i == 0 {
+            return Span::constant(self.points.first().map_or(1., |p| p.1));
+        }
         let a = self.points[i - 1].1;
         let Some(&(_, b)) = self.points.get(i) else {
-            return a;
+            return Span::constant(a);
         };
-        if a == b || t as f64 == x {
-            return a;
+        if a == b || self.mode == "step" {
+            return Span::constant(a);
         }
+        let x = self.x(i - 1);
         let h = self.x(i) - x;
-        let f = (t as f64 - x) / h;
-        match self.mode.as_str() {
-            "step" => a,
-            "log" if a > 0. && b > 0. => a * (b / a).powf(f),
+        let law = match self.mode.as_str() {
+            "log" if a > 0. && b > 0. => Law::Log(b / a),
             "gain" if self.upper > 0. => {
                 let p = position((a + 1e-7) * 2. / self.upper);
                 let q = position((b + 1e-7) * 2. / self.upper);
-                gain(p + f * (q - p)) * self.upper * 0.5
+                Law::Fader(p, q - p, self.upper)
             }
             "spline" if self.points.len() > 2 => {
                 let d = self.derivative(i - 1) * h;
                 let e = self.derivative(i) * h;
-                a + f * (d + f * (3. * (b - a) - 2. * d - e + f * (2. * (a - b) + d + e)))
+                Law::Spline(d, 3. * (b - a) - 2. * d - e, 2. * (a - b) + d + e)
             }
-            _ => a + (b - a) * f,
+            _ => Law::Linear(b - a),
+        };
+        Span { a, x, h, law }
+    }
+
+    pub fn at(&self, t: i64) -> f64 {
+        self.span(self.after(t)).at(t)
+    }
+
+    // The display worker visits samples in order. Resolve control points and
+    // interpolation coefficients once per run, including coincident events.
+    pub(super) fn multiply(&self, mut t: i64, mut gains: &mut [f64]) {
+        while !gains.is_empty() {
+            let i = self.after(t);
+            let take = if let Some(point) = self.points.get(i) {
+                let end = if self.knots.len() == self.points.len() {
+                    self.knots[i].ceil() as i64
+                } else {
+                    point.0
+                };
+                (end.saturating_sub(t).max(1) as usize).min(gains.len())
+            } else {
+                gains.len()
+            };
+            let span = self.span(i);
+            let (run, rest) = gains.split_at_mut(take);
+            if let Law::Hold = span.law {
+                if span.a != 1. {
+                    for g in run {
+                        *g *= span.a;
+                    }
+                }
+            } else {
+                for (j, g) in run.iter_mut().enumerate() {
+                    *g *= span.at(t + j as i64);
+                }
+            }
+            gains = rest;
+            t += take as i64;
+        }
+    }
+}
+
+enum Law {
+    Hold,
+    Linear(f64),
+    Log(f64),
+    Fader(f64, f64, f64),
+    Spline(f64, f64, f64),
+}
+struct Span {
+    a: f64,
+    x: f64,
+    h: f64,
+    law: Law,
+}
+impl Span {
+    fn constant(a: f64) -> Self {
+        Self {
+            a,
+            x: 0.,
+            h: 1.,
+            law: Law::Hold,
+        }
+    }
+    fn at(&self, t: i64) -> f64 {
+        // Do not round-trip gain through the almost-zero fader floor at knots.
+        if t as f64 == self.x {
+            return self.a;
+        }
+        let f = (t as f64 - self.x) / self.h;
+        match self.law {
+            Law::Hold => self.a,
+            Law::Linear(delta) => self.a + delta * f,
+            Law::Log(ratio) => self.a * ratio.powf(f),
+            Law::Fader(p, delta, upper) => gain(p + f * delta) * upper * 0.5,
+            Law::Spline(d, e, k) => self.a + f * (d + f * (e + f * k)),
         }
     }
 }
@@ -147,6 +224,7 @@ impl Shape {
                 && ((self.in_on && start < self.fade_in.len())
                     || (self.out_on && end > len - self.fade_out.len()))
     }
+    #[cfg(test)]
     pub fn factor(&self, t: i64, len: i64) -> f32 {
         let mut v = if self.enabled { self.env.at(t) } else { 1. };
         if self.fades {

@@ -26,16 +26,9 @@ impl Curve {
         }
         let pad = if self.mode == "spline" { 2 } else { 1 };
         let window = |c: &Self| {
-            let at = |t: i64| {
-                if c.knots.is_empty() {
-                    c.points.partition_point(|p| p.0 <= t)
-                } else {
-                    c.knots.partition_point(|&x| x <= t as f64)
-                }
-            };
-            let first = at(a);
+            let first = c.after(a);
             let start = first.saturating_sub(pad);
-            let end = (at(b - 1) + pad).min(c.points.len());
+            let end = (c.after(b - 1) + pad).min(c.points.len());
             (first - start, start..end)
         };
         let (ix, r) = window(self);
@@ -91,6 +84,43 @@ fn same_gain(x: &Shape, y: &Shape, a: i64, b: i64, len: i64) -> bool {
     true
 }
 
+impl Shape {
+    // Preserve the order of the scalar product. A single f32 conversion
+    // happens just before applying the combined gain to the decoded sample.
+    pub(super) fn apply(&self, mut at: i64, len: i64, data: &mut [f32]) {
+        const N: usize = 1024;
+        for chunk in data.chunks_mut(N) {
+            let mut buf = [1.; N];
+            let g = &mut buf[..chunk.len()];
+            if self.enabled {
+                self.env.multiply(at, g);
+            }
+            if self.fades && self.in_on && at < self.fade_in.len() {
+                let n = ((self.fade_in.len() - at) as usize).min(g.len());
+                self.fade_in.multiply(at, &mut g[..n]);
+            }
+            if self.fades && self.out_on {
+                let start = len - self.fade_out.len();
+                let skip = (start - at).max(0) as usize;
+                if skip < g.len() {
+                    self.fade_out
+                        .multiply(at.max(start) - start, &mut g[skip..]);
+                }
+            }
+            if let Some((start, trim)) = &self.trim {
+                trim.multiply(start + at, g);
+            }
+            if let Some((start, fader)) = &self.fader {
+                fader.multiply(start + at, g);
+            }
+            for (sample, factor) in chunk.iter_mut().zip(g) {
+                *sample *= *factor as f32;
+            }
+            at += chunk.len() as i64;
+        }
+    }
+}
+
 pub(super) struct Prepared {
     // One edit must not pin a separate historical automation list per block.
     shape: Weak<Shape>,
@@ -143,9 +173,7 @@ impl SourceBlock {
             return Ok(Some(j - p.first));
         }
         let mut data = self.raw.data[j..j + n].to_vec();
-        for (i, sample) in data.iter_mut().enumerate() {
-            *sample *= shape.factor(at as i64 + i as i64, len);
-        }
+        shape.apply(at as i64, len, &mut data);
         self.prepared = Some(Prepared {
             shape: Arc::downgrade(shape),
             frames: job.grid.frames,
