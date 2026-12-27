@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+import uuid
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"engine"))
@@ -47,14 +48,17 @@ ET.ElementTree(root).write(folder/(module.stem+".v2i"))
 
 
 class Fixture(unittest.TestCase):
+    # HOST-01 also exercises callers with no native profile descriptor.
+    provider = "legacy"
+
     def setUp(self):
-        private = tempfile.TemporaryDirectory()
+        private = tempfile.TemporaryDirectory(prefix="Индекс #1 [ø] ")
         self.addCleanup(private.cleanup)
         self.root = Path(private.name).resolve()
         self.prefix = self.root/"prefix"
         self.prefix.mkdir()
-        self.store = self.root/"windows"/"scan"/"fixture"
-        self.store.mkdir(parents=True)
+        self.store = self.root/"windows"/"scan"/("a"*64)
+        self.store.mkdir(mode=0o700, parents=True)
         self.events = self.root/"events"
         self.active = index.selection_path(self.root/"windows", self.root)
         for program in ("ardour-vst-scanner", "ardour-vst3-scanner"):
@@ -63,7 +67,8 @@ class Fixture(unittest.TestCase):
             path.chmod(0o700)
 
     def scan(self, retry=False, changed=False, runtime=None):
-        profile = Path(tempfile.mkdtemp(dir=self.store))
+        profile = self.store/("rev-" + uuid.uuid4().hex)
+        profile.mkdir(mode=0o700)
         dirs = {}
         targets = []
         for path in self.prefix.iterdir():
@@ -81,7 +86,15 @@ class Fixture(unittest.TestCase):
             peer.symlink_to(path)
         plan = dict(profile=str(profile), prefix=str(self.prefix), root=str(self.root),
                     scan=dirs, targets=targets, wine=str(self.root/"wine"),
-                    sha256=hashlib.sha256(profile.name.encode()).hexdigest(), runtime=runtime)
+                    provider=self.provider, runtime=runtime)
+        if self.provider == "dawlab-1":
+            document = profile/"profile.json"
+            raw = json.dumps(plan).encode()
+            document.write_bytes(raw)
+            document.chmod(0o600)
+        else:
+            raw = profile.name.encode()
+        plan["sha256"] = hashlib.sha256(raw).hexdigest()
         with patch.object(index, "SCAN_SECONDS", .65):
             return index.index_profile(self.root, {"EVENTS": str(self.events)}, plan,
                                        lambda: dict(sha256="after") if changed else plan,
@@ -174,8 +187,8 @@ class Fixture(unittest.TestCase):
         # First publish to a different prefix must not move the old selection.
         first = self.store/"gpui.json"
         old = first.read_bytes(), self.active.read_bytes()
-        self.store = self.store.parent/"second"
-        self.store.mkdir()
+        self.store = self.store.parent/("b"*64)
+        self.store.mkdir(mode=0o700)
         self.prefix = self.root/"second prefix"
         self.prefix.mkdir()
         (self.prefix/"B.dll").write_text("2")
@@ -231,12 +244,12 @@ class Fixture(unittest.TestCase):
                 if step in ("persistent", "cleanup"):
                     self.assertIn("откат", str(exc.exception))
                     self.assertEqual(exc.exception.__cause__.errno, errno.EIO)
-                    backup, = set(self.pointers()) - set(before)
-                    self.assertIn(backup.name, str(exc.exception))
+                    journal = self.active.with_suffix(".transaction")
+                    self.assertIn(journal.name, str(exc.exception))
+                    backup, = self.store.glob(".gpui.json.previous-*")
                     self.assertEqual(backup.stat().st_ino, before[pointer][0])
-                    # Once the filesystem is writable the old name is recoverable
-                    # without another scan or allocating a new copy of the JSON.
-                    replace(backup, pointer)
+                    # The next helper invocation recovers without scanning.
+                    self.assertEqual(index.selection_path(self.root/"windows", self.root), self.active)
                 self.assertEqual(restores, {"index": 0, "selection": 1}.get(step, 2))
                 self.assertEqual(self.pointers(), before)
         self.scan(runtime=runtime)

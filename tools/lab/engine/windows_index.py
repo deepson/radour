@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """HOST-15. Invoked only by the explicit GPUI profile activation gesture."""
 from contextlib import contextmanager, suppress
+import errno
 import fcntl
 import hashlib
 import json
 import logging
 import os
+import re
 from pathlib import Path
 import signal
 import stat
@@ -137,13 +139,17 @@ def _discard(path):
 @contextmanager
 def _staged_json(path, data):
     """Finish the write in the destination directory before moving any pointer."""
-    staging = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    staging = tempfile.NamedTemporaryFile(dir=path.parent, prefix=".gpui-stage-", delete=False)
     name = Path(staging.name)
     try:
         with staging:
-            staging.write(json.dumps(data).encode())
+            raw = json.dumps(data).encode()
+            if staging.write(raw) != len(raw):
+                raise OSError(errno.EIO, "Не удалось записать JSON полностью")
             staging.flush()
             os.fsync(staging.fileno())
+            if os.fstat(staging.fileno()).st_size != len(raw):
+                raise OSError(errno.EIO, "Неполный файл JSON")
         yield name
     except BaseException:
         _discard(name)
@@ -168,46 +174,230 @@ def _restore_index(index, backup, choice):
         # Metadata changes can also fail on a full filesystem. Release the
         # uncommitted selection if possible, then try the rollback once more.
         with suppress(OSError):
-            choice.unlink(missing_ok=True)
+            choice.discard_stage()
         restore()
 
 
+def _sync_directory(directory):
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _read_pointer(path, limit):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None, None
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077 or info.st_size > limit):
+            raise ValueError("Нужен личный файл индекса или журнала")
+        raw = stream.read(limit + 1)
+        if len(raw) != info.st_size:
+            raise ValueError("Размер файла индекса изменился")
+        return [info.st_dev, info.st_ino, hashlib.sha256(raw).hexdigest()], raw
+
+
+def _valid_stamp(value):
+    return (isinstance(value, list) and len(value) == 3
+            and all(type(n) is int and n >= 0 for n in value[:2])
+            and isinstance(value[2], str) and re.fullmatch("[0-9a-f]{64}", value[2]))
+
+
+class _Pointer:
+    """A journal describes only known filenames, never an arbitrary destination."""
+
+    def __init__(self, path, limit, record):
+        if (not isinstance(record, dict) or set(record) != {"old", "new", "stage"}
+                or (record["old"] is not None and not _valid_stamp(record["old"]))
+                or not _valid_stamp(record["new"]) or not isinstance(record["stage"], str)
+                or not re.fullmatch(r"\.gpui-stage-[a-zA-Z0-9_-]{1,64}", record["stage"])):
+            raise ValueError("Повреждён журнал смены профиля")
+        self.path = path
+        self.limit = limit
+        self.old = record["old"]
+        self.new = record["new"]
+        self.stage = path.with_name(record["stage"])
+        self.backup = path.with_name(f".{path.name}.previous-{self.stage.name}")
+
+    def current(self):
+        stamp, raw = _read_pointer(self.path, self.limit)
+        if stamp == self.old:
+            return "old"
+        if stamp == self.new:
+            if self.path.name == "gpui.json" and not _profile_complete(self.path.parent, raw):
+                return "damaged"
+            return "new"
+        if stamp is None:
+            return "missing"
+        # A partial write to a known new inode can be rescued. Never replace
+        # a different file or a later, independently edited JSON document.
+        if stamp[:2] == self.new[:2]:
+            try:
+                json.loads(raw)
+            except ValueError:
+                return "damaged"
+        raise ValueError("Индекс изменён вне активации. Файлы сохранены для проверки")
+
+    def discard_stage(self):
+        # An abandoned stage is not needed to roll back. Never assume that
+        # a file found at this name still belongs to this transaction.
+        if _read_pointer(self.stage, self.limit)[0] == self.new:
+            self.stage.unlink()
+
+    def retain_partial(self):
+        # Repeated repair after another interruption must not clobber even
+        # the partial file or require a second copy.
+        damaged = self.path.with_name(f".{self.path.name}.damaged-{self.stage.name}")
+        try:
+            os.link(self.path, damaged, follow_symlinks=False)
+        except FileExistsError:
+            if damaged.is_symlink() or not damaged.samefile(self.path):
+                raise ValueError("Занято имя для копии неполного файла") from None
+        _sync_directory(self.path.parent)
+
+
+def _pair(active, record):
+    if (not isinstance(record, dict) or record.get("schema") != 1
+            or record.get("selection") != active.name or not isinstance(record.get("key"), str)
+            or not re.fullmatch("[0-9a-f]{64}", record["key"])):
+        raise ValueError("Повреждён журнал смены профиля")
+    base = active.parent/"scan"/record["key"]
+    if base.resolve(strict=True) != base:
+        raise ValueError("Ссылка в пути индекса")
+    info = base.stat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError("Нужен личный каталог индекса")
+    return (_Pointer(base/"gpui.json", 4194304, record.get("index")),
+            _Pointer(active, 1048576, record.get("active")))
+
+
+def _profile_complete(base, raw):
+    # The engine also checks the profile digest. Never release the previous
+    # pair just because the two names were moved if this revision is unusable.
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        return False
+    if data.get("provider") != "dawlab-1":
+        return True
+    name = data.get("profile")
+    if not isinstance(name, str) or not re.fullmatch("rev-[0-9a-f]{32}", name):
+        return False
+    revision = base/name
+    if revision.resolve() != revision:
+        raise ValueError("Ссылка в пути ревизии")
+    digest, _ = _read_pointer(revision/"profile.json", 16777216)
+    return digest is not None and digest[2] == data.get("sha256")
+
+
+def _finish(journal, pair):
+    # Make the final pair durable before releasing either old inode. Leave
+    # the journal until last so cleanup can itself be safely interrupted.
+    for entry in pair:
+        _sync_directory(entry.path.parent)
+    try:
+        for entry in pair:
+            entry.discard_stage()
+            if entry.old and _read_pointer(entry.backup, entry.limit)[0] == entry.old:
+                entry.backup.unlink()
+        journal.unlink()
+        _sync_directory(journal.parent)
+    except OSError as err:
+        # The pair is already durable. A later invocation can retry cleanup.
+        logging.getLogger(__name__).warning("Не завершена очистка %s: %s", journal.name, err.strerror)
+
+
+def _recover(active):
+    journal = active.with_suffix(".transaction")
+    _, raw = _read_pointer(journal, 4096)
+    if raw is None:
+        return
+    try:
+        record = json.loads(raw)
+    except ValueError as err:
+        raise ValueError("Повреждён журнал смены профиля. Резервные копии сохранены") from err
+    pair = _pair(active, record)
+    states = [entry.current() for entry in pair]
+    # The selection rename is the commit point. Its bytes may be identical
+    # on successive bundled scans, which is why the journal also pins inodes.
+    if states != ["new", "new"]:
+        undo = [entry for entry, state in zip(pair, states) if state != "old"]
+        for entry in undo:
+            if entry.old is not None and _read_pointer(entry.backup, entry.limit)[0] != entry.old:
+                raise ValueError("Нет проверенной копии индекса для отката")
+        for entry, state in zip(pair, states):
+            if state == "damaged":
+                entry.retain_partial()
+        for entry in undo:
+            _restore_index(entry.path, entry.backup if entry.old else None, pair[1])
+    _finish(journal, pair)
+
+
 def publish_profile(index, data, active, selection):
-    """Under the selection lock, commit both pointers or restore the old index."""
+    """Write-ahead record under the selection lock. Never re-run a scanner to undo."""
     with _staged_json(index, data) as pending, _staged_json(active, selection) as choice:
-        # Keep the original inode, including its exact contents and permissions.
-        # Rollback must not have to allocate and write another JSON file.
-        backup = pending.with_name(f".{index.name}.previous-{pending.name}")
+        def entry(path, stage, limit):
+            return dict(old=_read_pointer(path, limit)[0], new=_read_pointer(stage, limit)[0],
+                        stage=stage.name)
+
+        record = dict(schema=1, selection=active.name, key=index.parent.name,
+                      index=entry(index, pending, 4194304), active=entry(active, choice, 1048576))
+        pair = _pair(active, record)
+        if pair[0].path != index:
+            raise ValueError("Неверное расположение индекса")
+        journal = active.with_suffix(".transaction")
+        if os.path.lexists(journal):
+            raise ValueError("Не завершено восстановление индекса")
+        publish(journal, record)
         try:
-            os.link(index, backup, follow_symlinks=False)
-        except FileNotFoundError:
-            backup = None
-        try:
+            for item in pair:
+                if item.old is not None:
+                    os.link(item.path, item.backup, follow_symlinks=False)
+                _sync_directory(item.path.parent)
             os.replace(pending, index)
-        except OSError:
-            if backup is not None:
-                _discard(backup)
-            raise
-        try:
+            _sync_directory(index.parent)
             os.replace(choice, active)
+            if any(item.current() != "new" for item in pair):
+                raise OSError(errno.EIO, "Неполный индекс после смены профиля")
         except OSError as commit_error:
             try:
-                _restore_index(index, backup, choice)
-            except OSError as rollback_error:
-                # Never remove the only remaining copy if restoration failed.
-                hint = (f"Прежний индекс сохранён рядом в {backup.name}."
-                        if backup else "Прежнего индекса не было.")
+                _recover(active)
+            except (OSError, ValueError) as rollback_error:
                 raise OSError(commit_error.errno,
                               f"Сбой выбора профиля ({commit_error.strerror}), "
-                              f"откат индекса не удался ({rollback_error.strerror}). "
-                              f"{hint}") from rollback_error
+                              f"откат индекса не удался. Журнал {journal.name} сохранён. "
+                              "Повторите запуск после устранения ошибки.") from rollback_error
             raise
-        if backup is not None:
-            _discard(backup)
+        _finish(journal, pair)
+
+
+@contextmanager
+def _selection_lock(active):
+    if active.parent.resolve(strict=True) != active.parent:
+        raise ValueError("Ссылка в пути профиля")
+    fd = os.open(active.with_suffix(".lock"),
+                 os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    with os.fdopen(fd, "rb") as lock:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("Нужен обычный файл блокировки")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _recover(active)
+        yield
 
 
 def selection_path(directory, root):
-    return directory / ("gpui-" + hashlib.sha256(os.fsencode(root)).hexdigest() + ".json")
+    active = directory / ("gpui-" + hashlib.sha256(os.fsencode(root)).hexdigest() + ".json")
+    # Discovery stays read-only unless an interrupted activation needs repair.
+    try:
+        active.with_suffix(".transaction").lstat()
+    except FileNotFoundError:
+        return active
+    with _selection_lock(active):
+        return active
 
 
 def bundled_index(directory, root, prefix):
@@ -235,8 +425,9 @@ def index_profile(bin_dir, env, plan, verified, *, retry_failed=False):
     modules, errors = [], []
     directory = index.parents[2]
     active = selection_path(directory, plan["root"])
-    with active.with_suffix(".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with _selection_lock(active):
+        if os.path.lexists(active.with_suffix(".transaction")):
+            raise ValueError("Не завершена очистка предыдущей активации")
         keys = existing_keys(active, directory, plan)
         # A pinned render can still refer to another prefix. Do not lose
         # its explicit runtime choice when the active prefix is changed.
