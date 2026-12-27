@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 pub mod ardour;
 pub mod midi;
 pub mod pins;
+pub mod review;
 pub mod subtitles;
 pub type Frame = u64;
 

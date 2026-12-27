@@ -1,0 +1,32 @@
+{
+  "sample_rate": 48000,
+  "cuts": [
+    {
+      "id": "long",
+      "fps": [60, 1],
+      "inserts": [
+        {
+          "id": "a", "shot": "demo", "version": "v1",
+          "start": 17549, "length": 343,
+          "map": {"one_to_one": {"first": 0}}
+        }
+      ]
+    },
+    {
+      "id": "short",
+      "fps": [60, 1],
+      "inserts": [
+        {
+          "id": "b", "shot": "demo", "version": "v1",
+          "start": 1971, "length": 160,
+          "map": {"one_to_one": {"first": 54}},
+          "crop": [0.25, 0.0, 0.75, 1.0]
+        }
+      ]
+    }
+  ],
+  "anchor": {
+    "shot": "demo", "version": "v1",
+    "frame": 100, "area": [0.125, 0.25, 0.5, 0.75]
+  }
+}
