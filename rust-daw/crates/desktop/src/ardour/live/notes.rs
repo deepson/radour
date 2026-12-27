@@ -4,7 +4,7 @@
 use super::{Arc, AudioRegion, DawResult, Desk, Engine, Snapshot, State, Value, cues::Sheet, json};
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use daw_lab_core::review::notes::{Book, Note, Target};
-use daw_lab_core::review::picture::{FrameMark, Position};
+use daw_lab_core::review::picture::{FrameIndex, FrameMark, Position};
 use daw_lab_core::review::{notes::TakeMark, transfer};
 use sha2::{Digest, Sha256};
 
@@ -110,15 +110,31 @@ impl State {
         Some((r, span))
     }
     pub(super) fn note_location<'a>(&'a self, n: &'a Note) -> Result<Location<'a>, &'static str> {
+        self.note_location_with(n, None)
+    }
+
+    pub(super) fn note_location_with<'a>(
+        &'a self,
+        n: &'a Note,
+        index: Option<&FrameIndex<'_>>,
+    ) -> Result<Location<'a>, &'static str> {
         if n.rate != self.snap.session.rate && !matches!(n.target, Target::Text {}) {
             return Err("Частота сессии изменилась");
         }
-        self.target_location(&n.target)
+        self.target_location_with(&n.target, index)
     }
 
     pub(super) fn target_location<'a>(
         &'a self,
         target: &'a Target,
+    ) -> Result<Location<'a>, &'static str> {
+        self.target_location_with(target, None)
+    }
+
+    fn target_location_with<'a>(
+        &'a self,
+        target: &'a Target,
+        index: Option<&FrameIndex<'_>>,
     ) -> Result<Location<'a>, &'static str> {
         match target {
             Target::Text {} => Ok(Location::Text),
@@ -137,8 +153,11 @@ impl State {
                     changed,
                 })
             }
-            Target::Frame { mark } => self
-                .mark_position(mark)
+            Target::Frame { mark } => index
+                .map_or_else(
+                    || self.mark_position(mark),
+                    |index| index.locate(mark, self.snap.session.rate),
+                )
                 .map(|pos| Location::Frame(mark, pos))
                 .ok_or("Кадр отсутствует, повторяется или исходник изменён"),
             Target::Audio { start, end, track } => {

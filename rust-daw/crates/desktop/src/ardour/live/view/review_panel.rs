@@ -6,8 +6,8 @@ use super::*;
 mod still;
 #[cfg(test)]
 mod tests;
-use daw_lab_core::review::notes::{Note, Target};
-use daw_lab_core::review::picture::FULL;
+use daw_lab_core::review::notes::{Note, NoteList, Target};
+use daw_lab_core::review::picture::{FULL, FrameIndex};
 
 const PAGE: usize = 6;
 struct Paste {
@@ -16,8 +16,30 @@ struct Paste {
     frame: u64,
     change: Value,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FindOpen {
+    Previous,
+    Next,
+    Missing,
+}
+
+impl FindOpen {
+    fn matches(
+        self,
+        location: Result<Location<'_>, &'static str>,
+        end: i64,
+        visible: impl FnOnce(&str) -> bool,
+    ) -> bool {
+        match location {
+            Err(_) => self == Self::Missing,
+            Ok(loc) => self != Self::Missing && loc.jump_error(end, visible).is_none(),
+        }
+    }
+}
+
 pub(super) struct Panel {
     id: String,
+    open_only: bool,
     paste: Option<Paste>,
     message: Option<String>,
     picture: Option<still::Still>,
@@ -37,6 +59,9 @@ impl Location<'_> {
             Self::Take(..) => "Дубль".into(),
             Self::Cue { changed: true, .. } => "Текст изменён".into(),
             Self::Cue { .. } => "Реплика".into(),
+            Self::Frame(mark, pos) if mark.original_frame != pos.frame => {
+                format!("Кадр {} → {}", mark.original_frame, pos.frame)
+            }
             Self::Frame(_, pos) => format!("Кадр {}", pos.frame),
             Self::Audio { start, .. } => clock(start, rate),
         }
@@ -137,6 +162,16 @@ impl Location<'_> {
     }
 }
 
+fn missing_label(target: &Target) -> &'static str {
+    match target {
+        Target::Frame { .. } => "Кадр · нет связи",
+        Target::Take { .. } => "Дубль · нет связи",
+        Target::Cue { .. } => "Реплика · нет связи",
+        Target::Audio { .. } => "Звук · нет связи",
+        Target::Text {} => "Текст",
+    }
+}
+
 fn original(n: &Note) -> String {
     match &n.target {
         Target::Text {} => String::new(),
@@ -159,8 +194,15 @@ fn original(n: &Note) -> String {
 }
 
 impl Panel {
+    fn list<'a>(&self, rows: &'a [Note]) -> NoteList<'a> {
+        NoteList::new(rows, &self.id, self.open_only)
+    }
     fn index(&self, s: &State) -> Option<usize> {
-        s.notes.as_ref()?.book.index_of(&self.id)
+        self.list(notes(s)).selected()
+    }
+    fn filter(&mut self, open_only: bool) {
+        self.open_only = open_only;
+        self.message = None;
     }
     fn select(&mut self, id: String) {
         self.message = None;
@@ -168,6 +210,7 @@ impl Panel {
     }
     pub(super) fn new(s: &State) -> Self {
         Self {
+            open_only: false,
             picture: None,
             paste: None,
             message: None,
@@ -259,20 +302,22 @@ impl Panel {
                 .bg(dialog_style::scrim(0x00000040))
                 .child(panel);
         }
-        let selected = self.index(s);
-        let active = selected.map(|i| &rows[i]);
-        let first = selected.unwrap_or(0) / PAGE * PAGE;
+        let view = self.list(rows);
+        let active = view.selected().map(|i| &rows[i]);
+        let first = view.page_start(PAGE);
         let open = rows.iter().filter(|n| !n.resolved).count();
+        let count = if self.open_only { open } else { rows.len() };
         let mut selected_location = None;
         let mut list = stack()
             .h(px(30. * PAGE as f32))
             .bg(dialog_style::entry(BLACK))
             .rounded(px(4.))
             .overflow_hidden();
-        for (i, n) in rows.iter().enumerate().skip(first).take(PAGE) {
+        for n in view.visible().skip(first).take(PAGE) {
             let id = n.id.clone();
             let location = s.note_location(n);
-            if selected == Some(i) {
+            let selected = n.id == self.id;
+            if selected {
                 selected_location = Some(location);
             }
             let text = n.text.replace('\n', " ");
@@ -282,9 +327,7 @@ impl Panel {
                     .h(px(30.))
                     .px_2()
                     .cursor_pointer()
-                    .when(selected == Some(i), |row| {
-                        row.bg(dialog_style::selected(0x285473))
-                    })
+                    .when(selected, |row| row.bg(dialog_style::selected(0x285473)))
                     .child(
                         label(
                             if n.resolved {
@@ -298,10 +341,14 @@ impl Panel {
                     )
                     .child(
                         label(
-                            location.map_or_else(|_| "Нет связи".into(), |loc| loc.label(n.rate)),
+                            location.map_or_else(
+                                |_| missing_label(&n.target).into(),
+                                |loc| loc.label(n.rate),
+                            ),
                             if location.is_ok() { MUTED } else { GOLD },
                         )
-                        .w(px(116.))
+                        .text_size(px(12.))
+                        .w(px(144.))
                         .flex_none()
                         .truncate(),
                     )
@@ -309,9 +356,12 @@ impl Panel {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |v, e: &MouseDownEvent, _, cx| {
-                            let Some(p) = v.review_panel.as_mut() else {
+                            let (Some(p), Some(state)) = (&mut v.review_panel, &v.state) else {
                                 return;
                             };
+                            if !p.list(notes(state)).visible().any(|n| n.id == id) {
+                                return;
+                            }
                             let same_note = p.id == id;
                             p.select(id.clone());
                             if e.click_count == 2 && same_note {
@@ -332,12 +382,25 @@ impl Panel {
                     MUTED,
                 ));
         }
+        if count == 0 && !rows.is_empty() {
+            list = list
+                .items_center()
+                .justify_center()
+                .child(label("Все замечания закрыты", INK))
+                .child(label(
+                    "Выберите «Все», чтобы вернуть замечание в работу.",
+                    MUTED,
+                ));
+        }
         let can_edit = v.review_ready(s);
         let reason = match selected_location {
             Some(Ok(Location::Text)) => None,
             Some(Ok(loc)) => v.jump_error(s, loc),
             Some(Err(message)) => Some(message),
-            None if !rows.is_empty() => Some("Выберите замечание из списка"),
+            None if count > 0 && self.open_only => {
+                Some("Стрелками выберите открытое замечание. «Все» покажет и закрытые.")
+            }
+            None if count > 0 => Some("Выберите замечание из списка"),
             None => None,
         };
         let timed = matches!(selected_location, Some(Ok(loc)) if !matches!(loc, Location::Text))
@@ -362,8 +425,10 @@ impl Panel {
         let can_cue = can_edit && v.note_cue(s).is_some();
         let can_range = can_edit && v.note_range(s).is_some();
         let can_frame = can_edit && s.frame_mark(FULL).is_some();
-        let next = first + PAGE < rows.len();
-        let footer = if let Some(message) = self.message.as_deref().or(warning) {
+        let next = first + PAGE < count;
+        let footer = if let (Some(message), Some(warning)) = (&self.message, warning) {
+            format!("{message}  ·  {warning}")
+        } else if let Some(message) = self.message.as_deref().or(warning) {
             message.to_owned()
         } else if !can_edit {
             "Для правки остановите транспорт и завершите редактирование".into()
@@ -403,7 +468,21 @@ impl Panel {
             .border_color(dialog_style::edge(BLACK))
             .child(
                 pack()
-                    .child(label(format!("Открыто {open} из {}", rows.len()), INK).flex_1())
+                    .child(tool(
+                        cx,
+                        "review-all",
+                        format!("Все · {}", rows.len()),
+                        !self.open_only,
+                        |v, _, _| v.filter_notes(false),
+                    ))
+                    .child(tool(
+                        cx,
+                        "review-open",
+                        format!("Открытые · {open}  (O)"),
+                        self.open_only,
+                        |v, _, _| v.filter_notes(true),
+                    ))
+                    .child(div().flex_1())
                     .when(s.film.is_some(), |b| {
                         b.child(tool(
                             cx,
@@ -420,6 +499,16 @@ impl Panel {
                             |v, _, cx| v.prepare_note_paste(cx),
                         ))
                     })
+                    .when(count > PAGE, |row| {
+                        row.child(
+                            label(
+                                format!("{} / {}", first / PAGE + 1, count.div_ceil(PAGE)),
+                                MUTED,
+                            )
+                            .text_size(px(12.))
+                            .px_1(),
+                        )
+                    })
                     .child(tool(
                         cx,
                         "review-prev",
@@ -432,6 +521,32 @@ impl Panel {
                     })),
             )
             .child(list)
+            .child(
+                pack()
+                    .child(label("По открытым", MUTED).text_size(px(12.)))
+                    .child(div().flex_1())
+                    .child(tool(
+                        cx,
+                        "review-prev-linked",
+                        "С позицией  Ctrl+↑",
+                        open > 0,
+                        |v, _, _| v.find_open_note(FindOpen::Previous),
+                    ))
+                    .child(tool(
+                        cx,
+                        "review-next-linked",
+                        "С позицией  Ctrl+↓",
+                        open > 0,
+                        |v, _, _| v.find_open_note(FindOpen::Next),
+                    ))
+                    .child(tool(
+                        cx,
+                        "review-unlinked",
+                        "Без связи  B",
+                        open > 0,
+                        |v, _, _| v.find_open_note(FindOpen::Missing),
+                    )),
+            )
             .child(label(hint, MUTED).truncate().h(px(20.)))
             .child(
                 div()
@@ -553,23 +668,53 @@ impl Live {
         self.review_panel = None;
         self.reset_modal();
     }
+    fn filter_notes(&mut self, open_only: bool) {
+        if let Some(panel) = self.review_panel.as_mut() {
+            panel.filter(open_only);
+        }
+    }
     fn step_review_note(&mut self, by: isize) {
-        let Some(p) = self.review_panel.as_mut() else {
+        if let (Some(p), Some(s)) = (&mut self.review_panel, &self.state)
+            && let Some(n) = p.list(notes(s)).step(by)
+        {
+            p.select(n.id.clone());
+        }
+    }
+    // Resolve only on explicit navigation. A split or a move can change the
+    // destination since the previous draw. Enter checks it again before seek.
+    fn find_open_note(&mut self, kind: FindOpen) {
+        let (Some(p), Some(s)) = (&mut self.review_panel, &self.state) else {
             return;
         };
-        let Some(s) = self.state.as_ref() else { return };
-        let rows = notes(s);
-        if !rows.is_empty() {
-            let current = p.index(s);
-            let i = current.unwrap_or(0);
-            let n = match (current, by) {
-                (None, 1) => 0,
-                (None, -1) => rows.len() - 1,
-                _ => i.saturating_add_signed(by).min(rows.len() - 1),
+        let tracks = &self.views.tracks;
+        // Build at most one source index, and only for a search that reaches
+        // picture notes. Never reuse an index across snapshots or commands.
+        let index = std::cell::OnceCell::new();
+        let next = p.list(notes(s)).find_open(kind != FindOpen::Previous, |n| {
+            let frame_index = if matches!(n.target, Target::Frame { .. }) {
+                index
+                    .get_or_init(|| s.film.as_deref().and_then(FrameIndex::new))
+                    .as_ref()
+            } else {
+                None
             };
-            if by.unsigned_abs() != PAGE || n / PAGE != i / PAGE {
-                p.select(rows[n].id.clone());
-            }
+            kind.matches(
+                s.note_location_with(n, frame_index),
+                s.snap.session.end,
+                |id| !tracks.hidden(id),
+            )
+        });
+        if let Some(note) = next {
+            p.select(note.id.clone());
+        } else {
+            p.message = Some(
+                if kind == FindOpen::Missing {
+                    "Других открытых замечаний без связи нет"
+                } else {
+                    "Других открытых замечаний с доступной позицией нет"
+                }
+                .into(),
+            );
         }
     }
     fn active_note(&self) -> Option<(&State, &Note)> {
@@ -845,11 +990,7 @@ impl Live {
             }
             return true;
         }
-        if self
-            .review_panel
-            .as_ref()
-            .is_some_and(|p| p.picture.is_some())
-        {
+        if p.picture.is_some() {
             match k.key.as_str() {
                 "escape" => self.back_to_notes(),
                 "enter" | "return" => self.describe_still(),
@@ -863,6 +1004,15 @@ impl Live {
             "c" | "с" if k.modifiers.control => self.copy_frame_note(cx),
             "v" | "м" if k.modifiers.control => self.prepare_note_paste(cx),
             "f" | "а" if !k.modifiers.control && !k.modifiers.alt => self.open_still(),
+            "o" | "щ" if !k.modifiers.control && !k.modifiers.alt => {
+                let open_only = !p.open_only;
+                self.filter_notes(open_only)
+            }
+            "b" | "и" if !k.modifiers.control && !k.modifiers.alt => {
+                self.find_open_note(FindOpen::Missing)
+            }
+            "up" if k.modifiers.control => self.find_open_note(FindOpen::Previous),
+            "down" if k.modifiers.control => self.find_open_note(FindOpen::Next),
             "up" => self.step_review_note(-1),
             "down" => self.step_review_note(1),
             "pageup" => self.step_review_note(-(PAGE as isize)),
