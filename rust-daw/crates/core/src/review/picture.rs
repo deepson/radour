@@ -36,6 +36,15 @@ fn sample(ticks: u64, rate: u32, scale: u64) -> Option<u64> {
     u64::try_from(n.checked_div(u128::from(scale))?).ok()
 }
 
+// Use the same half-open lookup for the visible cursor and the reverse
+// source lookup. A stale clip can still claim samples owned by its successor.
+pub(super) fn clip_index(items: &[Value], pos: u64) -> Option<usize> {
+    let i = items
+        .partition_point(|c| c["start"].as_u64().is_some_and(|t| t <= pos))
+        .checked_sub(1)?;
+    (pos < items[i]["end"].as_u64()?).then_some(i)
+}
+
 impl FrameMark {
     pub fn valid(&self) -> bool {
         let [l, t, r, b] = self.area;
@@ -82,7 +91,8 @@ impl FrameMark {
             return None;
         }
         let mut found = None;
-        for clip in film["video"].as_array()? {
+        let items = film["video"].as_array()?;
+        for (index, clip) in items.iter().enumerate() {
             if clip["source"] != self.source {
                 continue;
             }
@@ -108,8 +118,9 @@ impl FrameMark {
             )?;
             if start >= end
                 || start < clip["start"].as_u64()?
-                || end > clip["end"].as_u64()?
                 || end > film["end"].as_u64()?
+                || clip_index(items, start)? != index
+                || clip_index(items, end - 1)? != index
             {
                 return None;
             }
@@ -141,11 +152,7 @@ pub fn picture(film: &Value, sample: i64, rate: u32) -> Option<Value> {
     let frame = u64::try_from(top.checked_div(unit)?).ok()?;
     let ticks = frame.checked_mul(period)?;
     let items = film["video"].as_array()?;
-    let index = items.partition_point(|c| c["start"].as_u64().is_some_and(|t| t <= pos));
-    let clip = items.get(index.checked_sub(1)?)?;
-    if pos >= clip["end"].as_u64()? {
-        return None;
-    }
+    let clip = &items[clip_index(items, pos)?];
     let delta = ticks.checked_sub(clip["ticks"].as_u64()?)?;
     if delta >= clip["duration_ticks"].as_u64()? {
         return None;
