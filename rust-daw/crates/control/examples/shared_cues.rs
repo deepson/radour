@@ -39,6 +39,7 @@ fn snapshot(me: Peer) -> Snapshot {
         },
         session: Session {
             cue_version: 0,
+            review_version: 0,
             uuid: "demo".into(),
             name: "Диалог".into(),
             rate: 48000,

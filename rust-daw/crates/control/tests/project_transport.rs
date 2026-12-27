@@ -63,6 +63,7 @@ impl SessionOwner {
             },
             session: Session {
                 cue_version: 0,
+                review_version: 0,
                 uuid: "same".into(),
                 name: "Synthetic".into(),
                 rate: 48000,

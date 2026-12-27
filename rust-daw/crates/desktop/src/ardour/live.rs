@@ -18,6 +18,7 @@ mod clips;
 mod cues;
 mod film;
 mod fx_wave;
+mod notes;
 pub(crate) use cues::CueOptions;
 pub(crate) use film::FilmOptions;
 mod export;
@@ -38,6 +39,7 @@ type Audition = Arc<std::sync::Mutex<Option<(u64, Value)>>>;
 enum Action {
     FxWave(fx_wave::Request),
     Import(import_audio::Batch),
+    Review(Value),
     Subtitles(cues::Change),
     Branch(String, bool),
     Sample(Audition),
@@ -259,6 +261,7 @@ struct State {
     // Channel count zero denotes the optional MIDI lane in an armed batch.
     group_take: Vec<(String, u32)>,
     cues: Option<cues::Sheet>,
+    notes: Option<Arc<notes::Document>>,
 }
 
 fn readback(
@@ -378,6 +381,7 @@ impl Desk {
         let mut engine = Engine::open_live(host, file)?;
         let ports = engine.live_ports()?;
         let snap = engine.snapshot()?;
+        let notes = notes::Document::load(&mut engine, &snap)?;
         let music = Arc::new(engine.music(&snap.version)?);
         let inline = previews(&mut engine, &snap)?;
         let SavedView {
@@ -406,6 +410,7 @@ impl Desk {
                 music,
                 snap,
                 ports,
+                notes,
                 cues: cues::Sheet::load(&model.xml, model.rate, options)?,
                 model,
                 regions,
@@ -450,6 +455,7 @@ impl Desk {
             punch: self.state.punch,
             midi_take: self.state.midi_take.clone(),
             group_take: self.state.group_take.clone(),
+            notes: self.state.notes.clone(),
             cues: self.state.cues.clone(),
         })))
         .map_err(|_| "Окно закрыто")?;
@@ -786,6 +792,9 @@ impl Desk {
             } else {
                 Err("Идёт запись".into())
             };
+        }
+        if let Action::Review(change) = cmd {
+            return self.change_note(change);
         }
         if let Action::Subtitles(change) = cmd {
             return self.change_cues(change);
@@ -1159,6 +1168,7 @@ impl Desk {
                 let refresh = topology
                     || matches!(&cmd, Action::Undo | Action::Redo)
                     || matches!(&cmd,Action::Console(a) if matches!(a["op"].as_str(),Some("console.mix_recall"|"console.parameter"|"console.value"|"console.values"|"console.enable"|"console.insert"|"console.insert_chain"|"console.clone"|"console.insert_at"|"console.clone_at"|"console.remove")));
+                let previous_review = snap.session.review_version;
                 let previous_cues = snap.session.cue_version;
                 *snap = match cmd {
                     Action::Clip(edit) => self.engine.clip_edit(ver, edit)?,
@@ -1171,6 +1181,9 @@ impl Desk {
                     Action::Redo => self.engine.redo_gain(ver)?,
                     _ => unreachable!(),
                 };
+                if snap.session.review_version != previous_review {
+                    self.state.notes = notes::Document::load(&mut self.engine, snap)?;
+                }
                 if snap.session.cue_version != previous_cues {
                     self.state.cues = self
                         .cue_versions
@@ -1336,6 +1349,23 @@ impl Desk {
         }
         if id == "music.snapshot" {
             return Ok(serde_json::to_value(self.state.music.as_ref())?);
+        }
+        if id == "review.list" {
+            return self
+                .state
+                .note_list(a["first"].as_u64().ok_or("first")?.try_into()?);
+        }
+        if matches!(id, "review.add" | "review.resolve") {
+            self.execute(Action::Review(a))?;
+            let first = if id == "review.add" {
+                self.state
+                    .notes
+                    .as_ref()
+                    .map_or(0, |d| d.book.notes().len().saturating_sub(1))
+            } else {
+                0
+            };
+            return self.state.note_list(first);
         }
         if id == "cue.inbox" {
             return Ok(
@@ -2151,6 +2181,7 @@ impl Job {
                             | Action::Seek(_)
                             | Action::Transient(_)
                             | Action::Cue(_)
+                            | Action::Review(_)
                             | Action::Subtitles(_)
                             | Action::CueSegment(..)
                             | Action::Lead(_)

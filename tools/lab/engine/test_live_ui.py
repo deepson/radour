@@ -5041,6 +5041,26 @@ def test_window():
                     assert view()["selection"]["ranges"]==[[436800,566400]],view()["selection"]
                     page("editor")
                     print("PASS log context on specific line, context audition, no extra regions",flush=True)
+                    key("j",alt=True)
+                    wait_view(lambda v:v["review_panel"] is not None)
+                    assert view()["review_panel"]["total"]==0
+                    key("r")
+                    assert view()["cue_editor"]["review"]
+                    for char in "check":key(char)
+                    key("Return")
+                    wait_view(lambda v:v["review_panel"] and v["review_panel"]["total"]==1 and not v["busy"])
+                    row=call("review.list",first=0)["items"][0]
+                    assert row["text"]=="check" and row["target"]==dict(kind="audio",start=436800,end=566400,track=tid),row
+                    key("n");key("x");key("Escape")
+                    assert view()["review_panel"]["total"]==1
+                    shot("review-list")
+                    key("Return")
+                    wait_for(frame=436800,playing=False)
+                    assert not view()["review_panel"] and view()["selection"]["ranges"]==[[436800,566400]]
+                    call("workspace.dialog",name="review",visible=True)
+                    assert view()["review_panel"]["open"]==1
+                    call("workspace.dialog",name="review",visible=False)
+                    print("PASS GPUI audio review on selected cue, cancelled draft, jump and reopen",flush=True)
                     call("session.save")
                     saved,=set(Path("exports").glob("dawlab-*/Studio/Studio.ardour"))-references
                     click(width-17,14)
@@ -12725,11 +12745,52 @@ def test_window():
                         assert regions()==complete and [r["id"] for r in console()]==routes
                         assert not list(Path("exports").rglob(".dawlab-recording.json"))
                     print("PASS Shift+Space, Ctrl+Space only discards current capture, prior takes survive",flush=True)
+                    def notes():return call("review.list",first=0)
+                    assert notes()["total"]==0 and notes()["token"]
+                    sync()
+                    context=call("workspace.review")
+                    token=context["review_token"]
+                    assert token==notes()["token"]
+                    memo=dict(token=token,text="Сверить атаку",track=tid,start=r["start"],end=r["start"]+1)
+                    for wrong in [dict(end=r["start"]),dict(track="unknown"),dict(end=context["rate"]*86400)]:
+                        assert invoke("review.add",**dict(memo,**wrong))["isError"]
+                    assert notes()["token"]==token
+                    posted=call("review.add",**memo)
+                    audio=posted["items"][0]
+                    assert audio["target"]==dict(kind="audio",track=tid,start=r["start"],end=r["start"]+1)
+                    assert audio["available"] and not audio["resolved"]
+                    assert invoke("review.add",**memo)["isError"]
+                    call("edit.undo")
+                    assert notes()["total"]==0 and regions()==complete
+                    call("edit.redo")
+                    assert notes()["items"]==[audio] and regions()==complete
+                    call("review.add",token=notes()["token"],text="Уточнить текст",track="project",start=0,end=0)
+                    current_book=notes()
+                    assert current_book["total"]==2 and current_book["open"]==2 and current_book["items"][1]["target"]=={"kind":"text"}
+                    mark=dict(token=current_book["token"],id=audio["id"],resolved=True)
+                    call("review.resolve",**mark)
+                    assert invoke("review.resolve",**mark)["isError"] and notes()["open"]==1
+                    call("edit.undo")
+                    assert notes()["open"]==2
+                    call("edit.redo")
+                    assert notes()["open"]==1 and regions()==complete
+                    call("session.save")
+                    print("PASS one-sample and text review, revision checks, history and both takes unchanged",flush=True)
                     saved,=set(Path("exports").glob("dawlab-*/Studio/Studio.ardour"))-references
                     click(width-17,14)
                     assert app.wait(timeout=15)==0
                     Path("roll.lua").write_text("""
                         local old=daw.session.regions()
+                        local n=daw.review.list({first=0})
+                        assert(n.total==2 and n.open==1 and n.items[2].text=="Уточнить текст")
+                        local note=n.items[1]
+                        assert(note.available and note.target.start==192000 and note.target["end"]==192001)
+                        assert(note.text=="Сверить атаку" and note.resolved)
+                        daw.review.resolve({id=note.id,token=n.token,resolved=false})
+                        assert(daw.review.list({first=0}).open==2)
+                        daw.edit.undo()
+                        assert(daw.review.list({first=0}).open==1)
+                        assert(#daw.session.regions()==#old)
                         local a=daw.workspace.record_lead({lead="bars"})
                         assert(a.layout.record_lead=="bars")
                         daw.transport.seek({frame=240000})

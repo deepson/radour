@@ -581,6 +581,7 @@ impl Live {
                 ("Виртуальная MIDI-клавиатура", "Alt+K"),
                 ("Журнал MIDI-событий", ""),
                 ("Управление плагинами", ""),
+                ("Замечания…", "Alt+J"),
             ],
             19 => &[
                 ("Перейти к реплике", ""),
@@ -830,6 +831,7 @@ impl Live {
             (5, 18) => self.keys.panel.visible = !self.keys.panel.visible,
             (5, 19) => self.midi_log.panel.visible = !self.midi_log.panel.visible,
             (5, 20) => self.show_manager(),
+            (5, 21) => self.open_notes(),
             (1, 5 | 6) => {
                 if let Some(s) = &self.state {
                     self.begin_add(
@@ -2375,6 +2377,10 @@ impl Render for Live {
                 .map(|p| p.window(self, cx)),
         )
         .when_some(self.menu, |b, i| b.child(self.popup(cx, i)))
+        .when_some(
+            self.review_panel.as_ref().zip(self.state.as_ref()),
+            |b, (d, s)| b.child(d.draw(self, s, cx)),
+        )
         .when_some(
             self.cue_text.as_ref().zip(self.state.as_ref()),
             |b, (d, s)| b.child(d.draw(self, s, cx)),

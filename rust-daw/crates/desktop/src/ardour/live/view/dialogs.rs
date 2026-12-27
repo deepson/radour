@@ -22,6 +22,9 @@ impl Live {
         if self.export_dialog.is_some() {
             return Some("export");
         }
+        if self.review_panel.is_some() {
+            return Some("review");
+        }
         if self.cue_text.is_some() {
             return Some("cue_text");
         }
@@ -61,6 +64,7 @@ impl Live {
         if visible {
             self.dismiss_menu();
             match name {
+                "review" => self.open_notes(),
                 "preferences" => self.show_preferences(0),
                 "session_settings" => self.open_settings(),
                 "add_tracks" => self.add_channels(None),
@@ -87,6 +91,7 @@ impl Live {
                 return Err("Дождитесь завершения операции".into());
             }
             match name {
+                "review" => self.close_notes(),
                 "preferences" => self.preferences = None,
                 "session_settings" => self.settings = None,
                 "add_tracks" => self.channels = None,

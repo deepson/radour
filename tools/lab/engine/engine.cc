@@ -888,7 +888,7 @@ class Surface {
 		return {{"uuid", file.uuid (session)}, {"name", session.name ()}, {"rate", session.sample_rate ()},
 		        {"block_size", session.get_block_size ()}, {"start", session.current_start_sample ()},
 		        {"end", session.current_end_sample ()}, {"dirty", session.dirty ()}, {"tracks", rows},
-		        {"cue_version",cue_version},{"follow_regions", follow_regions}, {"undo", cursor > 0}, {"redo", cursor < history.size ()}, {"transport", transport ()}};
+		        {"cue_version",cue_version},{"review_version",review_version},{"follow_regions", follow_regions}, {"undo", cursor > 0}, {"redo", cursor < history.size ()}, {"transport", transport ()}};
 	}
 
 	void apply (std::shared_ptr<GainControl> const& gain, double value) {
@@ -964,6 +964,7 @@ class Surface {
 #include "cycle.inc.h"
 #include "music.inc.h"
 #include "subtitles.inc.h"
+#include "review.inc.h"
 #include "clips.inc.h"
 
 public:
@@ -1041,8 +1042,9 @@ public:
 	Json execute (std::string const& op, Json const& args, uint64_t& revision) {
 		bool const pair = op == "session.branch" || op == "mixer.gain" || op == "take.start" || op == "mixer.mute" || op == "live.output";
 		bool const onset = op=="clip.find_onsets" || op=="clip.next_transient";
-		bool const single = op=="console.inline" || op=="music.keys" || op=="music.trace" || op=="console.input_levels" || op=="console.load" || op=="console.response" || op=="clip.loudness" || op=="clip.spectrum" || op=="console.meter_preferences" || op=="console.spectrum" || op=="cue.push" || op=="cue.edit" || op=="console.ui_views" || op=="console.ui_atoms" || op=="console.ui_status" || op=="clip.inspect" || op=="clip.fx_list" || op=="clip.fx_wave" || onset || op == "transport.control" || op == "export.start" || op == "clip.find_silence" || op == "clip.shapes" || op == "clip.edit" || op == "film.sync" || op == "transport.seek" || op == "transport.auto_play" || op == "music.edit" || op == "music.scene" || op == "music.frame" || op == "console.edit" || op == "console.preview";
+		bool const single = op=="console.inline" || op=="music.keys" || op=="music.trace" || op=="console.input_levels" || op=="console.load" || op=="console.response" || op=="clip.loudness" || op=="clip.spectrum" || op=="console.meter_preferences" || op=="console.spectrum" || op=="cue.push" || op=="cue.edit" || op=="review.edit" || op=="console.ui_views" || op=="console.ui_atoms" || op=="console.ui_status" || op=="clip.inspect" || op=="clip.fx_list" || op=="clip.fx_wave" || onset || op == "transport.control" || op == "export.start" || op == "clip.find_silence" || op == "clip.shapes" || op == "clip.edit" || op == "film.sync" || op == "transport.seek" || op == "transport.auto_play" || op == "music.edit" || op == "music.scene" || op == "music.frame" || op == "console.edit" || op == "console.preview";
 		require (args.size () == (pair ? 7 : single ? 6 : 5));
+		if (live && op=="review.read") return review_read ();
 		if (live && op=="console.meter_preferences") return meter_preferences (args[5]);
 		if (live && op=="console.spectrum") return observe_rta (args[5]);
 		if (live && op=="music.keys") return play_keys (args[5]);
@@ -1282,7 +1284,9 @@ public:
 			return transport ();
 		}
 		if (live && op == "cue.push") return cue_push (args[5]);
-		if (live && op == "cue.edit") {
+		if (live && op == "review.edit") {
+			review_edit (args[5],revision);
+		} else if (live && op == "cue.edit") {
 			cue_edit (args[5],revision);
 		} else if (live && op == "clip.edit") {
 			clip_edit (args[5], revision);
@@ -1453,7 +1457,7 @@ public:
 			ops.push_back ("music.snapshot");
 			ops.push_back ("clip.shapes");
 		}
-		if (live) { ops.push_back ("cue.push"); ops.push_back ("cue.edit"); }
+		if (live) { ops.push_back ("cue.push"); ops.push_back ("cue.edit"); ops.push_back ("review.read"); ops.push_back ("review.edit"); }
 		if (live) ops.push_back ("session.branch");
 		if (live) ops.push_back ("clip.edit");
 		if (live) ops.push_back ("transport.control");

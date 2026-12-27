@@ -1675,6 +1675,11 @@ impl Live {
             "preferences":self.preferences,"snapshot_dialog":self.version_dialog.as_ref().map(|d|d.status()),"master_peak_db":self.state.as_ref().and_then(|s|s.snap.session.transport.master_peak_db),"export_dialog":self.export_dialog.as_ref().map(|d|d.status(self.state.as_deref())),"export_busy":self.waiting || self.state.as_ref().is_some_and(|s|s.snap.session.transport.exporting()),"new_channels":self.channels.as_ref().map(|d|d.status()),"record_target":self.record_targets.first().map_or("",String::as_str),"plugin":self.inspector.as_ref().map(|p|p.status()),"menu":self.menu,"menu_path":self.menu.map(|_|self.menus.path.as_slice()),"scroll_row":self.scroll.logical_scroll_top().item_ix,"scroll_offset": f32::from(self.scroll.logical_scroll_top().offset_in_item), "favorites":self.state.as_ref().map(|s|s.music.effects.iter().filter(|e|self.views.current.favorite(e.key)).map(|e|&e.uri).collect::<Vec<_>>()),"edit_point":if self.views.current.edit_at_head{"playhead"}else{"mouse"},"keymap":if self.views.current.lab_keys{"lab"}else{"ardour"},"edit_mode":if self.views.current.lock_time{"lock"}else{self.views.current.ripple.key()},"edit":self.edit.status(),"selection":{"regions":self.edit.objects(),"tracks":self.marked_lanes(),"ranges":self.edit.spans(),"undo":self.selections.can_undo(),"redo":self.selections.can_redo()},"fade_preview":self.fade_preview(),"lanes":self.reported_lanes(),"probe":self.waves.probe(),"waveforms":self.waves.counts(),"waveform_jobs":self.waves.submitted,"waveform_reuse":self.waves.reuse(),"summary":self.summary_bounds.get(),"span":self.camera.span,"inline_displays":self.state.as_ref().map_or(0,|s|self.displays.total(s)),"size":self.dimensions,"dpi_scale":self.factor,"displays":self.screens,
             "detached":self.float.is_some(),"video_ready":self.video.as_ref().is_some_and(|v|v.img.is_some()),
             "thumbnails":self.video.as_ref().map_or(0,|v| v.thumbnail_count())});
+        info["review_panel"] = self
+            .review_panel
+            .as_ref()
+            .zip(self.state.as_deref())
+            .map_or(Value::Null, |(p, s)| p.status(s));
         info["cue_editor"] = self.cue_text.as_ref().map_or(Value::Null, |d| d.status());
         info["plugin_manager"] = self
             .manager

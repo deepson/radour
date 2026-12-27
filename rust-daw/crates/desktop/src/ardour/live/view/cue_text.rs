@@ -3,6 +3,7 @@
 //! checks the activation, version, filter and row again before replacing.
 use super::super::cues::{Change, Sheet};
 use super::*;
+use daw_lab_core::review::notes::Target;
 use std::{cell::RefCell, ops::Range, rc::Rc};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -24,6 +25,9 @@ impl Text {
         self.start.min(self.end)..self.start.max(self.end)
     }
     fn select(&mut self, to: usize, extend: bool) {
+        // A queued mouse hit can still refer to the layout before a paste.
+        // Never slice a new string at a stale UTF-8 byte offset.
+        let to = self.value.floor_char_boundary(to.min(self.value.len()));
         self.end = to;
         if !extend {
             self.start = to;
@@ -237,6 +241,7 @@ impl Layout {
 
 pub(super) struct Dialog {
     index: usize,
+    note: Option<Target>,
     token: String,
     original: Arc<str>,
     heading: String,
@@ -251,19 +256,33 @@ impl Dialog {
         let (a, b, _) = c.bounds(index);
         let rate = s.snap.session.rate;
         let row = c.row(index);
-        let draft = Editor::new(&row.text);
-        Some(Self {
+        let heading = format!(
+            "№ {}    {} — {}    {}",
+            index + 1,
+            clock(a.max(0) as u64, rate),
+            clock(b.max(0) as u64, rate),
+            row.actor
+        );
+        Some(Self::draft(index, None, token, heading, &row.text))
+    }
+    pub(super) fn note(token: String, target: Target, heading: String) -> Self {
+        Self::draft(0, Some(target), token, heading, "")
+    }
+    fn draft(
+        index: usize,
+        note: Option<Target>,
+        token: String,
+        heading: String,
+        value: &str,
+    ) -> Self {
+        let draft = Editor::new(value);
+        Self {
             index,
+            note,
             token,
             original: draft.text.value.clone(),
             draft,
-            heading: format!(
-                "№ {}    {} — {}    {}",
-                index + 1,
-                clock(a.max(0) as u64, rate),
-                clock(b.max(0) as u64, rate),
-                row.actor
-            ),
+            heading,
             layout: Rc::new(RefCell::new(Layout {
                 origin: Point::default(),
                 caret: Point::default(),
@@ -272,14 +291,17 @@ impl Dialog {
             })),
             pending: false,
             notice: String::new(),
-        })
+        }
     }
     pub(super) fn status(&self) -> Value {
-        json!({"index":self.index,"pending":self.pending,"modified":self.original!=self.draft.text.value,
+        json!({"index":self.note.is_none().then_some(self.index),"review":self.note.is_some(),"pending":self.pending,"modified":self.original!=self.draft.text.value,
           "characters":self.draft.text.value.chars().count(),"selection":self.draft.text.value[self.draft.text.range()].chars().count(),
           "lines":self.draft.text.value.split('\n').count(),"warning":!self.notice.is_empty()})
     }
     fn fresh(&self, s: &State) -> bool {
+        if self.note.is_some() {
+            return s.note_token().as_ref() == Some(&self.token);
+        }
         s.cues
             .as_ref()
             .and_then(|c| {
@@ -294,7 +316,10 @@ impl Dialog {
     }
     fn valid(&self) -> bool {
         let s = &self.draft.text.value;
-        !s.is_empty() && s.trim() == s.as_ref() && s != &self.original
+        !s.is_empty()
+            && s.trim() == s.as_ref()
+            && s != &self.original
+            && (self.note.is_none() || s.chars().count() <= 768)
     }
     pub(super) fn draw(&self, v: &Live, s: &State, cx: &Context<Live>) -> Div {
         let layout = self.layout.clone();
@@ -372,18 +397,20 @@ impl Dialog {
         let hint = if self.pending {
             "Сохраняю реплику…"
         } else if !fresh {
-            "Список изменился. Скопируйте правки и откройте реплику заново."
+            "Данные изменились. Скопируйте правки и откройте окно заново."
         } else if !self.notice.is_empty() {
             &self.notice
         } else if !s.snap.session.transport.stopped {
             "Сначала остановите воспроизведение"
+        } else if self.note.is_some() && self.draft.text.value.chars().count() > 768 {
+            "Сократите замечание до 768 символов"
         } else if self.original != self.draft.text.value && !self.valid() {
             "Введите текст без пробелов по краям"
         } else {
             ""
         };
         let panel=stack().relative().left(v.modal_shift.x).top(v.modal_shift.y)
-            .child(v.dialog_title(cx,"Текст реплики",Live::cancel_cue_text))
+            .child(v.dialog_title(cx,if self.note.is_some(){"Добавить замечание"}else{"Текст реплики"},Live::cancel_cue_text))
             .p_2().gap_1().w(px(530.)).max_w_full().rounded(px(7.)).shadow_lg()
             .bg(dialog_style::raised(BAR)).border_1().border_color(dialog_style::edge(BLACK))
             .child(label(self.heading.clone(),INK).truncate())
@@ -406,7 +433,10 @@ impl Dialog {
 impl Live {
     fn cancel_cue_text(&mut self) {
         if self.cue_text.as_ref().is_some_and(|d| !d.pending) {
-            self.cue_text = None;
+            let review = self.cue_text.take().is_some_and(|d| d.note.is_some());
+            if review {
+                self.review_panel = self.state.as_deref().map(review_panel::Panel::new)
+            }
             self.reset_modal();
         }
     }
@@ -424,12 +454,24 @@ impl Live {
         {
             return;
         }
-        let change = Change::Replace {
-            index: d.index,
-            token: d.token.clone(),
-            text: d.draft.text.value.to_string(),
+        let action = if let Some(target) = &d.note {
+            let (start, end, track) = match target {
+                Target::Text {} => (0, 0, "project"),
+                Target::Audio { start, end, track } => {
+                    (*start, *end, track.as_deref().unwrap_or("project"))
+                }
+            };
+            Action::Review(
+                json!({"token":d.token,"start":start,"end":end,"track":track,"text":d.draft.text.value.as_ref()}),
+            )
+        } else {
+            Action::Subtitles(Change::Replace {
+                index: d.index,
+                token: d.token.clone(),
+                text: d.draft.text.value.to_string(),
+            })
         };
-        self.send(Action::Subtitles(change));
+        self.send(action);
         if let Some(d) = self.cue_text.as_mut() {
             d.pending = self.waiting;
         }
@@ -440,6 +482,15 @@ impl Live {
         };
         d.pending = false;
         if self.state.as_ref().is_some_and(|s| {
+            if let Some(target) = &d.note {
+                return !d.fresh(s)
+                    && s.notes
+                        .as_ref()
+                        .and_then(|b| b.book.notes().last())
+                        .is_some_and(|n| {
+                            &n.target == target && n.text == d.draft.text.value.as_ref()
+                        });
+            }
             !d.fresh(s)
                 && s.cues.as_ref().is_some_and(|c| {
                     d.index < c.ids.len() && c.row(d.index).text == d.draft.text.value.as_ref()
@@ -556,6 +607,14 @@ mod tests {
         d.replace("новая", None).unwrap();
         d.history(true);
         assert_eq!(&*d.text.value, "Маяк\nновая");
+    }
+    #[test]
+    fn stale_hit_after_paste_cannot_split_a_utf8_scalar() {
+        let mut d = Editor::new("abcdef");
+        d.replace("я", None).unwrap();
+        d.text.select(1, false);
+        d.replace("линия", None).unwrap();
+        assert_eq!(&*d.text.value, "линияя");
     }
     #[test]
     fn invalid_paste_keeps_selection_and_history() {

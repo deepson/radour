@@ -108,6 +108,7 @@ const ENTRIES: &[Entry] = &[
     Entry("monitor_dim", (0, 17)),
     Entry("monitor_mono", (0, 18)),
     Entry("session_properties", (0, 19)),
+    Entry("review", (5, 21)),
 ];
 const GROUPS: [&str; 6] = ["Все", "Транспорт", "Реплики", "Монтаж", "Вид", "Сессия"];
 impl Entry {

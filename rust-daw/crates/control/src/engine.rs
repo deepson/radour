@@ -1168,6 +1168,8 @@ pub struct Session {
     pub follow_regions: bool,
     #[serde(default)]
     pub cue_version: u64,
+    #[serde(default)]
+    pub review_version: u64,
 }
 
 #[derive(Debug)]
@@ -1703,6 +1705,15 @@ impl Engine {
             });
         }
         self.state(Some(v), "console.edit", &[edit])
+    }
+    pub fn review_read(&mut self, v: &Version) -> Result<Option<Vec<(String, String)>>> {
+        if !self.hello().ops.iter().any(|op| op == "review.read") {
+            return Ok(None);
+        }
+        self.call(Some(v), "review.read", &[])
+    }
+    pub fn review_edit(&mut self, v: &Version, note: Value) -> Result<Snapshot> {
+        self.state(Some(v), "review.edit", &[note])
     }
     pub fn cue_push(&mut self, v: &Version, at: usize, data: String) -> Result<usize> {
         self.call(Some(v), "cue.push", &[json!({"at":at,"data":data})])

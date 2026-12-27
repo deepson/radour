@@ -11,6 +11,7 @@ fn snap(rolling: bool) -> Snapshot {
         },
         session: Session {
             cue_version: 0,
+            review_version: 0,
             name: "Снимок".into(),
             uuid: "fixture".into(),
             rate: 44_100,

@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Project annotations. Deserialize only on the owner thread. Preserve a new
+//! or unrecognized document byte-for-byte, without making the session unusable.
+use super::{Arc, DawResult, Desk, Engine, Snapshot, State, Value, json};
+use base64::prelude::{BASE64_STANDARD, Engine as _};
+use daw_lab_core::review::notes::{Book, Note, Target};
+use sha2::{Digest, Sha256};
+
+pub(super) struct Document {
+    pub book: Book,
+    // Preserve original encodings and whitespace for compare-and-swap.
+    data: Vec<String>,
+}
+
+impl Document {
+    fn decode(rows: Vec<(String, String)>) -> Option<Self> {
+        let mut data = Vec::new();
+        let mut notes = Vec::new();
+        for (id, body) in rows {
+            let bytes = BASE64_STANDARD.decode(&body).ok()?;
+            let note: Note = serde_json::from_slice(&bytes).ok()?;
+            if note.id != id {
+                return None;
+            }
+            notes.push(note);
+            data.push(body);
+        }
+        Some(Self {
+            book: Book::load(notes).ok()?,
+            data,
+        })
+    }
+    pub fn load(engine: &mut Engine, snap: &Snapshot) -> DawResult<Option<Arc<Self>>> {
+        Ok(engine
+            .review_read(&snap.version)?
+            .and_then(Self::decode)
+            .map(Arc::new))
+    }
+}
+const UNAVAILABLE: &str = "Версия заметок не поддерживается. Исходные данные сохранены";
+impl State {
+    pub(super) fn note_token(&self) -> Option<String> {
+        self.notes.as_ref()?;
+        let snap = &self.snap;
+        let s = &snap.session;
+        let bytes = serde_json::to_vec(&(
+            &s.uuid,
+            &snap.version.instance,
+            snap.version.revision,
+            s.review_version,
+            s.rate,
+            s.end,
+            self.active_version(),
+        ))
+        .ok()?;
+        Some(format!("{:x}", Sha256::digest(bytes)))
+    }
+    pub(super) fn note_valid(&self, n: &Note) -> bool {
+        let s = &self.snap.session;
+        match &n.target {
+            Target::Text {} => true,
+            Target::Audio { end, track, .. } => {
+                n.rate == s.rate
+                    && *end <= s.end as u64
+                    && track
+                        .as_ref()
+                        .is_none_or(|id| s.tracks.iter().any(|t| t.audio && &t.id == id))
+            }
+        }
+    }
+    pub(super) fn note_list(&self, first: usize) -> DawResult<Value> {
+        let rows = self.notes.as_ref().ok_or(UNAVAILABLE)?.book.notes();
+        let items: Vec<_> = rows
+            .iter()
+            .skip(first)
+            .take(16)
+            .map(|n| {
+                let mut item = json!(n);
+                item["available"] = json!(self.note_valid(n));
+                item
+            })
+            .collect();
+        Ok(
+            json!({"project":self.snap.session.uuid,"snapshot":self.active_version(),
+            "rate":self.snap.session.rate,"revision":self.snap.version.revision,"token":self.note_token(),
+            "total":rows.len(),"open":rows.iter().filter(|n|!n.resolved).count(),"items":items}),
+        )
+    }
+}
+
+impl Desk {
+    pub(super) fn change_note(&mut self, change: Value) -> DawResult<String> {
+        let s = &self.state;
+        let snap = &s.snap;
+        let transport = &snap.session.transport;
+        if !transport.stopped
+            || transport.adjusting
+            || transport.record_enabled
+            || transport.exporting()
+            || s.punch.is_some()
+            || s.pending_fader.is_some()
+        {
+            return Err("Остановите транспорт и завершите редактирование".into());
+        }
+        let doc = s.notes.as_deref().ok_or(UNAVAILABLE)?;
+        if change["token"].as_str() != s.note_token().as_deref() {
+            return Err("Сессия изменилась. Сверьте замечания и выделение заново".into());
+        }
+        let (next, before) = if let Some(id) = change["id"].as_str() {
+            let status = change["resolved"].as_bool().ok_or("resolved")?;
+            let note = doc.book.resolve(id, status)?;
+            let index = doc
+                .book
+                .notes()
+                .iter()
+                .position(|n| n.id == id)
+                .ok_or("id")?;
+            (note, doc.data[index].as_str())
+        } else {
+            let start = change["start"].as_u64().ok_or("start")?;
+            let end = change["end"].as_u64().ok_or("end")?;
+            let track = change["track"].as_str().ok_or("track")?;
+            let target = if start == 0 && end == 0 && track == "project" {
+                Target::Text {}
+            } else {
+                Target::Audio {
+                    start,
+                    end,
+                    track: (track != "project").then(|| track.to_string()),
+                }
+            };
+            let note = doc.book.add(
+                &snap.version.instance,
+                snap.version.revision,
+                snap.session.rate,
+                change["text"].as_str().ok_or("text")?,
+                target,
+            )?;
+            if !s.note_valid(&note) {
+                return Err("Проверьте границы и дорожку".into());
+            }
+            (note, "")
+        };
+        let data = BASE64_STANDARD.encode(next.encode()?);
+        let snap = self.engine.review_edit(
+            &snap.version,
+            json!({"id":next.id,"before":before,"after":data}),
+        )?;
+        self.changed = true;
+        self.state.notes = Document::load(&mut self.engine, &snap)?;
+        self.state.snap = snap;
+        if !self
+            .state
+            .notes
+            .as_ref()
+            .is_some_and(|d| d.book.notes().contains(&next))
+        {
+            return Err("Не удалось подтвердить замечание".into());
+        }
+        Ok("Замечание сохранено в текущей редакции".to_string())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::{BASE64_STANDARD, Document};
+    use base64::Engine as _;
+    use daw_lab_core::review::notes::{Book, Target};
+    #[test]
+    fn foreign_or_duplicate_documents_are_protected() {
+        let n = Book::default()
+            .add("a", 1, 48000, "test", Target::Text {})
+            .unwrap();
+        let row = (n.id.clone(), BASE64_STANDARD.encode(n.encode().unwrap()));
+        assert!(Document::decode(vec![row.clone()]).is_some());
+        assert!(Document::decode(vec![row.clone(), row.clone()]).is_none());
+        assert!(Document::decode(vec![("a".repeat(32), row.1)]).is_none());
+        assert!(Document::decode(vec![(n.id, BASE64_STANDARD.encode(b"{}"))]).is_none());
+    }
+}

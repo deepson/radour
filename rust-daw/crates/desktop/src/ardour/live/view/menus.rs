@@ -312,7 +312,7 @@ impl PageId {
                 A(7, 9),
             ],
             Header(5) => [
-                0, 1, 2, 3, 4, 5, 6, 7, 8, 14, 15, 16, 17, 12, 13, 9, 10, 11, 18, 19, 20,
+                0, 1, 2, 3, 4, 5, 6, 7, 8, 14, 15, 16, 17, 12, 13, 9, 10, 11, 18, 19, 21, 20,
             ]
             .into_iter()
             .map(|j| A(5, j))
@@ -632,6 +632,9 @@ impl Live {
             }),
             Item::Action(0, 12) | Item::Action(19, 7) => {
                 self.can_import() && state.is_some_and(|s| s.film.is_none())
+            }
+            Item::Action(5, 21) => {
+                state.is_some_and(|s| s.notes.is_some()) && !self.arming && !self.waiting
             }
             Item::Action(19, j) => self.cue_enabled(j),
             Item::Action(20, _) => state.is_some_and(|s| s.cues.is_some()),

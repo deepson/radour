@@ -37,6 +37,7 @@ mod pass_trace;
 mod port_pass;
 mod region_line;
 mod remove;
+mod review_panel;
 use icons::{Icon, button as icon_btn};
 mod auxiliary;
 mod bindings;
@@ -313,6 +314,7 @@ pub(super) fn run(
                         modal_shift: Point::default(),
                         modal_grab: None,
                         session_dialog: None,
+                        review_panel: None,
                         cue_text: None,
                         version_dialog: None,
                         native_ui: Vec::new(),
@@ -534,6 +536,7 @@ struct Live {
     modal_shift: Point<Pixels>,
     modal_grab: Option<(Point<Pixels>, Point<Pixels>, Bounds<Pixels>)>,
     session_dialog: Option<session_dialog::Dialog>,
+    review_panel: Option<review_panel::Panel>,
     cue_text: Option<cue_text::Dialog>,
     version_dialog: Option<version_dialog::Dialog>,
     native_ui: Vec<native_ui::Editor>,
@@ -1253,6 +1256,7 @@ impl Live {
                             .extend(s.inline.values().map(|(img, _)| img.clone()));
                     }
                     self.export_dialog = None;
+                    self.review_panel = None;
                     self.cue_text = None;
                     self.version_dialog = None;
                     self.session_dialog = None;
@@ -1714,6 +1718,7 @@ impl Live {
             || self.session_key(&k.keystroke, cx)
             || self.import_key(&k.keystroke, cx)
             || self.cue_text_key(&k.keystroke, cx)
+            || self.note_key(&k.keystroke)
             || self.version_key(&k.keystroke, cx)
             || self.settings_key(k, cx)
             || self.preferences_key(&k.keystroke, cx)
@@ -1730,12 +1735,16 @@ impl Live {
             || (k.keystroke.modifiers.alt
                 && !k.keystroke.modifiers.control
                 && !k.keystroke.modifiers.shift
-                && matches!(k.keystroke.key.as_str(), "o" | "щ")
+                && matches!(k.keystroke.key.as_str(), "o" | "щ" | "j" | "о")
                 && self.floating.is_none()
                 && self.gesture.is_none()
                 && {
                     if !k.is_held {
-                        self.run_shortcut(0, 19, w, cx);
+                        if matches!(k.keystroke.key.as_str(), "j" | "о") {
+                            self.run_shortcut(5, 21, w, cx);
+                        } else {
+                            self.run_shortcut(0, 19, w, cx);
+                        }
                     }
                     true
                 })

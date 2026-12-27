@@ -72,6 +72,7 @@ impl Live {
         ranges.truncate(LIMIT);
         regions.truncate(LIMIT);
         json!({
+            "review_token":state.note_token(),
             "project":session.uuid,"instance":state.snap.version.instance,
             "revision":state.snap.version.revision,"snapshot":state.active_version(),
             "rate":session.rate,"frame":transport.sample,"cursor":here,

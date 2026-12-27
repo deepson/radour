@@ -1601,7 +1601,7 @@ impl Surface {
                 (
                     "workspace.dialog",
                     "Show or dismiss a specific live editor dialog. Does not submit changes, open a project, start an installer or cancel a running export. Read workspace.status.dialog. Visibility is transient.",
-                    json!({"name":{"type":"string","enum":["new_session","open_session","recent","snapshot","preferences","session_settings","add_tracks","import","export","windows_vst"]},"visible":{"type":"boolean"}}),
+                    json!({"name":{"type":"string","enum":["new_session","open_session","recent","snapshot","preferences","session_settings","add_tracks","import","export","windows_vst","review"]},"visible":{"type":"boolean"}}),
                 ),
                 (
                     "workspace.window",
@@ -1933,6 +1933,21 @@ impl Surface {
                     json!({"file":{"type":"string","minLength":1,"maxLength":256}}),
                 ),
                 (
+                    "review.list",
+                    "List up to 16 local review notes with their stable IDs, unresolved count, session revision and optimistic token. Intervals are fixed absolute, half-open sample ranges.",
+                    json!({"first":int(0,512)}),
+                ),
+                (
+                    "review.add",
+                    "Add a project note. Use a fresh token from review.list or workspace.review.review_token. Supply a track ID or project, and the exact selection in samples. Set track=project and start=end=0 for text only. Stopped. Undo via edit.undo.",
+                    json!({"token":{"type":"string","minLength":64,"maxLength":64},"track":id,"start":frame,"end":frame,"text":{"type":"string","minLength":1,"maxLength":768}}),
+                ),
+                (
+                    "review.resolve",
+                    "Resolve or reopen one existing note at the revision returned by review.list. No media edits. Stopped. Undo via edit.undo.",
+                    json!({"token":{"type":"string","minLength":64,"maxLength":64},"id":{"type":"string","minLength":32,"maxLength":32},"resolved":{"type":"boolean"}}),
+                ),
+                (
                     "cue.replace_text",
                     "Replace plain text for one embedded subtitle. Use the index and fresh token from cue.list. One string per line. Preserve timing, actor and formatting. Stopped only. Undo via edit.undo.",
                     json!({"index":int(0,99999),"token":{"type":"string","minLength":64,"maxLength":64},"lines":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"string","maxLength":4096}}}),
@@ -1995,6 +2010,7 @@ impl Surface {
                     read_only: matches!(
                         name,
                         "cue.list"
+                            | "review.list"
                             | "cue.inbox"
                             | "workspace.rta_frame"
                             | "workspace.response_frame"
@@ -2286,7 +2302,7 @@ mod live_catalog {
     #[test]
     fn no_remote_arming_and_strict_live_values() {
         let tools = Surface::Live.catalog();
-        assert_eq!(tools.len(), 383);
+        assert_eq!(tools.len(), 386);
         let bits = json!({"type":"integer","enum":[16,24,32]});
         assert!(Tool::valid_field(&bits, &json!(24)));
         for invalid in [json!(17), json!("24"), json!(24.5)] {
@@ -2320,6 +2336,8 @@ mod live_catalog {
         data.as_object_mut().unwrap().remove("bank_msb");
         assert!(patch.validate(&data).is_err());
         let packet = json!({"track":"213","slot":"418","indices":[8,12,24],"values":[0.33,0.5,1.],"held":true});
+        assert!(get("review.list").read_only);
+        assert!(!get("review.add").read_only && !get("review.resolve").read_only);
         let replace = get("cue.replace_text");
         let mut line = json!({"index":0,"token":"a".repeat(64),"lines":["Один", "Два"]});
         assert!(replace.validate(&line).is_ok());

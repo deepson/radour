@@ -87,6 +87,7 @@ impl Host {
             },
             session: Session {
                 cue_version: 0,
+                review_version: 0,
                 uuid: "same".into(),
                 name: "dialogue".into(),
                 rate: RATE,
