@@ -125,6 +125,10 @@ impl Live {
         let Some(c) = self.roll.clip(s) else { return };
         let mut selection = self.roll.picked(c);
         if selection.is_empty() {
+            if !self.roll.keys.is_empty() {
+                self.status = note_edit::AMBIGUOUS.into();
+                return;
+            }
             let Some(&n) = c.notes.iter().find(|n| self.roll.shown(n)) else {
                 self.status = "В этом канале нет нот".into();
                 return;
@@ -310,15 +314,17 @@ impl Live {
             .flex_none()
             .bg(rgb(0x1e2022));
         for (row, &note) in rows.iter().skip(page * ROWS).take(ROWS).enumerate() {
-            let mut line = pack().h(px(22.)).flex_none().bg(rgb(
-                if self.roll.keys.contains(&selected(note)) {
-                    0x5c503a
-                } else if row % 2 == 0 {
-                    0x232527
-                } else {
-                    0x282b2d
-                },
-            ));
+            let mut line =
+                pack()
+                    .h(px(22.))
+                    .flex_none()
+                    .bg(rgb(if self.roll.keys.contains(&note) {
+                        0x5c503a
+                    } else if row % 2 == 0 {
+                        0x232527
+                    } else {
+                        0x282b2d
+                    }));
             for (i, &value) in note.iter().enumerate() {
                 let text = match i {
                     1 => format!("{}  {}", value, name(value)),
