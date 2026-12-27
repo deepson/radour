@@ -206,6 +206,7 @@ pub(super) fn run(
                     cx.observe_window_activation(w, |v, w, cx| {
                         if !w.is_window_active() {
                             v.host.blur();
+                            v.release_piano_preview();
                             v.modal_grab = None;
                             v.screen_hold = None;
                             if v.fader_pass().is_some()
@@ -1276,6 +1277,10 @@ impl Live {
                     self.saving_take = SavingTake::Idle;
                     self.input = None;
                     self.status = message;
+                }
+                Event::PianoKeyError(message) => {
+                    self.status = message.into();
+                    cx.notify();
                 }
                 Event::KeyError => {
                     self.keys.failed();

@@ -6,6 +6,7 @@ use daw_control::engine::{Clip, MusicNote};
 mod channels;
 mod lanes;
 mod note_list;
+mod note_mode;
 mod sequence;
 mod source;
 mod step_entry;
@@ -40,6 +41,8 @@ pub(super) struct Roll {
     seq: sequence::Sequence,
     tuning: Option<tuning::Editor>,
     source: Option<source::Editor>,
+    fit_notes: bool,
+    piano_preview: bool,
     pub(super) enabled: bool,
     clip: usize,
     page: i64,
@@ -62,6 +65,8 @@ impl Default for Roll {
             seq: Default::default(),
             tuning: None,
             source: None,
+            fit_notes: false,
+            piano_preview: false,
             enabled: true,
             clip: 0,
             page: 0,
@@ -470,7 +475,9 @@ impl Live {
         let scale = width / span as f32;
         let x = move |p: i64| (p - base) as f32 * scale;
         let drum = drums(c);
-        let count = if drum { 8 } else { 25 };
+        let percussive = c.note_mode == "percussive";
+        let [bottom, high] = self.roll.pitch_range(c);
+        let count = if drum { 8 } else { high - bottom + 1 };
         let h = ((f32::from(w.viewport_size().height)
             - 366.
             - if self.roll.entry.is_some() { 34. } else { 0. }
@@ -482,6 +489,11 @@ impl Live {
             - if s.cues.is_some() { 46. } else { 0. })
             / count as f32)
             .max(10.);
+        let h = if self.roll.fit_notes && !drum {
+            h.min(48.)
+        } else {
+            h
+        };
         let grid = GridPos { base, scale, h };
         let (notes, keys) = self.note_preview(c);
         let at = s.snap.session.transport.tick;
@@ -559,6 +571,20 @@ impl Live {
         top = top
             .child(self.tuning_button(cx, s))
             .child(self.source_button(cx))
+            .child(self.note_mode_button(cx, c, width < 1120.))
+            .when(!drum, |r| {
+                r.child(btn(
+                    cx,
+                    "fit-notes",
+                    if width < 1120. {
+                        "↕"
+                    } else {
+                        "По нотам"
+                    },
+                    self.roll.fit_notes,
+                    |v, _, _| v.roll.fit_notes = !v.roll.fit_notes,
+                ))
+            })
             .child(div().flex_1())
             .child(self.sequence_button(cx, base))
             .child(self.step_button(cx, c, base, at))
@@ -589,11 +615,13 @@ impl Live {
             }));
         if !drum {
             top = top
-                .child(btn(cx, "lower", "−8va", false, |v, _, _| {
-                    v.roll.bottom = (v.roll.bottom - 12).max(0)
+                .child(btn(cx, "lower", "−8va", false, move |v, _, _| {
+                    v.roll.fit_notes = false;
+                    v.roll.bottom = (bottom - 12).max(0)
                 }))
-                .child(btn(cx, "higher", "+8va", false, |v, _, _| {
-                    v.roll.bottom = (v.roll.bottom + 12).min(103)
+                .child(btn(cx, "higher", "+8va", false, move |v, _, _| {
+                    v.roll.fit_notes = false;
+                    v.roll.bottom = (bottom + 12).min(103)
                 }));
         }
         if let Some(editor) = &self.roll.tuning {
@@ -754,7 +782,7 @@ impl Live {
         } else {
             (0..count)
                 .map(|j| {
-                    let k = self.roll.bottom + 24 - j as i64;
+                    let k = high - j;
                     (k, name(k))
                 })
                 .collect()
@@ -847,17 +875,36 @@ impl Live {
             for n in notes
                 .iter()
                 .filter(|n| {
-                    self.roll.shown(n) && n[1] == key && n[0] + n[2] > base && n[0] < base + span
+                    self.roll.shown(n)
+                        && n[1] == key
+                        && (if percussive {
+                            n[0] >= base
+                        } else {
+                            n[0] + n[2] > base
+                        })
+                        && n[0] < base + span
                 })
                 .copied()
             {
                 let on = keys.contains(&selected(n));
-                let width = (scale * n[2] as f32 - 1.).max(3.);
+                let width = if percussive {
+                    h.clamp(9., 17.)
+                } else {
+                    (scale * n[2] as f32 - 1.).max(3.)
+                };
+                let margin = if percussive {
+                    ((h - width) / 2.).max(0.5)
+                } else if drum {
+                    4.
+                } else {
+                    0.5
+                };
                 let mut note = div()
                     .absolute()
                     .left(px(x(n[0])))
-                    .top(px(if drum { 4. } else { 0.5 }))
-                    .bottom(px(if drum { 4. } else { 0.5 }))
+                    .top(px(margin))
+                    .bottom(px(margin))
+                    .when(percussive, |b| b.rounded(px(width * 0.5)))
                     .w(px(width))
                     .border_1()
                     .border_color(rgb(if on { 0xffe6aa } else { 0x311a1a }))
@@ -902,7 +949,7 @@ impl Live {
                                 .bg(rgb(0x261e1d)),
                         );
 
-                    for left in [true, false] {
+                    for left in [true, false].into_iter().filter(|_| !percussive) {
                         note = note.child(
                             div()
                                 .absolute()
@@ -948,6 +995,15 @@ impl Live {
                         .items_center()
                         .w(px(KEY))
                         .h_full()
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |v, _, _, cx| {
+                                cx.stop_propagation();
+                                v.preview_piano_key(key);
+                                cx.notify();
+                            }),
+                        )
                         .text_size(px(if h < 16. { 10. } else { 12. }))
                         .bg(rgb(if tonic {
                             0x91bc87

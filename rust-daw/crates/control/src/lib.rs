@@ -96,6 +96,11 @@ impl Surface {
                     json!({"clip":id}),
                 ),
                 (
+                    "music.note_mode",
+                    "Set the native note mode of the entire MIDI track while stopped. Supply a clip on that track and before=clip.note_mode. Switching between sustained and percussive does not rewrite MIDI notes or incoming data.",
+                    json!({"clip":id,"before":{"type":"string","enum":["sustained","percussive"]},"after":{"type":"string","enum":["sustained","percussive"]}}),
+                ),
+                (
                     "music.crop",
                     "Trim or reveal a MIDI source range at both ends as one undoable edit while stopped. Use clip, source, start and exact bounds as before from music.source. After is [first,last) in source ticks within allowed. Does not move, change, or delete source events.",
                     json!({"clip":id,"source":id,"start":int(0,1000000000),"before":times,"after":times}),
@@ -2442,7 +2447,7 @@ mod live_catalog {
     #[test]
     fn no_remote_arming_and_strict_live_values() {
         let tools = Surface::Live.catalog();
-        assert_eq!(tools.len(), 410);
+        assert_eq!(tools.len(), 411);
         let bits = json!({"type":"integer","enum":[16,24,32]});
         assert!(Tool::valid_field(&bits, &json!(24)));
         for invalid in [json!(17), json!("24"), json!(24.5)] {
@@ -2556,6 +2561,17 @@ mod live_catalog {
         let mode = get("transport.record_mode");
         assert!(mode.validate(&json!({"mode":"replace"})).is_ok());
         assert!(mode.validate(&json!({"mode":"destructive"})).is_err());
+        assert!(tools.iter().all(|t| t.name != "music.audition"));
+        assert!(
+            get("music.note_mode")
+                .validate(&json!({"clip":"42","before":"sustained","after":"percussive"}))
+                .is_ok()
+        );
+        assert!(
+            get("music.note_mode")
+                .validate(&json!({"clip":"42","before":"sustained","after":"drums"}))
+                .is_err()
+        );
         assert!(get("music.source").read_only);
         let crop = get("music.crop");
         assert!(!crop.read_only);

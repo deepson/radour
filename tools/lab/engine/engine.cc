@@ -166,6 +166,10 @@ public:
 		}
 	}
 
+	sigc::connection piano_timeout (sigc::slot<bool> const& tick) {
+		return m_context->signal_timeout ().connect (tick,10);
+	}
+
 	void pump () {
 		for (int n = 0; n < 16 && m_context->iteration (false); ++n) {}
 	}
@@ -1082,6 +1086,7 @@ public:
 	}
 
 	~Surface () {
+		try { finish_piano_keys (); } catch (...) {}
 		close_windows ();
 		stop_journal ();
 		close_input_levels ();
@@ -1112,9 +1117,18 @@ public:
 	Json execute (std::string const& op, Json const& args, uint64_t& revision) {
 		bool const pair = op == "session.branch" || op == "mixer.gain" || op == "take.start" || op == "mixer.mute" || op == "live.output";
 		bool const onset = op=="clip.find_onsets" || op=="clip.next_transient";
-		bool const single = op=="console.inline" || op=="music.midnam" || op=="music.source" || op=="music.keys" || op=="music.trace" || op=="console.input_levels" || op=="console.load" || op=="console.response" || op=="clip.loudness" || op=="clip.spectrum" || op=="console.meter_preferences" || op=="console.spectrum" || op=="cue.push" || op=="cue.edit" || op=="review.edit" || op=="console.ui_views" || op=="console.ui_atoms" || op=="console.ui_status" || op=="clip.inspect" || op=="clip.fx_list" || op=="clip.fx_wave" || onset || op == "transport.control" || op == "export.start" || op == "clip.find_silence" || op == "clip.shapes" || op == "clip.edit" || op == "film.sync" || op == "transport.seek" || op == "transport.auto_play" || op == "music.edit" || op == "music.scene" || op == "music.frame" || op == "console.edit" || op == "console.preview";
+		bool const single = op=="console.inline" || op=="music.midnam" || op=="music.audition" || op=="music.source" || op=="music.keys" || op=="music.trace" || op=="console.input_levels" || op=="console.load" || op=="console.response" || op=="clip.loudness" || op=="clip.spectrum" || op=="console.meter_preferences" || op=="console.spectrum" || op=="cue.push" || op=="cue.edit" || op=="review.edit" || op=="console.ui_views" || op=="console.ui_atoms" || op=="console.ui_status" || op=="clip.inspect" || op=="clip.fx_list" || op=="clip.fx_wave" || onset || op == "transport.control" || op == "export.start" || op == "clip.find_silence" || op == "clip.shapes" || op == "clip.edit" || op == "film.sync" || op == "transport.seek" || op == "transport.auto_play" || op == "music.edit" || op == "music.scene" || op == "music.frame" || op == "console.edit" || op == "console.preview";
 		require (args.size () == (pair ? 7 : single ? 6 : 5));
 		if (live && op=="review.read") return review_read ();
+		if (live && op == "music.audition") return play_piano_key (args[5]);
+		// Deliver pending releases before graph, filter, history or transport changes.
+		if (live && (!piano_keys.empty () || piano_flush) &&
+		    (op == "session.close" || op == "session.save" || op == "session.branch" ||
+		     op == "music.edit" || op == "console.edit" || op == "console.preview" ||
+		     op == "mixer.undo" || op == "mixer.redo" || op == "export.start" ||
+		     op == "music.scene" || op == "take.start" || op == "music.keys" ||
+		     (op.find ("transport.") == 0 && op != "transport.status")))
+			finish_piano_keys ();
 		if (live && op=="console.meter_preferences") return meter_preferences (args[5]);
 		if (live && op=="console.spectrum") return observe_rta (args[5]);
 		if (live && op=="music.keys") return play_keys (args[5]);
@@ -1556,6 +1570,8 @@ public:
 			ops.push_back ("music.expression");
 			ops.push_back ("music.interpolation");
 			ops.push_back ("music.tuning");
+			ops.push_back ("music.audition");
+			ops.push_back ("music.note_mode");
 			ops.push_back ("music.source");
 			ops.push_back ("music.crop");
 			ops.push_back ("music.pattern_store");
