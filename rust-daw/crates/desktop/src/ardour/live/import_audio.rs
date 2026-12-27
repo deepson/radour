@@ -4,6 +4,7 @@
 use super::*;
 use daw_lab_audio::wave::resample::Quality;
 use std::fs;
+pub(super) mod streams;
 const LIMIT: u64 = 2 * 1024 * 1024 * 1024;
 #[derive(Clone)]
 pub(super) struct Batch {
@@ -13,6 +14,7 @@ pub(super) struct Batch {
     pub midi: Option<MidiOptions>,
     pub quality: Option<Quality>,
     pub stamped: bool,
+    pub stream: Option<streams::Pick>,
 }
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct MidiOptions {
@@ -52,10 +54,13 @@ pub(super) fn midi_info(path: &Path) -> DawResult<daw_lab_core::midi::SmfInfo> {
     Ok(info)
 }
 
-fn allowed(name: &str) -> bool {
+fn short_name(name: &str) -> bool {
     name.len() <= 128
         && !name.starts_with('.')
         && !name.chars().any(|c| c.is_control() || "/\\:".contains(c))
+}
+fn allowed(name: &str) -> bool {
+    short_name(name)
         && Path::new(name)
             .extension()
             .and_then(|e| e.to_str())
@@ -178,6 +183,7 @@ impl Desk {
             );
         }
         Ok(Batch {
+            stream: None,
             stamped,
             quality: match a.get("quality").and_then(Value::as_str) {
                 Some("standard") => Some(Quality::Standard),
@@ -234,7 +240,14 @@ impl Desk {
                 "Для этого формата выберите режим Ardour. Пересчёт в Rust доступен для PCM".into(),
             );
         }
-        let mut files = stage(tmp.path(), &batch.files)?;
+        let mut files = if let Some(stream) = &batch.stream {
+            if n != 1 || batch.midi.is_some() || batch.quality.is_some() || batch.stamped {
+                return Err("Выберите один контейнер и одну звуковую дорожку".into());
+            }
+            vec![stream.stage(&batch.files[0], tmp.path())?]
+        } else {
+            stage(tmp.path(), &batch.files)?
+        };
         let positions = if batch.stamped {
             if batch.track == "sources" || batch.midi.is_some() {
                 return Err("Для меток BWF выберите аудиодорожку или новые дорожки".into());
@@ -284,7 +297,9 @@ impl Desk {
             command["positions"] = json!(positions);
         }
         self.execute(Action::Clip(command))?;
-        let extra = if converted > 0 {
+        let extra = if let Some(stream) = batch.stream {
+            format!("   ·   Звук #{}", stream.selected().index)
+        } else if converted > 0 {
             format!("   ·   Изменена частота · {converted}")
         } else {
             String::new()

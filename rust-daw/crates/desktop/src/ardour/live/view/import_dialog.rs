@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Audio import uses session-relative files only when invoked remotely.
 //! The picker and native DnD are local capabilities.
-use super::super::import_audio::{Batch, MidiOptions, inbox, midi_info, midi_path};
+use super::super::import_audio::{Batch, MidiOptions, midi_info, midi_path, streams};
 use super::*;
 
 use daw_lab_audio::wave::resample::Quality;
+mod audio;
+use audio::Audio;
+
 pub(super) struct Dialog {
     token: Arc<()>,
     choices: Vec<PathBuf>,
@@ -17,6 +20,8 @@ pub(super) struct Dialog {
     quality: Option<Quality>,
     summary: String,
     inspected: Option<PathBuf>,
+    audio: Audio,
+    probing: bool,
     start: i64,
     head: i64,
     context: bool,
@@ -45,10 +50,13 @@ impl Dialog {
         if self.origin { self.start } else { self.head }
     }
     fn stamped(&self) -> bool {
-        self.stamped && self.target != 2 && !self.midi()
+        self.stamped && self.target != 2 && self.pcm()
+    }
+    fn pcm(&self) -> bool {
+        !self.midi() && !self.audio.active()
     }
     pub fn status(&self) -> Value {
-        json!({"files":self.choices.len(),"checked":self.checked.len(),"track":self.dest(),"bwf":self.stamped(),"at":(!self.stamped()).then(||self.at()),"midi":self.midi(),"quality":match self.quality {Some(Quality::Standard)=>"standard",Some(Quality::High)=>"high",None=>"native"},"summary":self.summary,"split":self.options.split,"instrument":if self.options.bare{"none"}else{"reasonable"}})
+        json!({"files":self.choices.len(),"checked":self.checked.len(),"track":self.dest(),"bwf":self.stamped(),"at":(!self.stamped()).then(||self.at()),"midi":self.midi(),"stream":self.audio.status(),"quality":match self.quality.filter(|_| !self.audio.active()) {Some(Quality::Standard)=>"standard",Some(Quality::High)=>"high",None=>"native"},"summary":self.summary,"split":self.options.split,"instrument":if self.options.bare{"none"}else{"reasonable"}})
     }
     fn mark(&mut self, i: usize) {
         if i >= self.choices.len() {
@@ -93,13 +101,14 @@ impl Dialog {
                             if let Some(d) = &mut v.import_dialog {
                                 d.mark(i);
                             }
-                            v.refresh_midi(cx);
+                            v.refresh_import(cx);
                             cx.notify()
                         }),
                     ),
             );
         }
         let count = self.checked.len();
+        let submit = count > 0 && self.audio.can_submit();
         let choices = self.choices.len();
         let cursor = if choices == 0 { 0 } else { self.cursor + 1 };
         if choices == 0 {
@@ -111,7 +120,10 @@ impl Dialog {
                         .gap_1()
                         .child(cinema::glyph("folder", c.accent, 26.))
                 })
-                .child(label("Перетащите сюда аудио или MIDI", INK).font_weight(FontWeight::MEDIUM))
+                .child(
+                    label("Перетащите сюда аудио, видео или MIDI", INK)
+                        .font_weight(FontWeight::MEDIUM),
+                )
                 .child(label(
                     "Можно выбрать файлы через «Обзор» или из папки Import рядом с сессией",
                     MUTED,
@@ -122,7 +134,7 @@ impl Dialog {
             if let Some(d) = &mut v.import_dialog {
                 let y = f32::from(e.delta.pixel_delta(px(22.)).y);
                 d.move_by(if y > 0. { -3 } else { 3 });
-                v.refresh_midi(cx);
+                v.refresh_import(cx);
                 cx.notify()
             }
         }));
@@ -157,7 +169,9 @@ impl Dialog {
                 .truncate(),
             );
         }
-        let hint = if self.stamped() && self.note.is_empty() {
+        let hint = if self.audio.active() && self.note.is_empty() {
+            self.audio.hint()
+        } else if self.stamped() && self.note.is_empty() {
             "BWF  ·  Каждый файл встанет по своей метке.  Без метки импорт не начнётся."
         } else if self.quality.is_some() && !self.midi() && self.note.is_empty() {
             "Другие частоты → WAV float  ·  Из BWF сохраняется только время  ·  Q меняет режим"
@@ -200,7 +214,8 @@ impl Dialog {
             )
             .child(list)
             .child(target)
-            .when(!self.midi(), |b| {
+            .when(self.audio.active(), |b| b.child(self.audio.row(cx)))
+            .when(self.pcm(), |b| {
                 let mut row = pack().child(label("Частота · Q", INK).w(px(116.)));
                 for (i, (quality, title)) in [
                     (None, "Ardour"),
@@ -301,7 +316,7 @@ impl Dialog {
                                 }
                             },
                         ))
-                        .when(!self.midi(), |b| {
+                        .when(self.pcm(), |b| {
                             b.child(tool(
                                 cx,
                                 "import-bwf",
@@ -339,10 +354,10 @@ impl Dialog {
                             cx,
                             "import-do",
                             "Импортировать",
-                            count > 0,
+                            submit,
                             |v, _, cx| v.confirm_import(cx),
                         )
-                        .when(count > 0, dialog_style::primary),
+                        .when(submit, dialog_style::primary),
                     ),
             )
             .drag_over::<ExternalPaths>(|b, _, _, _| b.border_color(dialog_style::accent(GOLD)))
@@ -350,7 +365,7 @@ impl Dialog {
                 cx.stop_propagation();
                 if let Some(d) = &mut v.import_dialog {
                     d.replace(item.paths().to_vec(), true);
-                    v.refresh_midi(cx);
+                    v.refresh_import(cx);
                 }
                 cx.notify();
             }));
@@ -372,6 +387,7 @@ impl Dialog {
     }
     fn replace(&mut self, paths: Vec<PathBuf>, select: bool) {
         self.note.clear();
+        self.audio = Audio::None;
         self.choices = paths;
         self.checked.clear();
         if select {
@@ -386,7 +402,8 @@ impl Dialog {
 }
 
 impl Live {
-    fn refresh_midi(&mut self, cx: &mut Context<Self>) {
+    fn refresh_import(&mut self, cx: &mut Context<Self>) {
+        self.refresh_audio(cx);
         let Some(d) = &mut self.import_dialog else {
             return;
         };
@@ -496,6 +513,8 @@ impl Live {
             quality: None,
             summary: String::new(),
             inspected: None,
+            audio: Audio::None,
+            probing: false,
             lane_midi,
             start: s.snap.session.start,
             head: s.snap.session.transport.sample,
@@ -505,7 +524,8 @@ impl Live {
             note: String::new(),
         });
         let file = s.model.file.clone();
-        let task = cx.background_spawn(async move { inbox(&file).map_err(|e| e.to_string()) });
+        let task =
+            cx.background_spawn(async move { streams::inbox(&file).map_err(|e| e.to_string()) });
         cx.spawn(async move |this, cx| {
             let list = task.await;
             let _ = this.update(cx, |v, cx| {
@@ -517,7 +537,7 @@ impl Live {
                         Ok(paths) => d.replace(paths, false),
                         Err(e) => d.note = e,
                     }
-                    v.refresh_midi(cx);
+                    v.refresh_import(cx);
                     cx.notify();
                 }
             });
@@ -532,7 +552,7 @@ impl Live {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("Выбрать аудио или MIDI".into()),
+            prompt: Some("Выбрать аудио, видео или MIDI".into()),
         });
         cx.spawn(async move |this, cx| {
             let paths = picker.await;
@@ -545,7 +565,7 @@ impl Live {
                         Ok(Ok(None)) => (),
                         _ => d.note = "Окно выбора недоступно. Перетащите файлы сюда".into(),
                     }
-                    v.refresh_midi(cx);
+                    v.refresh_import(cx);
                     cx.notify();
                 }
             });
@@ -566,26 +586,23 @@ impl Live {
             self.status = "Завершите запись, экспорт или правку перед импортом".into();
             return;
         }
-        self.import_files(paths, track, at, None, None, false);
-    }
-    fn import_files(
-        &mut self,
-        paths: &[PathBuf],
-        track: String,
-        at: i64,
-        midi: Option<MidiOptions>,
-        quality: Option<Quality>,
-        stamped: bool,
-    ) {
-        self.status = "Копирую файлы в рабочую сессию…".into();
-        self.send(Action::Import(Batch {
+        self.import_files(Batch {
             files: paths.to_vec(),
-            stamped,
-            quality,
-            midi,
+            stamped: false,
+            quality: None,
+            midi: None,
+            stream: None,
             track,
             at,
-        }))
+        })
+    }
+    fn import_files(&mut self, batch: Batch) {
+        self.status = if let Some(stream) = &batch.stream {
+            format!("Извлекаю звуковую дорожку #{}…", stream.selected().index)
+        } else {
+            "Копирую файлы в рабочую сессию…".into()
+        };
+        self.send(Action::Import(batch))
     }
     fn confirm_import(&mut self, cx: &mut Context<Self>) {
         let Some(d) = &self.import_dialog else { return };
@@ -603,15 +620,27 @@ impl Live {
             .map(|(_, p)| p.clone())
             .collect::<Vec<_>>();
         let midi = d.midi().then_some(d.options);
-        let quality = if midi.is_none() { d.quality } else { None };
+        // Never send a container through the legacy first-track path on error.
+        let Ok(stream) = d.audio.confirmed(&files) else {
+            return;
+        };
+        let quality = if d.pcm() { d.quality } else { None };
         let stamped = d.stamped();
         if !self.can_import() {
             self.status = "Завершите запись, экспорт или правку перед импортом".into();
             return;
         }
         self.import_dialog = None;
-        if midi.is_some() || quality.is_some() || stamped {
-            self.import_files(&files, track, at, midi, quality, stamped);
+        if midi.is_some() || quality.is_some() || stamped || stream.is_some() {
+            self.import_files(Batch {
+                files,
+                track,
+                at,
+                midi,
+                quality,
+                stamped,
+                stream,
+            });
         } else {
             self.drop_audio(&files, track, at);
         }
@@ -629,7 +658,8 @@ impl Live {
             "home" => d.cursor = 0,
             "end" => d.cursor = d.choices.len().saturating_sub(1),
             "space" => d.mark(d.cursor),
-            "q" | "й" if !d.midi() && !k.modifiers.control => {
+            "a" | "ф" if !k.modifiers.control => d.audio.step(k.modifiers.shift),
+            "q" | "й" if d.pcm() && !k.modifiers.control => {
                 d.quality = match d.quality {
                     None => Some(Quality::Standard),
                     Some(Quality::Standard) => Some(Quality::High),
@@ -638,7 +668,7 @@ impl Live {
             }
             "s" | "ы" if d.midi() => d.options.split = !d.options.split,
             "i" | "ш" if d.midi() && d.target == 0 => d.options.bare = !d.options.bare,
-            "b" | "и" if !d.midi() && !k.modifiers.control && d.target != 2 => {
+            "b" | "и" if d.pcm() && !k.modifiers.control && d.target != 2 => {
                 d.stamped = !d.stamped
             }
             "left" | "right" => {
@@ -656,7 +686,7 @@ impl Live {
             "o" | "щ" if k.modifiers.control => self.pick_audio(cx),
             _ => (),
         }
-        self.refresh_midi(cx);
+        self.refresh_import(cx);
         cx.notify();
         true
     }
