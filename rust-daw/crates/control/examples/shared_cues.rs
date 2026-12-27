@@ -62,6 +62,7 @@ fn snapshot(me: Peer) -> Snapshot {
                 master_peak_db: None,
                 xruns: 0,
                 capture_xruns: 0,
+                capture_plugins: None,
                 record_enabled: false,
                 recording: false,
             },

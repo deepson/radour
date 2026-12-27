@@ -257,6 +257,17 @@ def record(session, fault, grouped, source, resume=False, series=None):
         print("PASS visible during recording", after, flush=True)
     result = p.call("take.finish")
     last_xruns, last_frame = position(source)
+    take_counts = result["transport"].get("capture_plugins", {})
+    if fault:
+        calls = take_counts["ace" if native else "vst"]
+        # The injected stall happened after the middle poll. The take
+        # summary must include it even if the worker has since recovered.
+        assert calls["skipped"] >= after["skipped"] - counts["skipped"] > 0, (calls, counts, after)
+        assert calls["late"] >= after["late"] - counts["late"], (calls, counts, after)
+        assert calls["failed"] == after["failed"], (calls, after)
+        print("PASS take counters", take_counts, flush=True)
+    else:
+        assert not take_counts, take_counts
     print("JACK source at injection/end", mid_frame-start_frame, last_frame-start_frame,
           "source xruns", mid_xruns-start_xruns, last_xruns-start_xruns,
           "transport", middle["sample"], end["sample"],

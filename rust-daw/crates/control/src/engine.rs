@@ -167,6 +167,9 @@ pub struct Transport {
     pub xruns: u32,
     #[serde(default)]
     pub capture_xruns: u32,
+    /// Present only on successful take.finish if a monitored bridge was available.
+    #[serde(default)]
+    pub capture_plugins: Option<CapturePlugins>,
     pub record_enabled: bool,
     pub recording: bool,
 }
@@ -203,6 +206,13 @@ pub struct PluginAudio {
     pub failed: u32,
 }
 pub type WindowsAudio = PluginAudio;
+/// Per-take late and skipped call deltas. Failed is the number of disabled
+/// bridges at Stop. A missing family is unmeasured, not evidence of silence.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+pub struct CapturePlugins {
+    pub vst: Option<PluginAudio>,
+    pub ace: Option<PluginAudio>,
+}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
 pub struct NativeAudio {
     pub instances: u32,

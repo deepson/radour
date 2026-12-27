@@ -145,6 +145,34 @@
 
 	uint32_t take_write_errors = 0;
 
+	// Read existing bridge counters twice on the command owner. The UI's
+	// metering poll can miss a whole short take or report earlier playback.
+	// These are calls, never input samples or JACK xruns.
+	struct TakeCounters {
+		WindowsAudio vst, ace;
+		void read () {
+			vst = query_windows_audio ();
+			ace.measured = native_audio.enabled;
+			if (ace.measured) {
+				ace.late = native_audio.late.load ();
+				ace.skipped = native_audio.skipped.load ();
+				ace.failed = native_audio.failed.load ();
+			}
+		}
+
+		Json since (TakeCounters const& before) const {
+			Json result = Json::object ();
+			auto add = [&] (char const* key, WindowsAudio const& from, WindowsAudio const& to) {
+				if (!from.measured || !to.measured || to.late < from.late || to.skipped < from.skipped) return;
+				result[key] = {{"late", to.late - from.late}, {"skipped", to.skipped - from.skipped},
+				               {"failed", to.failed}};
+			};
+			add ("vst", before.vst, vst);
+			add ("ace", before.ace, ace);
+			return result;
+		}
+	} take_begin, take_end;
+
 	fs::path journal () const {
 		return file.path ().parent_path () / ".dawlab-recording.json";
 	}
@@ -651,6 +679,7 @@ void connect_click () {
 		if (!prepare_recovery ()) {
 			reject_take_start (was_clean, added_click, stop_at_end, "record_journal_failed");
 		}
+		take_begin.read ();
 		native_audio.recording.store (true);
 		Config->set_stop_at_session_end (out);
 		bool const armed_ok = counting ? session.try_count_in_record_with_pending () :
@@ -693,6 +722,7 @@ void connect_click () {
 		// Never disarm or inspect the playlist before the writer has finished.
 		owner.await ([&] { return stopped () && !session.butler ()->transport_work_requested (); }, "take flush timeout");
 		bool const write_failed = session.capture_write_errors () != take_write_errors;
+		take_end.read ();
 		bool const restored = release_take_inputs (false, true);
 		samplepos_t end=0;
 		bool const cancelled=early || (session.config.get_punch_in () && requested<=punch);

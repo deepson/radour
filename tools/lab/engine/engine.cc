@@ -1246,7 +1246,13 @@ public:
 				auto const error = finish_take (op=="take.abort");
 				++revision;
 				if (error) throw Rejected {error};
-				if (op == "take.finish" || op == "take.abort") return snapshot ();
+				if (op == "take.finish") {
+					auto result = snapshot ();
+					auto plugins = take_end.since (take_begin);
+					if (!plugins.empty ()) result["transport"]["capture_plugins"] = std::move (plugins);
+					return result;
+				}
+				if (op == "take.abort") return snapshot ();
 			}
 			if (capture) {
 				require (op == "transport.status" || ui_read || op == "session.snapshot", "record_armed");

@@ -52,6 +52,7 @@ impl SessionOwner {
             master_peak_db: None,
             xruns: 0,
             capture_xruns: 0,
+            capture_plugins: None,
         }
     }
 

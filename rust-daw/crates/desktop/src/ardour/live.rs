@@ -350,6 +350,7 @@ struct Desk {
     xruns: u32,
     failed_takes: u64,
     last_capture_xruns: u32,
+    last_capture_plugins: Option<engine::CapturePlugins>,
     capture_xruns_total: u64,
 }
 // Ardour may trim a MIDI region, remove it or make a right fragment.
@@ -421,6 +422,45 @@ fn midi_replacement<'a>(
     Ok(takes)
 }
 
+fn take_plugin_notice(stats: Option<engine::CapturePlugins>) -> String {
+    let Some(stats) = stats else {
+        return String::new();
+    };
+    let mut hints = String::new();
+    for (name, counts) in [("VST", stats.vst), ("ACE", stats.ace)] {
+        if let Some(c) = counts
+            && (c.skipped > 0 || c.late > 0 || c.failed > 0)
+        {
+            hints.push_str(&format!(
+                "{name} за дубль · обходов {} · опозданий {} · отключено {}. ",
+                c.skipped, c.late, c.failed
+            ));
+        }
+    }
+    hints
+}
+
+#[test]
+fn take_plugin_warning_distinguishes_bridge_calls_from_lost_input() {
+    assert!(take_plugin_notice(None).is_empty());
+    let mut report = engine::CapturePlugins {
+        vst: Some(engine::PluginAudio::default()),
+        ace: None,
+    };
+    assert!(take_plugin_notice(Some(report)).is_empty());
+    report.vst.as_mut().unwrap().skipped = 2;
+    let hint = take_plugin_notice(Some(report));
+    assert!(hint.contains("VST") && hint.contains("обходов 2"));
+    assert!(!hint.contains("ACE") && !hint.contains("XRUN"));
+    report.ace = Some(engine::PluginAudio {
+        late: 3,
+        ..Default::default()
+    });
+    let hint = take_plugin_notice(Some(report));
+    assert!(hint.contains("ACE") && hint.contains("опозданий 3"));
+    assert!(hint.contains("VST"));
+}
+
 fn take_needs_resync(error: &engine::Error, previous: &engine::Version) -> bool {
     matches!(error, engine::Error::Rejected { code, version }
         if version.instance == previous.instance && version.revision > previous.revision &&
@@ -472,7 +512,10 @@ fn only_the_local_capture_notice_handles_a_partial_commit() {
         assert!(take_needs_resync(err, &previous));
         previous.instance = "other".into();
         assert!(!take_needs_resync(err, &previous));
-        assert_eq!(capture_notice(Err(error)).unwrap(), edit_hint(code).unwrap());
+        assert_eq!(
+            capture_notice(Err(error)).unwrap(),
+            edit_hint(code).unwrap()
+        );
     }
     assert!(capture_notice(rejected("save_failed")).is_err());
     assert!(capture_notice(Err("host lost".into())).is_err());
@@ -529,6 +572,7 @@ impl Desk {
             xruns: 0,
             failed_takes: 0,
             last_capture_xruns: 0,
+            last_capture_plugins: None,
             capture_xruns_total: 0,
         })
     }
@@ -579,13 +623,17 @@ impl Desk {
     }
     fn finish_capture(&mut self, discard: bool) -> DawResult<String> {
         let message = self.commit_capture(discard)?;
-        if !discard && self.last_capture_xruns > 0 {
+        if discard {
+            return Ok(message);
+        }
+        let plugins = take_plugin_notice(self.last_capture_plugins);
+        if self.last_capture_xruns > 0 {
             Ok(format!(
-                "XRUN при записи ×{}. Проверьте дубль на пропуски. {message}",
+                "XRUN при записи ×{}. Проверьте дубль на пропуски. {plugins}{message}",
                 self.last_capture_xruns
             ))
         } else {
-            Ok(message)
+            Ok(format!("{plugins}{message}"))
         }
     }
     fn commit_capture(&mut self, discard: bool) -> DawResult<String> {
@@ -608,6 +656,7 @@ impl Desk {
                 self.xruns = snap.session.transport.xruns;
                 if !discard {
                     self.last_capture_xruns = snap.session.transport.capture_xruns;
+                    self.last_capture_plugins = snap.session.transport.capture_plugins;
                     self.capture_xruns_total += u64::from(self.last_capture_xruns);
                 }
                 snap
@@ -1801,6 +1850,7 @@ impl Desk {
         Ok(
             json!({"revision":self.state.snap.version.revision,"name":s.name,"snapshot":self.state.active_version(),"rate":s.rate,"frame":s.transport.sample,"end":s.end,"tick":s.transport.tick,"analysis":s.transport.analysis,"export":s.transport.export(),"playing":s.transport.rolling,"stopped":s.transport.stopped,"speed":s.transport.analysis.as_ref().map(|a|a.speed),
             "pending_fader":self.state.pending_fader,"follow_regions":s.follow_regions,"adjusting":s.transport.adjusting,"auto_play":s.transport.auto_play,"auto_input":self.state.music.auto_input,"session_monitor":self.state.music.session_monitor,"selected_cue":self.state.cues.as_ref().and_then(|sheet|sheet.selected),"recording":self.state.punch.is_some(),"capturing":s.transport.recording && !s.transport.analysis.as_ref().is_some_and(|a|a.count_in_remaining>0),"xruns":self.xruns,"failed_takes":self.failed_takes,
+            "last_capture_plugins": self.last_capture_plugins,
             "last_capture_xruns":self.last_capture_xruns,"capture_xruns_total":self.capture_xruns_total,"backend":"JACK","block_size":s.block_size,"plugins":self.state.ports.plugins,
             "tracks":s.tracks.iter().map(|t|json!({"name":t.name,"id":t.id,"gain":t.gain,"max_gain":t.max_gain,"writable":t.writable,"muted":t.muted,"mute_writable":t.mute_writable})).collect::<Vec<_>>()}),
         )
