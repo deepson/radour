@@ -71,7 +71,7 @@ fn accept_a_long_directory_and_exactly_128_byte_utf8_leaf_without_truncation() {
     let paths = [path.clone()];
     let preview = Preview::inspect(&paths, 48000, 0, 480000).unwrap();
     let names = stage_inputs(out.path(), &paths, Some(&preview)).unwrap();
-    assert_eq!(names, [leaf.clone()]);
+    assert_eq!(names.as_slice(), std::slice::from_ref(&leaf));
     assert_eq!(
         fs::read(out.path().join(&leaf)).unwrap(),
         fs::read(path).unwrap()
