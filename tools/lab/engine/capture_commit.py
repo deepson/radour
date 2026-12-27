@@ -4,6 +4,9 @@ import csv
 import json
 import math
 import os
+import shutil
+import subprocess as sp
+import xml.etree.ElementTree as ET
 from pathlib import Path
 import time
 
@@ -118,6 +121,111 @@ def by_id(rows):
     return sorted(rows, key=lambda row: row["id"])
 
 
+def connections():
+    graph = {}
+    for line in sp.check_output(["jack_lsp", "-c"], text=True, timeout=5).splitlines():
+        if line[:1].isspace():
+            links.add(line.strip())
+        else:
+            links = graph[line] = set()
+    return graph
+
+
+def await_links(port, wanted):
+    deadline = time.monotonic() + 4
+    while True:
+        actual = connections().get(port)
+        if actual == wanted:
+            return
+        assert time.monotonic() < deadline, (port, wanted, actual)
+        time.sleep(.02)
+
+
+def reject_disconnect(port):
+    """Only the live host inherits the shim. A successful retry consumes its second marker."""
+    with Path("/test/reject-disconnect").open("x") as stream:
+        stream.write(port)
+
+
+def check_retry(port):
+    assert not Path("/test/reject-disconnect").exists(), f"{port} disconnect fault not hit"
+    assert not Path("/test/await-disconnect").exists(), f"{port} disconnect not retried"
+    await_links(port, set())
+
+
+def click_failure(peer, folder, port):
+    # Session setup normally connects Click to both speakers. Make these links
+    # temporary for the next count-in, inside the synthetic graph only.
+    graph = connections()
+    click, = [name for name in graph if name.startswith("DAW Lab:Click/")]
+    for sink in graph[click]:
+        sp.run(["jack_disconnect", click, sink], check=True, timeout=5)
+    await_links(click, set())
+    call = peer.call
+    before = call("session.snapshot")
+    rows = call("session.regions")
+    revision = peer.rev
+    saved = (folder / "Base.ardour").read_bytes()
+    journal = folder / ".dawlab-recording.json"
+    assert journal.is_symlink() and not journal.exists()
+    identity = journal.lstat()
+    reject_disconnect(click)
+    try:
+        call("take.start", {"input": port, "track": "", "lead": "count"}, 0, error="record_journal_failed")
+    finally:
+        # Even a failed cleanup must not leave a capture for Stop to commit.
+        status = call("transport.stop")
+        assert journal.is_symlink() and os.path.samestat(identity, journal.lstat())
+        assert os.readlink(journal) == "missing-target" and not journal.exists()
+        assert (folder / "Base.ardour").read_bytes() == saved and peer.rev == revision
+    check_retry(click)
+    assert status["stopped"] and not status["record_enabled"] and not status["recording"], status
+    assert status["sample"] == START and call("session.regions") == rows
+    restored = call("session.snapshot")
+    assert restored["tracks"] == before["tracks"] and not (folder / "Base.pending").exists()
+    if not before["dirty"]:
+        assert not restored["dirty"]
+    for sink in graph[click]:
+        sp.run(["jack_connect", click, sink], check=True, timeout=5)
+    await_links(click, graph[click])
+    print("PASS count-in journal conflict, click disconnect retried, Stop preserved foreign symlink", flush=True)
+
+
+def replaced_journal(peer, folder):
+    # Isolate this deliberately unresolved recovery case from the good takes.
+    case = Path("/test/replaced/Base")
+    shutil.copytree(folder, case)
+    host = peer(case / "Base.ardour", "--live", fault=True)
+    port, = host.call("live.ports")["inputs"]
+    before = host.call("session.regions")
+    host.call("transport.seek", START)
+    assert host.call("take.start", port, 0)["transport"]["recording"]
+    journal = case / ".dawlab-recording.json"
+    previous = case.parent / "own.json"
+    journal.rename(previous)  # Keep the original inode alive.
+    foreign = b'{"external":"must survive"}\n'
+    with journal.open("xb") as stream:
+        stream.write(foreign)
+    identity = journal.lstat()
+    assert not os.path.samestat(identity, previous.stat())
+    time.sleep(.25)
+    revision = host.rev
+    host.call("take.finish", error="recovery_required")
+    assert host.rev == revision + 1
+    status = host.call("transport.status")
+    assert status["stopped"] and not status["record_enabled"] and not status["recording"], status
+    after = host.call("session.regions")
+    assert len(after) == len(before) + 1 and all(row in after for row in before)
+    take, = [row for row in after if row not in before]
+    assert take["length"] > 0 and take["start"] == START
+    assert os.path.samestat(identity, journal.lstat()) and journal.read_bytes() == foreign
+    host.close()
+    assert os.path.samestat(identity, journal.lstat()) and journal.read_bytes() == foreign
+    saved = ET.parse(case / "Base.ardour")
+    assert {r.attrib["id"] for r in saved.findall("Playlists/Playlist/Region")} == {str(r["id"]) for r in after}
+    print("PASS take.finish reported recovery_required and preserved replacement journal", flush=True)
+
+
 def checkpoint_failure(peer, folder, port):
     """Refuse an unprotected start before rolling. Retry in the same process."""
     call = peer.call
@@ -150,6 +258,7 @@ def checkpoint_failure(peer, folder, port):
     assert journal.is_symlink() and os.readlink(journal) == "missing-target"
     assert call("session.snapshot")["tracks"] == snapshot["tracks"]
     assert path.read_bytes() == original and peer.rev == revision
+    click_failure(peer, folder, port)
     journal.unlink()
     assert call("take.start", port, 0)["transport"]["recording"]
     assert pending.is_file() and journal.is_file()
@@ -164,12 +273,22 @@ def checkpoint_failure(peer, folder, port):
     # or leave its temporary input, monitoring choice or meter changed.
     call("transport.seek", START)
     saved = path.read_bytes()
-    armed_before = call("session.snapshot")["tracks"]
+    state = call("session.snapshot")
+    armed_before = state["tracks"]
+    track, = [row for row in armed_before if row["id"] == target["track"]]
+    endpoint = f"DAW Lab:{track['name']}/audio_in 1"
+    await_links(endpoint, set())
+    reject_disconnect(endpoint)
     revision = peer.rev
     failed.touch(exist_ok=False)
     call("take.start", target, 0, error="record_checkpoint_failed")
+    check_retry(endpoint)
+    print("PASS existing track disconnect retried after pending failure", flush=True)
     assert not failed.exists() and not pending.exists() and not journal.exists()
-    assert call("session.snapshot")["tracks"] == armed_before and peer.rev == revision
+    restored = call("session.snapshot")
+    assert restored["tracks"] == armed_before and peer.rev == revision
+    if not state["dirty"]:
+        assert not restored["dirty"]
     assert path.read_bytes() == saved and call("session.regions") == rows
     assert not call("transport.status")["record_enabled"]
     assert call("take.start", target, 0)["transport"]["recording"]
@@ -204,3 +323,5 @@ def exercise(peer, quantum):
     assert by_id(rows) == by_id(verifier.call("session.regions"))
     verifier.close()
     print("PASS reopen", len(rows), flush=True)
+    if mode == "fail-pending":
+        replaced_journal(peer, folder)
