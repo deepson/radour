@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
 pub use audio::{Format, Metadata, Preview};
-pub use scan::{Report, Scan};
+pub use scan::{Report, Scan, SourceVersion};
 
 type Files = BTreeMap<PathBuf, Arc<Entry>>;
 

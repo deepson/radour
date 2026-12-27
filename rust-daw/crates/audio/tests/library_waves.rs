@@ -403,3 +403,32 @@ fn replacing_a_source_before_publication_discards_the_temporary_file() {
     assert!(swapped.get() && result.is_err());
     assert!(f.files().is_empty());
 }
+
+#[test]
+fn offline_source_catches_replaced_file_and_linked_parent() {
+    use daw_lab_audio::library::SourceVersion;
+    let fixture = Fixture::new();
+    let parent = &fixture.bank;
+    let path = parent.join("audio.wav");
+    fs::write(&path, "1234").unwrap();
+    let (fd, version) = SourceVersion::open(&path).unwrap();
+    version.verify().unwrap();
+    let replacement = parent.join("other.wav");
+    fs::write(&replacement, "4321").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&replacement)
+        .unwrap()
+        .set_modified(fd.metadata().unwrap().modified().unwrap())
+        .unwrap();
+    fs::rename(replacement, &path).unwrap();
+    assert!(version.verify().is_err());
+    let (_new_file, new_version) = SourceVersion::open(&path).unwrap();
+    new_version.verify().unwrap();
+    let renamed = parent.with_file_name("linked");
+    fs::rename(parent, &renamed).unwrap();
+    symlink(renamed, parent).unwrap();
+    assert!(new_version.verify().is_err());
+    assert!(SourceVersion::open(&path).is_err());
+    assert!(SourceVersion::open(Path::new("/")).is_err());
+}

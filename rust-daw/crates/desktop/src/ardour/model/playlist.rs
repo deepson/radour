@@ -4,7 +4,9 @@
 //! AudioRegion::_set_state and get_state in libs/ardour/audioregion.cc,
 //! Playlist::relayer in libs/ardour/playlist.cc and the session model
 //! supply the source conventions. See CREDITS.md and the layer/fade ports.
-use super::{Region, Session, attr, child, ticks};
+use super::{Region, Session, attr, child, recovery_pending, ticks};
+#[cfg(unix)]
+use daw_lab_audio::library::SourceVersion;
 use daw_lab_audio::{
     automation::Curve,
     media::Result,
@@ -16,6 +18,8 @@ use daw_lab_audio::{
         playlist::{Placement, PreparedPlaylist},
     },
 };
+#[cfg(not(unix))]
+use portable::SourceVersion;
 use roxmltree::{Document, Node};
 use std::collections::HashMap;
 use std::fs::File;
@@ -226,8 +230,39 @@ fn prepare(
     ))
 }
 
+// Outside Unix we can only check length and modification time portably.
+#[cfg(not(unix))]
+mod portable {
+    use std::{
+        fs::File,
+        io,
+        path::{Path, PathBuf},
+        time::SystemTime,
+    };
+
+    #[derive(PartialEq)]
+    pub(super) struct SourceVersion(PathBuf, u64, SystemTime);
+    impl SourceVersion {
+        pub(super) fn open(path: &Path) -> io::Result<(File, Self)> {
+            let file = File::open(path)?;
+            let info = file.metadata()?;
+            if !info.is_file() || !path.symlink_metadata()?.is_file() {
+                return Err(io::Error::other("expected regular file"));
+            }
+            Ok((file, Self(path.to_owned(), info.len(), info.modified()?)))
+        }
+        pub(super) fn verify(&self) -> io::Result<()> {
+            if &Self::open(&self.0)?.1 != self {
+                return Err(io::Error::other("source changed"));
+            }
+            Ok(())
+        }
+    }
+}
+
 struct TrackReader {
     disk: DiskPlaylist<File>,
+    sources: Vec<SourceVersion>,
     channels: usize,
     end: i64,
 }
@@ -265,6 +300,7 @@ fn reader(session: &Session, id: &str) -> Result<TrackReader> {
     let regions = &session.regions[track.regions.clone()];
     let channels = regions.first().ok_or("Пустой плейлист")?.channels.len();
     let mut files = vec![];
+    let mut sources = vec![];
     let mut index = HashMap::new();
     let mut inputs = vec![];
     let mut spans = vec![];
@@ -291,7 +327,9 @@ fn reader(session: &Session, id: &str) -> Result<TrackReader> {
                 Some(&i) => i,
                 None => {
                     let i = files.len();
-                    files.push(File::open(&src.file)?);
+                    let (file, version) = SourceVersion::open(&src.file)?;
+                    files.push(file);
+                    sources.push(version);
                     index.insert(&src.file, i);
                     i
                 }
@@ -319,6 +357,7 @@ fn reader(session: &Session, id: &str) -> Result<TrackReader> {
         .map_err(|e| format!("Не удалось открыть звуковые источники · {e:?}"))?;
     Ok(TrackReader {
         disk,
+        sources,
         channels,
         end,
     })
@@ -339,6 +378,21 @@ pub(crate) fn list(path: &Path) -> Result<()> {
         "{}",
         serde_json::json!({"rate":s.rate,"recovery":s.recovery,"tracks":tracks})
     );
+    Ok(())
+}
+
+fn verify_inputs(s: &Session, path: &Path, sources: &[SourceVersion]) -> Result<()> {
+    for version in sources {
+        version
+            .verify()
+            .map_err(|e| format!("Звуковой источник изменён или недоступен · {e}"))?;
+    }
+    if path.canonicalize()? != s.file || !s.same_file(path)? {
+        return Err("Сессия изменена во время рендера".into());
+    }
+    if recovery_pending(s.file.parent().ok_or("Нет папки сессии")?)? {
+        return Err("Во время рендера появилась незавершённая запись".into());
+    }
     Ok(())
 }
 
@@ -399,13 +453,33 @@ pub(crate) fn render(path: &Path, id: &str, out: &Path, range: Option<(i64, i64)
     }
     wav.finalize()?;
     temp.as_file().sync_all()?;
-    if !s.same_file(path)? {
-        return Err("Сессия изменена во время рендера".into());
-    }
+    verify_inputs(&s, path, &playlist.sources)?;
     temp.persist_noclobber(out)?;
     println!(
         "{} Гц · {} каналов · [{}, {}) · до обработки дорожки",
         s.rate, channels, start, end
     );
     Ok(())
+}
+
+#[test]
+fn recheck_both_media_and_recovery_before_wav_publication() {
+    use std::fs;
+    let (_tmp, s) = crate::ardour::tests::fixture();
+    let dir = s.file.parent().unwrap();
+    let media = &s.regions[0].channels[0].file;
+    let (_f, version) = SourceVersion::open(media).unwrap();
+    let check = || verify_inputs(&s, &s.file, std::slice::from_ref(&version));
+    assert!(check().is_err());
+    fs::remove_file(dir.join("Studio.pending")).unwrap();
+    check().unwrap();
+    fs::write(dir.join("Take.reclog"), "started").unwrap();
+    assert!(check().is_err());
+    fs::remove_file(dir.join("Take.reclog")).unwrap();
+    fs::write(&s.file, "changed").unwrap();
+    assert!(check().is_err());
+    fs::write(&s.file, s.xml.as_bytes()).unwrap();
+    check().unwrap();
+    fs::write(media, "changed").unwrap();
+    assert!(check().is_err());
 }

@@ -163,15 +163,45 @@ fn source(dir: &File, name: &OsStr) -> io::Result<File> {
     Ok(fd.into())
 }
 
-pub(super) fn reopen(path: &Path, stamp: &Stamp) -> io::Result<File> {
-    // All keys come from walk, never directly from the persisted cache.
-    let dir = directory(path.parent().unwrap())?;
-    let name = path.file_name().unwrap();
+fn regular_source(path: &Path) -> io::Result<File> {
+    let bad_path = || Error::new(ErrorKind::InvalidInput, "expected absolute file path");
+    let dir = directory(path.parent().ok_or_else(bad_path)?)?;
+    let name = path.file_name().ok_or_else(bad_path)?;
     let mode = statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW)?.st_mode;
     if FileType::from_raw_mode(mode) != FileType::RegularFile {
         return Err(Error::new(ErrorKind::InvalidData, "expected regular file"));
     }
-    let file = source(&dir, name)?;
+    source(&dir, name)
+}
+
+/// Snapshot of the file actually opened, for validating a completed offline read.
+/// Re-open through the same chain of directories to catch path rebindings too.
+pub struct SourceVersion {
+    path: PathBuf,
+    stamp: Stamp,
+}
+
+impl SourceVersion {
+    /// Use a validated absolute path. Does not follow symlinks.
+    pub fn open(path: &Path) -> io::Result<(File, Self)> {
+        let file = regular_source(path)?;
+        let stamp = Stamp::read(&file)?;
+        Ok((
+            file,
+            Self {
+                path: path.into(),
+                stamp,
+            },
+        ))
+    }
+
+    pub fn verify(&self) -> io::Result<()> {
+        reopen(&self.path, &self.stamp).map(drop)
+    }
+}
+
+pub(super) fn reopen(path: &Path, stamp: &Stamp) -> io::Result<File> {
+    let file = regular_source(path)?;
     stamp.check(&file)?;
     Ok(file)
 }
