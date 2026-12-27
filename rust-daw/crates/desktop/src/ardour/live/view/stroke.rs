@@ -79,11 +79,24 @@ impl Stroke {
         let last = self.points.last().unwrap().0;
         let (a, b) = (first.min(last), first.max(last));
         points.retain(|p| p.0 < a || p.0 > b);
-        if a >= guard && !points.iter().any(|p| (a - guard..a).contains(&p.0)) {
-            points.push((a - guard, eval(a - guard)));
+        // draw_curve seeds an empty list at zero before Evoral adds guards.
+        // On either constant extension use the surviving endpoint, never
+        // a value interpolated through a knot that this stroke just erased.
+        if points.is_empty() && a > 0 {
+            points.push((0, self.ordered().next().unwrap().1));
         }
-        if b + guard <= end && !points.iter().any(|p| p.0 > b && p.0 <= b + guard) {
-            points.push((b + guard, eval(b + guard)));
+        let left = points.first().copied();
+        let right = points.last().copied();
+        let guard_value = |t| match (left, right) {
+            (Some((first, value)), _) if t <= first => value,
+            (_, Some((last, value))) if t >= last => value,
+            _ => eval(t),
+        };
+        if a >= guard && !points.iter().any(|p| (a - guard..a).contains(&p.0)) {
+            points.push((a - guard, guard_value(a - guard)));
+        }
+        if guard <= end - b && !points.iter().any(|p| p.0 > b && p.0 <= b + guard) {
+            points.push((b + guard, guard_value(b + guard)));
         }
         points.extend(self.ordered());
         points.sort_unstable_by_key(|p| p.0);
@@ -93,6 +106,33 @@ impl Stroke {
 #[cfg(test)]
 mod tests {
     use super::{LIMIT, Stroke, json};
+    #[test]
+    fn first_stroke_seeds_zero_and_guards_from_the_earliest_drawn_value() {
+        for a in [1, 64, 65] {
+            let mut s = Stroke::new(true);
+            assert!(s.push((200, 1.), (a, 0.25)));
+            for mut points in [vec![], vec![(80, 0.5), (125, 0.)]] {
+                s.preview(&mut points, 264, 64, |_| 0.75);
+                let mut expected = vec![(0, 0.25)];
+                if a > 64 {
+                    expected.push((a - 64, 0.25));
+                }
+                expected.extend([(a, 0.25), (200, 1.), (264, 0.25)]);
+                assert_eq!(points, expected);
+                assert_eq!(s.command("x")["times"], json!([a, 200]));
+            }
+        }
+    }
+
+    #[test]
+    fn guards_use_the_last_surviving_value_at_the_right_boundary() {
+        let mut s = Stroke::new(false);
+        assert!(s.push((150, 0.5), (200, 1.)));
+        let mut points = vec![(0, 0.125), (170, 0.75)];
+        s.preview(&mut points, 263, 64, |_| 0.75);
+        assert_eq!(points, [(0, 0.125), (86, 0.125), (150, 0.5), (200, 1.)]);
+    }
+
     #[test]
     fn reversed_sweep_stays_ordered_and_keeps_guards() {
         let mut s = Stroke::new(false);
