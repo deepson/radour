@@ -43,6 +43,7 @@ enum Action {
     Review(Value),
     SoundFont(PathBuf, String, String),
     TuningFile(Option<PathBuf>),
+    MidiSource(String),
     Subtitles(cues::Change),
     Branch(String, bool),
     Sample(Audition),
@@ -249,6 +250,7 @@ impl PreparedFader {
     }
 }
 struct State {
+    midi_source: Option<(u64, Arc<engine::MidiSource>)>,
     region_index: Arc<region_index::Index>,
     pending_fader: Option<PreparedFader>,
     presets: Arc<presets::Bank>,
@@ -475,6 +477,7 @@ impl Desk {
             cue_versions: Default::default(),
             engine,
             state: State {
+                midi_source: None,
                 region_index: Arc::default(),
                 pending_fader: None,
                 versions: versions::scan(file)?,
@@ -514,6 +517,7 @@ impl Desk {
             &self.state.shapes,
         );
         tx.send(Event::State(Box::new(State {
+            midi_source: self.state.midi_source.clone(),
             region_index: self.state.region_index.clone(),
             pending_fader: self.state.pending_fader.clone(),
             versions: self.state.versions.clone(),
@@ -1201,6 +1205,10 @@ impl Desk {
                 self.update_disk()?;
                 msg = "Рабочая копия сохранена".into();
             }
+            Action::MidiSource(clip) => {
+                let source = self.engine.music_source(ver, json!({"clip":clip}))?;
+                self.state.midi_source = Some((ver.revision, Arc::new(source)));
+            }
             Action::TuningFile(file) => {
                 if !self
                     .engine
@@ -1470,6 +1478,11 @@ impl Desk {
                 json!({"strips":self.state.music.console,"room":self.state.music.room,"output_db":self.state.music.output_db,"output_post":self.state.music.output_post,"vcas":self.state.music.vcas,"groups":self.state.music.groups,"mixes":self.state.music.mixes,"markers":self.state.music.markers,"effects":self.state.music.effects}),
             );
         }
+        if id == "music.source" {
+            return Ok(serde_json::to_value(
+                self.engine.music_source(&self.state.snap.version, a)?,
+            )?);
+        }
         if id == "music.midnam" {
             return Ok(self.engine.midnam(&self.state.snap.version, a)?);
         }
@@ -1602,6 +1615,7 @@ impl Desk {
                 | "session.take_name"
                 | "music.region"
                 | "music.transfer"
+                | "music.crop"
                 | "music.trim"
                 | "music.rename"
                 | "music.delete"
@@ -2026,6 +2040,8 @@ fn edit_hint(code: &str) -> Option<&'static str> {
         "disarm_filter" => "Перед сменой каналов MIDI снимите готовность к записи",
         "release_keys" => "Сначала отпустите все клавиши MIDI",
         "midi_replace_only" => "Для замены выберите одну MIDI-дорожку без петли",
+        "stale_midi_bounds" => "Границы MIDI изменились. Обновите просмотр источника",
+        "unsupported_midi_source" => "Для просмотра исходных нот нужна новая версия движка",
         "protected_clip" => "В области правки есть защищённый MIDI-регион",
         "take_conflict" => "Плейлист изменился. Отмена дубля остановлена",
         "protected_take" => "Остановите запись и выберите исходный плейлист",
@@ -2575,6 +2591,7 @@ impl Job {
                     && id != "console.presets"
                     && id != "export.analysis"
                     && id != "console.snapshot"
+                    && id != "music.source"
                     && id != "music.midnam"
                     && id != "music.snapshot";
                 let _ = reply.send(result);

@@ -357,6 +357,19 @@ impl Transport {
 /// Quarter-note ticks, pitch, duration, attack, channel, release.
 pub type MusicNote = [i64; 6];
 #[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
+pub struct MidiSource {
+    pub clip: String,
+    pub source: String,
+    pub start: i64,
+    pub duration: i64,
+    pub bounds: [i64; 2],
+    pub allowed: [i64; 2],
+    pub notes: Vec<MusicNote>,
+    /// Source tick, kind, number (or bank), value and MIDI channel. SysEx reports size only.
+    pub events: Vec<(i64, String, i64, i64, i64)>,
+}
+
+#[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
 pub struct Clip {
     pub id: String,
     pub frame: i64,
@@ -1668,6 +1681,15 @@ impl Engine {
     pub fn music(&mut self, v: &Version) -> Result<Music> {
         self.call(Some(v), "music.snapshot", &[])
     }
+    pub fn music_source(&mut self, v: &Version, query: Value) -> Result<MidiSource> {
+        if !self.hello().ops.iter().any(|op| op == "music.source") {
+            return Err(Error::Rejected {
+                code: "unsupported_midi_source".into(),
+                version: self.version.clone(),
+            });
+        }
+        self.call(Some(v), "music.source", &[query])
+    }
     pub fn midnam(&mut self, v: &Version, query: Value) -> Result<Value> {
         if !self.hello().ops.iter().any(|op| op == "music.midnam") {
             return Err(Error::Rejected {
@@ -1838,6 +1860,7 @@ impl Engine {
         if let Some(
             op @ ("location.midi_scene"
             | "music.expression"
+            | "music.crop"
             | "music.tuning"
             | "music.interpolation"
             | "music.pattern_store"
@@ -2319,6 +2342,7 @@ fi
                 for op in [
                     "location.midi_scene",
                     "music.expression",
+                    "music.crop",
                     "music.tuning",
                     "music.interpolation",
                     "music.pattern_store",

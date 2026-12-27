@@ -154,6 +154,7 @@ impl Roll {
         });
     }
     pub(crate) fn after_notes(&mut self, s: &State) {
+        self.after_crop(s);
         if let Some(p) = self.pending.as_ref()
             && s.snap.version.revision != p.rev
         {
@@ -175,6 +176,7 @@ impl Roll {
         }
     }
     pub(crate) fn clear_pending(&mut self) {
+        self.cancel_crop();
         self.pending = None
     }
 }

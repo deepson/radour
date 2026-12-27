@@ -100,6 +100,12 @@ impl Live {
         ));
     }
     pub(super) fn tuning_key(&mut self, k: &Keystroke) -> bool {
+        if matches!(k.key.as_str(), "delete" | "backspace")
+            || (k.modifiers.control || k.modifiers.platform)
+                && matches!(k.key.as_str(), "x" | "v" | "ч" | "м")
+        {
+            return true;
+        }
         if k.modifiers.alt || k.modifiers.platform || k.modifiers.control {
             return false;
         }

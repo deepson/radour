@@ -183,8 +183,7 @@ Json music () const {
 		Json cc = Json::array (), expression = Json::array (), programs = Json::array (), interpolation = Json::array ();
 		for (auto const& item : model->controls ()) {
 			auto type = item.first.type ();
-			if (!item.second->list () || (type != MidiCCAutomation && type != MidiPitchBenderAutomation &&
-			    type != MidiChannelPressureAutomation && type != MidiNotePressureAutomation)) continue;
+			if (!item.second->list () || !midi_lane_type (type)) continue;
 			bool first=true;
 			for (auto const& point : item.second->list ()->events ()) {
 				auto tick = point->when.beats ().to_ticks () - offset;
@@ -391,6 +390,7 @@ void make_midi_region (Json const& a, uint64_t& revision) {
 #include "patterns.inc.h"
 #include "tuning.inc.h"
 #include "section.inc.h"
+#include "midi_source_view.inc.h"
 #include "midi_clips.inc.h"
 #include "midi_expression.inc.h"
 
@@ -445,7 +445,7 @@ void music_edit (Json const& a, uint64_t& revision) {
 	if (a["op"] == "music.pattern_store") return pattern_store (a, revision);
 	if (a["op"] == "music.tuning") return set_tuning (a, revision);
 	if (a["op"] == "music.region") return make_midi_region (a, revision);
-	if (a["op"]=="music.transfer" || a["op"]=="music.trim" || a["op"]=="music.split" ||
+	if (a["op"]=="music.transfer" || a["op"]=="music.trim" || a["op"]=="music.crop" || a["op"]=="music.split" ||
 	    a["op"]=="music.delete" || a["op"]=="music.flag" || a["op"]=="music.rename") {
 		return midi_clip_edit (a,revision);
 	}
