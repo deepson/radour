@@ -6,6 +6,7 @@
  */
 
 #include <cassert>
+#include <climits>
 #include <string.h>
 #include <iostream>
 #include <string_view>
@@ -21,9 +22,9 @@ xmlChar* xml_version = xmlCharStrdup("1.0");
 
 using namespace std;
 
-static XMLNode*           readnode(xmlNodePtr);
-static void               writenode(xmlDocPtr, XMLNode*, xmlNodePtr, int);
-static XMLSharedNodeList* find_impl(xmlXPathContext* ctxt, const string& xpath);
+static XMLNode*           readnode(xmlNodePtr, bool subtree = false);
+static xmlDocPtr          write_doc(XMLNode*, int compression, bool subtree = false);
+static XMLSharedNodeList* find_impl(xmlXPathContext* ctxt, const string& xpath, bool subtree);
 
 XMLTree::XMLTree()
 	: _filename()
@@ -165,9 +166,10 @@ XMLTree::write() const
 	int result;
 
 	xmlKeepBlanksDefault(0);
-	doc = xmlNewDoc(xml_version);
-	xmlSetDocCompressMode(doc, _compression);
-	writenode(doc, _root, doc->children, 1);
+	doc = write_doc (_root, _compression);
+	if (!doc) {
+		return false;
+	}
 	result = xmlSaveFormatFileEnc(_filename.c_str(), doc, "UTF-8", 1);
 #ifndef NDEBUG
 	if (result == -1) {
@@ -200,11 +202,11 @@ XMLTree::debug(FILE* out) const
 	XMLNodeList children;
 
 	xmlKeepBlanksDefault(0);
-	doc = xmlNewDoc(xml_version);
-	xmlSetDocCompressMode(doc, _compression);
-	writenode(doc, _root, doc->children, 1);
-	xmlDebugDumpDocument (out, doc);
-	xmlFreeDoc(doc);
+	doc = write_doc (_root, _compression);
+	if (doc) {
+		xmlDebugDumpDocument (out, doc);
+		xmlFreeDoc(doc);
+	}
 #endif
 }
 
@@ -218,9 +220,10 @@ XMLTree::write_buffer() const
 	XMLNodeList children;
 
 	xmlKeepBlanksDefault(0);
-	doc = xmlNewDoc(xml_version);
-	xmlSetDocCompressMode(doc, _compression);
-	writenode(doc, _root, doc->children, 1);
+	doc = write_doc (_root, _compression);
+	if (!doc) {
+		throw XMLException ("Cannot build XML document");
+	}
 	xmlDocDumpMemory(doc, (xmlChar **) & ptr, &len);
 	xmlFreeDoc(doc);
 
@@ -473,15 +476,17 @@ XMLTree::find(const string xpath, XMLNode* node) const
 	xmlDocPtr doc = 0;
 
 	if (node) {
-		doc = xmlNewDoc(xml_version);
-		writenode(doc, node, doc->children, 1);
+		doc = write_doc (node, 0, true);
+		if (!doc) {
+			throw XMLException ("Cannot build XML subtree");
+		}
 		ctxt = xmlXPathNewContext(doc);
 	} else {
 		ctxt = xmlXPathNewContext(_doc);
 	}
 
 	std::shared_ptr<XMLSharedNodeList> result =
-		std::shared_ptr<XMLSharedNodeList>(find_impl(ctxt, xpath));
+		std::shared_ptr<XMLSharedNodeList>(find_impl(ctxt, xpath, node != nullptr));
 
 	xmlXPathFreeContext(ctxt);
 	if (doc) {
@@ -701,14 +706,18 @@ XMLProperty::~XMLProperty()
 }
 
 static XMLNode*
-readnode(xmlNodePtr node)
+readnode(xmlNodePtr node, bool subtree)
 {
 	string name, content;
 	xmlNodePtr child;
 	XMLNode* tmp;
 	xmlAttrPtr attr;
 
-	if (node->name) {
+	if (subtree && node->type == XML_TEXT_NODE && node->_private &&
+	    (!node->parent || node->parent->type != XML_ATTRIBUTE_NODE)) {
+		// Only the temporary document in find() has source XMLNodes.
+		name = static_cast<XMLNode const*> (node->_private)->name ();
+	} else if (node->name) {
 		name = (const char*)node->name;
 	}
 
@@ -729,44 +738,90 @@ readnode(xmlNodePtr node)
 	}
 
 	for (child = node->children; child; child = child->next) {
-		tmp->add_child_nocopy (*readnode(child));
+		tmp->add_child_nocopy (*readnode(child, subtree));
 	}
 
 	return tmp;
 }
 
-static void
-writenode(xmlDocPtr doc, XMLNode* n, xmlNodePtr p, int root = 0)
+static bool
+writenode(xmlDocPtr doc, XMLNode* n, xmlNodePtr p, bool subtree)
 {
 	xmlNodePtr node;
 
-	if (root) {
+	if (n->is_content ()) {
+		// Changing an element's type to XML_TEXT_NODE leaks its allocated
+		// name. A real text node has a fixed name owned by libxml.
+		auto const& text = n->content ();
+		if (text.size () > INT_MAX) {
+			return false;
+		}
+		node = xmlNewDocTextLen (doc, (const xmlChar*) text.c_str (), static_cast<int> (text.size ()));
+		if (!node) {
+			return false;
+		}
+		if (subtree) {
+			// Preserve application names until find() copies out its results.
+			node->_private = n;
+		}
+		if (!p) {
+			doc->children = node;
+		} else if (p->last && p->last->type == XML_TEXT_NODE) {
+			// xmlAddChild merges adjacent text, losing XPath boundaries.
+			node->parent = p;
+			node->prev = p->last;
+			p->last->next = node;
+			p->last = node;
+		} else if (!xmlAddChild (p, node)) {
+			xmlFreeNode (node);
+			return false;
+		}
+		return true;
+	}
+	if (!p) {
 		node = doc->children = xmlNewDocNode(doc, 0, (const xmlChar*) n->name().c_str(), 0);
 	} else {
 		node = xmlNewChild(p, 0, (const xmlChar*) n->name().c_str(), 0);
 	}
-
-	if (n->is_content()) {
-		node->type = XML_TEXT_NODE;
-		xmlNodeSetContentLen(node, (const xmlChar*)n->content().c_str(), n->content().length());
+	if (!node) {
+		return false;
 	}
 
 	const XMLPropertyList& props = n->properties();
 
 	for (XMLPropertyConstIterator prop_iter = props.begin (); prop_iter != props.end ();
 	     ++prop_iter) {
-		xmlSetProp (node, (const xmlChar*)(*prop_iter)->name ().c_str (),
-		            (const xmlChar*)(*prop_iter)->value ().c_str ());
+		if (!xmlSetProp (node, (const xmlChar*)(*prop_iter)->name ().c_str (),
+		                 (const xmlChar*)(*prop_iter)->value ().c_str ())) {
+			return false;
+		}
 	}
 
 	const XMLNodeList& children = n->children ();
 	for (XMLNodeConstIterator child_iter = children.begin (); child_iter != children.end ();
 	     ++child_iter) {
-		writenode (doc, *child_iter, node);
+		if (!writenode (doc, *child_iter, node, subtree)) {
+			return false;
+		}
 	}
+	return true;
 }
 
-static XMLSharedNodeList* find_impl(xmlXPathContext* ctxt, const string& xpath)
+static xmlDocPtr
+write_doc (XMLNode* root, int compression, bool subtree)
+{
+	xmlDocPtr doc = xmlNewDoc (xml_version);
+	if (doc) {
+		xmlSetDocCompressMode (doc, compression);
+		if (!root || !writenode (doc, root, nullptr, subtree)) {
+			xmlFreeDoc (doc);
+			return nullptr;
+		}
+	}
+	return doc;
+}
+
+static XMLSharedNodeList* find_impl(xmlXPathContext* ctxt, const string& xpath, bool subtree)
 {
 	xmlXPathObject* result = xmlXPathEval((const xmlChar*)xpath.c_str(), ctxt);
 
@@ -789,7 +844,7 @@ static XMLSharedNodeList* find_impl(xmlXPathContext* ctxt, const string& xpath)
 	XMLSharedNodeList* nodes = new XMLSharedNodeList();
 	if (nodeset) {
 		for (int i = 0; i < nodeset->nodeNr; ++i) {
-			XMLNode* node = readnode(nodeset->nodeTab[i]);
+			XMLNode* node = readnode(nodeset->nodeTab[i], subtree);
 			nodes->push_back(std::shared_ptr<XMLNode>(node));
 		}
 	} else {
