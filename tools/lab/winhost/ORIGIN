@@ -18,3 +18,5 @@ late playback replies from skipped DSP calls and use the transport recording
 flag to preserve the capture deadline. No wire or Wine scheduler changes.
 The VST2 loader also distinguishes initial parameter and chunk setup from
 real-time automation, only on the creating thread before the first block.
+VST2 and VST3 live capture reserve extra time at short periods, after a
+stopped plug-in caused a missing 64-sample block in the virtual JACK test.

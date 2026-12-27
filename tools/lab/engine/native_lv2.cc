@@ -2,6 +2,7 @@
 // HOST-04/14. A single child owns one instance. A timed-out buffer is never
 // reused. The engine can still save the controls or remove the failed insert.
 #include "native_ace.h"
+#include "../winhost/src/common/communication/capture_budget.h"
 #if __has_include(<lv2/core/lv2.h>)
 #include <lv2/core/lv2.h>
 #else
@@ -99,9 +100,10 @@ class Proxy {
         if (frames>maximum) return false;
         auto now=Clock::now ();
         auto budget=nanoseconds (int64_t (std::max (1u,frames)*900000000.0/rate));
-        auto limit=!status->live ? 2s :
-            status->recording.load (std::memory_order_relaxed) ? std::min (budget,50000000ns) :
-            std::clamp (budget,19200000ns,50000000ns);
+        budget=std::min (budget,50000000ns);
+        bool recording=status->recording.load (std::memory_order_relaxed);
+        if (recording) budget=nanoseconds (dawlab::capture_ns (budget.count ()));
+        auto limit=!status->live ? 2s : recording ? budget : std::max (budget,19200000ns);
         auto bytes=frames*sizeof (float);
         for (int i=0;i<2;++i) {
             if (port[i]) memcpy (block->audio[i],port[i],bytes);

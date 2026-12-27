@@ -250,8 +250,10 @@ def record(session, fault, grouped, source):
     print("JACK source at injection/end", mid_frame-start_frame, last_frame-start_frame,
           "source xruns", mid_xruns-start_xruns, last_xruns-start_xruns,
           "transport", middle["sample"], end["sample"],
-          "capture xruns", result["transport"]["capture_xruns"], flush=True)
-    assert result["transport"]["capture_xruns"] == 0, result["transport"]
+          "capture xruns at injection/end", middle["capture_xruns"], result["transport"]["capture_xruns"], flush=True)
+    # Still inspect the file after an xrun. A period overrun and an actual
+    # discontinuity in recorded PCM must be reported independently.
+    capture_xruns = result["transport"]["capture_xruns"]
     rows = p.call("session.regions")
     assert len(rows) == len(before) + 1
     row, = [r for r in rows if r["id"] not in {b["id"] for b in before}]
@@ -281,11 +283,21 @@ def record(session, fault, grouped, source):
     assert row["length"] > 24000 and row["offset"] + row["length"] <= len(data), (row, len(data))
     first = int(data[0]*1048576)
     assert 1 <= first <= 524287, first
+    discontinuities = []
+    wrong = 0
+    previous = first-1
     for i, value in enumerate(data):
         expected = (first-1+i) % 524287 + 1
-        assert value*1048576 == expected, (i, value, expected, len(data))
-    assert start_xruns == last_xruns, (start_xruns, mid_xruns, last_xruns)
-    print("PASS dry WAV", (module, sig.name) if fault else "control", len(data), "samples", "xruns", end["capture_xruns"],
+        current = value*1048576
+        wrong += current != expected
+        if current != previous%524287 + 1 and len(discontinuities) < 8:
+            discontinuities.append((i, previous, current, expected))
+        previous = current
+    print("Dry PCM check", len(data), "samples", wrong, "wrong", "first jumps", discontinuities,
+          "xruns engine/source", capture_xruns, last_xruns-start_xruns, flush=True)
+    assert not discontinuities and wrong == 0, (wrong, discontinuities)
+    assert capture_xruns == 0 and start_xruns == last_xruns, (capture_xruns, start_xruns, mid_xruns, last_xruns)
+    print("PASS dry WAV", (module, sig.name) if fault else "control", len(data), "samples", "xruns", capture_xruns,
           "hosts", hosts, "sha256", hashlib.sha256(data).hexdigest(), flush=True)
     # Check the auto-saved copy itself, including the recovered processor
     # state, then mute just the new take to compare to the pre-fault mix.
@@ -350,7 +362,7 @@ def exercise(directory, mode):
                     for sig in (signal.SIGKILL, signal.SIGSTOP):
                         name = ("group" if grouped else "v2" if module == MODULES[0] else "v3")
                         name += "-crash" if sig == signal.SIGKILL else "-hang"
-                        if mode != "all" and mode != name:
+                        if mode not in ("all", name) and not (grouped and mode == "group"):
                             continue
                         print("RUN", name, flush=True)
                         fault = (module, sig)

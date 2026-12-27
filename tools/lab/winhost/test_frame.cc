@@ -128,14 +128,18 @@ int main() {
         for (bool playing : {false,true}) {
             for (bool recording : {false,true}) {
                 dawlab::AudioWindow w(audio,false,playing,recording);
-                assert(w.soft==limit);
-                assert(w.hard==(playing && !recording ? std::max<int64_t>(limit,19200000) : limit));
+                const int64_t capture = block==64 ? 733333 : block==128 ? 2066666 :
+                    block==256 ? 4733333 : limit;
+                assert(w.soft==(recording ? capture : limit));
+                assert(w.hard==(recording ? capture : playing ? std::max<int64_t>(limit,19200000) : limit));
                 assert(dawlab::AudioWindow(audio,true,playing,recording).hard==audio.offline_ns);
             }
         }
     }
     audio.configure(96000,0);
     assert(audio.audio_ns()==19200000);
+    audio.configure(96000,64);
+    assert(dawlab::AudioWindow(audio,false,true,true).hard==333333);
     audio.configure(8000,1048576);
     assert(audio.audio_ns()==50000000);
     audio.configure(48000,128);
@@ -152,4 +156,5 @@ int main() {
     unsetenv("DAWLAB_HOST_LIVE");
     assert(dawlab::Budget{}.audio_ns()==dawlab::Budget::offline_ns);
     assert(dawlab::AudioWindow(dawlab::Budget{},false,true,false).hard==audio.offline_ns);
+    assert(dawlab::AudioWindow(dawlab::Budget{},false,true,true).hard==audio.offline_ns);
 }
