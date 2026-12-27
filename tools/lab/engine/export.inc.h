@@ -10,6 +10,7 @@ struct ExportJob {
     fs::path staging;
     std::vector<std::pair<fs::path,unsigned>> paths;
     std::string label;
+    Json smf_map;
     samplecnt_t frames=0;
     unsigned rate=0;
     int sample_format=0;
@@ -63,6 +64,7 @@ struct ExportJob {
                 staging.clear ();
                 result["folder"]=leaf;
                 result["files"]=names;
+                if (!smf_map.is_null ()) result["smf_map"]=smf_map;
                 return;
             }
             require (errno==EEXIST,"export_destination");
@@ -108,6 +110,41 @@ void advance_export (bool cancel=false) {
     }
     delivery.reset ();
 
+}
+
+// MIDI-09. ExportSMFWriter timestamps the messages at the route output
+// relative to the selected sample span. Use the same TempoMap conversion
+// for the conductor, including a cut in the middle of an existing section.
+static Json smf_timing (samplepos_t start, samplepos_t end, std::vector<Strip> const& ports) {
+    using namespace Temporal;
+    auto map=TempoMap::use ();
+    auto origin=timepos_t (start).beats ().to_ticks ();
+    auto length=timepos_t (end).beats ().to_ticks ()-origin;
+    require (length>0 && map->bartimes ().empty (), "smf_map");
+    Json result {{"ticks",length},{"ports",Json::array ()},{"tempos",Json::array ()},{"meters",Json::array ()}};
+    for (auto const& r:ports) result["ports"].push_back (r->name ());
+    auto tempo=[&] (int64_t tick, Temporal::TempoPoint const& t) {
+        auto us=60000000./t.quarter_notes_per_minute ();
+        require (!t.actually_ramped () && us>=1 && us<=0xffffff,"smf_map");
+        result["tempos"].push_back ({tick,std::llround (us)});
+    };
+    auto meter=[&] (int64_t tick, Temporal::MeterPoint const& m) {
+        auto n=m.divisions_per_bar ();
+        auto d=m.note_value ();
+        require (n>=1 && n<=255 && std::floor (n)==n && d>=1 && d<=128 &&
+                 (unsigned (d) & (unsigned (d)-1))==0,"smf_map");
+        result["meters"].push_back ({tick,unsigned (n),unsigned (d)});
+    };
+    tempo (0,map->tempo_at (timepos_t (start)));
+    meter (0,map->meter_at (timepos_t (start)));
+    for (auto const& t:map->tempos ()) {
+        if (t.time ().samples ()>start && t.time ().samples ()<end) tempo (t.beats ().to_ticks ()-origin,t);
+    }
+    for (auto const& m:map->meters ()) {
+        if (m.time ().samples ()>start && m.time ().samples ()<end) meter (m.beats ().to_ticks ()-origin,m);
+    }
+    require (result["tempos"].size ()+result["meters"].size ()<=16384, "smf_map");
+    return result;
 }
 
 void begin_export (Json const& a) {
@@ -160,6 +197,7 @@ void begin_export (Json const& a) {
     auto start=a["start"].get<samplepos_t> ();
     auto end=a["end"].get<samplepos_t> ();
     job->frames=end-start;
+    if (midi && a.contains ("smf_type")) job->smf_map=smf_timing (start,end,selected);
     job->label=label;
     job->broadcast=format=="bwf";
     job->rate=session.sample_rate ();
