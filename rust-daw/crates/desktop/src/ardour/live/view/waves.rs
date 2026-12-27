@@ -3,6 +3,9 @@
 //! Audio files are read only by a display worker. No calls into the live graph.
 mod capture;
 mod overview;
+mod prepared;
+#[cfg(test)]
+mod projection_test;
 mod tiles;
 use super::*;
 use crate::ardour::model::{Region, Source};
@@ -195,6 +198,7 @@ impl Block {
 // Use Ardour's file decoder on Linux, also for BWF, FLAC and RF64.
 type Guard = Arc<AtomicBool>;
 struct Job {
+    generation: u64,
     key: (String, usize),
     grid: Grid,
     source: Source,
@@ -202,30 +206,91 @@ struct Job {
     rate: u32,
     guard: Guard,
 }
+type Stored = (PathBuf, u16, u32, u64, prepared::SourceBlock);
 #[derive(Default)]
-struct Cache(VecDeque<(PathBuf, u16, u32, u64, Block)>);
+struct Cache {
+    blocks: VecDeque<Stored>,
+    shaped: usize,
+    generation: u64,
+    // Preserve a small number of in-flight edit versions even after the
+    // renderer hands off the old grid. Blocks only retain Weak references.
+    recent: VecDeque<Arc<clips::Shape>>,
+}
 impl Cache {
-    fn get(&mut self, job: &Job, reader: &mut Option<decoder::Reader>, at: u64) -> Result<&Block> {
+    fn get(
+        &mut self,
+        job: &Job,
+        reader: &mut Option<decoder::Reader>,
+        at: u64,
+        origin: u64,
+        j: usize,
+        stop: u64,
+    ) -> Result<(&Block, usize)> {
         let src = &job.source;
-        if let Some(i) = self.0.iter().position(|(file, ch, rate, start, _)| {
-            *start == at && *ch == src.channel && *rate == job.rate && *file == src.file
+        if let Some(i) = self.blocks.iter().position(|(file, ch, rate, start, _)| {
+            *start == origin && *ch == src.channel && *rate == job.rate && *file == src.file
         }) {
-            let hit = self.0.remove(i).unwrap();
-            self.0.push_front(hit);
+            let hit = self.blocks.remove(i).unwrap();
+            self.blocks.push_front(hit);
         } else {
             if reader.is_none() {
                 *reader = Some(decoder::Reader::open(src, job.rate)?)
             }
-            let block = Block::new(reader.as_mut().unwrap().read(at)?)?;
-            if self.0.len() >= BLOCKS {
-                self.0.pop_back();
-            }
-            self.0
-                .push_front((src.file.clone(), src.channel, job.rate, at, block));
+            let raw = Block::new(reader.as_mut().unwrap().read(origin)?)?;
+            let entry = prepared::SourceBlock {
+                raw,
+                prepared: None,
+            };
+            self.blocks
+                .push_front((src.file.clone(), src.channel, job.rate, origin, entry));
+            self.trim();
         }
-        Ok(&self.0.front().unwrap().4)
+        let block = &mut self.blocks.front_mut().unwrap().4;
+        if j >= block.raw.data.len() {
+            return Err("Регион выходит за границы PCM".into());
+        }
+        // Count raw and gain-adjusted data against the same PCM budget.
+        // Apply the sample gain before min/max and RMS, even for one-sample peaks.
+        let empty = block.prepared.is_none();
+        let projected = block.projection(job, at, j, stop)?;
+        if empty && projected.is_some() {
+            self.shaped += 1;
+            self.trim();
+        }
+        let block = &self.blocks.front().unwrap().4;
+        Ok(if let Some(k) = projected {
+            (&block.prepared.as_ref().unwrap().data, k)
+        } else {
+            (&block.raw, j)
+        })
     }
+
+    fn trim(&mut self) {
+        while self.blocks.len() + self.shaped > BLOCKS {
+            if self.blocks.pop_back().unwrap().4.prepared.is_some() {
+                self.shaped -= 1;
+            }
+        }
+    }
+
     fn project(&mut self, job: &Job) -> Result<Arc<[Column]>> {
+        if job.guard.load(Ordering::Relaxed) {
+            return Err("Отмена".into());
+        }
+        if self.generation != job.generation {
+            // A new work copy may reuse both region IDs and source paths.
+            *self = Self {
+                generation: job.generation,
+                ..Self::default()
+            };
+        }
+        if let Some(shape) = &job.shape {
+            if let Some(i) = self.recent.iter().position(|s| Arc::ptr_eq(s, shape)) {
+                self.recent.remove(i);
+            }
+            self.recent.truncate(7);
+            self.recent.push_front(shape.clone());
+        }
         let grid = job.grid;
         let g = job.source.gain;
         let mut at = grid.range().start;
@@ -240,30 +305,8 @@ impl Cache {
             }
             let absolute = grid.offset.checked_add(at).ok_or("Позиция")?;
             let origin = absolute / BLOCK * BLOCK;
-            let block = self.get(job, &mut reader, origin)?;
-            let mut j = (absolute - origin) as usize;
-            if j >= block.data.len() {
-                return Err("Регион выходит за границы PCM".into());
-            }
-            // Apply gains to individual samples BEFORE any min/max or RMS
-            // reduction. A shoulder or transient can fit in a single column.
-            // Raw blocks stay immutable even for adjacent regions sharing PCM.
-            let shaped;
-            let count = (block.data.len() - j).min((stop - at) as usize);
-            let block = if let Some(shape) = &job.shape
-                && shape.affects(at as i64, (at as usize + count) as i64, grid.frames as i64)
-            {
-                // Only the visible part needs a shaped copy and reductions.
-                let mut data = block.data[j..j + count].to_vec();
-                j = 0;
-                for (i, sample) in data.iter_mut().enumerate() {
-                    *sample *= shape.factor(at as i64 + i as i64, grid.frames as i64);
-                }
-                shaped = Block::new(data)?;
-                &shaped
-            } else {
-                block
-            };
+            let j = (absolute - origin) as usize;
+            let (block, mut j) = self.get(job, &mut reader, at, origin, j, stop)?;
             while at < stop && j < block.data.len() {
                 if grid.trace() {
                     let v = block.data[j] * g;
@@ -394,6 +437,7 @@ struct Hover {
     data: Probe,
 }
 pub(super) struct Pool {
+    generation: u64,
     tiles: tiles::Tiles,
     overviews: overview::Overviews,
     jobs: SyncSender<Job>,
@@ -432,6 +476,7 @@ impl Pool {
             }
         });
         Self {
+            generation: 0,
             tiles: tiles::Tiles::default(),
             overviews: Default::default(),
             jobs,
@@ -449,6 +494,7 @@ impl Pool {
         // A clip change normally leaves the other takes and audio files intact.
         // Match per-channel source/grid/curves again when each lane is drawn.
         if session_changed {
+            self.generation = self.generation.wrapping_add(1);
             self.entries.clear();
             self.overviews = Default::default();
         }
@@ -665,6 +711,7 @@ impl Pool {
             );
             if cached.is_none() {
                 let job = Job {
+                    generation: self.generation,
                     key: key.clone(),
                     source: region.channels[channel].clone(),
                     shape: shape.clone(),
@@ -1092,7 +1139,7 @@ impl MiniWave {
 #[cfg(test)]
 mod tests {
     use super::{Arc, AtomicBool, Block, Cache, Grid, Job, Ordering, Source, transfer};
-    fn file(n: u64) -> (tempfile::TempDir, Job, Vec<f32>) {
+    pub(super) fn file(n: u64) -> (tempfile::TempDir, Job, Vec<f32>) {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("phase.wav");
         let mut w = hound::WavWriter::create(
@@ -1122,6 +1169,7 @@ mod tests {
         (
             dir,
             Job {
+                generation: 0,
                 key: ("source".into(), 0),
                 grid: Grid::crop(0, n - 3, 3, n as i64 - 3, 123).unwrap(),
                 source: Source {
@@ -1388,7 +1436,7 @@ mod tests {
                 assert_eq!(n, grid.last - grid.first);
             }
         }
-        assert_eq!(cache.0.len(), 18);
+        assert_eq!(cache.blocks.len(), 18);
     }
     #[test]
     fn log_display_matches_ardour_waveview_reference() {
