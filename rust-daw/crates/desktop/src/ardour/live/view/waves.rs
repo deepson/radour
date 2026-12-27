@@ -356,6 +356,25 @@ struct Entry {
     last: u64,
 }
 impl Entry {
+    fn seed(&self, tick: u64) -> Option<Self> {
+        // A pending job still addresses the old ID. Carry only its drawing
+        // over to the new ID and let the next lane request verify the source.
+        let (projection, preview) = match self.result() {
+            Some(Ok(data)) => (Projection::Ready(Ok(data.clone())), None),
+            None => (Projection::Deferred, Some(self.preview.clone()?)),
+            Some(Err(_)) => return None,
+        };
+        Some(Self {
+            source: self.source.clone(),
+            rate: self.rate,
+            shape: self.shape.clone(),
+            grid: self.grid,
+            projection,
+            preview,
+            last: tick,
+        })
+    }
+
     fn result(&self) -> Option<&Result<Arc<[Column]>>> {
         match &self.projection {
             Projection::Ready(result) => Some(result),
@@ -574,27 +593,26 @@ impl Pool {
     // Keep an independent entry for the translated copy. A different
     // destination fader must never displace the source's measured columns.
     pub fn seed_copy(&mut self, source: &str, dest: &str) {
-        let drag_id = format!("copy:{source}");
-        let mut channel = 0;
-        while let Some(e) = self.entries.get(&(source.to_string(), channel)) {
-            let e = self
-                .entries
-                .get(&(drag_id.clone(), channel))
-                .filter(|candidate| candidate.result().is_some())
-                .unwrap_or(e);
-            if let Some(Ok(data)) = e.result() {
-                let clone = Entry {
-                    source: e.source.clone(),
-                    rate: e.rate,
-                    shape: e.shape.clone(),
-                    grid: e.grid,
-                    projection: Projection::Ready(Ok(data.clone())),
-                    preview: None,
-                    last: self.tick,
-                };
-                self.entries.insert((dest.to_string(), channel), clone);
+        let mut original = (source.to_string(), 0);
+        let mut drag = (format!("copy:{source}"), 0);
+        loop {
+            // The original may already have scrolled out of the active set.
+            let moving = self.entries.remove(&drag);
+            let source = self.entries.get(&original);
+            if moving.is_none() && source.is_none() {
+                break;
             }
-            channel += 1;
+            if let Some(entry) = moving
+                .as_ref()
+                .and_then(|e| e.seed(self.tick))
+                .or_else(|| source.and_then(|e| e.seed(self.tick)))
+            {
+                let key = (dest.to_string(), drag.1);
+                self.overviews.remember(&key, &entry);
+                self.entries.insert(key, entry);
+            }
+            original.1 += 1;
+            drag.1 += 1;
         }
     }
     pub(super) fn reuse(&self) -> Value {
