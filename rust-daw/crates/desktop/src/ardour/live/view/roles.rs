@@ -4,6 +4,29 @@
 use super::super::cues::{self, Change, Settings};
 use super::*;
 use std::path::PathBuf;
+
+// A truncated regex can still compile and select a different speaker.
+// Reject the whole insertion before clearing or extending the draft.
+fn insert_field(
+    field: &mut String,
+    text: &str,
+    replace: bool,
+    limit: usize,
+) -> Result<(), &'static str> {
+    let used = if replace { 0 } else { field.len() };
+    if text.len() > limit.saturating_sub(used) {
+        return Err("Слишком длинное значение");
+    }
+    if text.chars().any(char::is_control) {
+        return Err("Введите одну строку без служебных символов");
+    }
+    if replace {
+        field.clear();
+    }
+    field.push_str(text);
+    Ok(())
+}
+
 #[derive(Default)]
 pub(super) struct Roles {
     track: String,
@@ -216,17 +239,12 @@ impl Live {
                         .or_else(|| (key.chars().count() == 1).then(|| key.into()))
                 };
                 if let Some(text) = text {
-                    if d.replace {
-                        field.clear();
-                        d.replace = false;
+                    let limit = if i == 0 { daw_cues::MAX_PATTERN } else { 10 };
+                    if let Err(message) = insert_field(field, &text, d.replace, limit) {
+                        d.notice = message.into();
+                        return true;
                     }
-                    for c in text.chars().filter(|c| !c.is_control()) {
-                        if field.len() + c.len_utf8() > if i == 0 { 4096 } else { 10 } {
-                            d.notice = "Слишком длинное значение".into();
-                            return true;
-                        }
-                        field.push(c)
-                    }
+                    d.replace = false;
                 }
             }
         }
@@ -477,5 +495,34 @@ impl Live {
                     .px_3(),
                 ),
             )
+    }
+}
+
+#[cfg(test)]
+mod role_input_tests {
+    use super::insert_field;
+    use daw_cues::MAX_PATTERN;
+
+    #[test]
+    fn paste_never_applies_a_different_valid_pattern_or_partial_offset() {
+        let mut pattern = "^Б$".to_string();
+        let mut long = "(?x)^Ян$".to_string();
+        long.push_str(&" ".repeat(MAX_PATTERN - long.len()));
+        // Cutting just before the alternative would leave a valid pattern.
+        long.push_str("|^Ёж$");
+        for bad in [long.as_str(), "^Я\nн$"] {
+            assert!(insert_field(&mut pattern, bad, true, MAX_PATTERN).is_err());
+            assert_eq!(pattern, "^Б$");
+        }
+        let exact = "Ё".repeat(MAX_PATTERN / 2);
+        insert_field(&mut pattern, &exact, true, MAX_PATTERN).unwrap();
+        assert!(insert_field(&mut pattern, "я", false, MAX_PATTERN).is_err());
+        assert_eq!(pattern, exact);
+
+        let mut offset = "-250".to_string();
+        assert!(insert_field(&mut offset, "00000000001", true, 10).is_err());
+        assert_eq!(offset, "-250");
+        insert_field(&mut offset, "0", false, 10).unwrap();
+        assert_eq!(offset, "-2500");
     }
 }
