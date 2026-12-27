@@ -436,6 +436,7 @@ Json console () const {
             {"comment",r->comment ()}, {"color", r->presentation_info ().color () >> 8}, {"hidden", r->is_hidden ()}, {"active",r->active ()},
             {"port_hints",port_hints (r)},
             {"midi_filter",midi_filter_snapshot (r)},
+            {"midi_chase",midi_chase_snapshot (r)},
             {"io_processors",points},{"external_in",audio.from}, {"external_out",audio.to}, {"patch",audio.internal},
             {"midi_external_in",midi.from}, {"midi_external_out",midi.to}, {"midi_patch",midi.internal},
             {"midi_inputs",r->n_inputs ().n_midi ()}, {"midi_outputs",r->n_outputs ().n_midi ()}, {"master", r->is_master ()}, {"bus", !std::dynamic_pointer_cast<Track> (r)},
@@ -1092,6 +1093,7 @@ void console_edit (Json const& a, uint64_t& revision) {
             require (allowed.count (op),"frozen_track");
         }
     }
+    if (a["op"]=="console.midi_chase") return edit_midi_chase (r,a,revision);
     if (a["op"]=="console.midi_filter") return edit_midi_filter (r,a,revision);
     if (a["op"]=="console.pan_bypass") {
         // The default multichannel panner places signals on a speaker

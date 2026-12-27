@@ -57,6 +57,13 @@ def exercise(call, invoke, wait_for, click, control, launch, app, children, widt
     def revision():
         return call("workspace.status")["revision"]
 
+    def click_edit(x,y):
+        # The X11 event can overtake a console snapshot on a busy server.
+        # Wait for exactly one acknowledged edit before checking its map.
+        old=revision()
+        click(x,y)
+        wait_for(revision=old+1)
+
     track = strip("Octet")
     slot = instrument()
     target = dict(route=track["id"], slot=slot["id"])
@@ -177,7 +184,12 @@ def exercise(call, invoke, wait_for, click, control, launch, app, children, widt
     shot("octet-menu")
     click(652,243)
     shot("octet-channels")
-    click(648,295)
+    assert track["midi_chase"]==dict(enabled=True,available=True)
+    click_edit(573,372)
+    assert strip("Octet")["midi_chase"]==dict(enabled=False,available=True)
+    call("edit.undo")
+    assert strip("Octet")["midi_chase"]==track["midi_chase"]
+    click_edit(648,295)
     assert strip("Octet")["midi_filter"]["playback"]==dict(mode="filter",mask=32),strip("Octet")["midi_filter"]
     call("edit.undo")
     assert strip("Octet")["midi_filter"]==track["midi_filter"]
@@ -188,7 +200,7 @@ def exercise(call, invoke, wait_for, click, control, launch, app, children, widt
     control(True, b"Shift_L")
     try:
         click(497,191)
-        click(515,191)
+        click_edit(515,191)
     finally:
         control(False, b"Shift_L")
     assert pins()["outgoing"] == [[1,0,*identity[2:]]], pins()
@@ -197,14 +209,14 @@ def exercise(call, invoke, wait_for, click, control, launch, app, children, widt
     click(426,171)
     shot("octet-midi")
     click(547,65)
-    click(547,110)
+    click_edit(547,110)
     assert pins()["midi"]["incoming"] == [[None]], pins()
     # Store an intentionally disconnected MIDI input from GPUI.
-    click(480,237)
+    click_edit(480,237)
     assert pins()["memory"]==["matching","empty","empty"], pins()
     call("console.pin_wire", **midi, enabled=True)
     assert pins()["memory"][0]=="ready"
-    click(588,237)
+    click_edit(588,237)
     assert pins()["midi"]["incoming"] == [[None]],pins()
     call("edit.undo")
     assert pins()["midi"]["incoming"] == [[0]]

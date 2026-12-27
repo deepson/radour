@@ -1217,6 +1217,11 @@ impl Surface {
                     json!({"route":id,"channel":int(0,255),"enabled":{"type":"boolean"}}),
                 ),
                 (
+                    "console.midi_chase",
+                    "Resume sustained notes when locating into a MIDI clip. Set the track's chase-notes flag. Stop and disarm first. The global permission in midi_chase.available is read-only.",
+                    json!({"route":id,"enabled":{"type":"boolean"}}),
+                ),
+                (
                     "console.midi_filter",
                     "Set the native MIDI track channel filter for input (before recording) or playback (clips before instrument). Bit 0 is channel 1, bit 15 is channel 16. Use 65535 for all, any mask for filter, exactly one bit for force. Stop and disarm recording first.",
                     json!({"route":id,"source":{"type":"string","enum":["input","playback"]},
@@ -2322,7 +2327,7 @@ mod live_catalog {
     #[test]
     fn no_remote_arming_and_strict_live_values() {
         let tools = Surface::Live.catalog();
-        assert_eq!(tools.len(), 389);
+        assert_eq!(tools.len(), 390);
         let bits = json!({"type":"integer","enum":[16,24,32]});
         assert!(Tool::valid_field(&bits, &json!(24)));
         for invalid in [json!(17), json!("24"), json!(24.5)] {
@@ -2331,6 +2336,13 @@ mod live_catalog {
 
         assert!(tools.iter().all(|t| !t.name.starts_with("take.")));
         let get = |name: &str| tools.iter().find(|t| t.name == name).unwrap();
+        let chase = get("console.midi_chase");
+        assert!(
+            chase
+                .validate(&json!({"route":"42","enabled":false}))
+                .is_ok()
+        );
+        assert!(chase.validate(&json!({"route":"42","enabled":1})).is_err());
         let mpe = get("music.mpe");
         let row = json!({"clip":"2","zone":"lower","mode":"insert","before":[],"after":[[0,60,480,100,1,55]]});
         assert!(mpe.validate(&row).is_ok());
