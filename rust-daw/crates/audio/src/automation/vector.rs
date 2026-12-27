@@ -9,6 +9,8 @@
 
 use super::Curve;
 
+mod local_spline;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Mode {
     Linear,
@@ -16,13 +18,14 @@ enum Mode {
     Gain,
     Step,
     Spline,
+    LocalSpline,
 }
 #[derive(Clone, Copy, Debug)]
 struct Knot {
     x: f64,
     y: f64,
-    // Coefficients of the interval ending here, with the original absolute
-    // superclock origin. Fractions of a sample must survive preparation.
+    // Native absolute coefficients or explicit local Bézier controls
+    // for the interval ending here, preserving fractional-sample knots.
     poly: [f64; 4],
 }
 /// Prepared audio-domain automation with Evoral's inclusive vector law.
@@ -46,24 +49,29 @@ fn tangent(a: Knot, b: Knot, c: Knot) -> f64 {
     if u * v < 0. { 0. } else { 2. / (u + v) }
 }
 
-fn solve(p: &mut [Knot]) {
+fn solve(p: &mut [Knot], local: bool) {
     let n = p.len();
     let mut left =
         (3. * (p[1].y - p[0].y)) / (2. * (p[1].x - p[0].x)) - tangent(p[0], p[1], p[2]) * 0.5;
     for i in 1..n {
         let (a, b) = (p[i - 1], p[i]);
         let dx = b.x - a.x;
-        let dx2 = dx * dx;
         let dy = b.y - a.y;
         let right = if i + 1 == n {
             3. * dy / (2. * dx) - left * 0.5
         } else {
             tangent(a, b, p[i + 1])
         };
+        if local {
+            p[i].poly = local_spline::controls(a.y, b.y, dx, left, right);
+            left = right;
+            continue;
+        }
         // Match the operation groups in the x86-64 Waf build of
         // Evoral::Curve::solve (-ffast-math). Adjacent knots can lose
         // many digits to cancellation when evaluated in absolute ticks.
         // The left derivative divides directly, the right uses 1/dx.
+        let dx2 = dx * dx;
         let inv_dx = dx.recip();
         let bend = 6. * dy / dx2;
         let dl = -2. * (right + 2. * left) / dx + bend;
@@ -108,6 +116,15 @@ impl PreparedCurve {
             "log" => Mode::Log,
             _ => return Err("unknown interpolation"),
         };
+        Self::prepare(curve, ticks_per_sample, default, mode)
+    }
+
+    fn prepare(
+        curve: &Curve,
+        ticks_per_sample: i64,
+        default: f32,
+        mode: Mode,
+    ) -> Result<Self, &'static str> {
         if ticks_per_sample <= 0
             || !default.is_finite()
             || !curve.upper.is_finite()
@@ -134,8 +151,8 @@ impl PreparedCurve {
                 poly: [0.; 4],
             });
         }
-        if mode == Mode::Spline && knots.len() > 2 {
-            solve(&mut knots);
+        if matches!(mode, Mode::Spline | Mode::LocalSpline) && knots.len() > 2 {
+            solve(&mut knots, mode == Mode::LocalSpline);
         }
         Ok(Self {
             mode,
@@ -192,6 +209,10 @@ impl PreparedCurve {
         let width = hi - lo;
         let count = (out.len() - 1) as f64;
         if p.len() == 2 && self.mode != Mode::Step {
+            if self.mode == Mode::LocalSpline {
+                local_spline::linear(first, last, lo, hi, out);
+                return Ok(());
+            }
             let (dy, dx) = (last.y - first.y, last.x - first.x);
             for (i, v) in out.iter_mut().enumerate() {
                 let t = if count == 0. {
@@ -208,17 +229,30 @@ impl PreparedCurve {
             }
             return Ok(());
         }
-        let step = if count == 0. { 0. } else { width / count };
-        let mut cursor = lo;
+        if self.mode == Mode::LocalSpline {
+            self.fill_points(lo, out, local_spline::clock(lo, hi, out.len()));
+        } else {
+            let step = if count == 0. { 0. } else { width / count };
+            let mut cursor = lo;
+            self.fill_points(lo, out, || {
+                let x = cursor.trunc();
+                cursor += step;
+                x
+            });
+        }
+        Ok(())
+    }
+
+    fn fill_points(&self, lo: f64, out: &mut [f32], mut tick: impl FnMut() -> f64) {
+        let p = &self.knots;
         let mut i = p.partition_point(|k| k.x < lo);
         for dst in out {
-            let x = cursor.trunc();
-            cursor += step;
+            let x = tick();
             while i < p.len() && p[i].x < x {
                 i += 1
             }
             let Some(r) = p.get(i) else {
-                *dst = last.y as f32;
+                *dst = p[p.len() - 1].y as f32;
                 continue;
             };
             if i == 0 || x == r.x {
@@ -236,6 +270,7 @@ impl PreparedCurve {
                 Mode::Gain => gain_at(l.y, r.y, f, self.upper),
                 Mode::Log => l.y * (r.y / l.y).powf(f),
                 Mode::Linear => l.y + (r.y - l.y) * f,
+                Mode::LocalSpline => local_spline::value(r.poly, x - l.x, r.x - x),
                 Mode::Spline => {
                     let [a, b, c, d] = r.poly;
                     let x2 = x * x;
@@ -244,7 +279,6 @@ impl PreparedCurve {
                 }
             } as f32;
         }
-        Ok(())
     }
 }
 
