@@ -41,7 +41,10 @@ def run_fixture():
     parser.add_argument("--faults", choices=["dry", "native", "native-late", "all", "v2-crash", "v2-hang", "v3-crash",
                                               "v3-hang", "v3-late", "group", "group-crash", "group-hang"],
                         help="exercise capture and export directly in libardour")
+    parser.add_argument("--dry-takes", type=int, help="1–20 independent control takes for --faults dry")
     opt = parser.parse_args()
+    if opt.dry_takes is not None and (opt.faults != "dry" or not 1 <= opt.dry_takes <= 20):
+        parser.error("--dry-takes needs --faults dry and a count in [1,20]")
     if opt.runtime_profiles and (opt.quarantine or opt.embedded or opt.external or opt.faults or opt.discover_only or opt.journey):
         parser.error("--runtime-profiles runs separately")
     if opt.quarantine and (opt.embedded or opt.external or opt.faults or opt.discover_only or opt.journey):
@@ -125,6 +128,8 @@ def run_fixture():
             cmd.extend(["--setenv", "TEST_QUARANTINE", "1"])
         if opt.faults:
             cmd.extend(["--setenv", "TEST_FAULTS", opt.faults, "--setenv", "TEST_QUANTUM", str(opt.quantum)])
+            if opt.dry_takes:
+                cmd.extend(["--setenv", "TEST_DRY_TAKES", str(opt.dry_takes)])
         if opt.journey:
             cmd.extend(["--setenv", "TEST_JOURNEY", "1"])
         if opt.ui_fault:
