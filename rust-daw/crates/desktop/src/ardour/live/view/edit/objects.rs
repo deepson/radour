@@ -29,11 +29,56 @@ impl Editor {
     }
 }
 
-struct Group<'a> {
-    members: Vec<&'a AudioRegion>,
+// A drag keeps the native snapshot and visible lane order from mouse-down.
+// Indices refer to this immutable snapshot, not to rows of the wave model.
+pub(super) struct Group {
+    regions: Arc<[AudioRegion]>,
+    rows: Vec<usize>,
+    lanes: Vec<String>,
     tracks: Vec<String>,
     first: i64,
     end: i64,
+}
+impl Group {
+    fn new(regions: Arc<[AudioRegion]>, lanes: Vec<String>, ids: &[String]) -> Option<Self> {
+        let keys: HashSet<_> = ids.iter().collect();
+        let rows: Vec<_> = regions
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| keys.contains(&r.id).then_some(i))
+            .collect();
+        if rows.len() != ids.len() || keys.len() != ids.len() {
+            return None;
+        }
+        let occupied: HashSet<_> = rows.iter().map(|&i| &regions[i].track_id).collect();
+        let tracks: Vec<_> = lanes
+            .iter()
+            .filter(|id| occupied.contains(id))
+            .cloned()
+            .collect();
+        if tracks.len() != occupied.len() {
+            return None;
+        }
+        let first = rows.iter().map(|&i| regions[i].start).min()?;
+        let end = rows
+            .iter()
+            .map(|&i| regions[i].start + regions[i].length)
+            .max()?;
+        Some(Self {
+            regions,
+            rows,
+            lanes,
+            tracks,
+            first,
+            end,
+        })
+    }
+    fn members(&self) -> impl Iterator<Item = &AudioRegion> {
+        self.rows.iter().map(|&i| &self.regions[i])
+    }
+    pub(super) fn span(&self) -> (i64, i64) {
+        (self.first, self.end)
+    }
 }
 impl Live {
     pub(in super::super) fn select_objects(&mut self, ids: Vec<String>) -> Result<(), String> {
@@ -95,24 +140,12 @@ impl Live {
         }
     }
 
-    fn group(&self) -> Option<Group<'_>> {
-        let s = self.state.as_ref()?;
-        let ids = self.edit.objects();
-        let keys: HashSet<_> = ids.iter().collect();
-        let members: Vec<_> = s.regions.iter().filter(|r| keys.contains(&r.id)).collect();
-        let mut tracks = self.audio_ids();
-        tracks.retain(|t| members.iter().any(|r| &r.track_id == t));
-        if members.len() != ids.len() || members.iter().any(|r| !tracks.contains(&r.track_id)) {
-            return None;
-        }
-        let first = members.iter().map(|r| r.start).min()?;
-        let end = members.iter().map(|r| r.start + r.length).max()?;
-        Some(Group {
-            members,
-            tracks,
-            first,
-            end,
-        })
+    pub(super) fn group(&self) -> Option<Group> {
+        Group::new(
+            self.state.as_ref()?.regions.clone(),
+            self.audio_ids(),
+            &self.edit.objects(),
+        )
     }
 
     // Region groups are independent of RouteGroup. Bit 0 marks an explicit
@@ -170,7 +203,7 @@ impl Live {
         };
         let mut cmd = match op {
             Op::Mute => {
-                json!({"op":"clip.objects","mode":if g.members.iter().all(|r|r.muted){"unmute"}else{"mute"}})
+                json!({"op":"clip.objects","mode":if g.members().all(|r|r.muted){"unmute"}else{"mute"}})
             }
             Op::Erase => json!({"op":"clip.objects","mode":"delete"}),
             Op::Opacity => json!({"op":"clip.objects","mode":"toggle_opaque"}),
@@ -180,7 +213,7 @@ impl Live {
                 let Some(scale) = self.last_timeline else {
                     return;
                 };
-                let Some(src) = g.members.iter().find(|r| r.id == self.edit.id) else {
+                let Some(src) = g.members().find(|r| r.id == self.edit.id) else {
                     return;
                 };
                 let Some(mut preview) = self.object_preview(src, &src.track_id, scale) else {
@@ -191,10 +224,8 @@ impl Live {
                     _ => g.end - g.first,
                 };
                 let copy = matches!(op, Op::Duplicate);
-                preview.start += delta;
-                preview.copy = copy;
                 let id = preview.track.clone();
-                let Some(cmd) = self.relocate_group(&mut preview, &id, delta, copy) else {
+                let Some(cmd) = self.relocate_group(&g, &mut preview, &id, delta, copy) else {
                     self.status = "Группа выходит за границы сессии".into();
                     return;
                 };
@@ -253,39 +284,29 @@ impl Live {
     // The destination may itself be a source of another region in the set.
     pub(super) fn relocate_group(
         &self,
+        g: &Group,
         preview: &mut Target,
         dest: &str,
         delta: i64,
         copy: bool,
     ) -> Option<Value> {
         let s = self.state.as_ref()?;
-        let g = self.group()?;
         if g.first + delta < 0 || g.end + delta > s.snap.session.end {
             return None;
         }
-        let lanes = self.audio_ids();
-        let source = &g.members.iter().find(|r| r.id == preview.id)?.track_id;
+        let lanes = &g.lanes;
+        let source = &g.members().find(|r| r.id == preview.id)?.track_id;
         let shift = lanes.iter().position(|k| k == dest)? as isize
             - lanes.iter().position(|k| k == source)? as isize;
-        let targets = shifted(&lanes, &g.tracks, shift)?;
-        let mut others = vec![];
-        for r in &g.members {
+        let targets = shifted(lanes, &g.tracks, shift)?;
+        let mut others = Vec::with_capacity(g.rows.len() - 1);
+        for r in g.members() {
             let lane = &targets[g.tracks.iter().position(|t| t == &r.track_id)?];
             let mut item = self.object_preview(r, lane, preview.scale)?;
             if item.shape.locked {
                 return None;
             }
-            item.copy = copy;
-            item.start += delta;
-            if let Some(sync) = &mut Arc::make_mut(&mut item.shape).sync {
-                *sync += delta;
-            }
-            Arc::make_mut(&mut item.shape).fader = s
-                .shapes
-                .lanes
-                .get(lane)
-                .filter(|f| f.enabled && !f.curve.points.is_empty())
-                .map(|f| (item.start, f.curve.clone()));
+            item.place(r.start + delta, copy, lane_fader(s, lane));
             if r.id == preview.id {
                 *preview = item;
             } else {
@@ -376,7 +397,38 @@ fn shifted(lanes: &[String], occupied: &[String], shift: isize) -> Option<Vec<St
 }
 #[cfg(test)]
 mod tests {
-    use super::{Editor, shifted};
+    use super::{AudioRegion, Editor, Group, shifted};
+
+    #[test]
+    fn drag_snapshot_keeps_native_order_and_visible_track_gaps() {
+        let region = |id: &str, lane: &str, start| AudioRegion {
+            id: id.into(),
+            track_id: lane.into(),
+            start,
+            length: 200,
+            offset: 0,
+            gain: 1.,
+            muted: false,
+        };
+        let rows: std::sync::Arc<[_]> = [
+            region("later", "c", 1_000),
+            region("unrelated", "b", 0),
+            region("early", "a", 100),
+        ]
+        .into();
+        let lanes = ["a", "b", "c", "d"].map(String::from).to_vec();
+        let selected = ["early", "later"].map(String::from);
+        let g = Group::new(rows.clone(), lanes.clone(), &selected).unwrap();
+        assert_eq!(g.span(), (100, 1_200));
+        assert_eq!(
+            g.members().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            ["later", "early"]
+        );
+        assert_eq!(shifted(&g.lanes, &g.tracks, 1).unwrap(), ["b", "d"]);
+        assert!(Group::new(rows.clone(), lanes[..2].to_vec(), &selected).is_none());
+        assert!(Group::new(rows, lanes, &["early".into(), "early".into()]).is_none());
+    }
+
     #[test]
     fn move_by_lane_offset_without_collapsing_gaps() {
         let ids = ["a", "b", "c", "d"].map(String::from);

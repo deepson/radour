@@ -307,6 +307,35 @@ impl Target {
         }
     }
 
+    fn move_delta(
+        &self,
+        delta: i64,
+        (first, end): (i64, i64),
+        limit: i64,
+        snap: impl Fn(i64) -> i64,
+    ) -> i64 {
+        // A lane change alone must not quantize an off-grid sync point.
+        if delta == 0 {
+            return 0;
+        }
+        let mark = self.shape.sync.unwrap_or(self.start);
+        // Keep the entire selection on the timeline (RegionMotionDrag).
+        (snap(mark + delta) - mark).clamp(-first, (limit - end).max(-first))
+    }
+
+    fn place(&mut self, at: i64, copy: bool, fader: Option<Arc<clips::Curve>>) {
+        // Preserve the shared shape (and its rendered FX) on plain moves.
+        if self.shape.sync.is_some() || self.shape.fader.is_some() || fader.is_some() {
+            let shape = Arc::make_mut(&mut self.shape);
+            if let Some(sync) = &mut shape.sync {
+                *sync += at - self.start;
+            }
+            shape.fader = fader.map(|curve| (at, curve));
+        }
+        self.start = at;
+        self.copy = copy;
+    }
+
     fn physical_width(&self, frames: i64) -> f64 {
         frames as f64 * f64::from(self.scale.width) * f64::from(self.scale.dpi)
             / self.scale.span as f64
@@ -452,7 +481,16 @@ impl Target {
 fn point_y(g: f64, h: f32) -> f32 {
     HEADER + 4. + (1. - clips::position(g).clamp(0., 1.) as f32) * (h - HEADER - 8.).max(1.)
 }
+fn lane_fader(s: &State, id: &str) -> Option<Arc<clips::Curve>> {
+    s.shapes
+        .lanes
+        .get(id)
+        .filter(|lane| lane.enabled && !lane.curve.points.is_empty())
+        .map(|lane| lane.curve.clone())
+}
+
 pub(super) struct Drag {
+    group: Option<objects::Group>,
     src: Target,
     previous: Editor,
     previous_route: String,
@@ -521,20 +559,17 @@ impl Drag {
         }
         let mut cmd = match self.kind {
             Kind::Move(copy) => {
-                let mark = s.shape.sync.unwrap_or(s.start);
-                let at = if self.fixed_time {
-                    s.start
+                let span = self
+                    .group
+                    .as_ref()
+                    .map_or((s.start, s.end()), objects::Group::span);
+                let delta = if self.fixed_time { 0 } else { raw - first };
+                let at = s.start + s.move_delta(delta, span, self.limit, snap);
+                if self.group.is_some() {
+                    // relocate_group projects every member, including the focus.
+                    dst.start = at;
                 } else {
-                    (snap(mark + raw - first) + s.start - mark)
-                        .clamp(0, (self.limit - s.len).max(0))
-                };
-                if let Some(sync) = &mut Arc::make_mut(&mut dst.shape).sync {
-                    *sync += at - s.start;
-                }
-                dst.start = at;
-                dst.copy = copy;
-                if let Some((origin, _)) = &mut Arc::make_mut(&mut dst.shape).fader {
-                    *origin = at;
+                    dst.place(at, copy, s.shape.fader.as_ref().map(|(_, f)| f.clone()));
                 }
                 self.note = format!(
                     "{}  {at}   ·   {:+} отсч.",
@@ -999,7 +1034,7 @@ impl Live {
             return;
         }
         let x = f32::from(e.position.x);
-        let t = src.scale.time(e.position.x).clamp(src.start, src.end());
+        let t = sample.clamp(src.start, src.end());
         let mut kind = hit;
         // In Ardour the whole shaded crossfade is a context target.
         if e.button == MouseButton::Right
@@ -1099,7 +1134,16 @@ impl Live {
         if e.button == MouseButton::Right {
             return;
         }
-        let mut anchor = t;
+        // Include the gap tolerance in the grab offset. Clamping it to the
+        // region would shift the trim by up to 1.5 logical pixels.
+        let mut anchor = if matches!(
+            kind,
+            Kind::Move(_) | Kind::Trim(_) | Kind::AnchoredTrim(_) | Kind::Slip
+        ) {
+            sample
+        } else {
+            t
+        };
         if matches!(self.edit.mode, Mode::Range | Mode::Smart)
             && matches!(kind, Kind::Range | Kind::Move(false))
             && let Some((a, b)) = self.edit.range
@@ -1133,7 +1177,13 @@ impl Live {
         } else if matches!(kind, Kind::Move(false)) && e.modifiers.shift && !middle {
             kind = Kind::Gain;
         }
+        let group = if matches!(kind, Kind::Move(_)) && !self.edit.others.is_empty() {
+            self.group()
+        } else {
+            None
+        };
         self.gesture = Some(Gesture::Clip(Box::new(Drag {
+            group,
             src: src.clone(),
             previous,
             previous_route,
@@ -1216,9 +1266,17 @@ impl Live {
                 self.status = "Перетащите регион на звуковую дорожку".into();
                 return;
             };
+            if !copy && id == d.src.track && d.preview.start == d.src.start {
+                d.command = None;
+                d.preview = d.src.clone();
+                return;
+            }
             if !self.edit.others.is_empty() {
                 let delta = d.preview.start - d.src.start;
-                d.command = self.relocate_group(&mut d.preview, &id, delta, copy);
+                d.command = d
+                    .group
+                    .as_ref()
+                    .and_then(|g| self.relocate_group(g, &mut d.preview, &id, delta, copy));
                 if d.command.is_none() {
                     d.preview = d.src.clone();
                     self.status = "Вся группа должна поместиться на доступных аудиодорожках".into();
@@ -1226,12 +1284,7 @@ impl Live {
                 }
             } else if id != d.src.track {
                 d.preview.track = id.clone();
-                Arc::make_mut(&mut d.preview.shape).fader = s
-                    .shapes
-                    .lanes
-                    .get(&id)
-                    .filter(|lane| lane.enabled && !lane.curve.points.is_empty())
-                    .map(|lane| (d.preview.start, lane.curve.clone()));
+                d.preview.place(d.preview.start, copy, lane_fader(s, &id));
                 d.command = Some(
                     json!({"op":"clip.transfer","track":id,"region":d.src.id,"at":d.preview.start,"copy":copy}),
                 );
@@ -3183,5 +3236,45 @@ mod grip_tests {
             projected.scale.time(px(350.)),
             t.end() - t.shape.fade_out.len()
         );
+    }
+
+    #[test]
+    fn vertical_transfer_leaves_unsnapped_sync_at_its_sample() {
+        let mut t = target(2., 10_000, 500);
+        Arc::make_mut(&mut t.shape).sync = Some(10_031);
+        let snap = |p: i64| ((p + 50) / 100) * 100;
+        let delta = |dx| t.move_delta(dx, (t.start, t.end()), 50_000, snap);
+        assert_eq!(delta(0), 0);
+        // Once the pointer actually moves horizontally, snap by the sync mark.
+        assert_eq!(delta(100), 69);
+        assert_eq!(delta(-100), -131);
+    }
+
+    #[test]
+    fn drag_stops_when_the_outermost_group_member_reaches_an_edge() {
+        let t = target(1., 10_000, 64);
+        let shift = |dx| t.move_delta(dx, (2_000, 29_000), 30_000, |x| x);
+        assert_eq!(shift(-4_000), -2_000);
+        assert_eq!(shift(4_000), 1_000);
+        assert_eq!(shift(999), 999);
+        assert_eq!(shift(-1), -1);
+        assert_eq!(shift(0), 0);
+    }
+
+    #[test]
+    fn plain_moves_share_the_rendered_shape_and_transfers_adjust_sync_once() {
+        let mut t = target(1., 10_000, 64);
+        let original = t.shape.clone();
+        t.place(12_000, true, None);
+        assert!(Arc::ptr_eq(&t.shape, &original));
+        Arc::make_mut(&mut t.shape).sync = Some(12_007);
+        let fader = original.env.clone();
+        t.place(11_000, false, Some(fader.clone()));
+        assert_eq!(t.shape.sync, Some(11_007));
+        assert_eq!(t.shape.fader.as_ref().unwrap().0, 11_000);
+        t.place(t.start, false, None);
+        assert_eq!(t.shape.sync, Some(11_007));
+        assert!(t.shape.fader.is_none());
+        assert_eq!(original.sync, None);
     }
 }
