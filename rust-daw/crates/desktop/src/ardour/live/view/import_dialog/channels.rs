@@ -208,7 +208,7 @@ impl Dialog {
             .map(|(_, p)| p.clone())
             .collect()
     }
-    fn plan_width(&mut self) {
+    pub(super) fn plan_width(&mut self) {
         if self.checked.is_empty() || self.audio.active() || !matches!(self.width, Width::None) {
             return;
         }
@@ -217,7 +217,15 @@ impl Dialog {
             self.width = Width::Loading(Arc::new(paths));
         }
     }
-    fn finish_width(&mut self, request: &Arc<Vec<PathBuf>>, result: Result<Preview, String>) {
+    pub(super) fn finish_width(
+        &mut self,
+        token: &Arc<()>,
+        request: &Arc<Vec<PathBuf>>,
+        result: Result<Preview, String>,
+    ) -> bool {
+        if !Arc::ptr_eq(&self.token, token) {
+            return false;
+        }
         self.checking_width = false;
         if let Width::Loading(current) = &self.width
             && Arc::ptr_eq(current, request)
@@ -227,6 +235,7 @@ impl Dialog {
                 Err(message) => Width::Error(message),
             };
         }
+        true
     }
 }
 
@@ -253,9 +262,8 @@ impl Live {
             let (request, result) = job.await;
             let _ = this.update(cx, |v, cx| {
                 if let Some(d) = &mut v.import_dialog
-                    && Arc::ptr_eq(&d.token, &token)
+                    && d.finish_width(&token, &request, result)
                 {
-                    d.finish_width(&request, result);
                     v.refresh_width(cx);
                     cx.notify();
                 }
