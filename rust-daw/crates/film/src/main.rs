@@ -24,6 +24,7 @@ fn open(path: &str) -> Result<Session> {
             .as_u64()
             .ok_or_else(|| format!("Импорт не удался: {r}"))?;
         exec(&mut s, "file.newSequenceFromClip", json!({"items":[id]}))?;
+        conform::include_last_frame(&mut s, id)?;
     }
     s.active_sequence().ok_or("Нет активной секвенции")?;
     Ok(s)
@@ -307,10 +308,13 @@ fn run() -> Result<()> {
     }
     Ok(())
 }
-fn main() {
-    if let Err(e) = run() {
-        eprintln!("FilmCraft · {e}");
-        std::process::exit(1)
+fn main() -> std::process::ExitCode {
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("FilmCraft · {e}");
+            std::process::ExitCode::FAILURE
+        }
     }
 }
 
