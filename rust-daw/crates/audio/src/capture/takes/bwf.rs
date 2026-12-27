@@ -3,7 +3,7 @@
 //! RF64 upfront. No payload move, guessed speaker layout or 32-bit wrap.
 use super::{Plan, journal};
 use crate::wave::{Encoding, WaveLayout};
-use std::io::{self, ErrorKind, Read, Seek, Write};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use tempfile::NamedTempFile;
 
 pub(super) const HEADER: usize = 12 + 36 + 26 + 12 + 610 + 8;
@@ -83,6 +83,26 @@ pub(super) fn seal(
     hash: blake3::Hash,
 ) -> io::Result<()> {
     let bytes = header(plan, frames, Some(hash))?;
+    // Verify from a separately opened handle before changing either receipt.
+    // Equal write counts and a valid RIFF length do not establish that the
+    // last channel or sector contains the input samples. On corruption an
+    // earlier intact checkpoint must remain available for explicit salvage.
+    stage.as_file().sync_data()?;
+    let mut stored = stage.reopen()?;
+    let offset = bytes.len() as u64;
+    let payload = frames
+        .checked_mul(u64::from(plan.config.channels) * 4)
+        .ok_or(ErrorKind::FileTooLarge)?;
+    stored.seek(SeekFrom::Start(offset))?;
+    if stored.metadata()?.len().checked_sub(offset) != Some(payload)
+        || journal::pcm_hash(&mut stored, payload)? != Some(hash)
+    {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            "BWF payload verification failed",
+        ));
+    }
+    drop(stored);
     if plan.journal {
         journal::seal(stage.as_file(), &bytes)?;
     } else {

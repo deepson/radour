@@ -107,6 +107,11 @@ pub(super) fn record(
     if result.is_err() {
         shared.io_failed.store(true, Release);
         shared.stop();
+        if let Some(writer) = &mut checkpoints {
+            // Best effort only. Preserve the original I/O error even if
+            // this small positional write into the header succeeds.
+            let _ = writer.keep_prefix(written, &digest);
+        }
     }
     Outcome {
         result,

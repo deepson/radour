@@ -259,3 +259,5 @@ fn short_write_in_third_pass_recovers_only_whole_frames_in_source_order() {
     );
     assert!(!path.exists());
 }
+
+mod disk_faults;
