@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::{Check, Envelope, Levels, Xml, attr, child, controls, id_number};
+use std::collections::HashSet;
+
+// PreparedCurve uses doubles for absolute time. Only adjacent integers up
+// through this limit can be distinguished at every position.
+const MAX_TICK: i64 = (1_i64 << 53) - 1;
+
+fn tick(word: &str) -> Check<i64> {
+    word.strip_prefix('a')
+        .filter(|s| s.bytes().all(|c| c.is_ascii_digit()))
+        .and_then(|s| s.parse().ok())
+        .filter(|&t| t <= MAX_TICK)
+        .ok_or_else(|| "Ожидается точная позиция AudioTime в тиках".into())
+}
+
+fn ordinate(word: &str) -> Option<f64> {
+    // PBD::string_to_double rejects ERANGE. Rust parses underflow as a
+    // subnormal or zero, so distinguish it from an intentional zero.
+    let y = word.parse::<f64>().ok()?;
+    if y.is_subnormal()
+        || y == 0.
+            && word
+                .bytes()
+                .take_while(|c| !matches!(c, b'e' | b'E'))
+                .any(|c| matches!(c, b'1'..=b'9'))
+    {
+        return None;
+    }
+    Some(y)
+}
+
+fn events(list: Xml<'_>, trim: bool, budget: &mut usize) -> Check<Envelope> {
+    if attr(list, "time-domain")? != "AudioTime" {
+        return Err("Для автоматизации уровня требуется AudioTime".into());
+    }
+    let mode = match attr(list, "interpolation-style")? {
+        "Linear" => "linear",
+        "Curved" => "spline",
+        "Discrete" => "step",
+        "Exponential" => "gain",
+        "Logarithmic" => "log",
+        _ => return Err("Неизвестный тип интерполяции Ardour".into()),
+    };
+    let mut envelope = Envelope {
+        ticks: Vec::new(),
+        mode: mode.into(),
+    };
+    let mut children = list
+        .children()
+        .filter(|n| !n.is_text() || n.text().is_some_and(|s| !s.trim().is_empty()));
+    let Some(payload) = children.next() else {
+        // AutomationList::state omits events when empty. Play stays active,
+        // and Evoral::Curve::_get_vector fills with descriptor.normal.
+        return Ok(envelope);
+    };
+    // AutomationList::deserialize_events takes only the first content
+    // node. Reject split payloads instead of silently dropping a suffix.
+    if !payload.has_tag_name("events") || children.next().is_some() {
+        return Err("Неоднозначное содержимое AutomationList".into());
+    }
+    let text = payload
+        .first_child()
+        .filter(|n| n.is_text() && n.next_sibling().is_none())
+        .and_then(|n| n.text())
+        .ok_or("Неоднозначное содержимое events")?;
+    let mut words = text.split_ascii_whitespace();
+    // Counting is bounded even when a corrupt payload consists of millions
+    // of tiny tokens. Stop after the first pair over the shared allowance.
+    let count = words.clone().take(2 * (*budget + 1)).count();
+    if count == 0 || !count.is_multiple_of(2) {
+        return Err("Ожидаются пары времени и уровня автоматизации".into());
+    }
+    let points = count / 2;
+    *budget = budget
+        .checked_sub(points)
+        .ok_or("Слишком много точек огибающих")?;
+    let ticks = &mut envelope.ticks;
+    ticks
+        .try_reserve_exact(points)
+        .map_err(|_| "Недостаточно памяти для огибающей")?;
+    // Ardour reads each ordinate as a double, then clamps it to the
+    // descriptor's float limits. Reject values that would need clamping.
+    let (lo, hi) = controls::bounds(trim);
+    let bounds = f64::from(lo)..=f64::from(hi);
+    while let Some(time) = words.next() {
+        let t = tick(time)?;
+        let value = words
+            .next()
+            .and_then(ordinate)
+            .ok_or("Некорректное значение огибающей")?;
+        if ticks.last().is_some_and(|&(prev, _)| t <= prev)
+            || !bounds.contains(&value)
+            || mode == "log" && value as f32 <= 0.
+        {
+            return Err("Некорректная точка огибающей уровня".into());
+        }
+        ticks.push((t, value));
+    }
+    Ok(envelope)
+}
+
+pub(super) fn read(route: Xml<'_>, allow_levels: bool, mut budget: usize) -> Check<Levels> {
+    // A stock 7003 track in the reference sessions has 15 lists. Bound
+    // metadata even if a file introduces many distinct inactive controls.
+    const MAX_LISTS: usize = 64;
+    let mut parameters = HashSet::new();
+    let mut ids = HashSet::new();
+    let mut levels = Levels::default();
+    for list in route
+        .descendants()
+        .filter(|n| n.has_tag_name("AutomationList"))
+    {
+        let name = attr(list, "automation-id")?;
+        let automation = list
+            .parent_element()
+            .filter(|p| p.has_tag_name("Automation"))
+            .ok_or("Неоднозначная автоматизация дорожки")?;
+        if parameters.len() >= MAX_LISTS
+            || !parameters.insert(name)
+            || list
+                .attribute("id")
+                .map(id_number)
+                .transpose()?
+                .is_some_and(|id| !ids.insert(id))
+        {
+            return Err("Повтор или избыток списков автоматизации дорожки".into());
+        }
+        match list.attribute("state") {
+            Some("Off") => continue,
+            Some("Play") if allow_levels && matches!(name, "gain" | "trim") => {}
+            _ => return Err(format!("Требуется отключить автоматизацию {name:.64}")),
+        }
+        // Processor::set_state reads its own Automation child. The validated
+        // chain contains exactly one active processor of either type.
+        let trim = name == "trim";
+        let kind = if trim { "trim" } else { "amp" };
+        let owner = automation
+            .parent_element()
+            .filter(|p| {
+                p.has_tag_name("Processor")
+                    && p.parent_element() == Some(route)
+                    && p.attribute("type") == Some(kind)
+            })
+            .ok_or_else(|| format!("Автоматизация {name} должна принадлежать процессору {kind}"))?;
+        if child(owner, "Automation")? != automation
+            || automation.children().any(|n| n.is_element() && n != list)
+        {
+            return Err(format!("Неоднозначная автоматизация {name}"));
+        }
+        let target = if trim {
+            &mut levels.trim
+        } else {
+            &mut levels.gain
+        };
+        *target = Some(events(list, trim, &mut budget)?);
+    }
+    Ok(levels)
+}

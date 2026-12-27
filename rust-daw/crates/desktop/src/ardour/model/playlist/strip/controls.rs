@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::{Check, Xml, attr, child, flag, id_number, nodes, one};
-use std::collections::HashSet;
 
 fn control<'a>(parent: Xml<'a>, name: &str) -> Check<Xml<'a>> {
     one(
@@ -97,29 +96,12 @@ pub(super) fn independent(root: Xml<'_>, routes: Xml<'_>, route: Xml<'_>, id: &s
     Ok(())
 }
 
-pub(super) fn static_only(route: Xml<'_>) -> Check<()> {
+pub(super) fn switches(route: Xml<'_>) -> Check<()> {
     for c in nodes(route, "Controllable") {
         match attr(c, "name")? {
             "solo" | "solo-iso" | "solo-safe" | "mute" | "phase" | "monitor" | "rec-enable"
             | "rec-safe" => {}
             other => return Err(format!("Неизвестный регулятор дорожки {other}")),
-        }
-    }
-    let mut parameters = HashSet::new();
-    for list in route
-        .descendants()
-        .filter(|n| n.has_tag_name("AutomationList"))
-    {
-        let id = attr(list, "automation-id")?;
-        if !list
-            .parent_element()
-            .is_some_and(|p| p.has_tag_name("Automation"))
-            || !parameters.insert(id)
-        {
-            return Err(format!("Неоднозначная автоматизация {id}"));
-        }
-        if list.attribute("state") != Some("Off") {
-            return Err(format!("Требуется отключить автоматизацию {id}"));
         }
     }
     let monitor = control(route, "monitor")?;
@@ -168,15 +150,18 @@ pub(super) fn mute_main(route: Xml<'_>) -> Check<bool> {
     Ok(muted && main)
 }
 
+// ParameterDescriptor and stock max-gain define the same float bounds
+// for Controllable and AutomationList.
+pub(super) fn bounds(trim: bool) -> (f32, f32) {
+    if trim { (0.1, 10.) } else { (0., 2.) }
+}
+
 pub(super) fn level(processor: Xml<'_>, trim: bool) -> Check<f32> {
     // Amp::set_state takes the first Controllable. Reject a second one even
-    // under a different name. Use ParameterDescriptor and stock max-gain.
+    // under a different name.
     let c = child(processor, "Controllable")?;
-    let (name, lo, hi) = if trim {
-        ("trimcontrol", 0.1, 10.)
-    } else {
-        ("gaincontrol", 0., 2.)
-    };
+    let (lo, hi) = bounds(trim);
+    let name = if trim { "trimcontrol" } else { "gaincontrol" };
     if attr(c, "name")? != name {
         return Err(format!("Ожидается {name}"));
     }

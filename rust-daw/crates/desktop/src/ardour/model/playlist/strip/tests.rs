@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use super::{Pan, Strip, parse};
+use super::{Levels, Pan, Strip, parse, with_levels};
+
+mod levels;
 
 fn fixture(inputs: usize, outputs: usize) -> String {
     fn io(direction: &str, count: usize) -> String {
@@ -68,15 +70,24 @@ fn change(xml: &str, from: &str, to: &str) -> String {
 }
 
 fn selection(xml: &str, channels: usize) -> Strip {
-    parse(xml, "119", channels).unwrap()
+    let strip = parse(xml, "119", channels).unwrap();
+    assert_eq!(
+        with_levels(xml, "119", channels).unwrap(),
+        (strip.clone(), Levels::default())
+    );
+    strip
 }
 
 fn rejects(changes: &[(&str, &str, &str)]) {
     let xml = fixture(2, 2);
     for &(from, to, expected) in changes {
         let bad = change(&xml, from, to);
-        let err = parse(&bad, "119", 2).expect_err(to);
-        assert!(err.contains(expected), "{from} → {to} · {err}");
+        for err in [
+            parse(&bad, "119", 2).expect_err(to),
+            with_levels(&bad, "119", 2).expect_err(to),
+        ] {
+            assert!(err.contains(expected), "{from} → {to} · {err}");
+        }
     }
 }
 
