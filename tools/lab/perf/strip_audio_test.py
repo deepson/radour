@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Negative and structural tests for strip_audio.py. No build, client, or audio backend needed."""
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import strip_audio as lab
+
+
+def chunk(tag, data):
+    return struct.pack("<4sI", tag, len(data)) + data + bytes(len(data) & 1)
+
+
+def riff(*chunks):
+    body = b"WAVE" + b"".join(chunks)
+    return b"RIFF" + struct.pack("<I", len(body)) + body
+
+
+def fmt(code=3, extra=b""):
+    return chunk(b"fmt ", struct.pack("<HHIIHH", code, 2, 48000, 384000, 8, 32) + extra)
+
+
+class StripAudioTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.case = Path(temp.name)
+        self.out = self.case / "result.wav"
+        self.pcm = struct.pack("<4f", 0.125, -0.5, 1.25, 0)
+        self.data = chunk(b"data", self.pcm)
+
+    def test_float_sources_and_render_headers(self):
+        guid = bytes.fromhex("0300000000001000800000aa00389b71")
+        extended = fmt(0xfffe, struct.pack("<HHI", 22, 32, 3) + guid)
+        for header in (fmt(), fmt(extra=bytes(2)), extended):
+            self.out.write_bytes(riff(header, chunk(b"JUNK", b"x"), chunk(b"fact", struct.pack("<I", 2)), self.data))
+            self.assertEqual(lab.wave(self.out, 2), self.pcm)
+
+    def test_reject_broken_container_or_format(self):
+        invalid = (
+            riff(fmt(), self.data) + b"x", riff(fmt(), self.data, b"x"),
+            riff(fmt(), self.data, chunk(b"JUNK", b"x")[:-1]),
+            riff(fmt(), self.data, self.data), riff(fmt(), fmt(), self.data),
+            riff(self.data), riff(self.data, fmt()), riff(fmt()), riff(fmt(), self.data[:-2]),
+            riff(fmt(code=1), self.data), riff(fmt(extra=b"\x01\x00"), self.data),
+            riff(fmt(0xfffe, struct.pack("<HHI", 22, 32, 3) + bytes(16)), self.data),
+        )
+        for payload in invalid:
+            with self.subTest(payload=payload), self.assertRaises(ValueError):
+                self.out.write_bytes(payload)
+                lab.wave(self.out, 2)
+        self.out.write_bytes(riff(fmt(), self.data))
+        for frames, channels in ((2, 1), (4, 1), (1, 2), (3, 2)):
+            with self.assertRaises(ValueError):
+                lab.wave(self.out, frames, channels)
+
+    def test_report_single_bit_error_at_exact_frame_and_channel(self):
+        bad = bytearray(self.pcm)
+        bad[12] ^= 1
+        with self.assertRaisesRegex(ValueError, "frame=58 channel=1"):
+            lab.compare("ulp", bad, self.pcm, 2, 57)
+        with self.assertRaises(ValueError):
+            lab.compare("short", self.pcm[:-4], self.pcm, 2, 57)
+        for x in (float("inf"), float("nan")):
+            invalid = struct.pack("<f", x)
+            with self.assertRaises(ValueError):
+                lab.compare("non-finite", invalid, invalid, 1, 0)
+
+    def test_zero_sign_accounted_only_on_file_comparison(self):
+        negative = struct.pack("<f", -0.0)
+        self.assertEqual(lab.compare("ports", negative, bytes(4), 1, 0), 1)
+        with self.assertRaisesRegex(ValueError, "signed zero"):
+            lab.compare("split", negative, bytes(4), 1, 0, bitwise=True)
+
+    def test_check_boundaries_and_mute(self):
+        silence = bytes(lab.FRAMES * 4)
+        self.assertEqual(lab.check_signal(Path("muted"), silence, 1), 0)
+        with self.assertRaises(ValueError):
+            lab.check_signal(Path("direct"), silence, 1)
+        frame = struct.pack("<f", 0.5)
+        signal = bytes(13 * 4) + frame * 16000 + bytes((lab.FRAMES - 16013) * 4)
+        self.assertEqual(lab.check_signal(Path("direct"), signal, 1), 0.5)
+        with self.assertRaises(ValueError):
+            lab.check_signal(Path("muted"), signal, 1)
+        with self.assertRaises(ValueError):
+            lab.check_signal(Path("direct"), signal[4:] + bytes(4), 1)
+        with self.assertRaises(ValueError):
+            lab.check_signal(Path("bypass"), signal, 1)
+
+    def test_client_error_is_not_a_pass(self):
+        failed = subprocess.CompletedProcess([], 3, "", "unsupported strip")
+        with patch.object(lab.subprocess, "run", return_value=failed):
+            with self.assertRaisesRegex(RuntimeError, "unsupported strip"):
+                lab.render_client(Path("/test"), self.case, "119", b"", 2)
+
+    def test_client_contract_and_range_coverage(self):
+        # A stub verifies runner arguments and byte offsets, not the DSP.
+        full = b"".join(struct.pack("<2f", i * 0.125, -i * 0.25) for i in range(lab.FRAMES))
+        calls = []
+
+        def stub(command, **kwargs):
+            self.assertIn("--unshare-net", command)
+            self.assertEqual(command[-8:-5], ["--render-strip", "/session/Base/Base.ardour", "119"])
+            self.assertEqual((command[-5], command[-3]), ("--out", "--range"))
+            start, end = map(int, command[-2:])
+            calls.append((start, end))
+            output = self.case / "client" / Path(command[-4]).name
+            self.assertFalse(output.exists())
+            output.write_bytes(riff(fmt(), chunk(b"data", full[start*8:end*8])))
+            return subprocess.CompletedProcess(command, 0)
+
+        with patch.object(lab.subprocess, "run", side_effect=stub):
+            count, zeros = lab.render_client(Path("/test"), self.case, "119", full, 2)
+        self.assertEqual(calls, [*lab.RANGES, (0, lab.FRAMES)])
+        self.assertEqual((count, zeros), (2 * sum(end - start for start, end in calls), 0))
+
+
+if __name__ == "__main__":
+    unittest.main()
