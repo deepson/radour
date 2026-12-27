@@ -220,9 +220,15 @@ enum Kind {
     Point(Option<usize>),
     Level(i64, i64),
 }
+// Group lookup is on the paint path for every visible region. Keep
+// playlist order as well: equal layers and copy acceptance depend on it.
+struct Peers {
+    items: Vec<Target>,
+    by_id: HashMap<String, usize>,
+}
 #[derive(Clone)]
 pub(super) struct Target {
-    others: Arc<Vec<Target>>,
+    peers: Option<Arc<Peers>>,
     pub(super) copy: bool,
     fader: bool,
     rate: u32,
@@ -305,6 +311,23 @@ impl Target {
             scale,
             ..self.clone()
         }
+    }
+
+    fn set_peers(&mut self, items: Vec<Target>) {
+        let by_id = items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| (item.id.clone(), i))
+            .collect();
+        self.peers = Some(Arc::new(Peers { items, by_id }));
+    }
+
+    fn peers(&self) -> &[Target] {
+        self.peers.as_ref().map_or(&[], |p| &p.items)
+    }
+
+    fn in_paint_order(&self) -> impl Iterator<Item = &Target> {
+        self.peers().iter().chain(std::iter::once(self))
     }
 
     fn move_delta(
@@ -849,13 +872,13 @@ impl Live {
         };
         if shape.fader
             || !self.edit.selected(&shape.id)
-            || shape.others.len() != self.edit.others.len()
+            || shape.peers().len() != self.edit.others.len()
         {
             return None;
         }
         Some(
             shape
-                .others
+                .peers()
                 .iter()
                 .fold((shape.start, shape.end()), |(a, b), t| {
                     (a.min(t.start), b.max(t.end()))
@@ -901,7 +924,7 @@ impl Live {
                 Some((s.model.start(r) as i64, d.preview.shape.env.clone()));
         }
         Some(Target {
-            others: Arc::default(),
+            peers: None,
             copy: false,
             fader: false,
             rate: s.model.rate,
@@ -1348,7 +1371,7 @@ impl Target {
                 return;
             };
             let mut ids = Vec::new();
-            for dst in self.others.iter().chain(std::iter::once(self)) {
+            for dst in self.in_paint_order() {
                 let Some(new) = s.regions.iter().find(|r| {
                     r.track_id == dst.track
                         && r.start == dst.start
@@ -1375,23 +1398,23 @@ impl Target {
         if self.id == id {
             Some(self)
         } else {
-            self.others.iter().find(|r| r.id == id)
+            let peers = self.peers.as_ref()?;
+            Some(&peers.items[*peers.by_id.get(id)?])
         }
     }
     pub(super) fn is_original(&self, id: &str) -> bool {
         self.copy && self.find(id).is_some()
     }
     pub(super) fn project_layer(&self, track: &str, s: &State, visible: &mut Vec<(u32, usize)>) {
-        for item in self.others.iter() {
-            item.project_layer(track, s, visible);
-        }
         if !self.copy {
-            visible.retain(|(_, idx)| s.model.regions[*idx].id != self.id);
+            visible.retain(|(_, idx)| self.find(&s.model.regions[*idx].id).is_none());
         }
-        if self.track == track
-            && let Some(i) = s.region_index.row(&self.id)
-        {
-            visible.push((u32::MAX, i))
+        for item in self.in_paint_order() {
+            if item.track == track
+                && let Some(i) = s.region_index.row(&item.id)
+            {
+                visible.push((u32::MAX, i));
+            }
         }
     }
     pub(super) fn start(&self) -> i64 {
@@ -2854,7 +2877,7 @@ impl Live {
             d.preview.clone()
         } else {
             Target {
-                others: Arc::default(),
+                peers: None,
                 copy: false,
                 fader: true,
                 rate: s.model.rate,
@@ -3084,7 +3107,7 @@ mod grip_tests {
             })
         };
         Target {
-            others: Arc::default(),
+            peers: None,
             copy: false,
             fader: false,
             rate: 48_000,
@@ -3276,5 +3299,29 @@ mod grip_tests {
         assert_eq!(t.shape.sync, Some(11_007));
         assert!(t.shape.fader.is_none());
         assert_eq!(original.sync, None);
+    }
+
+    #[test]
+    fn peers_keep_layer_order_and_distinguish_copies_from_neighbours() {
+        let mut focus = target(1., 10_000, 64);
+        let mut top = focus.clone();
+        let mut lower = focus.clone();
+        lower.id = "z".into();
+        top.id = "a".into();
+        focus.set_peers(vec![lower, top]);
+        assert_eq!(
+            focus
+                .in_paint_order()
+                .map(|r| r.id.as_str())
+                .collect::<Vec<_>>(),
+            ["z", "a", "region"]
+        );
+        assert_eq!(focus.find("a").unwrap().id, "a");
+        assert!(!focus.is_original("a"));
+        focus.copy = true;
+        assert!(focus.is_original("z"));
+        assert!(focus.is_original("region"));
+        assert!(!focus.is_original("neighbour"));
+        assert!(focus.find("neighbour").is_none());
     }
 }

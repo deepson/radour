@@ -265,7 +265,7 @@ impl Live {
         let shape = s.shapes.get(&r.id)?.clone();
         Some(Target {
             marks: s.model.capture_marks(&shape.sources),
-            others: Arc::default(),
+            peers: None,
             copy: false,
             fader: false,
             rate: s.model.rate,
@@ -313,7 +313,7 @@ impl Live {
                 others.push(item);
             }
         }
-        preview.others = Arc::new(others);
+        preview.set_peers(others);
         Some(
             json!({"op":"clip.relocate","regions":self.edit.objects(),"tracks":g.tracks,
             "targets":targets,"at":g.first+delta,"copy":copy}),
