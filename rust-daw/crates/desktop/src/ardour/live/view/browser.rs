@@ -3,8 +3,11 @@
 //! Match Ardour's whole-file vs active-playlist split. Only visible rows
 //! are materialised as GPUI elements. Transport ticks reuse the index.
 use super::*;
+use daw_control::engine::{AudioRegion, Music};
 use serde::{Deserialize, Serialize};
-use std::cmp::Ordering;
+use std::{cell::OnceCell, cmp::Ordering, sync::Weak};
+mod index;
+use index::Index;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -79,16 +82,17 @@ enum Kind {
 #[derive(Clone, Default)]
 struct Row {
     kind: Kind,
-    id: String,
-    name: String,
-    route: String,
-    info: String,
-    tags: String,
+    id: SharedString,
+    name: SharedString,
+    route: SharedString,
+    info: SharedString,
+    tags: SharedString,
     channels: usize,
     effects: usize,
     at: i64,
     len: i64,
     index: usize,
+    display: OnceCell<Box<DisplayText>>,
 }
 #[derive(Default)]
 pub(super) struct Browser {
@@ -97,14 +101,67 @@ pub(super) struct Browser {
     typing: bool,
     anchor: Option<String>,
     focus: Option<String>,
-    key: Option<(u64, Config, String)>,
-    rows: Vec<Row>,
-    revealed: Option<String>,
+    key: Option<SnapshotKey>,
+    rows: Index,
+    revealed: Option<(SharedString, usize)>,
 }
+// Only format values that actually appeared on screen. The text belongs
+// to one immutable row in a session with a fixed sample rate.
+#[derive(Clone, Default)]
+struct DisplayText {
+    channels: OnceCell<SharedString>,
+    effects: OnceCell<SharedString>,
+    position: OnceCell<SharedString>,
+    length: OnceCell<SharedString>,
+    material: OnceCell<SharedString>,
+}
+
+impl Row {
+    fn display(&self) -> &DisplayText {
+        self.display.get_or_init(Box::default)
+    }
+
+    fn text(&self, key: Sort, rate: u32) -> SharedString {
+        match key {
+            Sort::Name => self.name.clone(),
+            Sort::Tags => self.tags.clone(),
+            Sort::Default => self.info.clone(),
+            Sort::Channels => self
+                .display()
+                .channels
+                .get_or_init(|| self.channels.to_string().into())
+                .clone(),
+            Sort::Effects => self
+                .display()
+                .effects
+                .get_or_init(|| self.effects.to_string().into())
+                .clone(),
+            Sort::Position => self
+                .display()
+                .position
+                .get_or_init(|| clock(self.at.max(0) as u64, rate).into())
+                .clone(),
+            Sort::Length if self.kind == Kind::Marker => SharedString::default(),
+            Sort::Length => self
+                .display()
+                .length
+                .get_or_init(|| clock(self.len.max(0) as u64, rate).into())
+                .clone(),
+        }
+    }
+
+    fn material_id(&self) -> SharedString {
+        self.display()
+            .material
+            .get_or_init(|| format!("material-{}", self.id).into())
+            .clone()
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Material {
-    id: String,
-    name: String,
+    id: SharedString,
+    name: SharedString,
     len: i64,
 }
 impl Render for Material {
@@ -142,9 +199,15 @@ fn natural(mut a: &str, mut b: &str) -> Ordering {
     }
     a.len().cmp(&b.len())
 }
-fn rows(s: &State, c: Config, query: &str) -> Vec<Row> {
-    let mut list = Vec::new();
+fn rows(s: &State, c: Config) -> Vec<Row> {
     let m = &s.music;
+    let mut list = Vec::with_capacity(match c.page {
+        Tab::Regions => s.regions.len() + m.clips.len(),
+        Tab::Sources => s.shapes.parents.len(),
+        Tab::Tracks => m.console.len(),
+        Tab::Groups => m.groups.len(),
+        Tab::Markers => m.markers.len() + m.ranges.len(),
+    });
     match c.page {
         Tab::Regions => {
             for r in s.regions.iter() {
@@ -152,10 +215,10 @@ fn rows(s: &State, c: Config, query: &str) -> Vec<Row> {
                     continue;
                 };
                 list.push(Row {
-                    id: r.id.clone(),
-                    route: r.track_id.clone(),
-                    name: h.name.clone(),
-                    tags: h.tags.clone(),
+                    id: (&r.id).into(),
+                    route: (&r.track_id).into(),
+                    name: (&h.name).into(),
+                    tags: (&h.tags).into(),
                     channels: h.sources.len(),
                     effects: h.effects,
                     at: r.start,
@@ -166,9 +229,9 @@ fn rows(s: &State, c: Config, query: &str) -> Vec<Row> {
             for (index, r) in m.clips.iter().enumerate() {
                 list.push(Row {
                     kind: Kind::Midi,
-                    id: r.id.clone(),
-                    route: r.track.clone(),
-                    name: r.name.clone(),
+                    id: (&r.id).into(),
+                    route: (&r.track).into(),
+                    name: (&r.name).into(),
                     at: r.frame,
                     len: r.end_frame - r.frame,
                     index,
@@ -180,12 +243,12 @@ fn rows(s: &State, c: Config, query: &str) -> Vec<Row> {
             for (index, p) in s.shapes.parents.iter().enumerate() {
                 list.push(Row {
                     kind: Kind::Parent,
-                    id: p.id.clone(),
-                    name: p.name.clone(),
+                    id: (&p.id).into(),
+                    name: (&p.name).into(),
                     channels: p.channels as usize,
                     len: p.length,
-                    info: p.captured_for.clone(),
-                    tags: p.tags.clone(),
+                    info: (&p.captured_for).into(),
+                    tags: (&p.tags).into(),
                     index,
                     ..Row::default()
                 });
@@ -201,10 +264,10 @@ fn rows(s: &State, c: Config, query: &str) -> Vec<Row> {
             {
                 list.push(Row {
                     kind: Kind::Track,
-                    id: t.id.clone(),
-                    name: t.name.clone(),
+                    id: (&t.id).into(),
+                    name: (&t.name).into(),
                     channels: t.inputs as usize,
-                    info: t.comment.clone(),
+                    info: (&t.comment).into(),
                     index,
                     ..Row::default()
                 });
@@ -214,10 +277,10 @@ fn rows(s: &State, c: Config, query: &str) -> Vec<Row> {
             for (index, g) in m.groups.iter().enumerate() {
                 list.push(Row {
                     kind: Kind::Group,
-                    id: g.id.clone(),
-                    name: g.name.clone(),
+                    id: (&g.id).into(),
+                    name: (&g.name).into(),
                     channels: g.tracks.len(),
-                    route: g.tracks.first().cloned().unwrap_or_default(),
+                    route: g.tracks.first().map(SharedString::from).unwrap_or_default(),
                     index,
                     ..Row::default()
                 });
@@ -228,8 +291,8 @@ fn rows(s: &State, c: Config, query: &str) -> Vec<Row> {
                 for (index, r) in items.iter().enumerate() {
                     list.push(Row {
                         kind: if range { Kind::Range } else { Kind::Marker },
-                        id: r.id.clone(),
-                        name: r.name.clone(),
+                        id: (&r.id).into(),
+                        name: (&r.name).into(),
                         at: r.frame,
                         len: r.end - r.frame,
                         index,
@@ -239,42 +302,118 @@ fn rows(s: &State, c: Config, query: &str) -> Vec<Row> {
             }
         }
     }
-    if !query.trim().is_empty() {
-        let q = query.trim().to_lowercase();
-        let routes: HashSet<_> = m
-            .console
-            .iter()
-            .filter(|r| r.name.to_lowercase().contains(&q))
-            .map(|r| r.id.as_str())
-            .collect();
-        list.retain(|r| {
-            routes.contains(r.route.as_str())
-                || [&r.name, &r.tags, &r.info]
-                    .iter()
-                    .any(|v| v.to_lowercase().contains(&q))
-        });
-    }
-    let order = c.key();
-    if order != Sort::Default {
-        list.sort_by(|a, b| {
-            let cmp = match order {
-                Sort::Channels => a.channels.cmp(&b.channels),
-                Sort::Effects => a.effects.cmp(&b.effects),
-                Sort::Tags => natural(&a.tags, &b.tags),
-                Sort::Position => a.at.cmp(&b.at),
-                Sort::Length => a.len.cmp(&b.len),
-                _ => Ordering::Equal,
-            }
-            .then_with(|| natural(&a.name, &b.name))
-            .then(a.at.cmp(&b.at));
-            if c.descending { cmp.reverse() } else { cmp }
-        });
-    } else if c.descending {
-        list.reverse();
-    }
     list
 }
+
+// The transport, mixer and browser do not share an invalidation boundary.
+// Observe the actual immutable data, including replacements at equal revision.
+struct SnapshotKey {
+    instance: String,
+    config: Config,
+    query: String,
+    regions: Weak<[AudioRegion]>,
+    shapes: Weak<clips::Map>,
+    music: Weak<Music>,
+}
+
 impl Browser {
+    fn same_clips(&self, music: &Music) -> bool {
+        // Mixer edits replace Music too. Only compare the displayed clip
+        // fields, never note/event arrays or the audio region collection.
+        self.rows
+            .items
+            .iter()
+            .rev()
+            .take_while(|r| r.kind == Kind::Midi)
+            .map(|r| {
+                (
+                    r.id.as_str(),
+                    r.route.as_str(),
+                    r.name.as_str(),
+                    r.at,
+                    r.len,
+                )
+            })
+            .eq(music.clips.iter().rev().map(|c| {
+                (
+                    c.id.as_str(),
+                    c.track.as_str(),
+                    c.name.as_str(),
+                    c.frame,
+                    c.end_frame - c.frame,
+                )
+            }))
+    }
+
+    fn update_rows(&mut self, s: &State, config: Config) {
+        let version = &s.snap.version;
+        let old = self.key.as_ref();
+        let new_page =
+            old.is_none_or(|k| k.instance != version.instance || k.config.page != config.page);
+        let sort = old.is_none_or(|k| k.config != config);
+        let filter = old.is_none_or(|k| k.query != self.query);
+        let audio = old.is_none_or(|k| match config.page {
+            Tab::Sources => !std::ptr::eq(k.shapes.as_ptr(), Arc::as_ptr(&s.shapes)),
+            Tab::Regions => {
+                !std::ptr::eq(k.shapes.as_ptr(), Arc::as_ptr(&s.shapes))
+                    || !std::ptr::eq(k.regions.as_ptr(), Arc::as_ptr(&s.regions))
+            }
+            _ => false,
+        });
+        let music = config.page != Tab::Sources
+            && old.is_none_or(|k| !std::ptr::eq(k.music.as_ptr(), Arc::as_ptr(&s.music)));
+        if !new_page && !sort && !filter && !audio && !music {
+            return;
+        }
+        let rebuild = new_page
+            || audio
+            || music && (config.page != Tab::Regions || !self.same_clips(&s.music));
+        if rebuild {
+            self.rows = Index::new(rows(s, config));
+        }
+        if rebuild || sort {
+            self.rows.sort(config.key(), config.descending);
+        }
+        if rebuild || sort || filter || music && !self.query.trim().is_empty() {
+            self.rows.filter(
+                &self.query,
+                s.music
+                    .console
+                    .iter()
+                    .map(|t| (t.id.as_str(), t.name.as_str())),
+            );
+        }
+        self.key = Some(SnapshotKey {
+            instance: version.instance.clone(),
+            config,
+            query: self.query.clone(),
+            regions: Arc::downgrade(&s.regions),
+            shapes: Arc::downgrade(&s.shapes),
+            music: Arc::downgrade(&s.music),
+        });
+        if new_page || sort || filter {
+            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            self.revealed = None;
+        }
+        if new_page
+            || filter
+            || self
+                .anchor
+                .as_ref()
+                .is_some_and(|id| self.rows.position(id).is_none())
+        {
+            self.anchor = None;
+        }
+        if new_page
+            || self
+                .focus
+                .as_ref()
+                .is_some_and(|id| self.rows.position(id).is_none())
+        {
+            self.focus = None;
+        }
+    }
+
     pub(super) fn status(&self, p: Layout) -> Value {
         if !p.regions {
             return Value::Null;
@@ -294,30 +433,15 @@ impl Live {
             return;
         }
         let Some(s) = self.state.as_ref() else { return };
-        let key = (s.snap.version.revision, p.browser, b.query.clone());
-        if b.key.as_ref() != Some(&key) {
-            let changed = b.key.as_ref().is_none_or(|k| k.1 != key.1 || k.2 != key.2);
-            b.rows = rows(s, p.browser, &b.query);
-            b.key = Some(key);
-            if changed {
-                b.scroll.scroll_to_item(0, ScrollStrategy::Top);
-                b.anchor = None;
-                b.revealed = None;
-                b.focus = None;
-            }
-        }
+        b.update_rows(s, p.browser);
         let target = match p.browser.page {
             Tab::Regions => self.edit.region_id(),
             Tab::Tracks => Some(self.selected.as_str()),
+            Tab::Sources => b.focus.as_deref(),
             _ => None,
         };
-        if target != b.revealed.as_deref() {
-            b.revealed = target.map(str::to_owned);
-            if let Some(id) = target
-                && let Some(i) = b.rows.iter().position(|r| r.id == id)
-            {
-                b.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
-            }
+        if let Some(i) = b.rows.reveal(target, &mut b.revealed) {
+            b.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
         }
     }
     pub(super) fn set_browser(&mut self, a: &Value) -> Result<(), String> {
@@ -350,8 +474,8 @@ impl Live {
             .iter()
             .find(|p| p.channels > 0 && p.id == id)?;
         (at >= 0 && source.length <= s.snap.session.end - at).then(|| Material {
-            id: source.id.clone(),
-            name: source.name.clone(),
+            id: (&source.id).into(),
+            name: (&source.name).into(),
             len: source.length,
         })
     }
@@ -368,8 +492,17 @@ impl Live {
             json!({"op":"clip.place","track":route,"region":item.id,"at":at}),
         ));
     }
-    fn browser_pick(&mut self, i: usize, e: &MouseDownEvent, tags: bool) {
-        let Some(r) = self.browser.rows.get(i).cloned() else {
+    fn browser_pick(&mut self, id: &str, kind: Kind, e: &MouseDownEvent, tags: bool) {
+        // A refresh may reorder the list between drawing and mouse down.
+        let p = self.views.current;
+        if !p.regions || !matches!(p.page, Page::Editor | Page::Split) || self.state.is_none() {
+            return;
+        }
+        self.refresh_browser();
+        let Some(i) = self.browser.rows.position(id) else {
+            return;
+        };
+        let Some(r) = self.browser.rows.get(i).filter(|r| r.kind == kind).cloned() else {
             return;
         };
         self.browser.typing = false;
@@ -377,7 +510,7 @@ impl Live {
         self.menu_sample = None;
         let right = e.button == MouseButton::Right;
         let double = e.click_count == 2;
-        self.browser.focus = Some(r.id.clone());
+        self.browser.focus = Some(r.id.to_string());
         match r.kind {
             Kind::Audio => {
                 if e.button == MouseButton::Middle {
@@ -390,25 +523,31 @@ impl Live {
                         .browser
                         .anchor
                         .as_ref()
-                        .and_then(|id| self.browser.rows.iter().position(|r| r.id == *id))
+                        .and_then(|id| self.browser.rows.position(id))
                         .unwrap_or(i);
-                    ids = self.browser.rows[a.min(i)..=a.max(i)]
+                    ids = self
+                        .browser
+                        .rows
                         .iter()
+                        .skip(a.min(i))
+                        .take(a.abs_diff(i) + 1)
                         .filter(|other| other.kind == Kind::Audio && other.id != r.id)
-                        .map(|r| r.id.clone())
+                        // 256 plus the clicked row triggers the existing limit.
+                        .take(256)
+                        .map(|r| r.id.to_string())
                         .collect();
-                    ids.push(r.id.clone());
+                    ids.push(r.id.to_string());
                 } else if (e.modifiers.control || e.modifiers.platform) && !right {
                     if let Some(n) = ids.iter().position(|id| *id == r.id) {
                         ids.remove(n);
                     } else {
-                        ids.push(r.id.clone());
+                        ids.push(r.id.to_string());
                     }
-                } else if !right || !ids.contains(&r.id) {
-                    ids = vec![r.id.clone()];
+                } else if !right || !ids.iter().any(|id| *id == r.id) {
+                    ids = vec![r.id.to_string()];
                 }
                 if !e.modifiers.shift {
-                    self.browser.anchor = Some(r.id.clone());
+                    self.browser.anchor = Some(r.id.to_string());
                 }
                 if ids.is_empty() {
                     let _ = self.select_lanes("clear");
@@ -427,7 +566,7 @@ impl Live {
                     self.floating = None;
                 } else if double {
                     if tags {
-                        self.region_tags(r.id, r.tags, e.position)
+                        self.region_tags(r.id.into(), r.tags.into(), e.position)
                     } else {
                         self.rename_region()
                     }
@@ -576,12 +715,12 @@ impl Live {
     pub(super) fn browser_bar(&self, cx: &Context<Self>, p: Layout) -> Div {
         let query = &self.browser.query;
         let typing = self.browser.typing;
-        let search = if typing {
-            format!("{query}│")
+        let search: SharedString = if typing {
+            format!("{query}│").into()
         } else if query.is_empty() {
             "Поиск  Ctrl+F".into()
         } else {
-            query.clone()
+            query.into()
         };
         let width = p.side as f32;
         row()
@@ -844,7 +983,8 @@ impl Live {
             .flex_none()
             .overflow_hidden()
             .bg(rgb(BAR));
-        for (title, key, width) in columns(p) {
+        let cols = columns(p);
+        for &(title, key, width) in &cols {
             let mut item = cell(title, width, INK)
                 .when(width <= 20., |b| b.px_0().text_size(px(9.)).text_center())
                 .relative()
@@ -877,7 +1017,6 @@ impl Live {
             "editor-browser",
             count,
             cx.processor(move |v, range: std::ops::Range<usize>, _, cx| {
-                let cols = columns(p);
                 range
                     .filter_map(|i| v.browser_row(cx, i, &cols))
                     .collect::<Vec<Div>>()
@@ -906,10 +1045,13 @@ impl Live {
         }
         let active = match r.kind {
             Kind::Audio => self.edit.selected(&r.id),
-            Kind::Midi => self.selected == r.route && self.browser.focus.as_ref() == Some(&r.id),
-            _ => self.browser.focus.as_ref() == Some(&r.id),
+            Kind::Midi => {
+                self.selected == r.route && self.browser.focus.as_deref() == Some(r.id.as_str())
+            }
+            _ => self.browser.focus.as_deref() == Some(r.id.as_str()),
         };
         let fg = if active { BLACK } else { INK };
+        let kind = r.kind;
         let rate = s.model.rate;
         let mut body = row()
             .gap_0()
@@ -920,22 +1062,14 @@ impl Live {
             .bg(rgb(if active { ACTIVE } else { BLACK }))
             .when(!active, |b| b.hover(|b| b.bg(rgb(0x283640))));
         for &(_, key, width) in cols {
-            let value = match key {
-                Sort::Name => r.name.clone(),
-                Sort::Tags => r.tags.clone(),
-                Sort::Effects => r.effects.to_string(),
-                Sort::Channels => r.channels.to_string(),
-                Sort::Default if r.kind == Kind::Group => {
-                    if s.music.groups.get(r.index)?.active {
-                        "Вкл".into()
-                    } else {
-                        "Выкл".into()
-                    }
+            let value = if key == Sort::Default && r.kind == Kind::Group {
+                if s.music.groups.get(r.index)?.active {
+                    "Вкл".into()
+                } else {
+                    "Выкл".into()
                 }
-                Sort::Default => r.info.clone(),
-                Sort::Position => clock(r.at.max(0) as u64, rate),
-                Sort::Length if r.kind == Kind::Marker => String::new(),
-                Sort::Length => clock(r.len.max(0) as u64, rate),
+            } else {
+                r.text(key, rate)
             };
             let mut item = cell(value, width, fg)
                 .when(key == Sort::Name, |b| b.pl(px(11.)))
@@ -943,12 +1077,13 @@ impl Live {
                     b.px(px(1.)).text_size(px(9.)).flex().items_center()
                 });
             if key == Sort::Tags && r.kind == Kind::Audio {
+                let id = r.id.clone();
                 item = item.on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |v, e: &MouseDownEvent, _, cx| {
                         if e.click_count == 2 {
                             cx.stop_propagation();
-                            v.browser_pick(i, e, true);
+                            v.browser_pick(&id, kind, e, true);
                             cx.notify();
                         }
                     }),
@@ -957,10 +1092,11 @@ impl Live {
             body = body.child(item);
         }
         for key in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
+            let id = r.id.clone();
             body = body.on_mouse_down(
                 key,
                 cx.listener(move |v, e: &MouseDownEvent, _, cx| {
-                    v.browser_pick(i, e, false);
+                    v.browser_pick(&id, kind, e, false);
                     cx.notify();
                 }),
             );
@@ -973,7 +1109,7 @@ impl Live {
             };
             return Some(
                 div().h(px(ROW)).child(
-                    body.id(SharedString::from(format!("material-{}", r.id)))
+                    body.id(r.material_id())
                         .on_drag(item, |x, _, _, cx| cx.new(|_| x.clone())),
                 ),
             );
@@ -1091,7 +1227,35 @@ impl Live {
 }
 #[cfg(test)]
 mod tests {
-    use super::{Config, Layout, TABS, columns, natural};
+    use super::{Config, Kind, Layout, Row, Sort, TABS, columns, natural};
+    #[test]
+    fn visible_rows_format_only_requested_fields_and_reuse_them() {
+        let r = Row {
+            id: "region-17".into(),
+            name: "Дубль".into(),
+            at: 48000,
+            len: 96000,
+            channels: 2,
+            ..Row::default()
+        };
+        assert_eq!(r.text(Sort::Name, 48000).as_str(), "Дубль");
+        assert!(r.display.get().is_none());
+        assert_eq!(r.text(Sort::Channels, 48000).as_str(), "2");
+        assert!(r.display().position.get().is_none());
+        assert_eq!(r.text(Sort::Position, 48000).as_str(), "00:00:01.000");
+        assert_eq!(r.text(Sort::Length, 48000).as_str(), "00:00:02.000");
+        assert_eq!(r.material_id().as_str(), "material-region-17");
+        let text = r.display().position.get().unwrap();
+        for _ in 0..128 {
+            assert_eq!(r.text(Sort::Position, 48000), *text);
+        }
+        assert!(std::ptr::eq(text, r.display().position.get().unwrap()));
+        let marker = Row {
+            kind: Kind::Marker,
+            ..Row::default()
+        };
+        assert!(marker.text(Sort::Length, 48000).is_empty());
+    }
     #[test]
     fn native_name_order_and_long_take_numbers() {
         let mut names = ["Keys", "Ян", "Ника · 10", "Ника · 2", "Этюд", "Анна"];
