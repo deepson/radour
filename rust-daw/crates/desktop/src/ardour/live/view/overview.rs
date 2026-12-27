@@ -506,7 +506,8 @@ pub(super) struct Trim {
     original: Layout,
     start: i64,
     fixed: i64,
-    offset: i64,
+    press: i64,
+    edge: i64,
     pixels: i64,
     moved: bool,
 }
@@ -550,6 +551,21 @@ fn fit(span: i64, width: i64, total: i64) -> (u32, u32, u8) {
 }
 impl Trim {
     fn begin(v: &Live, scale: Scale, x: Pixels, a: i64, z: i64) -> Option<Self> {
+        let t = v.last_timeline?;
+        let pixels = (t.width * t.dpi).round().max(1.) as i64;
+        Self::at_edge(scale, x, a, z, v.views.current, pixels)
+    }
+    fn at_edge(
+        scale: Scale,
+        x: Pixels,
+        a: i64,
+        z: i64,
+        original: Layout,
+        pixels: i64,
+    ) -> Option<Self> {
+        // Manual panning may put the end of the viewport past the session.
+        // Hit-test the right edge at the same clipped position we paint.
+        let z = z.min(scale.span);
         let at = f32::from(x) - scale.left;
         let l = (at - scale.x(a)).abs();
         let r = (at - scale.x(z)).abs();
@@ -557,15 +573,15 @@ impl Trim {
             return None;
         }
         let left = l <= r;
-        let t = v.last_timeline?;
         Some(Self {
             left,
             scale,
             start: a,
-            fixed: if left { z.min(scale.span) } else { a },
-            original: v.views.current,
-            offset: scale.time(x) - if left { a } else { z },
-            pixels: (t.width * t.dpi).round().max(1.) as i64,
+            fixed: if left { z } else { a },
+            original,
+            press: scale.time(x),
+            edge: if left { a } else { z },
+            pixels,
             moved: false,
         })
     }
@@ -573,16 +589,25 @@ impl Trim {
         v.views.current = self.original;
         v.camera.anchor(self.start, 0.);
     }
-    pub(super) fn drag(&mut self, v: &mut Live, x: Pixels, finish: bool) {
-        let t = (self.scale.time(x) - self.offset).clamp(0, self.scale.span);
-        let span = if self.left {
+    fn span_at(&self, x: Pixels) -> Option<i64> {
+        let delta = self.scale.time(x) - self.press;
+        let t = self.edge.saturating_add(delta).clamp(0, self.scale.span);
+        (t != self.edge).then_some(if self.left {
             self.fixed - t
         } else {
             t - self.fixed
-        };
-        if !self.moved && span == v.camera.span() {
+        })
+    }
+    pub(super) fn drag(&mut self, v: &mut Live, x: Pixels, finish: bool) {
+        let Some(span) = self.span_at(x) else {
+            // A click is not a resize. Returning to the press point also
+            // restores the exact layout instead of fitting the clipped span.
+            if self.moved {
+                self.cancel(v);
+                self.moved = false;
+            }
             return;
-        }
+        };
         self.moved = true;
         let p = &mut v.views.current;
         (p.timing.samples_per_pixel, p.zoom, p.zoom_quarters) =
@@ -646,6 +671,27 @@ mod tests {
                 assert!(actual.abs_diff(requested) <= (width / 2) as u64);
             }
             previous = actual;
+        }
+    }
+
+    #[test]
+    fn clipped_summary_handles_use_the_painted_edges() {
+        use super::{Layout, Scale, Trim, px};
+        let scale = Scale {
+            left: 0.,
+            width: 960.,
+            start: 0,
+            span: 96000,
+            dpi: 1.,
+        };
+        // Manual pan leaves 12000 samples of blank space after the end.
+        // The right handle is painted at the session edge, not at 108000.
+        for (down, dragged) in [(600., 610.), (959., 949.)] {
+            let trim =
+                Trim::at_edge(scale, px(down), 60000, 108000, Layout::default(), 960).unwrap();
+            assert_eq!(trim.span_at(px(down)), None);
+            assert_eq!(trim.span_at(px(dragged)), Some(35000));
+            assert_eq!(trim.span_at(px(down)), None);
         }
     }
 }
