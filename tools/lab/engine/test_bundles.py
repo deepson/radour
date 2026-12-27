@@ -4,6 +4,7 @@ from pathlib import Path
 import json
 import subprocess as sp
 import time
+import xml.etree.ElementTree as ET
 
 
 def exercise(call,invoke,key,click,shot,children,restart):
@@ -105,3 +106,55 @@ def exercise(call,invoke,key,click,shot,children,restart):
     assert wiring("Other","in",8)==[[p] for p in reordered]
     key("Escape")
     print("PASS profile shared across two fresh sessions, missing port prevents any partial patch",flush=True)
+
+    # A second JACK client edits one wire while the bank menu is open.
+    # A stale click must not undo their edit or change the other seven.
+    key("Escape")
+    key("F3")
+    tid=next(r["id"] for r in call("console.snapshot")["strips"] if r["name"]=="Other")
+    call("workspace.select",route=tid)
+    call("workspace.lane",route=tid,height=112,narrow=False,visible=True)
+    time.sleep(.5)
+    click(42,189)
+    shot("bank-open")
+    rev=call("workspace.status")["revision"]
+    sp.run(["jack_disconnect",reordered[0],"DAW Lab:Other/audio_in 1"],check=True,timeout=5)
+    click(160,254)
+    time.sleep(.5)
+    assert wiring("Other","in",8)==[[],*[[p] for p in reordered[1:]]]
+    status=call("workspace.status")
+    assert status["revision"]==rev and "Входы изменились" in status["notice"],status["notice"]
+    # Reopen the quick picker and apply the explicit group using the
+    # refreshed snapshot. The old direct assignments must be gone.
+    click(42,189)
+    shot("bank-refreshed")
+    click(160,254)
+    time.sleep(.5)
+    assert wiring("Other","in",8)==[[p] for p in inputs],wiring("Other","in",8)
+    click(42,189)
+    click(160,254)
+    time.sleep(.5)
+    assert wiring("Other","in",8)==[[]]*8
+    print("PASS stale quick group rejected without partial changes, refreshed group applied and cleared",flush=True)
+
+    # Keep only the offline label for the independent, externally removed
+    # link, never an old direct assignment explicitly replaced by the bank.
+    call("session.save")
+    route,=[r for p in Path("exports").glob("dawlab-*/Studio/Studio.ardour")
+            for r in ET.parse(p).findall(f'Routes/Route[@id="{tid}"]') if r.get("name")=="Other"]
+    hints=route.findall("Extra/RadourPortHints/Hint")
+    assert [(h.get("channel"),h.get("name")) for h in hints]==[("0",reordered[0])]
+    src=next(t["id"] for t in call("console.snapshot")["strips"] if t["name"]=="Ника")
+    call("console.patch",route=src,out=0,target=tid,**{"in":7},enabled=True)
+    before=wiring("Other","in",8)
+    assert before[7] and not any(before[:7])
+    rev=call("workspace.status")["revision"]
+    click(42,189)
+    time.sleep(.45)
+    click(160,254)
+    time.sleep(.45)
+    assert call("workspace.status")["revision"]==rev
+    assert wiring("Other","in",8)==before
+    call("edit.undo")
+    assert wiring("Other","in",8)==[[]]*8
+    print("PASS replaced hints cleared, independent offline label retained, last internal input and undo protected",flush=True)

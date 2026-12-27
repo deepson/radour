@@ -59,16 +59,7 @@ void device_bundle (Strip const& r, Json const& a, uint64_t& revision) {
     auto patch=[&](size_t k,bool on) {
         auto const& entry=changes[k];
         auto port=io->ports ()->port (type,entry.first);
-        auto const& name=entry.second;
-        if (port->connected_to (name)==on) return true;
-        if (on ? io->connect (port,name) : io->disconnect (port,name)) return false;
-        // The application may have vanished between the preflight and
-        // this call. Do not wait for a port that no longer exists.
-        owner.await ([&] {
-            return port->connected_to (name)==on ||
-                   !session.engine ().port_engine ().get_port_by_name (name);
-        },"external group timeout");
-        return port->connected_to (name)==on;
+        return external_patch (io,port,entry.second,on);
     };
     bool clean=!session.dirty ();
     size_t done=0;

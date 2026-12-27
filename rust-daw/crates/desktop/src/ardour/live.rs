@@ -2018,6 +2018,12 @@ impl Job {
                             "Сначала остановите воспроизведение пробелом".into()
                         }
                         Err(e) if !recording && matches!(e.downcast_ref::<engine::Error>(),
+                            Some(engine::Error::Rejected{code,..}) if code=="bank_changed") => {
+                            d.state.ports = d.engine.live_ports()?;
+                            d.state.music = Arc::new(d.engine.music(&d.state.snap.version)?);
+                            "Входы изменились. Проверьте подключения и выберите группу заново".into()
+                        }
+                        Err(e) if !recording && matches!(e.downcast_ref::<engine::Error>(),
                             Some(engine::Error::Rejected{code,..}) if matches!(code.as_str(),"no_output"|"no_input"|"output_connect")) => {
                             d.state.ports = d.engine.live_ports()?;
                             "Проверьте соединения JACK и выберите доступные вход и выход".into()

@@ -1070,7 +1070,7 @@ void console_edit (Json const& a, uint64_t& revision) {
             "console.mute","console.solo","console.switch","console.safe","console.isolate","console.mute_point",
             "console.monitor","console.pan","console.width","console.patch","console.midi_patch","console.patch_bank","console.gain",
             "console.meter_type","console.meter_reset","console.comment","console.color",
-            "device.patch","device.midi_patch","device.input_bank","device.bundle"
+            "device.patch","device.midi_patch","device.input_bank","device.input_bank_checked","device.bundle"
         };
         // A send or a sidechain can split the chain. Live controls after
         // that boundary stay editable. Changing routing or switching the
@@ -1144,17 +1144,8 @@ void console_edit (Json const& a, uint64_t& revision) {
     } else if (a["op"] == "console.keyboard_link") {
         require (a.contains ("channel") && a["channel"].is_number_unsigned () && a["channel"]<256,"invalid_port");
         return link_keyboard (r,a["channel"].get<uint32_t> (),flag (),revision);
-    } else if (a["op"] == "device.input_bank") {
-        auto before=revision;
-        input_bank (r,a,revision);
-        if (revision!=before) {
-            auto hints=r->extra_xml (port_hints_node,true);
-            for (uint32_t ch=0;ch<a["ports"].size ();++ch) {
-                port_hint (*hints,true,false,ch,a["ports"][ch].get<std::string> (),flag ());
-            }
-            session.set_dirty ();
-        }
-        return;
+    } else if (a["op"]=="device.input_bank" || a["op"]=="device.input_bank_checked") {
+        return input_bank (r,a,revision);
     } else if (a["op"] == "device.patch" || a["op"] == "device.midi_patch") {
         DataType type=a["op"]=="device.patch" ? DataType::AUDIO : DataType::MIDI;
         // Device membership is local to this run. No restore from the undo
@@ -1177,8 +1168,7 @@ void console_edit (Json const& a, uint64_t& revision) {
         if (enable && type==DataType::AUDIO)
             if (auto fx=io_point (r,input,a["channel"].get<uint32_t> ()))
                 require (!input && !jack_end (fx)->audio (0)->connected_to (name),"io_fx_connected");
-        require ((enable ? io->connect (src,name) : io->disconnect (src,name)) == 0, "patch_failed");
-        owner.await ([&] { return src->connected_to (name) == enable; }, "device connection timeout");
+        require (external_patch (io,src,name,enable),"patch_failed");
         port_hint (*r->extra_xml (port_hints_node,true),input,type==DataType::MIDI,
                    a["channel"].get<uint32_t> (),name,enable);
         session.set_dirty ();

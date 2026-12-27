@@ -1471,6 +1471,7 @@ public:
 			ops.push_back ("console.pin_mix");
 			ops.push_back ("device.pin_patch");
 			ops.push_back ("device.bundle");
+			ops.push_back ("device.input_bank_checked");
 			ops.push_back ("device.forget");
 			ops.push_back ("console.patch_bank");
 			ops.push_back ("console.create_octet");

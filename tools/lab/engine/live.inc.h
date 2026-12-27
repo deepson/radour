@@ -58,62 +58,7 @@
 		return result;
 	}
 
-	// IO-01/05, REC-02. Local hardware only, same lifetime as device.patch.
-	// Preserve existing internal wiring and hand-patched sums. Replace only
-	// an empty input or a single external source on each channel.
-	void input_bank (std::shared_ptr<Route> const& r,Json const& a,uint64_t& revision) {
-		require (graph_editable (), "stop_first");
-		auto const n=r->n_inputs ().n_audio ();
-		require (!r->is_master () && n>=2 && n<=8 && a.contains ("ports")
-		         && a["ports"].is_array () && a["ports"].size ()==n
-		         && a.contains ("enabled") && a["enabled"].is_boolean (),"invalid_port");
-		auto const offered=physical (true);
-		using Bank=std::vector<std::string>;
-		Bank desired;
-		for (auto const& p:a["ports"]) {
-			require (p.is_string (),"invalid_port");
-			auto port=p.get<std::string> ();
-			auto prefix=port.substr (0,port.find (':'));
-			require (desired.empty () || desired.front ().find (prefix+":")==0,"invalid_port");
-			desired.push_back (port);
-		}
-		require (std::search (offered.begin (),offered.end (),desired.begin (),desired.end ())!=offered.end (),"invalid_port");
-		auto io=r->input ();
-		Bank before (n);
-		for (uint32_t ch=0;ch<n;++ch) {
-			std::vector<std::string> links;
-			io->audio (ch)->get_connections (links);
-			if (links.empty ()) continue;
-			require (links.size ()==1 && !session.engine ().port_is_mine (links[0]),"input_conflict");
-			before[ch]=links[0];
-		}
-		if (!a["enabled"].get<bool> ()) {
-			require (before==desired,"input_conflict");
-			desired.assign (n,"");
-		}
-		if (before==desired) return;
-		auto apply=[&] (Bank const& old,Bank const& next) {
-			for (uint32_t ch=0;ch<n;++ch) {
-				if (old[ch]==next[ch]) continue;
-				auto port=io->audio (ch);
-				if (!old[ch].empty () && port->connected_to (old[ch]) && io->disconnect (port,old[ch])) return false;
-				if (!next[ch].empty () && !port->connected_to (next[ch]) && io->connect (port,next[ch])) return false;
-			}
-			return true;
-		};
-		if (!apply (before,desired)) {
-			require (apply (desired,before),"patch_failed");
-			throw Rejected {"patch_failed"};
-		}
-		owner.await ([&] {
-			for (uint32_t ch=0;ch<n;++ch) {
-				auto port=io->audio (ch);
-				if (desired[ch].empty () ? port->connected () : !port->connected_to (desired[ch])) return false;
-			}
-			return true;
-		},"input bank timeout");
-		++revision;
-	}
+#include "external_patch.inc.h"
 
 	Json ports () const {
 		auto inputs = physical (true), outputs = physical (false);

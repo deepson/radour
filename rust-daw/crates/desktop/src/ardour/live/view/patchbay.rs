@@ -1830,6 +1830,17 @@ impl Live {
                 if !apps && side.input && !side.midi && !route.master && (2..=8).contains(&channels)
                 {
                     let wired = mixer::take_ports(route);
+                    // The JACK graph can change outside our revision history,
+                    // including between drawing this entry and clicking it.
+                    let expected: Vec<_> = (0..channels)
+                        .map(|ch| {
+                            route
+                                .external_in
+                                .iter()
+                                .find(|(i, _)| *i == ch)
+                                .map_or("", |(_, p)| p.as_str())
+                        })
+                        .collect();
                     for bank in s
                         .ports
                         .inputs
@@ -1847,11 +1858,21 @@ impl Live {
                             format!("{channels} вх.   {first} … {last}")
                         };
                         let device = bank[0].split(':').next().unwrap_or_default();
+                        let replace = expected
+                            .iter()
+                            .zip(bank)
+                            .any(|(old, new)| !old.is_empty() && *old != new);
+                        let prefix = if replace {
+                            "Заменить на "
+                        } else {
+                            ""
+                        };
                         add(
-                            format!("{name}   ·   {device}"),
+                            format!("{prefix}{name}   ·   {device}"),
                             on,
                             Action::Console(
-                                json!({"op":"device.input_bank","route":route.id,"ports":bank,"enabled":!on}),
+                                json!({"op":"device.input_bank_checked","route":route.id,
+                                       "ports":bank,"enabled":!on,"expected":expected}),
                             ),
                         );
                     }

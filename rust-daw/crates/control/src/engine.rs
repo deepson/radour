@@ -1665,6 +1665,7 @@ impl Engine {
                 | "device.insert_enable"
                 | "console.pin_mix"
                 | "device.pin_patch"
+                | "device.input_bank_checked"
                 | "device.bundle"
                 | "device.forget"),
             ) => Some(op),
@@ -2126,6 +2127,7 @@ fi
                     json!({"op":"device.insert_enable"}),
                     json!({"op":"console.pin_memory"}),
                     json!({"op":"device.pin_patch"}),
+                    json!({"op":"device.input_bank_checked"}),
                     json!({"op":"device.bundle"}),
                     json!({"op":"device.forget"}),
                     json!({"op":"console.create_at","instrument":"octet"}),
