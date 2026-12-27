@@ -42,6 +42,7 @@ enum Action {
     SoundFont(PathBuf, String, String),
     TuningFile(Option<PathBuf>),
     MidiSource(String),
+    PianoKey(Value),
     Subtitles(cues::Change),
     Branch(String, bool),
     Sample(Audition),
@@ -110,6 +111,7 @@ enum Event {
     Load(Value),
     Response(u64, Value),
     KeyError,
+    PianoKeyError(&'static str),
     Midnam(u64, Value),
     Trace(u64, Value),
     SpectrumError(u64),
@@ -1567,6 +1569,7 @@ impl Desk {
                 | "session.take_name"
                 | "music.region"
                 | "music.transfer"
+                | "music.note_mode"
                 | "music.crop"
                 | "music.trim"
                 | "music.rename"
@@ -1988,6 +1991,8 @@ fn edit_hint(code: &str) -> Option<&'static str> {
         "disarm_filter" => "Перед сменой каналов MIDI снимите готовность к записи",
         "release_keys" => "Сначала отпустите все клавиши MIDI",
         "midi_replace_only" => "Для замены выберите одну MIDI-дорожку без петли",
+        "stale_note_mode" => "Режим нот изменился. Проверьте текущее состояние дорожки",
+        "invalid_note_mode" => "Выберите обычные или ударные ноты",
         "stale_midi_bounds" => "Границы MIDI изменились. Обновите просмотр источника",
         "unsupported_midi_source" => "Для просмотра исходных нот нужна новая версия движка",
         "protected_clip" => "В области правки есть защищённый MIDI-регион",
@@ -2196,6 +2201,19 @@ impl Job {
                 Ok(Action::MeterOptions(policy)) => {
                     let applied = matches!(d.engine.meter_preferences(policy), Ok(true));
                     self.tx.send(Event::MeterOptions(applied)).ok();
+                }
+                Ok(Action::PianoKey(note)) => {
+                    let msg = match d.engine.piano_audition(&d.state.snap.version, note) {
+                        Ok(true) => continue,
+                        Ok(false) => "Этот канал отключён фильтром воспроизведения",
+                        Err(engine::Error::Rejected { code, .. })
+                            if code == "unsupported_note_mode" =>
+                        {
+                            "Обновите движок для прослушивания нот"
+                        }
+                        Err(_) => "Проверьте дорожку и остановите транспорт перед прослушиванием",
+                    };
+                    self.tx.send(Event::PianoKeyError(msg)).ok();
                 }
                 Ok(Action::Keyboard(events)) => {
                     if !matches!(d.engine.musical_keys(json!(events)), Ok(true)) {

@@ -226,7 +226,7 @@ Json music () const {
 			}
 		}
 		clips.push_back ({{"id", clip->id ().to_s ()}, {"track", track->id ().to_s ()},
-		                  {"name", track->name ()}, {"region_name",clip->name ()},
+		                  {"name", track->name ()}, {"region_name",clip->name ()}, {"note_mode",note_mode_name (track->note_mode ())},
                           {"muted",clip->muted ()},{"opaque",clip->opaque ()},{"position_locked",clip->position_locked ()},
                           {"layer",clip->layer ()},{"octet", bool (inst && inst->plugin () && inst->plugin ()->unique_id () == "urn:dawlab:octet")}, {"source", clip->midi_source ()->id ().to_s ()},
 		                  {"frame", clip->position_sample ()}, {"end_frame", clip->position_sample () + clip->length_samples ()},
@@ -390,6 +390,7 @@ void make_midi_region (Json const& a, uint64_t& revision) {
 #include "patterns.inc.h"
 #include "tuning.inc.h"
 #include "section.inc.h"
+#include "midi_note_mode.inc.h"
 #include "midi_source_view.inc.h"
 #include "midi_clips.inc.h"
 #include "midi_expression.inc.h"
@@ -443,6 +444,7 @@ void music_edit (Json const& a, uint64_t& revision) {
 	if (a["op"].get<std::string> ().rfind ("session.",0)==0) return settings_edit (a,revision);
 	if (a["op"] == "arrangement.edit") return arrangement_edit (a,revision);
 	if (a["op"] == "music.pattern_store") return pattern_store (a, revision);
+	if (a["op"] == "music.note_mode") return set_note_mode (a, revision);
 	if (a["op"] == "music.tuning") return set_tuning (a, revision);
 	if (a["op"] == "music.region") return make_midi_region (a, revision);
 	if (a["op"]=="music.transfer" || a["op"]=="music.trim" || a["op"]=="music.crop" || a["op"]=="music.split" ||

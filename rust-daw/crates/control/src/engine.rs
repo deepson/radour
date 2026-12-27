@@ -353,6 +353,8 @@ pub struct Clip {
     pub end_frame: i64,
     pub track: String,
     pub source: String,
+    #[serde(default)]
+    pub note_mode: String,
     pub name: String,
     #[serde(default)]
     pub region_name: String,
@@ -1812,6 +1814,7 @@ impl Engine {
         if let Some(
             op @ ("location.midi_scene"
             | "music.expression"
+            | "music.note_mode"
             | "music.crop"
             | "music.tuning"
             | "music.interpolation"
@@ -1939,6 +1942,15 @@ impl Engine {
         } else {
             Ok(false)
         }
+    }
+    pub fn piano_audition(&mut self, v: &Version, data: Value) -> Result<bool> {
+        if !self.hello().ops.iter().any(|op| op == "music.audition") {
+            return Err(Error::Rejected {
+                code: "unsupported_note_mode".into(),
+                version: self.version.clone(),
+            });
+        }
+        self.call(Some(v), "music.audition", &[data])
     }
     pub fn musical_keys(&mut self, data: Value) -> Result<bool> {
         self.call(None, "music.keys", &[data])
@@ -2294,6 +2306,7 @@ fi
                 for op in [
                     "location.midi_scene",
                     "music.expression",
+                    "music.note_mode",
                     "music.crop",
                     "music.tuning",
                     "music.interpolation",
