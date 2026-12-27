@@ -656,7 +656,8 @@ impl Desk {
                 self.xruns = snap.session.transport.xruns;
                 if !discard {
                     self.last_capture_xruns = snap.session.transport.capture_xruns;
-                    self.last_capture_plugins = snap.session.transport.capture_plugins;
+                    self.last_capture_plugins =
+                        snap.session.transport.capture_plugins.as_deref().copied();
                     self.capture_xruns_total += u64::from(self.last_capture_xruns);
                 }
                 snap

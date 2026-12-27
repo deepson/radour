@@ -169,7 +169,7 @@ pub struct Transport {
     pub capture_xruns: u32,
     /// Present only on successful take.finish if a monitored bridge was available.
     #[serde(default)]
-    pub capture_plugins: Option<CapturePlugins>,
+    pub capture_plugins: Option<Box<CapturePlugins>>,
     pub record_enabled: bool,
     pub recording: bool,
 }
