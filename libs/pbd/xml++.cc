@@ -8,6 +8,7 @@
 #include <cassert>
 #include <string.h>
 #include <iostream>
+#include <string_view>
 
 #include "pbd/utf8_utils.h"
 #include "pbd/xml++.h"
@@ -519,62 +520,42 @@ XMLNode::add_content(const string& c)
 	return add_child_copy(XMLNode (string(), c));
 }
 
+// The common case is a short list of attributes, scanned once for each
+// property inserted. Measure a C-string key once, never once per candidate.
+// Preserve insertion order and the full length of std::string keys.
+static XMLProperty*
+find_property (XMLPropertyList const& props, std::string_view name)
+{
+	for (auto* p : props) {
+		if (std::string_view (p->name ()) == name) {
+			return p;
+		}
+	}
+	return nullptr;
+}
+
 XMLProperty const *
 XMLNode::property(const char* name) const
 {
-	XMLPropertyConstIterator iter = _proplist.begin();
-
-	while (iter != _proplist.end()) {
-		if ((*iter)->name() == name) {
-			return *iter;
-		}
-		++iter;
-	}
-
-	return 0;
+	return find_property (_proplist, name);
 }
 
 XMLProperty const *
 XMLNode::property(const string& name) const
 {
-	XMLPropertyConstIterator iter = _proplist.begin();
-
-	while (iter != _proplist.end()) {
-		if ((*iter)->name() == name) {
-			return *iter;
-		}
-		++iter;
-	}
-	return 0;
+	return find_property (_proplist, name);
 }
 
 XMLProperty *
 XMLNode::property(const char* name)
 {
-	XMLPropertyIterator iter = _proplist.begin();
-
-	while (iter != _proplist.end()) {
-		if ((*iter)->name() == name) {
-			return *iter;
-		}
-		++iter;
-	}
-	return 0;
+	return find_property (_proplist, name);
 }
 
 XMLProperty *
 XMLNode::property(const string& name)
 {
-	XMLPropertyIterator iter = _proplist.begin();
-
-	while (iter != _proplist.end()) {
-		if ((*iter)->name() == name) {
-			return *iter;
-		}
-		++iter;
-	}
-
-	return 0;
+	return find_property (_proplist, name);
 }
 
 bool
@@ -594,16 +575,10 @@ XMLNode::has_property_with_value (const string& name, const string& value) const
 bool
 XMLNode::set_property(const char* name, const string& value)
 {
-	XMLPropertyIterator iter = _proplist.begin();
-
 	std::string const v = PBD::sanitize_utf8 (value);
-
-	while (iter != _proplist.end()) {
-		if ((*iter)->name() == name) {
-			(*iter)->set_value (v);
-			return *iter;
-		}
-		++iter;
+	if (auto* p = find_property (_proplist, name)) {
+		p->set_value (v);
+		return true;
 	}
 
 	XMLProperty* new_property = new XMLProperty(name, v);

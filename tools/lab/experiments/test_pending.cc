@@ -88,6 +88,31 @@ test_regions (string const& dest)
 }
 
 static void
+test_property_lookup ()
+{
+	XMLNode node ("Region");
+	for (unsigned i = 0; i != 48; ++i) {
+		auto key = "source-" + to_string (i);
+		require (node.set_property (key.c_str (), i), "insert failed");
+	}
+	auto const& fixed = node;
+	for (unsigned i = 0; i != 48; ++i) {
+		auto key = "source-" + to_string (i);
+		auto* prop = node.properties ().at (i);
+		require (prop->name () == key && prop->value () == to_string (i), "incorrect initial value");
+		require (prop == node.property (key) && prop == node.property (key.c_str ()) &&
+		         prop == fixed.property (key) && prop == fixed.property (key.c_str ()), "inconsistent lookup");
+		require (node.set_property (key.c_str (), "изменено"), "replacement failed");
+		require (prop == node.properties ().at (i) && prop->value () == "изменено", "changed order or identity");
+	}
+	string suffix = string ("source-1") + '\0' + "ignored";
+	require (!node.property (suffix) && !fixed.property (suffix) &&
+	         node.property (suffix.c_str ()) == node.properties ().at (1), "truncated string key");
+	require (node.properties ().size () == 48 && !fixed.property ("source-") && !node.property ("source-48"),
+	         "duplicate or partial match");
+}
+
+static void
 test_values (string const& dest)
 {
 	XMLTree tree;
@@ -230,6 +255,7 @@ main (int argc, char** argv)
 		return 2;
 	}
 	string dest = argv[1];
+	test_property_lookup ();
 	test_values (dest);
 	test_regions (dest);
 	test_rejection (dest);

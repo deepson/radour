@@ -119,7 +119,8 @@ def isolated_env(job, prefix):
     return env
 
 
-def run_capture(work, prefix, seed, job, n, repeats, mode, recover=False, *, fixture=stop.make_fixture):
+def run_capture(work, prefix, seed, job, n, repeats, mode, recover=False, *, fixture=stop.make_fixture,
+                pbd_dir=None):
     if mode in ("stream", "blocks"):
         (job / mode).touch()
     if recover:
@@ -130,7 +131,14 @@ def run_capture(work, prefix, seed, job, n, repeats, mode, recover=False, *, fix
     if recover:
         original = snapshot.read_bytes()
     cmd = [work / "native", session, str(n), str(repeats), "1", "4096"]
-    proc = subprocess.run(cmd, cwd=job, env=isolated_env(job, prefix), text=True, capture_output=True,
+    env = isolated_env(job, prefix)
+    if pbd_dir is not None:
+        env["LD_LIBRARY_PATH"] = f"{pbd_dir}:" + env["LD_LIBRARY_PATH"]
+        libraries = subprocess.check_output(["ldd", cmd[0]], cwd=job, env=env, text=True)
+        if not any(line.strip().startswith("libpbd.so.") and f"=> {pbd_dir}/libpbd.so." in line
+                   for line in libraries.splitlines()):
+            raise RuntimeError(f"Unable to confirm the PBD build in {pbd_dir}")
+    proc = subprocess.run(cmd, cwd=job, env=env, text=True, capture_output=True,
                           timeout=max(120, repeats * 20))
     if proc.returncode or "[ERROR]" in proc.stdout:
         raise RuntimeError(f"Native probe exited with {proc.returncode}\n{proc.stdout}\n{proc.stderr}")
@@ -277,7 +285,7 @@ print('RECOVERY_OK')
 
 def report(rows):
     print("mode | p50/p95/max (ms) | write | pending save | stop through save | arm")
-    for mode in ("dom", "stream", "blocks"):
+    for mode in ("dom", "stream", "blocks", "control", "candidate"):
         subset = [r for r in rows if r["mode"] == mode and int(r["trial"])]
         if not subset:
             continue
@@ -295,8 +303,11 @@ def main():
     parser.add_argument("--csv", type=Path, help="new file for raw microsecond timings")
     parser.add_argument("--report", type=Path, help="only summarize a previous CSV")
     parser.add_argument("--check-only", action="store_true", help="run differential, fault and recovery tests only")
-    parser.add_argument("--compare-regions", action="store_true",
-                        help="compare two stream writers, retaining all regions or encoding per playlist")
+    compare = parser.add_mutually_exclusive_group()
+    compare.add_argument("--compare-regions", action="store_true",
+                         help="compare two stream writers, retaining all regions or encoding per playlist")
+    compare.add_argument("--compare-pbd", type=Path, metavar="OLD_PBD_DIR",
+                         help="benchmark a trusted, ABI-compatible PBD build against the installed one")
     args = parser.parse_args()
     if args.report:
         with args.report.open(newline="") as fp:
@@ -316,10 +327,17 @@ def main():
             writer = csv.DictWriter(fp, fieldnames=COLUMNS, lineterminator="\n")
             writer.writeheader()
             a, b = ("stream", "blocks") if args.compare_regions else ("dom", "stream")
+            libraries = {}
+            if args.compare_pbd:
+                a, b = "control", "candidate"
+                libraries = {a: args.compare_pbd.resolve(strict=True), b: prefix / "lib/ardour9"}
+                if libraries[a].samefile(libraries[b]):
+                    parser.error("Choose a separate directory for the baseline library")
             for series, mode in enumerate((a, b, b, a)):
                 print(f"Series {series + 1} of 4 ({mode})", flush=True)
                 with tempfile.TemporaryDirectory(dir=work) as job:
-                    for row in run_capture(work, prefix, seed, Path(job), args.regions, args.repeats, mode):
+                    for row in run_capture(work, prefix, seed, Path(job), args.regions, args.repeats,
+                                           "blocks" if libraries else mode, pbd_dir=libraries.get(mode)):
                         entry = dict(row, mode=mode, series=series)
                         writer.writerow(entry)
                         rows.append(entry)
