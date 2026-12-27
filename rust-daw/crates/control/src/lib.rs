@@ -1920,6 +1920,11 @@ impl Surface {
                     json!({"file":{"type":"string","minLength":1,"maxLength":256}}),
                 ),
                 (
+                    "cue.replace_text",
+                    "Replace plain text for one embedded subtitle. Use the index and fresh token from cue.list. One string per line. Preserve timing, actor and formatting. Stopped only. Undo via edit.undo.",
+                    json!({"index":int(0,99999),"token":{"type":"string","minLength":64,"maxLength":64},"lines":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"string","maxLength":4096}}}),
+                ),
+                (
                     "cue.configure",
                     "Update a role filter for project or an audio track and select that scope. Regex matches actor names, empty with auto matches the track when possible. Signed offset and lead in milliseconds. Undo via edit.undo.",
                     json!({"track":id,"pattern":{"type":"string","minLength":0,"maxLength":4096},"auto":{"type":"boolean"},"visible":{"type":"boolean"},"lead":int(0,30000),"offset":int(-86400000,86400000)}),
@@ -2121,6 +2126,9 @@ impl Tool {
             Some("string") => value.as_str().is_some_and(|s| {
                 ((s.is_empty() && spec["minLength"].as_u64() == Some(0)) || !s.trim().is_empty())
                     && !s.chars().any(char::is_control)
+                    && spec["minLength"]
+                        .as_u64()
+                        .is_none_or(|min| s.chars().count() >= min as usize)
                     && spec["maxLength"]
                         .as_u64()
                         .is_some_and(|max| s.chars().count() <= max as usize)
@@ -2251,7 +2259,9 @@ mod live_catalog {
                         assert!(spec["maximum"].is_number(), "{}.{field}", tool.name);
                         spec["minimum"].clone()
                     }
-                    Some("string") => json!("x"),
+                    Some("string") => {
+                        json!("x".repeat(spec["minLength"].as_u64().unwrap_or(1) as usize))
+                    }
                     _ => panic!("{}.{field}", tool.name),
                 };
             }
@@ -2263,7 +2273,7 @@ mod live_catalog {
     #[test]
     fn no_remote_arming_and_strict_live_values() {
         let tools = Surface::Live.catalog();
-        assert_eq!(tools.len(), 380);
+        assert_eq!(tools.len(), 381);
         let bits = json!({"type":"integer","enum":[16,24,32]});
         assert!(Tool::valid_field(&bits, &json!(24)));
         for invalid in [json!(17), json!("24"), json!(24.5)] {
@@ -2273,6 +2283,21 @@ mod live_catalog {
         assert!(tools.iter().all(|t| !t.name.starts_with("take.")));
         let get = |name: &str| tools.iter().find(|t| t.name == name).unwrap();
         let packet = json!({"track":"213","slot":"418","indices":[8,12,24],"values":[0.33,0.5,1.],"held":true});
+        let replace = get("cue.replace_text");
+        let mut line = json!({"index":0,"token":"a".repeat(64),"lines":["Один", "Два"]});
+        assert!(replace.validate(&line).is_ok());
+        for invalid in [
+            json!([]),
+            json!(["Один\nДва"]),
+            json!(vec!["x"; 65]),
+            json!([1]),
+        ] {
+            line["lines"] = invalid;
+            assert!(replace.validate(&line).is_err());
+        }
+        line["lines"] = json!(["Текст"]);
+        line["token"] = json!("invalid");
+        assert!(replace.validate(&line).is_err());
         let filter = get("console.midi_filter");
         let mut channel = json!({"route":"213","source":"input","mode":"filter","mask":65535});
         assert!(filter.validate(&channel).is_ok());

@@ -62,6 +62,9 @@ pub(super) enum Segment {
 #[derive(Clone)]
 pub(super) struct Sheet {
     pub rows: Arc<[Cue]>,
+    // Only the embedded working copy is editable. Never follow the source
+    // path from session XML or write to an external subtitle file.
+    embedded: Option<Arc<Vec<u8>>>,
     settings: Arc<HashMap<String, Settings>>,
     pub scope: String,
     pub ids: Arc<[usize]>,
@@ -129,6 +132,7 @@ impl Sheet {
         }
         let mut sheet = Self {
             rows: report.cues.into(),
+            embedded: options.path.is_none().then(|| Arc::new(raw)),
             settings: Arc::new(settings),
             scope: String::new(),
             ids: Arc::from([]),
@@ -165,6 +169,7 @@ impl Sheet {
         }
         let mut result = existing.cloned().unwrap_or_else(|| Self {
             rows: Arc::from([]),
+            embedded: None,
             settings: Arc::new(HashMap::from([(
                 String::new(),
                 Settings::from(None, options),
@@ -179,6 +184,7 @@ impl Sheet {
             offset: 0,
             ends: Arc::from([]),
         });
+        result.embedded = None;
         result.rows = rows.into();
         let id = result.scope.clone();
         result.scope(&id, name)?;
@@ -313,7 +319,28 @@ impl Sheet {
         }
         settings
     }
-    pub fn page(&self, first: usize) -> Value {
+    // Distinguish even identical lines in one scope. The token must be
+    // checked again by the session owner, not just when opening a dialog.
+    pub fn token(&self, n: usize, instance: &str, version: u64) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        self.embedded.as_ref()?;
+        let source = *self.ids.get(n)?;
+        let row = self.rows.get(source)?;
+        let data = serde_json::to_vec(&(
+            instance,
+            version,
+            &self.scope,
+            n,
+            source,
+            row.start_ms,
+            row.end_ms,
+            &row.actor,
+            &row.text,
+        ))
+        .ok()?;
+        Some(format!("{:x}", Sha256::digest(data)))
+    }
+    pub fn page(&self, first: usize, instance: &str, version: u64) -> Value {
         let mut bytes = 0;
         let mut items = Vec::new();
         for n in (first..self.ids.len()).take(32) {
@@ -323,7 +350,7 @@ impl Sheet {
                 break;
             }
             let (start, end, seek) = self.bounds(n);
-            items.push(json!({"index":n,"start":start,"end":end,"locate":seek,"text":row.text,"actor":row.actor}));
+            items.push(json!({"index":n,"token":self.token(n,instance,version),"start":start,"end":end,"locate":seek,"text":row.text,"actor":row.actor}));
         }
         json!({"total":self.ids.len(),"items":items,"track":self.scope,"lead_ms":self.lead,"selected":self.selected,"settings":self.policy(&self.scope),"override":!self.scope.is_empty() && self.settings.contains_key(&self.scope)})
     }
@@ -333,6 +360,11 @@ impl Sheet {
 pub(super) enum Change {
     Import(PathBuf),
     Configure(String, Settings),
+    Replace {
+        index: usize,
+        token: String,
+        text: String,
+    },
 }
 pub(super) fn allowed(name: &str) -> bool {
     name.len() <= 256
@@ -354,6 +386,16 @@ fn filename(path: &std::path::Path) -> DawResult<&str> {
 }
 impl Change {
     pub fn read(file: &std::path::Path, id: &str, a: &Value) -> DawResult<Self> {
+        if id == "cue.replace_text" {
+            let index = a["index"].as_u64().ok_or("index")?.try_into()?;
+            let token = a["token"].as_str().ok_or("token")?.to_owned();
+            let lines: Vec<String> = serde_json::from_value(a["lines"].clone())?;
+            return Ok(Self::Replace {
+                index,
+                token,
+                text: lines.join("\n"),
+            });
+        }
         if id == "cue.import" {
             let name = a["file"].as_str().ok_or("file")?;
             let path = inbox(file)?
@@ -383,6 +425,23 @@ impl Settings {
         }
         daw_cues::filter(&self.pattern, &[]).map(|_| ())
     }
+}
+fn stage(
+    engine: &mut super::Engine,
+    version: &super::engine::Version,
+    raw: &[u8],
+) -> DawResult<usize> {
+    // Bound each message and avoid splitting a base64 group.
+    let mut at = 0;
+    for chunk in raw.chunks(36 * 1024) {
+        let data = BASE64_STANDARD.encode(chunk);
+        let size = data.len();
+        if engine.cue_push(version, at, data)? != at + size {
+            return Err("Неполная передача субтитров".into());
+        }
+        at += size;
+    }
+    Ok(at)
 }
 impl super::Desk {
     pub(super) fn change_cues(&mut self, change: Change) -> DawResult<String> {
@@ -421,6 +480,7 @@ impl super::Desk {
                 let mut params = serde_json::to_value(&policy)?;
                 let mut sheet = Sheet {
                     rows: report.cues.into(),
+                    embedded: None,
                     settings: Arc::new(HashMap::from([(String::new(), policy)])),
                     scope: String::new(),
                     ids: Arc::from([]),
@@ -433,23 +493,36 @@ impl super::Desk {
                     ends: Arc::from([]),
                 };
                 sheet.scope("", "")?;
-                // Each independently encoded 36 KiB multiple of three fits
-                // inside one bounded engine message and splits no Base64 group.
-                let mut at = 0;
-                for chunk in raw.chunks(36 * 1024) {
-                    let data = BASE64_STANDARD.encode(chunk);
-                    let size = data.len();
-                    let n = self.engine.cue_push(&snap.version, at, data)?;
-                    if n != at + size {
-                        return Err("Неполная передача субтитров".into());
-                    }
-                    at = n;
-                }
+                let at = stage(&mut self.engine, &snap.version, &raw)?;
+                sheet.embedded = Some(Arc::new(raw));
                 params["kind"] = json!("import");
                 params["track"] = json!("");
                 params["source"] = json!(source);
                 params["size"] = json!(at);
                 (sheet, params, warning)
+            }
+            Change::Replace { index, token, text } => {
+                let mut sheet = s.cues.clone().ok_or("Нет субтитров")?;
+                let data = sheet
+                    .embedded
+                    .as_ref()
+                    .ok_or("Сначала импортируйте субтитры в сессию")?;
+                if sheet
+                    .token(index, &snap.version.instance, before)
+                    .as_deref()
+                    != Some(token.as_str())
+                {
+                    return Err("Реплика или выборка изменилась. Откройте её заново".into());
+                }
+                let row = sheet.ids[index];
+                let (raw, report) =
+                    daw_cues::replace_text(data, row, &sheet.rows[row].text, &text)?;
+                let at = stage(&mut self.engine, &snap.version, &raw)?;
+                // replace_text verifies identical timing, ordering and actors.
+                // Keep the active filter, offsets, lead-in and current row.
+                sheet.rows = report.cues.into();
+                sheet.embedded = Some(Arc::new(raw));
+                (sheet, json!({"kind":"text","size":at}), String::new())
             }
             Change::Configure(track, policy) => {
                 policy.check()?;
@@ -548,7 +621,7 @@ mod tests {
         assert_eq!(s.choose(0, -1), Some(0));
         assert_eq!(s.choose(150000, 0), Some(1));
         assert_eq!(s.choose(150000, 1), None);
-        assert_eq!(s.page(1)["items"][0]["text"], "Два");
+        assert_eq!(s.page(1, "test", 0)["items"][0]["text"], "Два");
         s.scope("3", "Другая").unwrap();
         assert_eq!(s.ids.len(), 4);
         assert_eq!(s.selected, None);

@@ -5138,6 +5138,12 @@ def test_window():
                     print("PASS subtitle drop, explicit replacement, cancel and undo",flush=True)
                     call("cue.import",file=srt.name)
                     assert sheet()["total"]==1 and sheet()["items"][0]["text"]=="Фраза"
+                    def replace(token,lines):
+                        return call("cue.replace_text",index=0,token=token,lines=lines)
+                    replace(sheet()["items"][0]["token"],["Новая","фраза"])
+                    assert sheet()["items"][0]["text"]=="Новая\nфраза"
+                    call("edit.undo")
+                    assert sheet()["items"][0]["text"]=="Фраза" and "Новая" not in srt.read_text()
                     call("cue.import",file=ass.name)
                     assert sheet()["total"]==2
                     call("edit.undo")
@@ -5147,6 +5153,25 @@ def test_window():
                     call("cue.configure",**pol)
                     assert sheet()["total"]==1 and sheet()["items"][0]["start"]==40800
                     print("PASS SRT and multi-chunk ASS, replacement and recovery",flush=True)
+                    item=sheet()["items"][0]
+                    assert item["text"]=="Другая строка"
+                    def refused():
+                        revision=status()["revision"]
+                        assert invoke("cue.replace_text",index=0,token=item["token"],lines=["Ошибочная замена"])["isError"]
+                        assert status()["revision"]==revision
+                    call("cue.scope",track="project")
+                    refused()
+                    call("cue.scope",track=tid)
+                    replace(item["token"],["Первая","Вторая"])
+                    edited=sheet()["items"][0]
+                    assert edited["text"]=="Первая\nВторая" and edited["actor"]=="Ян" and edited["start"]==40800
+                    refused()
+                    call("edit.undo")
+                    assert sheet()["items"][0]["text"]==item["text"]
+                    call("edit.redo")
+                    assert sheet()["items"][0]["text"]==edited["text"] and ass.read_text()==text
+                    text=text.replace("Другая строка","Первая\\NВторая")
+                    print("PASS single SRT and ASS edits, stale token, scope, undo and redo",flush=True)
                     call("session.save")
                     import base64
                     root=ET.parse(saved).find("Extra/DAWLabSubtitles")
@@ -5162,6 +5187,10 @@ def test_window():
                         daw.cue.scope({track="%s"})
                         local b=daw.cue.list({first=0})
                         assert(b.total==1 and b.items[1].start==40800 and b.items[1].actor=="Ян")
+                        assert(b.items[1].text=="Первая"..string.char(10).."Вторая")
+                        daw.cue.replace_text({index=0,token=b.items[1].token,lines={"Третья"}})
+                        assert(daw.cue.list({first=0}).items[1].text=="Третья")
+                        daw.edit.undo()
                         daw.cue.configure({track="%s",pattern="",auto=true,offset=0,lead=0,visible=true})
                         assert(daw.cue.list({first=0}).items[1].actor=="Ника")
                         daw.edit.undo()

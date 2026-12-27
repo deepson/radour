@@ -35,43 +35,51 @@ void cue_edit (Json const& a, uint64_t& revision) {
     };
     auto kind = string ("kind",16);
     const bool settings = kind == "settings";
-    if (kind == "import") {
+    const bool text_only = kind == "text";
+    if (settings || text_only) {
+        require (current && current->has_property_with_value ("version","1") && current->child ("Chunk"), "missing_cues");
+        for (auto* p : current->properties ()) next->set_property (p->name ().c_str (),p->value ());
+        for (auto* t : current->children ("Track")) next->add_child_copy (*t);
+    }
+    if (!settings) {
+        require (text_only || kind == "import", "invalid_cues");
         std::string bytes;
         bytes.swap (cue_staging);
-        auto source = string ("source",1024);
-        require (!source.empty () && source.find ('/') == std::string::npos && !bytes.empty () &&
-                 a.contains ("size") && a["size"] == bytes.size (), "invalid_cues");
-        next->set_property ("source",source);
+        if (!text_only) {
+            auto source = string ("source",1024);
+            require (!source.empty () && source.find ('/') == std::string::npos, "invalid_cues");
+            next->set_property ("source",source);
+        }
+        require (!bytes.empty () && a.contains ("size") && a["size"] == bytes.size (), "invalid_cues");
         // 192 KiB of original bytes per node, identical to the GTK reader.
         constexpr size_t block = 256 * 1024;
         for (size_t i = 0; i < bytes.size (); i += block)
             next->add_child ("Chunk")->add_content (bytes.substr (i,block));
-    } else {
-        require (settings && current && current->has_property_with_value ("version","1") && current->child ("Chunk"), "missing_cues");
-        for (auto* p : current->properties ()) next->set_property (p->name ().c_str (),p->value ());
-        for (auto* t : current->children ("Track")) next->add_child_copy (*t);
     }
-    auto route = string ("track",64);
-    XMLNode* target = next.get ();
-    if (!route.empty ()) {
-        require (settings && std::any_of (tracks->begin (), tracks->end (), [&] (auto const& t){ return t->id ().to_s () == route; }), "invalid_track");
-        target = nullptr;
-        for (auto* t : next->children ("Track")) if (attr (*t,"id")==route) target=t;
-        if (!target) {
-            target=next->add_child ("Track");
-            target->set_property ("id",route);
+    // A one-line revision retains both project and track-specific policies.
+    if (!text_only) {
+        auto route = string ("track",64);
+        XMLNode* target = next.get ();
+        if (!route.empty ()) {
+            require (settings && std::any_of (tracks->begin (), tracks->end (), [&] (auto const& t){ return t->id ().to_s () == route; }), "invalid_track");
+            target = nullptr;
+            for (auto* t : next->children ("Track")) if (attr (*t,"id")==route) target=t;
+            if (!target) {
+                target=next->add_child ("Track");
+                target->set_property ("id",route);
+            }
         }
+        auto pattern = string ("pattern",4096);
+        require (a.contains ("lead") && a["lead"].is_number_unsigned () && a["lead"]<=30000 &&
+                 a.contains ("offset") && a["offset"].is_number_integer () && a["offset"]>=-86400000 && a["offset"]<=86400000 &&
+                 a.contains ("auto") && a["auto"].is_boolean () && a.contains ("visible") && a["visible"].is_boolean (),"invalid_cues");
+        target->set_property ("pattern",pattern);
+        target->set_property ("match",a["auto"].get<bool> ());
+        target->set_property ("visible",a["visible"].get<bool> ());
+        if (!target->property ("lane")) target->set_property ("lane",!route.empty ());
+        target->set_property ("lead-ms",a["lead"].get<int> ());
+        target->set_property ("offset-ms",a["offset"].get<int> ());
     }
-    auto pattern = string ("pattern",4096);
-    require (a.contains ("lead") && a["lead"].is_number_unsigned () && a["lead"]<=30000 &&
-             a.contains ("offset") && a["offset"].is_number_integer () && a["offset"]>=-86400000 && a["offset"]<=86400000 &&
-             a.contains ("auto") && a["auto"].is_boolean () && a.contains ("visible") && a["visible"].is_boolean (),"invalid_cues");
-    target->set_property ("pattern",pattern);
-    target->set_property ("match",a["auto"].get<bool> ());
-    target->set_property ("visible",a["visible"].get<bool> ());
-    if (!target->property ("lane")) target->set_property ("lane",!route.empty ());
-    target->set_property ("lead-ms",a["lead"].get<int> ());
-    target->set_property ("offset-ms",a["offset"].get<int> ());
 
     std::unique_ptr<SubtitleCommand> pending;
     require (SubtitleCommand::prepare (session,std::move (next),settings,pending), "protected_cues");

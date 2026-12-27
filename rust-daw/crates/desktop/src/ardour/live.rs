@@ -1343,12 +1343,11 @@ impl Desk {
             );
         }
         if id == "cue.list" {
-            return Ok(self
-                .state
-                .cues
-                .as_ref()
-                .ok_or("Нет субтитров")?
-                .page(a["first"].as_u64().ok_or("first")? as usize));
+            return Ok(self.state.cues.as_ref().ok_or("Нет субтитров")?.page(
+                a["first"].as_u64().ok_or("first")? as usize,
+                &self.state.snap.version.instance,
+                self.state.snap.session.cue_version,
+            ));
         }
         if id == "automation.snapshot" {
             let track = a["track"].as_str().ok_or("track")?;
@@ -1550,7 +1549,7 @@ impl Desk {
                     a["tail_ms"].as_u64().ok_or("tail_ms")? as u32,
                     None,
                 ),
-                "cue.configure" | "cue.import" => {
+                "cue.configure" | "cue.import" | "cue.replace_text" => {
                     Action::Subtitles(cues::Change::read(&self.state.model.file, id, &a)?)
                 }
                 "cue.go" => Action::Cue(a["index"].as_u64().ok_or("index")? as usize),
