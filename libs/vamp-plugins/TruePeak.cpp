@@ -18,6 +18,7 @@
  * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
  */
 
+#include <algorithm>
 #include <assert.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -421,6 +422,28 @@ TruePeakdsp::process (float const *d, int n)
 	}
 }
 
+void
+TruePeakdsp::finish ()
+{
+	// METER-02. Resolve every remaining phase of the FIR with zero input.
+	// Resampler treats a null input as silence. This advances no host clock.
+	if (_buf && _src.inpsize () > 1) {
+		process (0, _src.inpsize () - 1);
+	}
+}
+
+int
+TruePeakdsp::peak_offset () const
+{
+	// Called only for an overload, immediately after each process(). The
+	// current group contains four consecutive phases per input frame.
+	const float* p = _buf;
+	while (p < _src.out_data && fabsf (*p) != _m) {
+		++p;
+	}
+	return static_cast<int> (p - _buf) / 4 - _src.inpsize () / 2;
+}
+
 float
 TruePeakdsp::read (void)
 {
@@ -441,29 +464,31 @@ void
 TruePeakdsp::reset ()
 {
 	_res = true;
+	_res_peak = true;
 	_m = 0;
 	_p = 0;
+	if (_src.reset () == 0) {
+		// Prime the history without emitting a sample. The next real input
+		// completes the first FIR window, also after a mid-stream reset.
+		_src.inp_count = _src.inpsize () - 1;
+		_src.out_count = 1;
+		_src.process ();
+	}
 }
 
 bool
 TruePeakdsp::init (float fsamp)
 {
-	_src.setup(fsamp, fsamp * 4.0, 1, 24, 1.0);
-	_buf = (float*) malloc(32768 * sizeof(float));
+	if (_src.setup (fsamp, fsamp * 4.0, 1, 24, 1.0)) {
+		return false;
+	}
+	if (!_buf) {
+		_buf = (float*) malloc(32768 * sizeof(float));
+	}
 	if (!_buf) {
 		return false;
 	}
-
-	/* q/d initialize */
-	float zero[8192];
-	for (int i = 0; i < 8192; ++i) {
-		zero[i]= 0.0;
-	}
-	_src.inp_count = 8192;
-	_src.inp_data = zero;
-	_src.out_count = 32768;
-	_src.out_data = _buf;
-	_src.process ();
+	reset ();
 	return true;
 }
 
@@ -481,6 +506,9 @@ VampTruePeak::VampTruePeak(float inputSampleRate)
     : Plugin(inputSampleRate)
     , m_blockSize(0)
     , m_rate (inputSampleRate)
+    , _pending (false)
+    , _first_frame (0)
+    , _end_frame (0)
 {
 }
 
@@ -541,6 +569,8 @@ VampTruePeak::initialise(size_t channels, size_t stepSize, size_t blockSize)
 	}
 
 	m_blockSize = blockSize;
+	_pending = false;
+	_above_m1.values.clear ();
 
 	return true;
 }
@@ -548,6 +578,8 @@ VampTruePeak::initialise(size_t channels, size_t stepSize, size_t blockSize)
 void
 VampTruePeak::reset()
 {
+	_pending = false;
+	_above_m1.values.clear ();
 	_meter.reset ();
 }
 
@@ -582,6 +614,21 @@ VampTruePeak::getOutputDescriptors() const
 	return list;
 }
 
+void
+VampTruePeak::record_peak (double group_start)
+{
+	if (_meter.read () < .89125 /* -1 dBTP */) {
+		return;
+	}
+	// Report the strongest phase's input frame, not the end of the delayed
+	// 48-frame group. Keep filter ringing inside the supplied interval.
+	const double frame = group_start + _meter.peak_offset ();
+	const float mark = static_cast<float> (std::min (_end_frame - 1., std::max (_first_frame, frame)));
+	if (_above_m1.values.empty () || _above_m1.values.back () != mark) {
+		_above_m1.values.push_back (mark);
+	}
+}
+
 VampTruePeak::FeatureSet
 VampTruePeak::process(const float *const *inputBuffers,
                       Vamp::RealTime timestamp)
@@ -593,18 +640,20 @@ VampTruePeak::process(const float *const *inputBuffers,
 		return FeatureSet();
 	}
 
+	const double start = Vamp::RealTime::realTime2Frame (timestamp, m_rate);
+	if (!_pending) {
+		_first_frame = start;
+	}
+	_end_frame = start + m_blockSize;
+	_pending = true;
 	size_t remain = m_blockSize;
 	size_t processed = 0;
 	while (remain > 0) {
 		size_t to_proc = std::min ((size_t)48, remain);
 		_meter.process (&inputBuffers[0][processed], to_proc);
+		record_peak (start + processed);
 		processed += to_proc;
 		remain -= to_proc;
-
-		if (_meter.read () >= .89125 /* -1dBTP */) {
-			long f = Vamp::RealTime::realTime2Frame (timestamp, m_rate);
-			_above_m1.values.push_back ((float) (f + processed));
-		}
 	}
 
 	return FeatureSet();
@@ -614,6 +663,12 @@ VampTruePeak::FeatureSet
 VampTruePeak::getRemainingFeatures()
 {
 	FeatureSet returnFeatures;
+
+	if (_pending) {
+		_meter.finish ();
+		record_peak (_end_frame);
+		_pending = false;
+	}
 
 	float m, p;
 	_meter.read(m, p);

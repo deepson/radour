@@ -120,6 +120,8 @@ public:
 	~TruePeakdsp (void);
 
 	void process (float const *, int n);
+	void finish (void);
+	int  peak_offset (void) const;
 	float read (void);
 	void  read (float &m, float &p);
 	void  reset (void);
@@ -170,9 +172,13 @@ protected:
 	size_t m_blockSize;
 
 private:
+	void record_peak (double);
 	TruePeakMeter::TruePeakdsp _meter;
 	Feature _above_m1;
 	unsigned int m_rate;
+	bool _pending;
+	double _first_frame;
+	double _end_frame;
 };
 
 #endif
