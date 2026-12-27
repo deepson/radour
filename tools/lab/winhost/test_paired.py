@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import unittest
 
 from paired import atomic_json, schedule, timed_run, verify
-from report import report, summarize
+from report import paired_changes, report, summarize
 
 
 def sample():
@@ -66,6 +66,7 @@ class Tests(unittest.TestCase):
             atomic_json(root/"128-closed-01-grouped.json", group)
             summary = report(root, pairs=1)
             self.assertFalse(summary["paired"])
+            self.assertFalse(summary["grouped_minus_isolated"])
             self.assertFalse(summary["complete"])
             self.assertEqual(summary["attempts"]["128-closed"]["isolated"]["mismatched_blocks"], 2)
 
@@ -84,6 +85,24 @@ class Tests(unittest.TestCase):
         result = summarize([sample(), sample()])
         self.assertIsNone(result["median_pss_kib"])
         self.assertEqual((result["xruns"], result["deadline_misses"]), (0, 4))
+
+    def test_compare_paired_runs_before_taking_the_median(self):
+        # A median of 140 vs B median of 110 looks faster. Yet B was
+        # slower twice (+10 and +20) and faster only once (-70).
+        pairs = []
+        for a, b in ((100, 110), (140, 160), (160, 90)):
+            left, right = sample(), sample()
+            left["processing_ns"]["p999"] = a
+            right["processing_ns"]["p999"] = b
+            pairs.append(dict(isolated=left, grouped=right))
+        pairs[-1]["isolated"]["pss_kib"] = 20
+        for pair in pairs:
+            pair["grouped"]["pss_kib"] = 10
+        stats = paired_changes(pairs)
+        self.assertEqual(stats["processing_ns"]["p999"], dict(median=10, lower=1, equal=0, higher=2))
+        self.assertEqual(stats["xruns"], dict(median=0, lower=0, equal=3, higher=0))
+        self.assertIsNone(stats["pss_kib"])
+        self.assertIsNone(stats["late_replies"])
 
     def test_instrumented(self):
         identity = dict(record_flag=False)

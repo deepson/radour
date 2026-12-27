@@ -31,9 +31,33 @@ def summarize(rows):
                 shm_channel_copies=sum(r["shm_channel_copies"] for r in rows))
 
 
+def paired_changes(pairs):
+    """Compare within each accepted AB/BA pair before aggregating.
+
+    The difference of two medians can have the opposite sign. Each delta
+    uses the same direction regardless of the order of the two runs.
+    """
+    def changes(get):
+        diff = []
+        for pair in pairs:
+            a, b = get(pair["isolated"]), get(pair["grouped"])
+            if a is None or b is None:
+                return None
+            diff.append(b - a)
+        return dict(median=median(diff), lower=sum(x < 0 for x in diff),
+                    equal=diff.count(0), higher=sum(x > 0 for x in diff))
+
+    result = {k: changes(lambda r: r.get(k)) for k in (
+        "pss_kib", "deadline_misses", "xruns", "late_replies", "skipped_calls")}
+    result["processing_ns"] = {k: changes(lambda r: r["processing_ns"][k])
+                               for k in ("p50", "p99", "p999", "max")}
+    return dict(pairs=len(pairs), **result)
+
+
 def report(directory, seconds=300, pairs=5, blocks=(128, 64)):
     identity = None
     results = {}
+    deltas = {}
     attempts = {}
     pending = []
     for block in blocks:
@@ -72,6 +96,7 @@ def report(directory, seconds=300, pairs=5, blocks=(128, 64)):
             if complete:
                 results[f"{block}-{view}"] = {
                     mode: summarize([p[mode] for p in complete]) for mode in ("isolated", "grouped")}
+                deltas[f"{block}-{view}"] = paired_changes(complete)
     rejected = []
     for path in sorted(directory.glob("rejected-*.json")):
         row = json.loads(path.read_bytes())
@@ -79,7 +104,7 @@ def report(directory, seconds=300, pairs=5, blocks=(128, 64)):
                              backend=row["backend"], gui=row["gui"]))
     return dict(coverage_complete=not pending, complete=not pending and not rejected,
                 clean=not pending and not rejected, attempts=attempts,
-                rejected=rejected, pending=pending, paired=results)
+                rejected=rejected, pending=pending, paired=results, grouped_minus_isolated=deltas)
 
 
 if __name__ == "__main__":
