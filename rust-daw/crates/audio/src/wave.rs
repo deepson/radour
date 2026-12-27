@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Random-access, single-channel input for waveform jobs and offline plans.
+//! Random-access audio input for waveform jobs and offline plans.
 //! This is disk I/O. Use a worker, never the audio callback. Keep the same
 //! open handle for inspection and reads. No conversion of the sample rate,
 //! clipping, source gain, summing or channel reordering happens here.
 //!
-//! Only accept an unambiguous single span of interleaved samples. Unknown
-//! layouts and compressed audio are left to the caller's general decoder.
+//! `WaveLayout` accepts a single contiguous span of interleaved PCM. On Unix
+//! use `flac::FlacReader` for native FLAC on an already-open file.
 use std::io::{self, Read, Seek, SeekFrom};
 
 mod aiff;
 mod caf;
+#[cfg(unix)]
+pub mod flac;
 pub mod resample;
 mod riff;
 pub mod writer;

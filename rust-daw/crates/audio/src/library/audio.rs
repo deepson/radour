@@ -65,7 +65,7 @@ fn invalid(message: impl std::fmt::Display) -> Error {
     Error::new(ErrorKind::InvalidData, message.to_string())
 }
 
-pub(super) struct Reader {
+pub(crate) struct Reader {
     demux: Box<dyn FormatReader>,
     decoder: Box<dyn AudioDecoder>,
     info: Metadata,
@@ -84,6 +84,13 @@ impl Reader {
             return Err(invalid("unexpected audio header"));
         }
         let stream = MediaSourceStream::new(Box::new(file.try_clone()?), Default::default());
+        Self::from_stream(stream, format)
+    }
+
+    pub(crate) fn from_stream(
+        stream: MediaSourceStream<'static>,
+        format: Format,
+    ) -> io::Result<Self> {
         let options = MetadataOptions::default()
             .limit_tag_bytes(Limit::Maximum(65536))
             .limit_visual_bytes(Limit::Maximum(0));
@@ -162,6 +169,60 @@ impl Reader {
         Ok(reader)
     }
 
+    pub(crate) fn info(&self) -> &Metadata {
+        &self.info
+    }
+
+    pub(crate) fn seek(&mut self, start: u64) -> io::Result<u64> {
+        let target = SeekTo::Timestamp {
+            ts: Timestamp::new(i64::try_from(start).map_err(invalid)?),
+            track_id: 0,
+        };
+        let pos = self
+            .demux
+            .seek(SeekMode::Accurate, target)
+            .map_err(invalid)?
+            .actual_ts
+            .get() as u64;
+        if pos > start {
+            return Err(invalid("seek overshot"));
+        }
+        self.decoder.reset();
+        Ok(pos)
+    }
+
+    pub(crate) fn packet(&mut self, pos: u64, buffer: &mut Vec<f32>) -> io::Result<u64> {
+        let channels = self.info.channels;
+        let packet = self
+            .demux
+            .next_packet()
+            .map_err(invalid)?
+            .ok_or_else(|| invalid("unexpected end of audio"))?;
+        if packet.pts.get() != pos as i64 {
+            return Err(invalid("non-contiguous packet"));
+        }
+        let decoded = self.decoder.decode(&packet).map_err(invalid)?;
+        let n = decoded.frames() as u64;
+        let spec = decoded.spec();
+        if n == 0
+            || spec.channels().count() != channels
+            || spec.rate() != self.info.rate
+            || n > self.info.frames.saturating_sub(pos)
+        {
+            return Err(invalid("invalid audio packet"));
+        }
+        buffer.resize(decoded.samples_interleaved(), 0.);
+        decoded.copy_to_slice_interleaved(buffer);
+        Ok(n)
+    }
+
+    pub(crate) fn check_end(&mut self) -> io::Result<()> {
+        if self.demux.next_packet().map_err(invalid)?.is_some() {
+            return Err(invalid("audio beyond declared length"));
+        }
+        Ok(())
+    }
+
     /// Keep a single reusable packet buffer. Packet seeks can land before start.
     pub(super) fn read(
         &mut self,
@@ -169,46 +230,11 @@ impl Reader {
         end: u64,
         mut visit: impl FnMut(&[f32]) -> io::Result<()>,
     ) -> io::Result<()> {
-        let mut pos = 0;
-        if start != 0 {
-            let target = SeekTo::Timestamp {
-                ts: Timestamp::new(start as i64),
-                track_id: 0,
-            };
-            pos = self
-                .demux
-                .seek(SeekMode::Accurate, target)
-                .map_err(invalid)?
-                .actual_ts
-                .get() as u64;
-            if pos > start {
-                return Err(invalid("seek overshot"));
-            }
-            self.decoder.reset();
-        }
+        let mut pos = if start == 0 { 0 } else { self.seek(start)? };
         let mut buffer = Vec::<f32>::new();
         let channels = self.info.channels;
         while pos < end {
-            let packet = self
-                .demux
-                .next_packet()
-                .map_err(invalid)?
-                .ok_or_else(|| invalid("unexpected end of audio"))?;
-            if packet.pts.get() != pos as i64 {
-                return Err(invalid("non-contiguous packet"));
-            }
-            let decoded = self.decoder.decode(&packet).map_err(invalid)?;
-            let n = decoded.frames() as u64;
-            let spec = decoded.spec();
-            if n == 0
-                || spec.channels().count() != channels
-                || spec.rate() != self.info.rate
-                || n > self.info.frames - pos
-            {
-                return Err(invalid("invalid audio packet"));
-            }
-            buffer.resize(decoded.samples_interleaved(), 0.);
-            decoded.copy_to_slice_interleaved(&mut buffer);
+            let n = self.packet(pos, &mut buffer)?;
             let take = n.min(end - pos);
             let skip = take.min(start.saturating_sub(pos));
             let pcm = &buffer[skip as usize * channels..take as usize * channels];
