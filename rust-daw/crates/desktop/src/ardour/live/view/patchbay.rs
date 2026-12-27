@@ -522,6 +522,31 @@ impl Live {
                     _ => "Shift и номер оставят один канал",
                 };
                 entries.push(label(hint, MUTED).pl_1().text_size(px(11.)).h(px(25.)));
+                if !*input && let Some(chase) = &route.midi_chase {
+                    let action = Action::Console(json!({
+                        "op":"console.midi_chase","route":id,"enabled":!chase.enabled
+                    }));
+                    let button = tool(
+                        cx,
+                        "midi-chase",
+                        "Подхват нот с середины",
+                        chase.enabled,
+                        move |v, _, _| {
+                            if !v.waiting {
+                                v.send(action.clone());
+                            }
+                        },
+                    );
+                    entries.push(pack().h(px(25.)).px_1().child(button.flex_1()));
+                    if !chase.available {
+                        entries.push(
+                            label("Подхват выключен в движке", MUTED)
+                                .pl_1()
+                                .text_size(px(11.))
+                                .h(px(25.)),
+                        );
+                    }
+                }
             }
             Picker::Meter(_, all, expanded) => {
                 title(if *all {

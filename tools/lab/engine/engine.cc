@@ -1503,6 +1503,7 @@ public:
 			ops.push_back ("console.create_octet");
 			ops.push_back ("console.instrument");
 			ops.push_back ("console.midi_filter");
+			ops.push_back ("console.midi_chase");
 			ops.push_back ("console.port_hints");
 			ops.push_back ("console.preview");
 			ops.push_back ("console.meter_preferences");

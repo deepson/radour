@@ -672,7 +672,14 @@ pub struct MidiFilters {
     pub playback: MidiChannelFilter,
 }
 #[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
+pub struct MidiChase {
+    pub enabled: bool,
+    pub available: bool,
+}
+#[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
 pub struct Strip {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub midi_chase: Option<MidiChase>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub midi_filter: Option<MidiFilters>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1054,6 +1061,7 @@ impl Music {
                         && l.meter_point == r.meter_point
                         && l.meter_type == r.meter_type
                         && l.midi_filter == r.midi_filter
+                        && l.midi_chase == r.midi_chase
                         && l.io_processors.len() == r.io_processors.len()
                         && l.io_processors.iter().all(|p| r.io_processors.iter().any(|q| p.same_saved(q)))
                         && l.patch == r.patch
@@ -1654,6 +1662,7 @@ impl Engine {
                 | "console.pin_map"
                 | "console.instrument"
                 | "console.midi_filter"
+                | "console.midi_chase"
                 | "console.patch_bank"
                 | "console.pin_memory"
                 | "console.pin_ports"
@@ -1688,7 +1697,11 @@ impl Engine {
             && !self.hello().ops.iter().any(|name| name == op)
         {
             return Err(Error::Rejected {
-                code: "unsupported_pin_map".into(),
+                code: match op {
+                    "console.midi_filter" | "console.midi_chase" => "unsupported_midi_event",
+                    _ => "unsupported_pin_map",
+                }
+                .into(),
                 version: self.version.clone(),
             });
         }
@@ -2125,7 +2138,6 @@ fi
                     json!({"op":"console.pin_map"}),
                     json!({"op":"console.pin_wire"}),
                     json!({"op":"console.instrument"}),
-                    json!({"op":"console.midi_filter"}),
                     json!({"op":"console.patch_bank"}),
                     json!({"op":"console.pin_mix"}),
                     json!({"op":"console.pin_ports"}),
@@ -2154,6 +2166,11 @@ fi
                 ] {
                     assert!(matches!(e.console_edit(&v,edit),
                         Err(Error::Rejected { code, version }) if code == "unsupported_pin_map" && version == v));
+                    assert_eq!(e.next, 2);
+                }
+                for op in ["console.midi_filter", "console.midi_chase"] {
+                    assert!(matches!(e.console_edit(&v,json!({"op":op})),
+                        Err(Error::Rejected { code, version }) if code == "unsupported_midi_event" && version == v));
                     assert_eq!(e.next, 2);
                 }
                 for op in [
