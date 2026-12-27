@@ -271,6 +271,16 @@ def test_window():
                 time.sleep(.85)
                 sender.terminate();sender.wait(timeout=5)
                 shot(prefix+"-drop")
+            def analysis_menu():
+                click(120,39)
+                assert view()["menu"]==2
+                key("Home")
+                for _ in range(14):
+                    if view()["menu_path"]==[13]: break
+                    key("Down")
+                assert view()["menu_path"]==[13],view()["menu_path"]
+                key("Right")
+                assert view()["menu_path"]==[13,0],view()["menu_path"]
             def wait_view(predicate):
                 for _ in range(75):
                     status=view()
@@ -4333,6 +4343,64 @@ def test_window():
                     assert regions()==old and src==parents()
                     assert [stamped_a,stamped_b,raw_half]==[(pool/p).read_bytes() for p in (a,b,half)]
                     print("PASS BWF zero, 44.1 kHz conversion, out-of-order origins, GUI Ctrl+I B, mixed batch refusal, range undo and redo",flush=True)
+                    # Two FLAC streams with an intentional 250 ms container offset.
+                    # Only the local dialog sees the movie, never clip.inbox.
+                    movie=pool/"00-streams.mkv"
+                    sp.run(["ffmpeg","-v","error","-nostdin","-n","-f","lavfi","-i","color=black:s=64x64:r=10:d=1.5",
+                            "-f","lavfi","-i","sine=frequency=441:sample_rate=48000:duration=1",
+                            "-itsoffset","0.25","-f","lavfi","-i","sine=frequency=672:sample_rate=48000:duration=1",
+                            "-map","0:v","-map","1:a","-map","2:a","-c:v","mpeg4","-threads:v","1","-c:a","flac",
+                            "-metadata:s:a:0","language=rus","-metadata:s:a:0","title=Голос",
+                            "-metadata:s:a:1","language=eng","-metadata:s:a:1","title=Voice",
+                            "-disposition:a:0","default","-disposition:a:1","0",movie],check=True,timeout=10)
+                    assert movie.name not in files()
+                    fixture=movie.read_bytes()
+                    cli=["/app/bin/daw-lab"]
+                    stream_info=json.loads(sp.check_output(cli+["--audio-streams",movie],timeout=20))
+                    assert [s["index"] for s in stream_info["streams"]]==[1,2],stream_info
+                    extracted=Path("Выбрано.wav")
+                    extracted_report=json.loads(sp.check_output(cli+["--extract-stream",movie,"2","--out",extracted],timeout=20))
+                    assert extracted_report["frames"]==48000 and extracted_report["stream"]["start_frames"]==12000
+                    def f32(path):
+                        return sp.check_output(["ffmpeg","-nostdin","-v","error","-i",path,"-f","f32le","-"],timeout=10)
+                    reference_pcm=f32(extracted)
+                    samples=struct.unpack("<48000f",reference_pcm)
+                    assert sum(a<=0<b for a,b in zip(samples,samples[1:]))==672
+                    assert sp.run(cli+["--extract-stream",movie,"1","--out",extracted],capture_output=True,timeout=20).returncode!=0
+                    assert f32(extracted)==reference_pcm
+                    call("transport.seek",frame=120000)
+                    control(True);key("i");control(False)
+                    wait_view(lambda v: (v["import_dialog"] or {}).get("files")==5)
+                    key("Home");key("space")
+                    def soundtrack(i):
+                        item=wait_view(lambda v:((v["import_dialog"] or {}).get("stream") or {}).get("index")==i)["import_dialog"]["stream"]
+                        assert item["count"]==2 and item["supported"] and item["codec"]=="flac"
+                        return item
+                    assert soundtrack(1)["language"]=="rus"
+                    key("a")
+                    assert soundtrack(2)["start_frames"]==12000
+                    key("a",shift=True);soundtrack(1);key("a")
+                    assert soundtrack(2)["language"]=="eng"
+                    key("Tab");key("Right");key("b");key("q")
+                    wait_view(lambda v:dict(track=track,bwf=False,at=120000,checked=1,quality="native").items()<=v["import_dialog"].items())
+                    shot("import-soundtrack")
+                    def pcm_assets():
+                        return {p for p in saved.parent.glob("interchange/*/audiofiles/*") if p.is_file() and p.suffix.lower()==".wav"}
+                    prior=pcm_assets()
+                    key("Return")
+                    wait_view(lambda v:not v["import_dialog"] and not v["export_busy"] and not v["busy"])
+                    assert inserted()==[(120000,48000)],inserted()
+                    asset,=pcm_assets()-prior
+                    assert f32(asset)==reference_pcm,asset
+                    assert fixture==movie.read_bytes()
+                    movie.unlink()
+                    call("edit.undo")
+                    assert regions()==old and src==parents()
+                    call("edit.redo")
+                    assert inserted()==[(120000,48000)] and f32(asset)==reference_pcm
+                    call("edit.undo")
+                    assert regions()==old and src==parents()
+                    print("PASS MKV local A/Shift+A selects #2 at cursor, exact 48000 samples vs CLI, offset metadata, undo and redo without original",flush=True)
                     # A separate GTK process is the drag source. The file is outside the inbox.
                     dragfile=Path("Проба с пробелами.wav").absolute()
                     shutil.copyfile(pool/a,dragfile)
@@ -7619,8 +7687,7 @@ def test_window():
                     rev=call("session.status")["revision"]
                     ranges=[[116960,767040]]
                     call("workspace.select_ranges",tracks=ids,ranges=ranges)
-                    click(120,39)
-                    click(272,314)
+                    analysis_menu()
                     shot("spectrum-menu")
                     print("RESULT fft menu",view()["menu_path"],flush=True)
                     key("Return")
@@ -7784,15 +7851,7 @@ def test_window():
                     assert all(s["integrated_source"]=="radour" for s in p)
                     assert all(abs(s["integrated_lufs"]-level)<.001 for s,level in zip(p,(-32.398293,-33.437511)))
                     call("workspace.select_objects",regions=choices)
-                    click(120,39)
-                    assert view()["menu"]==2
-                    key("Home")
-                    for _ in range(14):
-                        if view()["menu_path"]==[13]: break
-                        key("Down")
-                    assert view()["menu_path"]==[13],view()["menu_path"]
-                    key("Right")
-                    assert view()["menu_path"]==[13,0],view()["menu_path"]
+                    analysis_menu()
                     key("Down")
                     assert view()["menu_path"]==[13,1],view()["menu_path"]
                     key("Return")
