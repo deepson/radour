@@ -247,62 +247,122 @@ impl Edges {
         if e.modifiers.control || e.modifiers.platform || e.modifiers.shift {
             return false;
         }
-        let x = f32::from(e.position.x);
         let edges = self.0.borrow();
-        for (src, b) in edges.iter().rev() {
-            if e.position.y < b.top() || e.position.y >= b.bottom() {
+        let Some((src, b)) = Self::pick(&edges, e.position, v.edit.mode) else {
+            return false;
+        };
+        v.start_clip_drag(src, e, (b.origin.y.into(), b.size.height.into()));
+        true
+    }
+
+    fn pick(
+        edges: &PaintedEdges,
+        at: Point<Pixels>,
+        mode: Mode,
+    ) -> Option<&(Target, Bounds<Pixels>)> {
+        let x = f32::from(at.x);
+        let mut gap = None;
+        let mut distance = f32::INFINITY;
+        for item @ (src, b) in edges.iter().rev() {
+            if at.y < b.top() || at.y >= b.bottom() {
                 continue;
+            }
+            // A painted body occludes the edges below it. A neighbouring
+            // region's outside tolerance must not reach into this one.
+            if at.x >= b.left() && at.x < b.right() {
+                if !src.trimmable(mode) {
+                    return None;
+                }
+                let hit = src.hit(
+                    mode,
+                    x,
+                    f32::from(at.y - b.top()),
+                    f32::from(b.size.height),
+                    false,
+                );
+                return matches!(hit, Kind::Trim(_) | Kind::AnchoredTrim(_) | Kind::Fade(_))
+                    .then_some(item);
             }
             let left = src.scale.left + src.scale.x(src.start);
             let right = src.scale.left + src.scale.x(src.end());
-            let side = (x - left).min(right - x);
-            if side >= src.trim_width() {
-                return false;
-            }
-            if side >= -1.5 && src.trimmable(v.edit.mode) {
-                v.start_clip_drag(src, e, (b.origin.y.into(), b.size.height.into()));
-                return true;
+            let d = (x - left).abs().min((right - x).abs());
+            if d <= 1.5 && d < distance && src.trimmable(mode) {
+                gap = Some(item);
+                distance = d;
             }
         }
-        false
+        gap
     }
 }
 impl Target {
     fn end(&self) -> i64 {
         self.start + self.len
     }
+    // Pending edits can survive scrolling or zooming until the native
+    // snapshot arrives. Reproject with the waveform's current viewport.
+    fn at_scale(&self, scale: Scale) -> Self {
+        Self {
+            scale,
+            ..self.clone()
+        }
+    }
+
+    fn physical_width(&self, frames: i64) -> f64 {
+        frames as f64 * f64::from(self.scale.width) * f64::from(self.scale.dpi)
+            / self.scale.span as f64
+    }
+
+    fn show_grips(&self, mode: Mode, h: f32) -> bool {
+        matches!(mode, Mode::Object | Mode::Smart)
+            && !self.fader
+            && !self.shape.locked
+            && self.shape.fade_handles()
+            && h >= HEADER + 6.
+            && self.physical_width(self.len) >= 20.
+    }
+
     // gtk2_ardour/audio_region_view.cc (Ardour 22ed8656),
     // reset_fade_in_shape_width / reset_fade_out_shape_width.
-    // Share un-clipped grip positions between pointer hit-testing and paint.
-    fn grips(&self, left: f32, right: f32, h: f32) -> [(f32, f32, Kind); 4] {
+    // Project the sample at each fade boundary directly: the other end
+    // of a long region may be millions of pixels outside the viewport.
+    fn grips(&self, origin: f32, h: f32) -> [(f32, f32, Kind); 4] {
         let d = 10. / self.scale.dpi;
-        let width = |frames| {
-            let px = self.scale.x(self.start + frames) - self.scale.x(self.start);
-            if px * self.scale.dpi >= 5. { px } else { 0. }
+        let x = |sample| self.scale.x(sample) + origin;
+        let left = x(self.start);
+        let right = x(self.end());
+        let enter = self.shape.fade_in.len();
+        let exit = self.shape.fade_out.len();
+        let show_in = self.physical_width(enter) >= 5.;
+        let show_out = self.physical_width(exit) >= 5.;
+        let mut a = if show_in {
+            x(self.start + enter).min(right - d)
+        } else {
+            left
         };
-        let enter = width(self.shape.fade_in.len());
-        let exit = width(self.shape.fade_out.len());
+        let mut b = if show_out {
+            x(self.end() - exit) - d
+        } else {
+            right - d
+        };
+        b = b.max(left);
+        if (a - b).abs() < d {
+            // Reserve a separate hit area for each overlapping handle.
+            let split = ((a + b + d) * 0.5).max(left + d).min(right - d);
+            a = split - d;
+            b = split;
+        }
+        let lower = |input, visible| {
+            if visible {
+                Kind::AnchoredTrim(input)
+            } else {
+                Kind::Trim(input)
+            }
+        };
         [
-            ((left + enter).min(right - d), 0., Kind::Fade(true)),
-            ((right - exit - d).max(left), 0., Kind::Fade(false)),
-            (
-                left,
-                h - d,
-                if enter > 0. {
-                    Kind::AnchoredTrim(true)
-                } else {
-                    Kind::Trim(true)
-                },
-            ),
-            (
-                right - d,
-                h - d,
-                if exit > 0. {
-                    Kind::AnchoredTrim(false)
-                } else {
-                    Kind::Trim(false)
-                },
-            ),
+            (a, 0., Kind::Fade(true)),
+            (b, 0., Kind::Fade(false)),
+            (left, h - d, lower(true, show_in)),
+            (right - d, h - d, lower(false, show_out)),
         ]
     }
     fn trimmable(&self, m: Mode) -> bool {
@@ -312,23 +372,16 @@ impl Target {
             && !self.shape.position_locked
     }
     fn trim_width(&self) -> f32 {
-        ((self.scale.x(self.end()) - self.scale.x(self.start())) * 0.25)
+        (self.physical_width(self.len) as f32 / self.scale.dpi * 0.25)
             .min((10. / self.scale.dpi).max(7.))
     }
     fn hit(&self, m: Mode, x: f32, y: f32, h: f32, copy: bool) -> Kind {
         let sx = |t| self.scale.x(t) + self.scale.left;
         let left = sx(self.start);
         let right = sx(self.end());
-        if matches!(m, Mode::Object | Mode::Smart)
-            && !copy
-            && !self.fader
-            && self.shape.fade_handles()
-            && !self.shape.locked
-            && right - left > 16.
-            && h >= HEADER + 6.
-        {
+        if !copy && self.show_grips(m, h) {
             let d = 10. / self.scale.dpi;
-            for (u, v, kind) in self.grips(left, right, h) {
+            for (u, v, kind) in self.grips(self.scale.left, h) {
                 if (u..u + d).contains(&x) && (v..v + d).contains(&y) {
                     return kind;
                 }
@@ -375,7 +428,7 @@ impl Target {
                 // Ctrl selects/copies through a fade, including on short regions.
                 // The center of a short take must still be a move target.
                 if !copy
-                    && self.shape.fade_handles()
+                    && self.show_grips(m, h)
                     && right - left > 18.
                     && y <= HEADER + 15.
                     && h > HEADER + 30.
@@ -795,13 +848,13 @@ impl Live {
             && !original
             && let Some(part) = d.preview.find(&r.id)
         {
-            return Some(part.clone());
+            return Some(part.at_scale(scale));
         }
         if let Some(p) = self.pending_move.as_ref().or(self.pending_shape.as_ref())
             && !original
             && let Some(part) = p.find(&r.id)
         {
-            return Some(part.clone());
+            return Some(part.at_scale(scale));
         }
         let mut shape = s.shapes.get(&r.id)?.clone();
         if let Some(Gesture::Clip(d)) = &self.gesture
@@ -968,11 +1021,7 @@ impl Live {
                     src.end() - t,
                 ),
             ] {
-                if enabled
-                    && dist < len
-                    && len as f64 * f64::from(src.scale.width) * f64::from(src.scale.dpi)
-                        >= 5. * src.scale.span as f64
-                {
+                if enabled && dist < len && src.physical_width(len) >= 5. {
                     self.fade_menu(input, e.position);
                     return;
                 }
@@ -1052,6 +1101,7 @@ impl Live {
         }
         let mut anchor = t;
         if matches!(self.edit.mode, Mode::Range | Mode::Smart)
+            && matches!(kind, Kind::Range | Kind::Move(false))
             && let Some((a, b)) = self.edit.range
             && let Some((_, fixed)) = [(a, b), (b, a)]
                 .into_iter()
@@ -1562,15 +1612,10 @@ impl Target {
                             );
                         }
                     };
-                    if sh.fade_handles()
-                        && sh.in_on
-                        && x(src.start + sh.fade_in.len()) - a >= 5. * pixel
-                    {
+                    if sh.fade_handles() && sh.in_on && src.physical_width(sh.fade_in.len()) >= 5. {
                         draw(&sh.fade_in, src.start, true, AMBER);
                     }
-                    if sh.fade_handles()
-                        && sh.out_on
-                        && z - x(src.end() - sh.fade_out.len()) >= 5. * pixel
+                    if sh.fade_handles() && sh.out_on && src.physical_width(sh.fade_out.len()) >= 5.
                     {
                         draw(&sh.fade_out, src.end() - sh.fade_out.len(), true, AMBER);
                     }
@@ -1579,11 +1624,7 @@ impl Target {
                             .into_iter()
                             .enumerate()
                         {
-                            if !on
-                                || curve.len() as f64 * (src.scale.width as f64)
-                                    / (src.scale.span as f64)
-                                    < 5. * f64::from(pixel)
-                            {
+                            if !on || src.physical_width(curve.len()) < 5. {
                                 continue;
                             }
                             if let Some(inv) = &sh.inverse[i]
@@ -1631,17 +1672,11 @@ impl Target {
                             }
                         }
                     }
-                    if matches!(mode, Mode::Object | Mode::Smart)
-                        && !sh.locked
-                        && sh.fade_handles()
-                        && width > 16.
-                        && hovered
-                        && !src.fader
-                        && z - a > 16.
-                    {
+                    if hovered && !bypass && src.show_grips(mode, h) {
                         let d = 10. * pixel;
                         let mouse = w.mouse_position() - b.origin;
-                        for (u, v, _) in src.grips(a, z, h) {
+                        let origin = src.scale.left - f32::from(b.origin.x);
+                        for (u, v, _) in src.grips(origin, h) {
                             let hot = (u..u + d).contains(&f32::from(mouse.x))
                                 && (v..v + d).contains(&f32::from(mouse.y));
                             rect(w, u, v, d, d, 0x0b0b0bff);
@@ -2980,4 +3015,173 @@ fn overlap(s: &State, track: &str, shape: &clips::Shape, start: i64, len: i64) -
         }
     }
     best.map(|p| p.map_or(0, |(_, n)| if n < len { n } else { 0 }))
+}
+
+#[cfg(test)]
+mod grip_tests {
+    use super::{Arc, Bounds, Edges, Kind, Mode, Scale, Target, clips, point, px, size};
+
+    pub(super) fn target(dpi: f32, len: i64, fade: i64) -> Target {
+        let curve = |n| {
+            Arc::new(clips::Curve {
+                points: vec![(0, 0.), (n, 1.)],
+                knots: Vec::new(),
+                mode: "spline".into(),
+                upper: 1.,
+            })
+        };
+        Target {
+            others: Arc::default(),
+            copy: false,
+            fader: false,
+            rate: 48_000,
+            clock: 282_240_000,
+            id: "region".into(),
+            track: "track".into(),
+            start: 10_000,
+            len,
+            offset: 500,
+            gain: 1.,
+            marks: Default::default(),
+            shape: Arc::new(clips::Shape {
+                name: String::new(),
+                tags: String::new(),
+                rgroup: 0,
+                effects: 0,
+                sources: vec![],
+                locked: false,
+                position_locked: false,
+                sync: None,
+                limit: len + 1000,
+                layer: 0,
+                opaque: true,
+                inverse: [None, None],
+                fade_in: curve(fade),
+                fade_out: curve(fade),
+                env: curve(len),
+                in_on: true,
+                out_on: true,
+                enabled: false,
+                fades: true,
+                show_fades: true,
+                fader: None,
+                trim: None,
+            }),
+            scale: Scale {
+                dpi,
+                start: 0,
+                span: 100_000,
+                width: 1000.,
+                left: 50.,
+            },
+        }
+    }
+
+    #[test]
+    fn short_regions_keep_trim_move_and_two_accessible_fades() {
+        for dpi in [1., 1.25, 1.5, 2.] {
+            let t = target(dpi, (2800. / dpi).round() as i64, 64);
+            let right = 150. + t.len as f32 / 100.;
+            for (x, input) in [(151., true), (right - 1., false)] {
+                assert!(
+                    matches!(t.hit(Mode::Object, x, 1., 60., false), Kind::Fade(i) if i == input)
+                );
+                assert!(
+                    matches!(t.hit(Mode::Smart, x, 20., 60., false), Kind::Trim(i) if i == input)
+                );
+                assert!(matches!(
+                    t.hit(Mode::Smart, x, 1., 60., true),
+                    Kind::Move(true)
+                ));
+            }
+            assert!(matches!(
+                t.hit(Mode::Object, (150. + right) * 0.5, 36., 60., false),
+                Kind::Move(false)
+            ));
+        }
+        let tiny = target(2., 900, 64);
+        assert!(matches!(
+            tiny.hit(Mode::Object, 151., 1., 60., false),
+            Kind::Trim(true)
+        ));
+    }
+
+    #[test]
+    fn coincident_grips_do_not_hide_the_outgoing_fade() {
+        let t = target(1., 4000, 1500);
+        assert!(matches!(
+            t.hit(Mode::Object, 169., 4., 70., false),
+            Kind::Fade(true)
+        ));
+        assert!(matches!(
+            t.hit(Mode::Object, 171., 4., 70., false),
+            Kind::Fade(false)
+        ));
+    }
+
+    #[test]
+    fn far_start_does_not_hide_the_right_grips_at_sample_zoom() {
+        let mut t = target(2., 51_840_000_000, 64);
+        t.scale.start = t.end() - 450;
+        t.scale.span = 1000;
+        assert!(matches!(
+            t.hit(Mode::Object, 434., 3., 60., false),
+            Kind::Fade(false)
+        ));
+        assert!(matches!(
+            t.hit(Mode::Object, 498., 58., 60., false),
+            Kind::AnchoredTrim(false)
+        ));
+    }
+
+    #[test]
+    fn playhead_leaves_grips_and_topmost_region_edges_accessible() {
+        let a = target(2., 10_000, 2500);
+        let mut b = a.clone();
+        b.start = a.end();
+        b.id = "next".into();
+        let bounds = |x| Bounds::new(point(px(x), px(10.)), size(px(100.), px(60.)));
+        let edges = vec![(a, bounds(150.)), (b, bounds(250.))];
+        let pick = |x, y| {
+            Edges::pick(&edges, point(px(x), px(y)), Mode::Object).map(|(src, _)| src.id.as_str())
+        };
+        assert_eq!(pick(176., 11.), Some("region"));
+        assert_eq!(pick(176., 50.), None);
+        assert_eq!(pick(249.5, 50.), Some("region"));
+        assert_eq!(pick(250., 50.), Some("next"));
+        assert_eq!(pick(149., 50.), Some("region"));
+        assert_eq!(pick(148., 50.), None);
+        assert_eq!(pick(250., 70.), None);
+    }
+
+    #[test]
+    fn pending_grips_use_the_waveform_viewport() {
+        let t = target(1., 10_000, 2500);
+        let projected = t.at_scale(Scale {
+            start: 10_000,
+            span: 25_000,
+            dpi: 2.,
+            ..t.scale
+        });
+        assert!(matches!(
+            projected.hit(Mode::Object, 152., 4., 70., false),
+            Kind::Fade(true)
+        ));
+        assert!(matches!(
+            projected.hit(Mode::Object, 348., 4., 70., false),
+            Kind::Fade(false)
+        ));
+        assert!(matches!(
+            t.hit(Mode::Object, 176., 4., 70., false),
+            Kind::Fade(true)
+        ));
+        assert_eq!(
+            projected.scale.time(px(150.)),
+            t.start + t.shape.fade_in.len()
+        );
+        assert_eq!(
+            projected.scale.time(px(350.)),
+            t.end() - t.shape.fade_out.len()
+        );
+    }
 }
