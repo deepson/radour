@@ -275,6 +275,9 @@ fn exports_match_libsndfile_and_ffprobe_including_bwf_and_sparse_rf64() {
                 file.as_file().metadata().unwrap().len(),
                 spec.file_bytes().unwrap()
             );
+            let mut reader = file.reopen().unwrap();
+            let layout = WaveLayout::inspect(&mut reader).unwrap();
+            assert_eq!(layout.time_reference(&mut reader).unwrap(), at);
             let reference = file.reopen().unwrap();
             let mut info = Info::default();
             let mut pcm = vec![0.; expected.len()];

@@ -2,7 +2,7 @@
 use super::{
     Encoding, Endian, Format, MAX_CHUNKS, WaveLayout, chunk_end, chunk_start, invalid, read,
 };
-use std::io::{self, Read, Seek};
+use std::io::{self, Read, Seek, SeekFrom};
 
 fn word(input: &mut impl Read) -> io::Result<u16> {
     Ok(u16::from_le_bytes(read(input)?))
@@ -12,6 +12,42 @@ fn dword(input: &mut impl Read) -> io::Result<u32> {
 }
 fn size(input: &mut impl Read) -> io::Result<u64> {
     Ok(u64::from_le_bytes(read(input)?))
+}
+
+// A bext can follow the audio. Record only the location while walking the
+// existing chunk table. A normal playback inspection never reads its body.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Bext {
+    Absent,
+    Invalid,
+    Chunk { header: u64, bytes: u32 },
+}
+
+impl Bext {
+    pub(super) fn time_reference(self, input: &mut (impl Read + Seek)) -> io::Result<Option<u64>> {
+        let malformed = || {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Ambiguous or malformed BWF bext",
+            )
+        };
+        let (header, bytes) = match self {
+            Self::Absent => return Ok(None),
+            Self::Invalid => return Err(malformed()),
+            Self::Chunk { header, bytes } => (header, bytes),
+        };
+        input.seek(SeekFrom::Start(header))?;
+        if read::<4>(input)? != *b"bext" || dword(input)? != bytes {
+            return Err(malformed());
+        }
+        // The fixed prefix includes UMID/loudness or reserved bytes. The
+        // variable-length coding history after it is irrelevant to timing.
+        let body = read::<602>(input)?;
+        if u16::from_le_bytes([body[346], body[347]]) > 2 {
+            return Err(malformed());
+        }
+        Ok(Some(u64::from_le_bytes(body[338..346].try_into().unwrap())))
+    }
 }
 
 fn format(input: &mut impl Read, len: u64, wave64: bool) -> io::Result<Format> {
@@ -88,6 +124,7 @@ pub(super) fn inspect(
     };
     let mut fmt = None;
     let mut data = None;
+    let mut bext = Bext::Absent;
     for _ in 0..MAX_CHUNKS {
         if cursor == end {
             break;
@@ -102,6 +139,15 @@ pub(super) fn inspect(
         };
         cursor = chunk_end(start, bytes, 2, end)?;
         match &key {
+            b"bext" => {
+                bext = match bext {
+                    Bext::Absent if bytes >= 602 => Bext::Chunk {
+                        header: start - 8,
+                        bytes: raw,
+                    },
+                    _ => Bext::Invalid,
+                }
+            }
             b"fmt " if fmt.is_none() => fmt = Some(format(input, bytes, false)?),
             b"data" if data.is_none() && fmt.is_some() => data = Some((start, bytes)),
             b"fmt " | b"data" | b"ds64" | b"wavl" => return Err(invalid()),
@@ -114,7 +160,9 @@ pub(super) fn inspect(
     }
     let (offset, bytes) = data.ok_or_else(invalid)?;
     let count = rf.map(|(_, samples)| samples).filter(|&n| n != 0);
-    fmt.ok_or_else(invalid)?.layout(offset, bytes, count)
+    let mut layout = fmt.ok_or_else(invalid)?.layout(offset, bytes, count)?;
+    layout.bext = bext;
+    Ok(layout)
 }
 
 const RIFF_GUID: [u8; 12] = [
