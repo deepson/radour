@@ -1026,6 +1026,7 @@ class Surface {
 	}
 
 #include "keyboard.inc.h"
+#include "preflight_cleanup.inc.h"
 #include "live.inc.h"
 #include "lsp_meter.inc.h"
 #include "console.inc.h"

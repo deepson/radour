@@ -580,13 +580,16 @@ void connect_click () {
 	// This rollback is only valid before libardour starts rolling. Never
 	// save or trim a playlist, discard a partial take or clear another
 	// process's journal to turn a failed preflight into a normal Stop.
-	[[noreturn]] void reject_take_start (bool was_clean, bool added_click, bool stop_at_end, const char* error) {
+	[[noreturn]] void reject_take_start (NewTakePreflight& fresh, bool was_clean, bool added_click, bool stop_at_end, const char* error) {
 		if (!stopped () || session.get_record_enabled ()) {
 			throw std::runtime_error ("transport changed during record preflight");
 		}
-		bool const restored = release_take_inputs (added_click, stop_at_end);
+		bool const inputs_restored = release_take_inputs (added_click, stop_at_end);
 		release_take_target ();
 		take_lanes.clear ();
+		if (!fresh.ready ()) await_graph ();
+		bool const cleaned = fresh.retire ();
+		bool const restored = inputs_restored && cleaned;
 		if (restored && was_clean) session.set_clean ();
 		if (take_journal.pin >= 0) require (take_journal.retire (journal ()), "recovery_required");
 		require (restored, "record_restore_failed");
@@ -631,6 +634,7 @@ void connect_click () {
 		take_write_errors = session.capture_write_errors ();
 		file.validate (session);
 		attach_master ();
+		NewTakePreflight fresh (session);
 		bool const added_click = counting && session.click_io () && !session.click_io ()->connected ();
 		if (counting) connect_click ();
 		if (track_take) {
@@ -642,8 +646,10 @@ void connect_click () {
 			}
 		} else {
 			await_track_cycle ();
+			fresh.begin ();
 			auto added = session.new_audio_track (1, 2, nullptr, 1, "Take", PresentationInfo::max_order, Normal, false);
 			if (added.size () != 1) throw std::runtime_error ("cannot create track");
+			fresh.remember (added.front ());
 			capture = added.front ();
 			tracks = session.get_tracks ();
 			connect_disk_track (added.front ());
@@ -677,7 +683,7 @@ void connect_click () {
 		}, "record arm timeout");
 		bool const stop_at_end = Config->get_stop_at_session_end ();
 		if (!prepare_recovery ()) {
-			reject_take_start (was_clean, added_click, stop_at_end, "record_journal_failed");
+			reject_take_start (fresh, was_clean, added_click, stop_at_end, "record_journal_failed");
 		}
 		take_begin.read ();
 		native_audio.recording.store (true);
@@ -686,7 +692,7 @@ void connect_click () {
 		                      record_lead ? session.try_preroll_record_trim_with_pending (start, record_lead) :
 		                      session.try_enable_record_with_pending ();
 		if (!armed_ok) {
-			reject_take_start (was_clean, added_click, stop_at_end, "record_checkpoint_failed");
+			reject_take_start (fresh, was_clean, added_click, stop_at_end, "record_checkpoint_failed");
 		}
 		if (counting || record_lead) {
 			// Lead-in requests already scheduled transport after the checkpoint.
