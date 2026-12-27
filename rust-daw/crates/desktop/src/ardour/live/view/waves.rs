@@ -664,7 +664,7 @@ impl Pool {
             !matches!(e.projection, Projection::Deferred)
                 && (e.grid == grid
                     || (!matches!(e.projection, Projection::Ready(Err(_)))
-                        && e.grid.same_columns(grid)))
+                        && e.grid.same_projection(grid)))
                 && e.rate == rate
                 && e.source.file == source.file
                 && e.source.channel == source.channel

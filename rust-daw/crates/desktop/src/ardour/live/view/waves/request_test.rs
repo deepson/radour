@@ -144,3 +144,66 @@ fn late_zoom_reply_cannot_replace_the_new_phase_or_drop_its_preview() {
     assert_eq!(exact.len(), 201);
     assert_eq!(e.grid, grid(26));
 }
+
+#[test]
+fn overview_and_sample_trace_survive_repeated_zoom_on_antiphase_fades() {
+    let (_dir, j, samples) = tests::file(2051);
+    let shape = Arc::new(projection_test::shape(2048));
+    let scalar: Vec<_> = samples[3..]
+        .iter()
+        .enumerate()
+        .map(|(i, v)| v * shape.factor(i as i64, 2048))
+        .collect();
+    let (mut pool, rx, tx) = manual_pool();
+    let mut checked = 0;
+    let mut max_error = 0.0_f32;
+    for _ in 0..6 {
+        for (start, span, width) in [
+            (0, 2048, 311),
+            (0, 2048, 2061),
+            (0, 2048, 3840),
+            (2048, 4096, 622),
+        ] {
+            let grid = Grid::crop(start, 2048, 3, span, width).unwrap();
+            pool.entries.clear(); // simulate leaving the editor for several frames
+            for channel in 0..2 {
+                let key = (j.key.0.clone(), channel);
+                let mut src = j.source.clone();
+                src.channel = channel as u16;
+                pool.request(&key, &key, &src, (j.rate, Some(shape.clone())), grid, None);
+                if let Ok(job) = rx.try_recv() {
+                    finish(job, &tx, &mut pool);
+                }
+                let data = pool.entries[&key].result().unwrap().as_ref().unwrap();
+                assert_eq!(data.len(), if grid.trace() { 2048 } else { 311 });
+                for (i, c) in data.iter().enumerate() {
+                    let range = if grid.trace() {
+                        i..i + 1
+                    } else {
+                        (i * 2048).div_ceil(311)..((i + 1) * 2048).div_ceil(311)
+                    };
+                    let values = &scalar[range];
+                    let lo = values.iter().copied().fold(f32::INFINITY, f32::min);
+                    let hi = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                    let rms = (values.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>()
+                        / values.len() as f64)
+                        .sqrt() as f32;
+                    assert_eq!(
+                        (c.lo, c.hi),
+                        if channel == 0 { (lo, hi) } else { (-hi, -lo) }
+                    );
+                    assert!(c.rms.is_finite());
+                    max_error = max_error.max((rms - c.rms).abs());
+                    checked += 1;
+                }
+            }
+        }
+    }
+    eprintln!(
+        "checked={checked} max_rms_error={max_error} jobs={}",
+        pool.submitted
+    );
+    assert!(max_error <= 1e-7);
+    assert_eq!(pool.submitted, 4);
+    assert_eq!(pool.overviews.exact, 44);
+}
