@@ -211,8 +211,8 @@ impl Surface {
                 ),
                 (
                     "music.notes",
-                    "Atomically change, copy or remove notes in one linked clip. Use exact [tick,key,length,velocity,channel,release] rows from music.snapshot for before. Supply one after row per note in the same order, preserving release velocity. For remove send an empty after array. For voicing replace one single-channel chord (1..16 pitches within 15 ticks of the new attack), preserving release velocity at common pitches. Reject overlaps and stale notes.",
-                    json!({"clip":id,"mode":{"type":"string","enum":["change","copy","remove","voicing"]},"before":chord(1),"after":chord(0)}),
+                    "Atomically insert, change, copy or remove notes in one linked clip. For insert use empty before and 1..1024 new after rows. Use exact [tick,key,length,velocity,channel,release] rows from music.snapshot for before. Supply one after row per note in the same order, preserving release velocity. For remove send an empty after array. For voicing replace one single-channel chord (1..16 pitches within 15 ticks of the new attack), preserving release velocity at common pitches. Reject overlaps and stale notes.",
+                    json!({"clip":id,"mode":{"type":"string","enum":["change","copy","remove","voicing","insert"]},"before":chord(0),"after":chord(0)}),
                 ),
                 (
                     "music.add",
@@ -1564,6 +1564,11 @@ impl Surface {
                     json!({}),
                 ),
                 (
+                    "workspace.step_entry",
+                    "At rest in F8, configure step entry for the current clip's first MIDI input. Tick is clip relative. To rest, tie the previous step, advance to the next bar or stop, repeat the current settings from workspace.status.piano.step_entry. Chords commit on the final release. No transport recording.",
+                    json!({"clip":id,"action":{"type":"string","enum":["configure","rest","tie","bar","stop"]},"tick":int(0,1_000_000_000),"denominator":{"type":"integer","enum":[1,2,4,8,16,32,64]},"shape":{"type":"string","enum":["straight","dotted","triplet"]},"chord":{"type":"boolean"}}),
+                ),
+                (
                     "workspace.piano_selection",
                     "Select exact note rows in the current piano roll clip, without changing MIDI. An empty list clears selection. Open the pitch and rhythm inspector with tools.",
                     json!({"clip":id,"notes":chord(0),"tools":{"type":"boolean"}}),
@@ -2311,7 +2316,7 @@ mod live_catalog {
     #[test]
     fn no_remote_arming_and_strict_live_values() {
         let tools = Surface::Live.catalog();
-        assert_eq!(tools.len(), 388);
+        assert_eq!(tools.len(), 389);
         let bits = json!({"type":"integer","enum":[16,24,32]});
         assert!(Tool::valid_field(&bits, &json!(24)));
         for invalid in [json!(17), json!("24"), json!(24.5)] {
@@ -2345,6 +2350,18 @@ mod live_catalog {
                 .is_ok()
         );
         assert!(chase.validate(&json!({"route":"42","enabled":1})).is_err());
+        let entry = get("workspace.step_entry");
+        let mut settings = json!({"clip":"42","action":"configure","tick":0,
+            "denominator":8,"shape":"triplet","chord":false});
+        assert!(entry.validate(&settings).is_ok());
+        settings["denominator"] = json!(7);
+        assert!(entry.validate(&settings).is_err());
+        assert!(
+            get("music.notes")
+                .validate(&json!({"clip":"42","mode":"insert",
+            "before":[],"after":[[0,60,480,100,1,55]]}))
+                .is_ok()
+        );
         let mpe = get("music.mpe");
         let row = json!({"clip":"2","zone":"lower","mode":"insert","before":[],"after":[[0,60,480,100,1,55]]});
         assert!(mpe.validate(&row).is_ok());

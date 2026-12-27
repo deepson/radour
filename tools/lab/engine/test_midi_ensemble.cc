@@ -31,6 +31,7 @@ constexpr Event score[]={
 struct Received {uint64_t time;uint8_t status,one,two;};
 std::array<Received,8192> received;
 std::atomic<unsigned> count {0},sent {0};
+std::atomic<bool> manual {false};
 uint64_t frame=0, start=0;
 
 int process (jack_nframes_t n,void*) {
@@ -40,6 +41,7 @@ int process (jack_nframes_t n,void*) {
         jack_midi_clear_buffer (send[j]);
     }
     auto trigger=jack_port_get_buffer (sync_in,n);
+    if (!start && manual.exchange (false)) start=frame+6000;
     if (!start) for (uint32_t j=0;j<jack_midi_get_event_count (trigger);++j) {
         jack_midi_event_t e;
         if (!jack_midi_event_get (&e,trigger,j) && e.size==3 && (e.buffer[0]&0xf0)==0x90 && e.buffer[2]) {
@@ -83,7 +85,10 @@ int main () {
     if (!sync_in || !listen || jack_set_process_callback (c,process,nullptr) || jack_activate (c)) return 4;
     std::puts ("ready");
     std::fflush (stdout);
-    while (std::getchar ()=='p') {
+    for (;;) {
+        int command=std::getchar ();
+        if (command=='s') {manual.store (true);continue;}
+        if (command!='p') break;
         unsigned n=count.load (std::memory_order_acquire);
         std::printf ("[%u",sent.load ());
         for (unsigned j=0;j<n;++j) {

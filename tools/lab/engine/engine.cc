@@ -1528,6 +1528,7 @@ public:
 			ops.push_back ("music.edit");
 			ops.push_back ("location.midi_scene");
 			ops.push_back ("music.expression");
+			ops.push_back ("music.note_insert");
 			ops.push_back ("music.mpe");
 			ops.push_back ("music.mpe_quantize");
 			ops.push_back ("music.program");

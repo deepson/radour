@@ -859,6 +859,9 @@ impl Live {
             self.closing || self.failed,
             &self.tx,
         );
+        if self.poll_steps() {
+            cx.notify();
+        }
         self.midi_log.sync(
             cx,
             self.state.as_deref(),

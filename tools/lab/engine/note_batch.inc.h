@@ -20,7 +20,7 @@ void note_batch (Json const& a, std::shared_ptr<MidiRegion> const& clip, uint64_
     auto const& after = quantize ? before : a["after"];
     bool const copy = !quantize && a["mode"]=="copy", remove = !quantize && a["mode"]=="remove";
     bool const voicing = !quantize && !mpe && a["mode"]=="voicing";
-    bool const insert = mpe && !quantize && a["mode"]=="insert";
+    bool const insert = !quantize && a["mode"]=="insert";
     require (before.is_array () && after.is_array (), "invalid_notes");
     if (insert) {
         require (before.empty () && !after.empty () && after.size ()<=1024, "invalid_notes");
