@@ -15,6 +15,7 @@ pub(super) struct Tile {
     pub a: i64,
     pub b: i64,
     clip: usize,
+    revision: u64,
 }
 
 impl Tile {
@@ -28,10 +29,20 @@ struct Entry {
     at: i64,
     clip: usize,
     image: Option<Image>,
+    // Retry a failed visible decode once, after filling the other cells.
+    retry: bool,
+}
+
+impl Entry {
+    fn matches(&self, tile: Tile) -> bool {
+        self.clip == tile.clip && self.at == tile.at()
+    }
 }
 
 #[derive(Default)]
 pub(super) struct Strip {
+    revision: u64,
+    cuts: Vec<i64>,
     visible: Vec<Tile>,
     entries: VecDeque<Entry>,
     discarded: Vec<Image>,
@@ -41,6 +52,8 @@ pub(super) struct Strip {
 
 impl Strip {
     pub fn reset(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        self.cuts.clear();
         self.discarded
             .extend(self.entries.drain(..).filter_map(|e| e.image));
         self.visible.clear();
@@ -56,6 +69,18 @@ impl Strip {
         }
     }
     pub fn accept(&mut self, tile: Tile, image: Option<Image>) {
+        // A seek or zoom changes demand but not the source. Only an edit
+        // or a new timebase invalidates an in-flight reply.
+        if tile.revision != self.revision {
+            return;
+        }
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.matches(tile)) {
+            if entry.image.is_none() {
+                entry.image = image;
+                entry.retry = false;
+            }
+            return;
+        }
         if self.entries.len() >= CACHE
             && let Some(old) = self.entries.pop_front().and_then(|e| e.image)
         {
@@ -64,19 +89,30 @@ impl Strip {
         self.entries.push_back(Entry {
             at: tile.at(),
             clip: tile.clip,
+            retry: image.is_none(),
             image,
         });
     }
     fn lookup(&self, t: Tile) -> Option<&Entry> {
         // Temporary coverage during a zoom or at the loading edge of a pan.
         // Never paint a different edit or a distant frame after a seek.
-        self.entries
-            .iter()
-            .rev()
-            .filter(|e| {
-                e.clip == t.clip && e.image.is_some() && e.at.abs_diff(t.at()) <= (t.b - t.a) as u64
-            })
-            .min_by_key(|e| e.at.abs_diff(t.at()))
+        let at = t.at();
+        let mut best = None;
+        for entry in self.entries.iter().filter(|e| e.clip == t.clip) {
+            if entry.at == at && !entry.retry {
+                // In particular, never leave a borrowed neighbour on screen
+                // indefinitely once the decoder has exhausted its retries.
+                return entry.image.is_some().then_some(entry);
+            }
+            let distance = entry.at.abs_diff(at);
+            if entry.image.is_some()
+                && distance <= (t.b - t.a) as u64
+                && best.is_none_or(|(key, _)| (distance, entry.at) < key)
+            {
+                best = Some(((distance, entry.at), entry));
+            }
+        }
+        best.map(|(_, entry)| entry)
     }
     pub fn frames(&self) -> impl Iterator<Item = (i64, i64, Option<&Image>)> {
         self.visible.iter().map(|&tile| {
@@ -90,23 +126,26 @@ impl Strip {
     pub fn count(&self) -> usize {
         self.visible
             .iter()
-            .filter(|t| {
+            .filter(|&&t| {
                 self.entries
                     .iter()
-                    .any(|e| e.at == t.at() && e.image.is_some())
+                    .any(|e| e.matches(t) && e.image.is_some())
             })
             .count()
     }
     pub fn plan(&mut self, cuts: &[i64], start: i64, span: i64) -> Option<Tile> {
+        if self.cuts != cuts {
+            self.reset();
+            self.cuts.extend_from_slice(cuts);
+        }
         if start != self.previous_start {
             self.forward = start > self.previous_start;
         }
         self.previous_start = start;
         let end = start.saturating_add(span);
-        let mut next = None;
         self.visible.clear();
         let mut ahead = Vec::new();
-        for t in grid(cuts, start, span) {
+        for t in grid(cuts, start, span, self.revision) {
             if t.a < end && t.b > start {
                 self.visible.push(t);
             } else {
@@ -122,25 +161,40 @@ impl Strip {
                 right != self.forward,
             )
         });
-        for &t in self.visible.iter().chain(&ahead) {
-            if let Some(i) = self
-                .entries
-                .iter()
-                .position(|e| e.at == t.at() && e.clip == t.clip)
-            {
-                let item = self.entries.remove(i).unwrap();
+        // A failure is scoped to this visit. A seek away and back can
+        // recover a decoder, while a permanently bad frame cannot spin.
+        self.entries.retain(|e| {
+            e.image.is_some() || self.visible.iter().chain(&ahead).any(|&t| e.matches(t))
+        });
+        let mut blank = None;
+        let mut refine = None;
+        let mut retry = None;
+        let mut prefetch = None;
+        for (i, &t) in self.visible.iter().chain(&ahead).enumerate() {
+            let visible = i < self.visible.len();
+            if let Some(index) = self.entries.iter().position(|e| e.matches(t)) {
+                let item = self.entries.remove(index).unwrap();
+                if item.retry && visible {
+                    retry.get_or_insert(t);
+                }
                 self.entries.push_back(item);
-            } else if next.is_none() {
-                next = Some(t);
+            } else if !visible {
+                prefetch.get_or_insert(t);
+            } else if blank.is_none() {
+                if self.lookup(t).is_none() {
+                    blank = Some(t);
+                } else {
+                    refine.get_or_insert(t);
+                }
             }
         }
-        next
+        blank.or(refine).or(retry).or(prefetch)
     }
 }
 
 // Bound work even for a timeline with thousands of short cuts. A tile is
 // clipped at edit boundaries, never at the scrolling viewport boundary.
-fn grid(cuts: &[i64], start: i64, span: i64) -> Vec<Tile> {
+fn grid(cuts: &[i64], start: i64, span: i64, revision: u64) -> Vec<Tile> {
     let Some(&duration) = cuts.last() else {
         return vec![];
     };
@@ -157,6 +211,7 @@ fn grid(cuts: &[i64], start: i64, span: i64) -> Vec<Tile> {
                 a: if i == 0 { 0 } else { cuts[i - 1] },
                 b,
                 clip: i,
+                revision,
             })
             .filter(|t| t.b > t.a)
             .collect();
@@ -208,6 +263,7 @@ fn grid(cuts: &[i64], start: i64, span: i64) -> Vec<Tile> {
                     a: left,
                     b: right,
                     clip: i,
+                    revision,
                 });
             }
         }
@@ -233,6 +289,115 @@ mod tests {
         }
         panic!("no convergence");
     }
+    #[test]
+    fn old_reply_after_reset_is_not_a_thumbnail_of_the_new_cut() {
+        let mut s = Strip::default();
+        let tile = s.plan(&[4000], 0, 800).unwrap();
+        s.reset();
+        let current = s.plan(&[4000], 0, 800).unwrap();
+        assert_eq!(current.at(), tile.at());
+        s.accept(tile, Some(frame()));
+        assert_eq!(s.count(), 0);
+        assert!(s.frames().all(|(_, _, img)| img.is_none()));
+        s.accept(current, Some(frame()));
+        assert_eq!(s.count(), 1);
+    }
+
+    #[test]
+    fn a_transient_error_does_not_leave_a_neighbour_in_place_forever() {
+        let mut s = Strip::default();
+        let tile = s.plan(&[4000], 0, 800).unwrap();
+        s.accept(tile, None);
+        let next = s.plan(&[4000], 0, 800).unwrap();
+        assert_ne!(next.at(), tile.at());
+        s.accept(next, Some(frame()));
+        warm(&mut s, &[4000], 0, 800);
+        assert_eq!(s.count(), VISIBLE);
+        assert!(s.frames().all(|(_, _, img)| img.is_some()));
+    }
+
+    #[test]
+    fn a_bad_frame_stops_retrying_until_it_leaves_the_window() {
+        let mut s = Strip::default();
+        let mut failures = 0;
+        for _ in 0..CACHE {
+            let Some(tile) = s.plan(&[10000], 0, 800) else {
+                break;
+            };
+            if tile.a == 0 {
+                failures += 1;
+                s.accept(tile, None);
+            } else {
+                s.accept(tile, Some(frame()));
+            }
+        }
+        assert_eq!(failures, 2);
+        assert!(s.plan(&[10000], 0, 800).is_none());
+        assert_eq!(s.count(), VISIBLE - 1);
+        assert!(s.frames().next().unwrap().2.is_none());
+        warm(&mut s, &[10000], 5000, 800);
+        warm(&mut s, &[10000], 0, 800);
+        assert_eq!(s.count(), VISIBLE);
+    }
+
+    #[test]
+    fn a_late_reply_is_reusable_when_seeking_back() {
+        let mut s = Strip::default();
+        let cuts = [117, 2200, 10000];
+        let late = s.plan(&cuts, 0, 800).unwrap();
+        let img = frame();
+        s.plan(&cuts, 7200, 1600);
+        s.accept(late, Some(img.clone()));
+        assert!(s.frames().all(|(_, _, frame)| frame.is_none()));
+        s.plan(&cuts, 0, 800);
+        assert_eq!(s.count(), 1);
+        assert!(Arc::ptr_eq(s.frames().next().unwrap().2.unwrap(), &img));
+    }
+
+    #[test]
+    fn moving_a_cut_cannot_count_or_paint_a_frame_from_the_old_grid() {
+        let mut s = Strip::default();
+        warm(&mut s, &[4000], 0, 800);
+        s.plan(&[100, 4000], 0, 800);
+        assert_eq!(s.count(), 0);
+        assert!(s.frames().all(|(_, _, img)| img.is_none()));
+    }
+
+    #[test]
+    fn panning_does_not_flip_an_equidistant_preview_with_lru_order() {
+        let mut s = Strip::default();
+        let cuts = [4000];
+        s.plan(&cuts, 0, 800);
+        s.accept(s.visible[0], Some(frame()));
+        s.accept(s.visible[2], Some(frame()));
+        let before = s.frames().nth(1).unwrap().2.unwrap().clone();
+        s.plan(&cuts, 100, 800);
+        let (a, _, after) = s.frames().next().unwrap();
+        assert_eq!(a, 100);
+        assert!(Arc::ptr_eq(&before, after.unwrap()));
+    }
+
+    #[test]
+    fn fill_a_blank_before_refining_adjacent_coverage() {
+        let mut s = Strip::default();
+        warm(&mut s, &[4000], 0, 800);
+        let next = s.plan(&[4000], 700, 800).unwrap();
+        assert!(s.lookup(next).is_none());
+        assert_eq!(next.a, 1100);
+    }
+
+    #[test]
+    fn a_duplicate_reply_cannot_evict_or_replace_an_exact_image() {
+        let mut s = Strip::default();
+        let tile = s.plan(&[4000], 0, 800).unwrap();
+        let first = frame();
+        s.accept(tile, Some(first.clone()));
+        s.accept(tile, Some(frame()));
+        s.accept(tile, None);
+        assert_eq!(s.entries.len(), 1);
+        assert!(Arc::ptr_eq(s.frames().next().unwrap().2.unwrap(), &first));
+    }
+
     #[test]
     fn pan_keeps_the_same_frames_including_both_margins() {
         let mut strip = Strip::default();
@@ -278,7 +443,7 @@ mod tests {
         for n in [1, 2, 7, 9, 20, 1100] {
             let cuts: Vec<_> = (1..=n).map(|i| i * 137).collect();
             for start in [0, 1, 100, 137, 158, 5000] {
-                let slots = grid(&cuts, start, 2000);
+                let slots = grid(&cuts, start, 2000, 0);
                 assert!(slots.len() < CACHE);
                 for t in slots {
                     assert!(t.a >= 0 && t.a < t.b && t.b <= cuts[t.clip]);
@@ -286,7 +451,7 @@ mod tests {
                 }
             }
         }
-        let slots = grid(&[100, 160, 260, 320], 0, 400);
+        let slots = grid(&[100, 160, 260, 320], 0, 400, 0);
         assert!(slots.windows(2).all(|p| p[0].b == p[1].a));
         assert_eq!(slots[7].b, 320);
     }
