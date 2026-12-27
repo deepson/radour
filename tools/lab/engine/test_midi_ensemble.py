@@ -165,7 +165,7 @@ def exercise(call,key,control,wait_view,wait_for,children,click,width,app,launch
     print("PASS three JACK inputs, two recorded channels, expression, undo/redo, playback bytes and Lua reopen",flush=True)
 
 
-def gtk_replay(saved,children,key,control,click,shot,events,music_since,verify,destination="Trio:monitor",test_input=None):
+def gtk_replay(saved,children,key,control,click,shot,events,music_since,verify,destination="Trio:monitor",test_input=None,restore_scene=False):
     # Separate local GTK profile, same virtual server and unmodified session.
     home=Path("/test/gtk-home")
     config=home/".config/dawlab9"
@@ -180,7 +180,10 @@ active="1" use-buffered-io="0" midi-option="" lru="1"><MIDIDevices/></State>
 </EngineStates></AudioMIDISetup></Extra></Ardour>""")
     env=dict(os.environ,HOME=str(home),GDK_BACKEND="x11",ARDOUR_BACKEND_PATH="/gtk/lib/ardour9/backends",
              LV2_PATH="/gtk/lib/ardour9/LV2")
-    gtk=sp.Popen(["/gtk/start.sh","-a","-n","-P","-c","isolated-frontend",saved.absolute()],env=env)
+    # -P suppresses even saved internal links. Restore only in the
+    # dedicated scene test on the isolated private JACK server.
+    opts=[] if restore_scene else ["-P"]
+    gtk=sp.Popen(["/gtk/start.sh","-a","-n",*opts,"-c","isolated-frontend",saved.absolute()],env=env)
     children.append(gtk)
     for _ in range(55):
         time.sleep(.25)
@@ -192,6 +195,13 @@ active="1" use-buffered-io="0" midi-option="" lru="1"><MIDIDevices/></State>
     shot("ensemble-gtk")
     assert port,ports[:10]
     assert "/gtk/lib/ardour9/libardour.so" in Path(f"/proc/{gtk.pid}/maps").read_text()
+    if restore_scene:
+        connections=sp.check_output(["jack_lsp","-c"],text=True,timeout=5).splitlines()
+        source,=[p for p in connections if p.endswith(":Scene out") and not p[0].isspace()]
+        target=port.split(":")[0]+":Piano/midi_in 1"
+        i=connections.index(source)
+        print("RESULT restored scene source",connections[i:i+2],flush=True)
+        assert connections[i+1].strip()==target,connections[i:i+3]
     sp.run(["jack_connect",port,destination],timeout=5,check=True)
     # Xvfb has no window manager. The last GPUI close left the pointer
     # outside the smaller GTK window. Return it to the blank toolbar.

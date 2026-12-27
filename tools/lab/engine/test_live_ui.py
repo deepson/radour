@@ -4650,6 +4650,11 @@ def test_window():
                     assert script.wait(timeout=15)==0
                     print("PASS reopened recorded automation, Lua touch and cancel",flush=True)
                     return
+                if os.getenv("MIDI_SCENES")=="1":
+                    from runpy import run_path
+                    run_path("/midi_scenes.py")["exercise"](
+                        call,invoke,key,wait_view,wait_for,children,click,width,app,launch,references,shot,control)
+                    return
                 if os.getenv("MIDI_SYSEX")=="1":
                     from runpy import run_path
                     run_path("/midi_sysex.py")["exercise"](
@@ -17404,9 +17409,10 @@ def run():
     parser.add_argument("--fader-pass",action="store_true")
     parser.add_argument("--midi-grid",action="store_true")
     parser.add_argument("--midi-return",action="store_true")
+    parser.add_argument("--midi-scenes",action="store_true",help="MIDI-08 marker editing, locate and native Scene out")
     parser.add_argument("--midi-sysex",action="store_true",help="MIDI-07 private SysEx capture, wire replay and trace filters")
     parser.add_argument("--midi-chase",action="store_true",help="MIDI-04 locate with active notes, sustain and Panic")
-    parser.add_argument("--midi-gtk",type=Path,help="Studio test prefix for an independent GTK replay of --midi-ensemble or --midi-sysex")
+    parser.add_argument("--midi-gtk",type=Path,help="Studio test prefix for an independent GTK replay of --midi-ensemble, --midi-sysex or --midi-scenes")
     parser.add_argument("--note-inspector",action="store_true",help="ROLL-04/05/07 note list, velocity ramp, strum and transforms")
     parser.add_argument("--mpe",action="store_true",help="MPE voice editing, channel picker, SMF and Lua")
     parser.add_argument("--midi-ensemble",action="store_true",help="MIDI-01/02 three JACK inputs, native channel filters and replay")
@@ -17530,13 +17536,13 @@ def run():
         if not args.workspace or not args.launcher or args.dpi!=2:
             parser.error("--key-ports requires --workspace --launcher --dpi 2")
         args.parity=True
-    wire_cases=[name for name in ("midi_sysex","midi_chase","midi_ensemble") if getattr(args,name)]
+    wire_cases=[name for name in ("midi_sysex","midi_chase","midi_ensemble","midi_scenes") if getattr(args,name)]
     if wire_cases:
         if not (args.workspace and args.launcher and args.dpi==2) or args.capture_run or len(wire_cases)>1:
             parser.error("Choose one MIDI wire test and --workspace --launcher --dpi 2")
         args.parity=True
-    if args.midi_gtk and not (args.midi_ensemble or args.midi_sysex):
-        parser.error("--midi-gtk requires --midi-ensemble or --midi-sysex")
+    if args.midi_gtk and not (args.midi_ensemble or args.midi_sysex or args.midi_scenes):
+        parser.error("--midi-gtk requires --midi-ensemble, --midi-sysex or --midi-scenes")
     if args.note_inspector:
         if not (args.workspace and args.launcher and args.dpi==2) or args.capture_run:
             parser.error("--note-inspector requires independent --workspace --launcher --dpi 2")
@@ -17655,7 +17661,7 @@ def run():
                     "--ro-bind",Path(__file__).with_name("test_"+scenario+".py").resolve(),"/"+scenario+".py",
                     "--setenv",scenario.upper(),"1"]
             if args.midi_gtk:
-                if args.midi_sysex:
+                if args.midi_sysex or args.midi_scenes:
                     cmd+=["--ro-bind",Path(__file__).with_name("test_midi_ensemble.py").resolve(),"/midi_ensemble.py"]
                 studio=args.midi_gtk.resolve(strict=True)
                 backends="lib/ardour9/backends"

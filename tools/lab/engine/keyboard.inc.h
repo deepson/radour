@@ -5,6 +5,7 @@
 // The GUI never calls a MidiPort. One owner writes to AsyncMIDIPort, one
 // parser supplies a preallocated trace ring. Formatting stays off the graph.
 static constexpr char const* virtual_port = "x-virtual-keyboard";
+static constexpr char const* scene_port = "Scene out";
 struct MidiJournal {
     struct Entry {
         samplecnt_t stamp;
@@ -151,19 +152,27 @@ Json play_keys (Json const& a) {
     for (auto const& e:batch) keyboard_send (e);
     return true;
 }
-void link_keyboard (std::shared_ptr<Route> const& target,uint32_t ch,bool enable,uint64_t& revision) {
-    require (requested_scene<0 && !capture && stopped () && target->n_inputs ().n_midi ()>ch,"invalid_keyboard_link");
-    auto src=session.vkbd_output_port ();
+// These two session-owned MIDI sources are not JACK clients. Keep their
+// links in the session and in undo history, without changing monitoring.
+void link_midi_source (std::shared_ptr<Route> const& target,uint32_t ch,bool scene,bool enable,uint64_t& revision) {
+    require (requested_scene<0 && !capture && stopped () && target->n_inputs ().n_midi ()>ch,
+             scene ? "invalid_scene_link" : "invalid_keyboard_link");
+    auto src=scene ? session.scene_output_port () : session.vkbd_output_port ();
+    require (bool (src),"invalid_port");
     auto dst=target->input ()->ports ()->port (DataType::MIDI,ch);
-    edit ({[this,target,ch] (double v) {
+    bool before=dst->connected_to (src.get ());
+    if (before==enable) return;
+    edit ({[this,id=target->id (),ch,scene] (double v) {
         require (stopped () && !capture && !holding_keys (),"release_keys");
-        require (ch<target->n_inputs ().n_midi (),"invalid_port");
-        auto src=session.vkbd_output_port ();
+        auto target=session.route_by_id (id);
+        auto src=scene ? session.scene_output_port () : session.vkbd_output_port ();
+        require (src && target && ch<target->n_inputs ().n_midi (),"invalid_port");
         auto io=target->input ();
         auto dst=io->ports ()->port (DataType::MIDI,ch);
         if (dst->connected_to (src.get ())==bool (v)) return;
-        require ((v?io->connect (dst,virtual_port):io->disconnect (dst,virtual_port))==0,"patch_failed");
-        owner.await ([&] {return dst->connected_to (src.get ())==bool (v);},"keyboard connection timeout");
+        auto name=scene ? scene_port : virtual_port;
+        require ((v?io->connect (dst,name):io->disconnect (dst,name))==0,"patch_failed");
+        owner.await ([&] {return dst->connected_to (src.get ())==bool (v);},"MIDI connection timeout");
         session.set_dirty ();
-    },double (dst->connected_to (src.get ())),double (enable)},revision);
+    },double (before),double (enable)},revision);
 }

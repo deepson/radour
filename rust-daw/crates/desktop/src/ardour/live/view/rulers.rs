@@ -3376,6 +3376,7 @@ mod tests {
             frame: 110400,
             source: Some((
                 Marker {
+                    midi_scene: None,
                     cd_info: None,
                     bbt: None,
                     end_bbt: None,

@@ -41,7 +41,7 @@ void device_bundle (Strip const& r, Json const& a, uint64_t& revision) {
     for (auto const& p:a["ports"]) {
         require (p.is_string (),"invalid_port");
         auto name=p.get<std::string> ();
-        require (name.size ()<=1024 && name!=virtual_port && !session.engine ().port_is_mine (name) &&
+        require (name.size ()<=1024 && name!=virtual_port && name!=scene_port && !session.engine ().port_is_mine (name) &&
                  available.erase (name)==1,"port_unavailable");
         auto local=io->ports ()->port (type,ch);
         if (!processor && enable && type==DataType::AUDIO)

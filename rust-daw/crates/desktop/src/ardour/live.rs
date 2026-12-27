@@ -1458,6 +1458,7 @@ impl Desk {
                 | "location.section"
                 | "location.cd"
                 | "location.cue"
+                | "location.midi_scene"
                 | "location.add"
                 | "location.cd_text"
                 | "location.flag"
@@ -1767,6 +1768,8 @@ fn edit_hint(code: &str) -> Option<&'static str> {
             "Некоторые объекты изменены, транзакцию нельзя воспроизвести полностью"
         }
         "section_scene" => "Секцию с переключением сцены микшера скопировать нельзя",
+        "invalid_scene_link" => "Остановите транспорт и выберите вход MIDI для сцен",
+        "invalid_midi_scene" => "Сцену MIDI можно назначить на обычную метку позиции",
         "duplicate_marker" => "В этой позиции уже есть метка такого типа",
         "frozen_track" => "Сначала разморозьте дорожку через меню области или дорожки",
         "protected_track" => {

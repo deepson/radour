@@ -342,6 +342,7 @@ void change_meter (Strip const& r, Json const& a, uint64_t& revision) {
 // namespaces separate: port zero of an instrument can carry both types.
 using PatchMap = std::map<std::string,std::pair<std::string,uint32_t>>;
 struct Patches {
+    std::vector<uint32_t> scene_inputs;
     Json internal = Json::array (), from = Json::array (), to = Json::array ();
 };
 #include "io_plug.inc.h"
@@ -353,7 +354,10 @@ Patches connections (Strip const& r, DataType type, PatchMap const& inputs) cons
         for (auto const& name : names) {
             if (type==DataType::MIDI && (name==virtual_port || name==session.engine ().make_port_name_non_relative (virtual_port)))
                 result.from.push_back (Json::array ({ch,virtual_port}));
-            else if (name.find (':') != std::string::npos && !session.engine ().port_is_mine (name))
+            else if (type==DataType::MIDI && (name==scene_port || name==session.engine ().make_port_name_non_relative (scene_port))) {
+                result.from.push_back (Json::array ({ch,scene_port}));
+                result.scene_inputs.push_back (ch);
+            } else if (name.find (':') != std::string::npos && !session.engine ().port_is_mine (name))
                 result.from.push_back (Json::array ({ch,name}));
         }
     }
@@ -436,7 +440,7 @@ Json console () const {
             {"comment",r->comment ()}, {"color", r->presentation_info ().color () >> 8}, {"hidden", r->is_hidden ()}, {"active",r->active ()},
             {"port_hints",port_hints (r)},
             {"midi_filter",midi_filter_snapshot (r)},
-            {"midi_chase",midi_chase_snapshot (r)},
+            {"midi_chase",midi_chase_snapshot (r)}, {"scene_inputs",midi.scene_inputs},
             {"io_processors",points},{"external_in",audio.from}, {"external_out",audio.to}, {"patch",audio.internal},
             {"midi_external_in",midi.from}, {"midi_external_out",midi.to}, {"midi_patch",midi.internal},
             {"midi_inputs",r->n_inputs ().n_midi ()}, {"midi_outputs",r->n_outputs ().n_midi ()}, {"master", r->is_master ()}, {"bus", !std::dynamic_pointer_cast<Track> (r)},
@@ -616,6 +620,9 @@ Json console_inline (Json const& requests) {
 static bool configurable_location (Location* l) {
     if (!l) return false;
     auto f = l->flags () & ~Location::IsHidden;
+    if (f == (Location::IsMark | Location::IsScene)) {
+        return bool (std::dynamic_pointer_cast<MIDISceneChange> (l->scene_change ()));
+    }
     return f == Location::IsMark || f == Location::IsRangeMarker ||
            f == (Location::IsMark | Location::IsSection) ||
            f == (Location::IsMark | Location::IsCDMarker) ||
@@ -646,6 +653,9 @@ Json markers (bool ranges, bool hidden=false) const {
                      {"end", ranges ? loc->end_sample () : loc->start_sample ()},
                      {"kind",kind}, {"name", loc->name ()}, {"editable", ordinary_location (loc)},
                      {"configurable", configurable_location (loc)}, {"locked",loc->locked ()}, {"hidden",hidden}};
+        if (auto sc=std::dynamic_pointer_cast<MIDISceneChange> (loc->scene_change ())) {
+            item["midi_scene"]={{"channel",sc->channel ()},{"bank",sc->bank ()},{"program",sc->program ()}};
+        }
         if (loc->is_cd_marker ()) {
             auto& data = item["cd_info"] = Json::object ();
             for (auto k : {"isrc","performer","composer","scms","preemph"}) {
@@ -694,7 +704,7 @@ void location_edit (Json const& a, uint64_t& revision) {
             require (a.contains ("flag") && a.contains ("enabled") && a["enabled"].is_boolean (), "location_flag");
             if (a["flag"] == "cd" || a["flag"] == "section") {
                 const bool disc = a["flag"] == "cd";
-                require (ordinary_location (l) && !l->is_cue_marker () &&
+                require (ordinary_location (l) && !l->is_cue_marker () && !l->scene_change () &&
                          (disc ? !l->is_section () : l->is_mark () && !l->is_cd_marker ()), "location_kind");
                 const bool before = disc ? l->is_cd_marker () : l->is_section ();
                 const bool after = a["enabled"].get<bool> ();
@@ -773,6 +783,45 @@ void location_edit (Json const& a, uint64_t& revision) {
         require (ordinary_location (item), "protected_location");
         return item;
     };
+    if (op == "location.midi_scene") {
+        require (l && l->is_mark () && !l->is_section () && !l->is_cd_marker () &&
+                 !l->is_cue_marker (),"invalid_midi_scene");
+        auto number=[&] (char const* key,int lo,int hi) {
+            require (a.contains (key) && a[key].is_number_integer () &&
+                     a[key]>=lo && a[key]<=hi,"invalid_midi_scene");
+            return a[key].get<int> ();
+        };
+        int channel=number ("channel",0,15);
+        int bank=number ("bank",-1,16383);
+        int program=number ("program",-1,127);
+        auto before=std::dynamic_pointer_cast<MIDISceneChange> (l->scene_change ());
+        require (!l->scene_change () || before,"invalid_midi_scene");
+        std::shared_ptr<MIDISceneChange> after;
+        if (bank>=0 || program>=0) {
+            if (before) {
+                if (before->channel ()==channel && before->bank ()==bank && before->program ()==program) return;
+                // Keep the Ardour scene ID and colour. Replace the object
+                // instead of changing the one currently used by the RT reader.
+                std::unique_ptr<XMLNode> state (&before->get_state ());
+                after=std::make_shared<MIDISceneChange> (*state,0);
+                after->set_channel (channel);
+                after->set_bank (bank);
+                after->set_program (program);
+            } else {
+                after=std::make_shared<MIDISceneChange> (channel,bank,program);
+            }
+        } else if (!before) {
+            return;
+        }
+        edit ({[this,check,id=l->id (),before,after] (double v) {
+            require (stopped () && !capture && !armed (),"stop_first");
+            auto loc=check (id);
+            require (loc->is_mark () && !loc->is_section () && !loc->is_cd_marker () &&
+                     !loc->is_cue_marker (),"invalid_midi_scene");
+            loc->set_scene_change (v ? after : before);
+        },0,1},revision);
+        return;
+    }
     if (op == "location.rename") {
         auto before = l->name ();
         auto id = l->id ();
@@ -816,7 +865,9 @@ void location_edit (Json const& a, uint64_t& revision) {
             if (start == x && end == y) return;
             edit ({[this, check, id, x, y, start, end] (double v) {
                 auto item = check (id);
-                require (item->set (v ? start : x, v ? end : y) == 0, "location_move");
+                // set_start also refreshes MIDISceneChanger's time index.
+                if (item->is_scene ()) require (item->set_start (v ? start : x) == 0, "location_move");
+                else require (item->set (v ? start : x, v ? end : y) == 0, "location_move");
                 if (item->is_section ()) refresh_sections ();
                 session.set_dirty ();
             }, 0, 1}, revision);
@@ -1143,9 +1194,9 @@ void console_edit (Json const& a, uint64_t& revision) {
         return change_meter (r,a,revision);
     } else if (a["op"] == "console.send" || a["op"].get<std::string> ().rfind ("console.send_",0)==0) {
         return edit_aux (r,a,revision);
-    } else if (a["op"] == "console.keyboard_link") {
+    } else if (a["op"] == "console.keyboard_link" || a["op"] == "console.scene_link") {
         require (a.contains ("channel") && a["channel"].is_number_unsigned () && a["channel"]<256,"invalid_port");
-        return link_keyboard (r,a["channel"].get<uint32_t> (),flag (),revision);
+        return link_midi_source (r,a["channel"].get<uint32_t> (),a["op"]=="console.scene_link",flag (),revision);
     } else if (a["op"]=="device.input_bank" || a["op"]=="device.input_bank_checked") {
         return input_bank (r,a,revision);
     } else if (a["op"] == "device.patch" || a["op"] == "device.midi_patch") {
@@ -1160,8 +1211,8 @@ void console_edit (Json const& a, uint64_t& revision) {
         require (!r->is_master () && a["channel"] < (input ? r->n_inputs () : r->n_outputs ()).get (type), "invalid_port");
         auto src = io->ports ()->port (type,a["channel"].get<uint32_t> ());
         auto name = a["port"].get<std::string> ();
-        if (input && type==DataType::MIDI && name==virtual_port)
-            return link_keyboard (r,a["channel"].get<uint32_t> (),enable,revision);
+        if (input && type==DataType::MIDI && (name==virtual_port || name==scene_port))
+            return link_midi_source (r,a["channel"].get<uint32_t> (),name==scene_port,enable,revision);
         auto ports = physical (input,type);
         if (std::find (ports.begin (),ports.end (),name) == ports.end ())
             ports = app_ports (input, ports,type);
