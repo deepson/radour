@@ -137,6 +137,10 @@ void midi_regions (Fn fn) const {
 	}
 }
 
+static std::string midi_style (Evoral::ControlList::InterpolationStyle style) {
+    return style==AutomationList::Discrete ? "discrete" : style==AutomationList::Linear ? "linear" : "";
+}
+
 Json music () const {
 	using namespace Temporal;
 	auto map = TempoMap::use ();
@@ -176,15 +180,24 @@ Json music () const {
 				positions.push_back ({timepos_t::from_ticks (from).samples (),timepos_t::from_ticks (until).samples ()});
 			}
 		}
-		Json cc = Json::array (), expression = Json::array (), programs = Json::array ();
+		Json cc = Json::array (), expression = Json::array (), programs = Json::array (), interpolation = Json::array ();
 		for (auto const& item : model->controls ()) {
 			auto type = item.first.type ();
 			if (!item.second->list () || (type != MidiCCAutomation && type != MidiPitchBenderAutomation &&
 			    type != MidiChannelPressureAutomation && type != MidiNotePressureAutomation)) continue;
+			bool first=true;
 			for (auto const& point : item.second->list ()->events ()) {
 				auto tick = point->when.beats ().to_ticks () - offset;
 				if (tick < 0 || tick >= length) continue;
 				require (++total < 50000, "music_limit");
+				if (first) {
+					first=false;
+					auto kind=type==MidiCCAutomation ? "cc" : type==MidiPitchBenderAutomation ? "pitch"
+					        : type==MidiNotePressureAutomation ? "poly" : "pressure";
+					int number=type==MidiCCAutomation || type==MidiNotePressureAutomation ? int (item.first.id ()) : -1;
+					auto style=midi_style (clip->midi_source ()->interpolation_of (item.first));
+					if (!style.empty ()) interpolation.push_back ({kind,number,item.first.channel (),style});
+				}
 				if (type == MidiCCAutomation) {
 					cc.push_back ({tick, item.first.id (), int (point->value), item.first.channel ()});
 				} else {
@@ -220,7 +233,7 @@ Json music () const {
 		                  {"frame", clip->position_sample ()}, {"end_frame", clip->position_sample () + clip->length_samples ()},
 		                  {"start", clip->position ().beats ().to_ticks ()}, {"offset", offset},
 		                  {"length", length}, {"notes", notes}, {"note_frames", positions}, {"cc", cc}, {"expression", std::move (expression)},
-		                  {"programs", std::move (programs)}, {"pins", pins}, {"locked", clip->locked () || !clip->midi_source ()->writable ()},
+		                  {"interpolation", std::move (interpolation)}, {"programs", std::move (programs)}, {"pins", pins}, {"locked", clip->locked () || !clip->midi_source ()->writable ()},
 		                  {"outputs", track->output ()->n_ports ().n_audio ()}});
 	});
 	for (auto const& track : *tracks) {
@@ -528,6 +541,8 @@ void music_edit (Json const& a, uint64_t& revision) {
 	if (a["op"]=="music.sequence") return sequence (a, clip, revision);
 	if (a["op"]=="music.notes" || a["op"]=="music.quantize" || a["op"]=="music.mpe" || a["op"]=="music.mpe_quantize")
 		return note_batch (a,clip,revision);
+	if (a["op"]=="music.interpolation")
+		return edit_interpolation (clip,a,num ("channel",0,15),num ("number",-1,127),revision);
 	auto m = clip->model ();
 	auto offset = clip->start ().beats ().to_ticks ();
 	auto length = clip->length ().beats ().to_ticks ();

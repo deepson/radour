@@ -257,6 +257,12 @@ impl Surface {
                     json!({"clip":id,"channel":int(0,15),"tick":int(0,1000000000),"controller":int(0,119),"value":int(-1,127)}),
                 ),
                 (
+                    "music.interpolation",
+                    "Change how existing MIDI control points play between events on the whole linked source. Read clip.interpolation for [kind,number,channel,style]. Number is the controller for cc, the note for poly or -1 for pitch and pressure. Supply the current style as before. Requires stopped transport.",
+                    json!({"clip":id,"channel":int(0,15),"kind":{"type":"string","enum":["cc","pitch","poly","pressure"]},
+                           "number":int(-1,127),"before":{"type":"string","enum":["linear","discrete"]},"after":{"type":"string","enum":["linear","discrete"]}}),
+                ),
+                (
                     "music.expression",
                     "Write a point at a clip tick before the instrument. Use pitch (0..16383, center 8192) or pressure (0..127) with key=-1. For poly pressure use key=0..127 and value=0..127. Set value=-1 to delete. Channel 0..15. Linked repeats share the edit.",
                     json!({"clip":id,"channel":int(0,15),"tick":int(0,1000000000),
@@ -2345,7 +2351,7 @@ mod live_catalog {
     #[test]
     fn no_remote_arming_and_strict_live_values() {
         let tools = Surface::Live.catalog();
-        assert_eq!(tools.len(), 393);
+        assert_eq!(tools.len(), 394);
         let bits = json!({"type":"integer","enum":[16,24,32]});
         assert!(Tool::valid_field(&bits, &json!(24)));
         for invalid in [json!(17), json!("24"), json!(24.5)] {

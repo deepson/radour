@@ -58,7 +58,64 @@ struct Event {
     lsb: i64,
 }
 
+/// Clip a native controller curve at the visible grid edges. A step
+/// retains the previous value until the next event, even across a page.
+fn contour(points: &[Event], discrete: bool, range: std::ops::Range<i64>) -> Vec<(i64, f32)> {
+    let mut path = Vec::new();
+    if range.is_empty() {
+        return path;
+    }
+    let first = points
+        .partition_point(|p| p.tick < range.start)
+        .saturating_sub(1);
+    let Some(mut a) = points.get(first) else {
+        return path;
+    };
+    if a.tick >= range.end {
+        return path;
+    }
+    for b in &points[first + 1..] {
+        let start = a.tick.max(range.start);
+        let end = b.tick.min(range.end);
+        let value = |tick: i64| {
+            if discrete || b.tick == a.tick {
+                a.value as f32
+            } else {
+                a.value as f32
+                    + (b.value - a.value) as f32 * (tick - a.tick) as f32 / (b.tick - a.tick) as f32
+            }
+        };
+        if path.is_empty() {
+            path.push((start, value(start)));
+        }
+        path.push((end, value(end)));
+        if b.tick >= range.end {
+            return path;
+        }
+        if discrete || b.tick == a.tick {
+            path.push((b.tick, b.value as f32));
+        }
+        a = b;
+    }
+    if path.is_empty() {
+        path.push((a.tick.max(range.start), a.value as f32));
+    }
+    path.push((range.end, a.value as f32));
+    path
+}
+
 impl Lane {
+    fn discrete(self, clip: &Clip, channel: i64) -> Option<bool> {
+        let (_, _, _, style) = clip.interpolation.iter().find(|(kind, n, ch, _)| {
+            *ch == channel && self.tag() == kind && self.number().unwrap_or(-1) == *n
+        })?;
+        match style.as_str() {
+            "linear" => Some(false),
+            "discrete" => Some(true),
+            _ => None,
+        }
+    }
+
     fn tag(self) -> &'static str {
         match self {
             Self::Velocity => "velocity",
@@ -382,6 +439,10 @@ impl Live {
         let kind = self.roll.lanes.get(index);
         let extra = self.roll.lanes.extra.is_some();
         let tick = self.roll.visible(c).map_or(base, |n| n[0]);
+        let channel = channel(&self.roll, c);
+        let mode = kind.discrete(c, channel);
+        let id = c.id.clone();
+        let height = |normal| px(if mode.is_some() { 15. } else { normal });
         stack()
             .w(px(KEY))
             .h(px(64.))
@@ -398,7 +459,7 @@ impl Live {
                     move |v, _, _| v.open_event_editor(index, tick, None),
                 )
                 .text_size(px(11.))
-                .h(px(18.))
+                .h(height(18.))
                 .px_0(),
             )
             .child(
@@ -420,9 +481,18 @@ impl Live {
                     },
                 )
                 .px_0()
-                .h(px(23.))
+                .h(height(23.))
                 .text_size(px(11.)),
             )
+            .when_some(mode,|b,discrete|{
+                b.child(tool(cx,("lane-style",index),if discrete {"Ступени"}else{"Линия"},false,
+                    move |v,_,_|{
+                        let (before,after)=if discrete{("discrete","linear")}else{("linear","discrete")};
+                        v.send(Action::Music(json!({"op":"music.interpolation","clip":id,
+                            "channel":channel,"kind":kind.tag(),"number":kind.number().unwrap_or(-1),
+                            "before":before,"after":after})));
+                    }).px_0().h(height(15.)).text_size(px(11.)))
+            })
             .child(
                 tool(
                     cx,
@@ -449,7 +519,7 @@ impl Live {
                     },
                 )
                 .px_0()
-                .h(px(18.))
+                .h(height(18.))
                 .text_size(px(11.)),
             )
     }
@@ -468,7 +538,14 @@ impl Live {
         let base = grid.base;
         let length = c.length;
         let scale = grid.scale;
-        let points = Rc::new(kind.events(c, channel, base..base + 16 * step));
+        let range = base..(base + 16 * step).min(length);
+        let mut events = kind.events(c, channel, 0..length);
+        let curve = kind
+            .discrete(c, channel)
+            .map(|d| contour(&events, d, range.clone()))
+            .unwrap_or_default();
+        events.retain(|e| range.contains(&e.tick));
+        let points = Rc::new(events);
         let geometry = Rc::new(Cell::new(Bounds::default()));
         let target = geometry.clone();
         let paint = points.clone();
@@ -490,6 +567,24 @@ impl Live {
                             Bounds::new(point(b.left(), from), size(b.size.width, px(1.))),
                             rgb(0x73808a),
                         ));
+                    }
+                    if let Some((first, rest)) = curve.split_first() {
+                        let at = |&(tick, value): &(i64, f32)| {
+                            point(
+                                b.left() + px((tick - base) as f32 * scale),
+                                b.bottom()
+                                    - px(1.)
+                                    - (b.size.height - px(2.)) * (value / kind.max() as f32),
+                            )
+                        };
+                        let mut path = PathBuilder::stroke(px(1.25));
+                        path.move_to(at(first));
+                        for next in rest {
+                            path.line_to(at(next));
+                        }
+                        if let Ok(p) = path.build() {
+                            window.paint_path(p, rgb(color));
+                        }
                     }
                     for event in paint.iter() {
                         let x = b.left() + px((event.tick - base) as f32 * scale);
@@ -761,5 +856,30 @@ impl Live {
                 )
                 .child(actions),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Event, contour};
+    #[test]
+    fn native_interpolation_across_grid_edges() {
+        let point = |tick, value| Event {
+            tick,
+            value,
+            msb: 0,
+            lsb: 0,
+        };
+        let row = [point(12, 20), point(24, 56), point(36, 8)];
+        assert_eq!(
+            contour(&row, false, 16..30),
+            [(16, 32.), (24, 56.), (30, 32.)]
+        );
+        assert_eq!(
+            contour(&row, true, 16..30),
+            [(16, 20.), (24, 20.), (24, 56.), (30, 56.)]
+        );
+        assert_eq!(contour(&row, true, 40..50), [(40, 8.), (50, 8.)]);
+        assert!(contour(&row, false, 0..12).is_empty());
     }
 }

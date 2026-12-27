@@ -1555,6 +1555,7 @@ impl Desk {
                 | "music.meter"
                 | "music.cc"
                 | "music.expression"
+                | "music.interpolation"
                 | "music.program"
                 | "music.clock"
                 | "transport.record_mode"
@@ -1986,6 +1987,10 @@ fn edit_hint(code: &str) -> Option<&'static str> {
         "release_velocity" => "Сохраните исходную скорость отпускания ноты",
         "invalid_expression" => "Проверьте вид события MIDI, канал и номер ноты",
         "bank_requires_program" => "Укажите банк и программу вместе в выборе программы MIDI",
+        "midi_lane" => "Выберите полосу с событиями непрерывного контроллера или давления",
+        "midi_lane_changed" => {
+            "Способ воспроизведения уже изменился. Проверьте полосу и повторите выбор"
+        }
         "ambiguous_program" | "ambiguous_cc" => {
             "В этой точке несколько событий. Выберите другую позицию"
         }

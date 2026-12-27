@@ -360,6 +360,9 @@ pub struct Clip {
     #[serde(default)]
     pub note_frames: Vec<[i64; 2]>,
     pub cc: Vec<[i64; 4]>,
+    /// Kind, CC or pitch number (-1 for channel events), MIDI channel and source interpolation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interpolation: Vec<(String, i64, i64, String)>,
     /// Clip tick, kind (pitch/pressure/poly), value, MIDI channel and key (-1 for channel events).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub expression: Vec<(i64, String, i64, i64, i64)>,
@@ -1773,6 +1776,7 @@ impl Engine {
         if let Some(
             op @ ("location.midi_scene"
             | "music.expression"
+            | "music.interpolation"
             | "music.pattern_store"
             | "music.sequence"
             | "music.program"
@@ -2252,6 +2256,7 @@ fi
                 for op in [
                     "location.midi_scene",
                     "music.expression",
+                    "music.interpolation",
                     "music.pattern_store",
                     "music.sequence",
                     "music.program",
