@@ -116,6 +116,8 @@ def test_window():
         media = Path(os.environ["MEDIA"])
         launch = ["/workspace/run.sh","--gpui","--ardour","/test/Base/Base.ardour","--live",
                   "--video",str(media/"A.mp4"),"--subs","/test/A.ass","--append-video",str(media/"B.mp4"),"--append-subs","/test/B.srt"]
+    if os.getenv("REASONABLE")=="1":
+        launch=launch[:2]+["--new","Touch"]
     serial = 0
 
     def rpc(method, params, notify=False):
@@ -588,6 +590,11 @@ def test_window():
                 assert child.value
                 x.XMoveWindow(display,child,0,0)
                 x.XFlush(display)
+                if os.getenv("REASONABLE")=="1":
+                    from runpy import run_path
+                    run_path("/reasonable.py")["exercise"](
+                        call,invoke,key,control,view,wait_view,wait_for,children,click,width,app,launch,references,shot)
+                    return
                 call("transport.seek",frame=120000)
                 call("workspace.select",route=voice()["id"])
                 call("workspace.panel",panel="dialogue",enabled=False)
@@ -17982,8 +17989,9 @@ def run():
     parser.add_argument("--midi-scenes",action="store_true",help="MIDI-08 marker editing, locate and native Scene out")
     parser.add_argument("--midi-sysex",action="store_true",help="MIDI-07 private SysEx capture, wire replay and trace filters")
     parser.add_argument("--midi-chase",action="store_true",help="MIDI-04 locate with active notes, sustain and Panic")
-    parser.add_argument("--midi-gtk",type=Path,help="Studio test prefix for an independent GTK replay of --midi-ensemble, --midi-sysex, --midi-replace, --step-entry, --sequencer, --soundfont or --midi-scenes")
+    parser.add_argument("--midi-gtk",type=Path,help="Studio test prefix for an independent GTK replay of --midi-ensemble, --midi-sysex, --midi-replace, --step-entry, --sequencer, --soundfont, --reasonable or --midi-scenes")
     parser.add_argument("--note-inspector",action="store_true",help="ROLL-04/05/07 note list, velocity ramp, strum and transforms")
+    parser.add_argument("--reasonable",action="store_true",help="Blank project, ACE Reasonable Synth, velocity and CC64 with GTK playback")
     parser.add_argument("--soundfont",action="store_true",help="ACE Fluid Synth, local banks, MIDI programs and sixteen-channel playback")
     parser.add_argument("--sequencer",action="store_true",help="F8 session patterns, 16:15 cycles and independent MIDI sections")
     parser.add_argument("--step-entry",action="store_true",help="F8 step capture with virtual and external MIDI, triplets and chords")
@@ -18110,13 +18118,13 @@ def run():
         if not args.workspace or not args.launcher or args.dpi!=2:
             parser.error("--key-ports requires --workspace --launcher --dpi 2")
         args.parity=True
-    wire_cases=[name for name in ("midi_sysex","midi_chase","midi_ensemble","midi_scenes","midnam","midi_replace","step_entry","sequencer","soundfont") if getattr(args,name)]
+    wire_cases=[name for name in ("midi_sysex","midi_chase","midi_ensemble","midi_scenes","midnam","midi_replace","step_entry","sequencer","soundfont","reasonable") if getattr(args,name)]
     if wire_cases:
         if not (args.workspace and args.launcher and args.dpi==2) or args.capture_run or len(wire_cases)>1:
             parser.error("Choose one MIDI wire test and --workspace --launcher --dpi 2")
         args.parity=True
-    if args.midi_gtk and not (args.midi_ensemble or args.midi_sysex or args.midi_scenes or args.midi_replace or args.step_entry or args.sequencer or args.soundfont):
-        parser.error("--midi-gtk requires --midi-ensemble, --midi-sysex, --midi-replace, --step-entry, --sequencer, --soundfont or --midi-scenes")
+    if args.midi_gtk and not (args.midi_ensemble or args.midi_sysex or args.midi_scenes or args.midi_replace or args.step_entry or args.sequencer or args.soundfont or args.reasonable):
+        parser.error("--midi-gtk requires --midi-ensemble, --midi-sysex, --midi-replace, --step-entry, --sequencer, --soundfont, --reasonable or --midi-scenes")
     if args.note_inspector:
         if not (args.workspace and args.launcher and args.dpi==2) or args.capture_run:
             parser.error("--note-inspector requires independent --workspace --launcher --dpi 2")
@@ -18238,7 +18246,7 @@ def run():
                     "--ro-bind",Path(__file__).with_name("test_"+scenario+".py").resolve(),"/"+scenario+".py",
                     "--setenv",scenario.upper(),"1"]
             if args.midi_gtk:
-                if args.midi_sysex or args.midi_scenes or args.midi_replace or args.step_entry or args.sequencer or args.soundfont:
+                if args.midi_sysex or args.midi_scenes or args.midi_replace or args.step_entry or args.sequencer or args.soundfont or args.reasonable:
                     cmd+=["--ro-bind",Path(__file__).with_name("test_midi_ensemble.py").resolve(),"/midi_ensemble.py"]
                 studio=args.midi_gtk.resolve(strict=True)
                 backends="lib/ardour9/backends"
@@ -18524,7 +18532,10 @@ def run():
             if args.montage:
                 from video_test import verify
                 verify(args.tree.resolve(), args.fixture.resolve().parent/"bin/daw-video", root)
-            if args.pcm:
+            if args.pcm and args.reasonable:
+                from test_reasonable import compare
+                compare(root/"exports",args.host.resolve().parent)
+            elif args.pcm:
                 check_workspace(args.tree.resolve(),root/"exports",args.edits,args.plugins,args.sends,args.strip_lanes or args.strip_pass,args.levels,args.pins,args.strokes,args.exports,args.dense,args.region_fx,args.region_line,args.fx_slices,args.vcas,args.loudness,args.insert_pass,args.insert_bank,args.gain_strip,args.import_midi,args.insert_chain,args.vst_bank,args.host.resolve(),args.track_freeze,args.lsp_vst,grips=args.grips,io_plug=args.io_plug,matrix=args.matrix,midi_bus=args.midi_bus,soundfont=args.soundfont)
         finally:
             if args.report:
