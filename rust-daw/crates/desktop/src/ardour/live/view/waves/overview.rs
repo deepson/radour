@@ -25,20 +25,13 @@ impl Saved {
                 .as_ref()
                 .map_or(0, |(_, d)| std::mem::size_of_val(&**d))
     }
-    fn matches(
-        &self,
-        source: &Source,
-        rate: u32,
-        shape: &Option<Arc<clips::Shape>>,
-        grid: Grid,
-    ) -> bool {
+    fn matches_source(&self, source: &Source, rate: u32, grid: Grid) -> bool {
         self.rate == rate
             && self.source.file == source.file
             && self.source.channel == source.channel
             && self.source.gain == source.gain
             && self.grid.offset == grid.offset
             && self.grid.frames == grid.frames
-            && self.shape == *shape
     }
 }
 impl Grid {
@@ -90,11 +83,13 @@ impl Overviews {
         // each other. Both projections count against the same byte limit.
         let previous = self.by_id.get(key);
         let alternate = previous
-            .filter(|s| s.matches(&entry.source, entry.rate, &entry.shape, grid))
+            .filter(|s| s.matches_source(&entry.source, entry.rate, grid))
             .and_then(|s| {
                 let width = grid.coverage(grid);
                 s.views()
                     .filter(|(g, _)| g.trace() != grid.trace() || g.coverage(*g) > width)
+                    // A tiny new crop cannot validate an older full overview.
+                    .filter(|(g, _)| g.same_gain(s.shape.as_ref(), entry.shape.as_ref()))
                     .max_by_key(|(g, _)| (g.coverage(*g), g.trace() != grid.trace()))
                     .map(|(g, data)| (g, data.clone()))
             });
@@ -139,7 +134,7 @@ impl Overviews {
         preview: &mut Option<(Grid, Arc<[Column]>)>,
     ) -> Option<Arc<[Column]>> {
         let saved = self.by_id.get_mut(key)?;
-        if !saved.matches(source, rate, shape, grid) {
+        if !saved.matches_source(source, rate, grid) {
             return None;
         }
         saved.recent = true;
@@ -152,6 +147,9 @@ impl Overviews {
             }
         });
         for (g, data) in saved.views() {
+            if !g.same_gain(saved.shape.as_ref(), shape.as_ref()) {
+                continue;
+            }
             if g.same_projection(grid) {
                 self.exact += 1;
                 return Some(data.clone());

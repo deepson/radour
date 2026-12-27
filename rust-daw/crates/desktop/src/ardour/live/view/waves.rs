@@ -356,6 +356,25 @@ struct Entry {
     last: u64,
 }
 impl Entry {
+    fn seed(&self, tick: u64) -> Option<Self> {
+        // A pending job still addresses the old ID. Carry only its drawing
+        // over to the new ID and let the next lane request verify the source.
+        let (projection, preview) = match self.result() {
+            Some(Ok(data)) => (Projection::Ready(Ok(data.clone())), None),
+            None => (Projection::Deferred, Some(self.preview.clone()?)),
+            Some(Err(_)) => return None,
+        };
+        Some(Self {
+            source: self.source.clone(),
+            rate: self.rate,
+            shape: self.shape.clone(),
+            grid: self.grid,
+            projection,
+            preview,
+            last: tick,
+        })
+    }
+
     fn result(&self) -> Option<&Result<Arc<[Column]>>> {
         match &self.projection {
             Projection::Ready(result) => Some(result),
@@ -574,27 +593,26 @@ impl Pool {
     // Keep an independent entry for the translated copy. A different
     // destination fader must never displace the source's measured columns.
     pub fn seed_copy(&mut self, source: &str, dest: &str) {
-        let drag_id = format!("copy:{source}");
-        let mut channel = 0;
-        while let Some(e) = self.entries.get(&(source.to_string(), channel)) {
-            let e = self
-                .entries
-                .get(&(drag_id.clone(), channel))
-                .filter(|candidate| candidate.result().is_some())
-                .unwrap_or(e);
-            if let Some(Ok(data)) = e.result() {
-                let clone = Entry {
-                    source: e.source.clone(),
-                    rate: e.rate,
-                    shape: e.shape.clone(),
-                    grid: e.grid,
-                    projection: Projection::Ready(Ok(data.clone())),
-                    preview: None,
-                    last: self.tick,
-                };
-                self.entries.insert((dest.to_string(), channel), clone);
+        let mut original = (source.to_string(), 0);
+        let mut drag = (format!("copy:{source}"), 0);
+        loop {
+            // The original may already have scrolled out of the active set.
+            let moving = self.entries.remove(&drag);
+            let source = self.entries.get(&original);
+            if moving.is_none() && source.is_none() {
+                break;
             }
-            channel += 1;
+            if let Some(entry) = moving
+                .as_ref()
+                .and_then(|e| e.seed(self.tick))
+                .or_else(|| source.and_then(|e| e.seed(self.tick)))
+            {
+                let key = (dest.to_string(), drag.1);
+                self.overviews.remember(&key, &entry);
+                self.entries.insert(key, entry);
+            }
+            original.1 += 1;
+            drag.1 += 1;
         }
     }
     pub(super) fn reuse(&self) -> Value {
@@ -669,55 +687,57 @@ impl Pool {
                 && e.source.file == source.file
                 && e.source.channel == source.channel
                 && e.source.gain == source.gain
-                && e.shape == shape
+                && grid.same_gain(e.shape.as_ref(), shape.as_ref())
         });
-        if !current {
-            let cached = self
-                .overviews
-                .lookup(original, source, rate, &shape, grid, &mut preview);
-            let projection = if let Some(data) = cached {
-                preview = None;
-                Projection::Ready(Ok(data))
-            } else {
-                let guard = Arc::new(AtomicBool::new(false));
-                let job = Job {
-                    generation: self.generation,
-                    key: key.clone(),
-                    source: source.clone(),
-                    shape: shape.clone(),
-                    rate,
-                    grid,
-                    guard: guard.clone(),
-                };
-                if self.jobs.try_send(job).is_ok() {
-                    self.submitted += 1;
-                    Projection::Pending(guard)
-                } else {
-                    self.deferred += 1;
-                    if preview.is_none() {
-                        self.entries.remove(key);
-                        return None;
-                    }
-                    Projection::Deferred
-                }
-            };
-            self.entries.insert(
-                key.clone(),
-                Entry {
-                    source: source.clone(),
-                    rate,
-                    shape,
-                    grid,
-                    projection,
-                    preview,
-                    last: self.tick,
-                },
-            );
+        if current {
+            let e = self.entries.get_mut(key)?;
+            e.grid = grid;
+            e.last = self.tick;
+            e.shape = shape;
+            return Some(e);
         }
-        let e = self.entries.get_mut(key)?;
-        e.grid = grid;
-        e.last = self.tick;
-        Some(e)
+        let cached = self
+            .overviews
+            .lookup(original, source, rate, &shape, grid, &mut preview);
+        let projection = if let Some(data) = cached {
+            preview = None;
+            Projection::Ready(Ok(data))
+        } else {
+            let guard = Arc::new(AtomicBool::new(false));
+            let job = Job {
+                generation: self.generation,
+                key: key.clone(),
+                source: source.clone(),
+                shape: shape.clone(),
+                rate,
+                grid,
+                guard: guard.clone(),
+            };
+            if self.jobs.try_send(job).is_ok() {
+                self.submitted += 1;
+                Projection::Pending(guard)
+            } else {
+                self.deferred += 1;
+                if preview.is_none() {
+                    self.entries.remove(key);
+                    return None;
+                }
+                Projection::Deferred
+            }
+        };
+        self.entries.insert(
+            key.clone(),
+            Entry {
+                source: source.clone(),
+                rate,
+                shape,
+                grid,
+                projection,
+                preview,
+                last: self.tick,
+            },
+        );
+        self.entries.get(key)
     }
 
     pub fn lane(
@@ -800,7 +820,7 @@ impl Pool {
             && old.range().start <= grid.range().start
             && old.range().end >= grid.range().end
             && let Some(e) = self.entries.get_mut(preview_key)
-            && e.shape == shape
+            && grid.same_gain(e.shape.as_ref(), shape.as_ref())
             && e.result().is_some()
         {
             e.last = self.tick;
@@ -1091,7 +1111,7 @@ impl Pool {
             let e = self.entries.get_mut(&(r.id.clone(), i))?;
             if e.grid != grid
                 || e.rate != rate
-                || e.shape.as_ref() != shape
+                || !grid.same_gain(e.shape.as_ref(), shape)
                 || e.source.file != c.file
                 || e.source.channel != c.channel
                 || e.source.gain != c.gain
