@@ -5,7 +5,7 @@ set -euo pipefail
 
 usage() {
     cat <<'HELP'
-Radour 0.2 · Linux x86-64
+Radour 0.3 · Linux x86-64
   tools/release/build-linux.sh [--output DIR] [--winhost-sources DIR]
   tools/release/build-linux.sh --tree DIR [--studio DIR] [--output DIR]
   tools/release/build-linux.sh --check
@@ -139,9 +139,10 @@ for tool in ardour9-lua dawlab9-new_session; do
     [[ -x "$studio/bin/$tool" ]] || fail "missing $studio/bin/$tool"
 done
 
-cargo build --locked --manifest-path rust-daw/Cargo.toml --release --workspace
-cargo build --locked --manifest-path rust-daw/Cargo.toml --release -p daw-lab -p daw-control \
-    --example engine --example ardour_session
+# A single feature graph avoids rebuilding the audio, core and desktop
+# libraries just for the two installed example clients.
+cargo build --locked --manifest-path rust-daw/Cargo.toml --release --workspace \
+    --lib --bins --example engine --example ardour_session
 
 # Build and test at the destination's filesystem before exposing the new kit.
 mkdir -p "$(dirname "$output")"
