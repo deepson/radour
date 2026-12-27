@@ -767,6 +767,15 @@ Automatable::find_next_ac_event (std::shared_ptr<AutomationControl> c, timepos_t
 		return;
 	}
 
+	/* Region FX and the audio graph may scan while an edit or Undo
+	 * replaces the list. Keep the iterators and events alive through
+	 * the last dereference. As in rt_safe_eval, never wait on an edit.
+	 */
+	PBD::RWLock::ReaderLock events (alist->lock (), PBD::RWLock::TryLock);
+	if (!events.locked ()) {
+		return;
+	}
+
 	Evoral::ControlList::const_iterator i = upper_bound (alist->begin(), alist->end(), &cp, Evoral::ControlList::time_comparator);
 
 	if (i != alist->end() && (*i)->when < end) {
@@ -793,6 +802,15 @@ Automatable::find_prev_ac_event (std::shared_ptr<AutomationControl> c, timepos_t
 	}
 
 	Evoral::ControlEvent cp (end, 0.0f);
+	/* Region FX and the audio graph may scan while an edit or Undo
+	 * replaces the list. Keep the iterators and events alive through
+	 * the last dereference. As in rt_safe_eval, never wait on an edit.
+	 */
+	PBD::RWLock::ReaderLock events (alist->lock (), PBD::RWLock::TryLock);
+	if (!events.locked ()) {
+		return;
+	}
+
 	Evoral::ControlList::const_iterator i = upper_bound (alist->begin(), alist->end(), &cp, Evoral::ControlList::time_comparator);
 
 	while (i != alist->end() && (*i)->when < start) {

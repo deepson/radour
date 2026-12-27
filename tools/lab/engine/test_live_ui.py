@@ -6807,9 +6807,18 @@ def test_window():
                     # Transcribed from five native events saved by stock 9.8
                     # after a three-click ACE EQ Master Gain drawing in Studio.
                     stock_line=[(0,0.),(11072,-10.53763484954834),(28718,8.8172054290771484),(42558,-12.258064270019531),(52800,0.)]
-                    for old,(at,db) in zip(ref[1:-1],stock_line[1:-1],strict=True):
-                        call("clip.fx_curve_point",**args,**{"from":old[0]},at=at,value=(db+20)/40.)
-                    assert all(p[0]==t and abs(p[2]-db)<2e-6 for p,(t,db) in zip(points(),stock_line,strict=True)),points()
+                    # Replace complete event lists while the region's effect
+                    # is also being read during background disk refresh.
+                    cycles=int(os.getenv("LINE_CYCLES","1"))
+                    for cycle in range(cycles):
+                        for old,(at,db) in zip(ref[1:-1],stock_line[1:-1],strict=True):
+                            call("clip.fx_curve_point",**args,**{"from":old[0]},at=at,value=(db+20)/40.)
+                        assert all(p[0]==t and abs(p[2]-db)<2e-6 for p,(t,db) in zip(points(),stock_line,strict=True)),points()
+                        if cycle+1 < cycles:
+                            for _ in range(3):
+                                call("edit.undo")
+                            assert ref==points()
+                    print("PASS region curve replacement cycles",cycles,flush=True)
                     loaded(5)
                     shot("line-native")
                     call("session.save")
@@ -18232,6 +18241,8 @@ def run():
     parser.add_argument("--editor-views",action="store_true")
     parser.add_argument("--region-fx",action="store_true")
     parser.add_argument("--region-line",action="store_true")
+    parser.add_argument("--region-line-cycles",type=int,default=1,
+                        help="Repeat the three regional point edits and undo between passes")
     parser.add_argument("--fx-slices",action="store_true")
     parser.add_argument("--vcas",action="store_true")
     parser.add_argument("--loudness",action="store_true")
@@ -18313,6 +18324,8 @@ def run():
     parser.add_argument("--capture-regions", type=int, default=10000)
     parser.add_argument("--capture-csv", type=Path)
     args = parser.parse_args()
+    if not 1<=args.region_line_cycles<=500 or (args.region_line_cycles>1 and not args.region_line):
+        parser.error("--region-line-cycles needs --region-line and a count from 1 to 500")
     if args.mesa_threads is not None and not 1 <= args.mesa_threads <= 64:
         parser.error("--mesa-threads must be between 1 and 64")
     if args.capture_run:
@@ -18658,6 +18671,7 @@ def run():
                 "--setenv","EDITOR_VIEWS","1" if args.editor_views else "0",
                 "--setenv","REGION_FX","1" if args.region_fx else "0",
                 "--setenv","REGION_LINE","1" if args.region_line else "0",
+                "--setenv","LINE_CYCLES",str(args.region_line_cycles),
                 "--setenv","FX_SLICES","1" if args.fx_slices else "0",
                 "--setenv","VCAS","1" if args.vcas else "0",
                 "--setenv","LOUDNESS","1" if args.loudness else "0",
@@ -18727,6 +18741,8 @@ def run():
             timeout=330 if args.lsp_vst or args.native_ui or args.response_bank else 210 if args.parity or args.plugins else (150 if args.workspace else 75)
             if args.capture_run == "series":
                 timeout += 30 * args.capture_takes
+            if args.region_line:
+                timeout += 3 * (args.region_line_cycles-1)
             if args.pin_routing or args.pin_channels:
                 timeout = 150
             if args.tuning or args.midi_source or args.midi_mode or args.smf or args.midi_export or args.ducking:

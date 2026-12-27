@@ -504,6 +504,12 @@ SlavableAutomationControl::find_next_event_locked (timepos_t const & now, timepo
 			continue;
 		}
 
+		/* master_lock protects the set of masters, not their events. */
+		PBD::RWLock::ReaderLock events (alist->lock (), PBD::RWLock::TryLock);
+		if (!events.locked ()) {
+			continue;
+		}
+
 		for (i = lower_bound (alist->begin(), alist->end(), &cp, Evoral::ControlList::time_comparator);
 		     i != alist->end() && (*i)->when < end; ++i) {
 			if ((*i)->when > now) {
