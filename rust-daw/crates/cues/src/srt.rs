@@ -56,8 +56,6 @@ pub(super) fn parse(
             (i, line) = (j, next);
         }
         let times = timing(line);
-        let mut raw = String::new();
-        let mut truncated = false;
         let mut first = None;
         let mut end = 0;
         while let Some(&(_, body)) = lines.peek() {
@@ -74,30 +72,29 @@ pub(super) fn parse(
                 break;
             }
             lines.next();
-            if raw.len() + body.len() + 1 > MAX_TEXT {
-                truncated = true;
-            }
-            if times.is_some() && !truncated {
-                let start = body.as_ptr() as usize - source.as_ptr() as usize;
-                first.get_or_insert(start);
-                end = start + body.len();
-                raw.push_str(body);
-                raw.push('\n');
-            }
+            let start = body.as_ptr() as usize - source.as_ptr() as usize;
+            first.get_or_insert(start);
+            end = start + body.len();
         }
-        let cue = times.filter(|_| !truncated).map(|(start_ms, end_ms)| {
-            let text = markup::plain(&raw, false);
-            Cue {
-                start_ms,
-                end_ms,
-                actor: speaker(&raw, &text).into(),
-                text,
-            }
-        });
+        // The source is already normalised. Use the same span for parsing,
+        // the size limit and edits, excluding the final line terminator.
+        let span = first.unwrap_or(end)..end;
+        let raw = &source[span.clone()];
+        let cue = times
+            .filter(|_| raw.len() <= MAX_TEXT)
+            .map(|(start_ms, end_ms)| {
+                let text = markup::plain(raw, false);
+                Cue {
+                    start_ms,
+                    end_ms,
+                    actor: speaker(raw, &text).into(),
+                    text,
+                }
+            });
         let before = report.cues.len();
         report.push(i + 1, cue)?;
         if report.cues.len() != before {
-            record(first.ok_or("Нет текста реплики")?..end);
+            record(span);
         }
     }
     Ok(())

@@ -169,3 +169,61 @@ fn literal_and_escaped_copies_of_the_same_character_stay_in_order() {
         source.replace('А', "Г").replace('В', "Д")
     );
 }
+
+#[test]
+fn srt_size_limit_counts_the_body_and_its_internal_breaks_only() {
+    const LIMIT: usize = 256 * 1024;
+    let word = "Я".repeat(LIMIT / 2 - 1);
+    let source = format!(
+        "1\r\n00:59:59,999 --> 01:00:00,000\r\n{word}\r\n\r\n\
+         2\r\n01:00:00,000 --> 01:00:00,001\r\n{word}abc\r\n\r\n\
+         3\r\n01:00:00,001 --> 01:00:00,002\r\nПосле"
+    );
+    let new = format!("{word}\nx");
+    assert_eq!(new.len(), LIMIT);
+    let (raw, report) = replace_text(source.as_bytes(), 0, &word, &new).unwrap();
+    assert_eq!(report.cues.len(), 2);
+    assert_eq!((report.skipped, report.first_bad_line), (1, Some(7)));
+    assert_eq!(
+        (report.cues[0].start_ms, report.cues[0].end_ms),
+        (3_599_999, 3_600_000)
+    );
+    assert_eq!(report.cues[1].text, "После");
+    assert!(
+        raw == source
+            .replacen(&word, &format!("{word}\r\nx"), 1)
+            .as_bytes()
+    );
+    assert!(replace_text(&raw, 0, &new, &format!("{new}x")).is_err());
+    let single = format!("00:00:00,000 --> 00:00:00,001\n{word}Ё");
+    assert_eq!(parse(single.as_bytes()).unwrap().cues[0].text.len(), LIMIT);
+}
+
+#[test]
+fn edit_last_tied_event_in_a_full_book_with_a_skipped_row_and_an_earlier_tail() {
+    let mut source = String::from("[Events]\r\nFormat: Id, Start, Text, End, Name, Style\r\n");
+    source.push_str("Dialogue: 0,0:00:00.01,Пустой интервал,0:00:00.01,,A\r\n");
+    let row = "Dialogue: 1,0:00:00.01,{\\i1}Мы, тут{\\i0}\\Nснова,0:00:00.02,Я,A\r\n";
+    source.push_str(&row.repeat(daw_cues::MAX_CUES - 2));
+    let offset = source.len();
+    source.push_str(row);
+    let tail = "Dialogue: 2,0:00:00.00,Раньше,0:00:00.02,,Б";
+    source.push_str(tail);
+    let index = daw_cues::MAX_CUES - 1;
+    let (raw, report) = replace_text(
+        source.as_bytes(),
+        index,
+        "Мы, тут\nснова",
+        "Мы, здесь\nснова",
+    )
+    .unwrap();
+    assert_eq!((report.skipped, report.first_bad_line), (1, Some(3)));
+    assert_eq!(report.cues.len(), daw_cues::MAX_CUES);
+    assert_eq!(report.cues[0].text, "Раньше");
+    assert_eq!(report.cues[index].text, "Мы, здесь\nснова");
+    assert!(raw.starts_with(&source.as_bytes()[..offset]));
+    assert_eq!(
+        &raw[offset..],
+        format!("{}{tail}", row.replace("тут", "здесь")).as_bytes()
+    );
+}
