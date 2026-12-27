@@ -6,6 +6,12 @@ Requires bwrap, a configured Waf build with session_utils, and its Studio prefix
 The only compilation is the private observer. No client is needed to verify
 AudioTrack::export_stuff against Ardour's regular track-port WAV export.
 Use --client PATH for the standalone CLI and --keep-under DIR to retain fixtures.
+
+By default, compare eight static strips. --automated selects twelve AudioTime
+Play profiles with no latency preroll. Each seek has an independent WAV export.
+Ardour reads both endpoints of the automation vector over a complete 4096-frame
+cycle. Only the audio delivered to the file is shortened at the final boundary.
+Changing the cycle size or cropping a longer render can change the samples.
 """
 import argparse
 import ast
@@ -22,7 +28,26 @@ import xml.etree.ElementTree as ET
 
 HERE = Path(__file__).resolve().parent
 CASES = ("mono", "balance", "width", "muted", "decimal", "default", "bypass", "direct")
+PLAY_CONTROLS = {
+    "gain-play": ("gain",),
+    "trim-play": ("trim",),
+    "both-play": ("gain", "trim"),
+    "gain-point": ("gain",),
+    "trim-point": ("trim",),
+    "linear-play": ("gain", "trim"),
+    "step-gain": ("gain",),
+    "step-trim": ("trim",),
+    "spline-play": ("gain", "trim"),
+    "late-play": ("gain", "trim"),
+    "gain-empty": ("gain",),
+    "trim-empty": ("trim",),
+}
+AUTOMATED = tuple(PLAY_CONTROLS)
+MONO_OUT = {"direct", "trim-point", "step-gain", "gain-empty", "trim-empty"}
+MONO_IN = MONO_OUT | {"mono", "gain-point"}
+PAGE = 4096
 FRAMES = 16384
+PLAY_RANGES = {"export": (0, FRAMES), "seek": (2817, 12547), "edge": (4089, 8366), "jump": (4096, 8192)}
 RANGES = ((0, 1024), (57, 1081), (12514, 13485), (15927, 16157))
 
 
@@ -42,6 +67,8 @@ def build(root, work):
     cpp = work / "native.cc"
     shutil.copyfile(HERE / "strip_audio.cc", cpp)
     flags = cache["CXX"] + cache["CXXFLAGS"] + ["-Wno-deprecated-declarations", '-DPACKAGE="libardour"']
+    # The observer enters the same bounce scope as Session::write_one_track.
+    flags += ["-fno-access-control"]
     flags += ["-D" + d for d in cache["DEFINES"]]
     inc = ["libs/ctrl-interface/control_protocol", "session_utils", "libs",
            "build/libs", "libs/ardour", "build/libs/ardour", "libs/pbd", "build/libs/pbd"]
@@ -106,8 +133,12 @@ def run_stage(work, prefix, case, stage):
         raise ValueError(f"{case.name} missing unique track id")
     if stage == "render":
         ranges = tuple(tuple(map(int, line.split()[1:])) for line in output.splitlines() if line.startswith("RANGE "))
-        if ranges != RANGES:
+        if ranges != (tuple(PLAY_RANGES.values()) if case.name in AUTOMATED else RANGES):
             raise ValueError(f"{case.name} incomplete native ranges")
+    if case.name in AUTOMATED and stage in PLAY_RANGES:
+        # Nonzero preroll would change the first block and shift Evoral's grid.
+        if output.splitlines().count("LATENCY 0 0 0 0") != 1:
+            raise ValueError(f"{case.name} nonzero export latency\n{output}")
     return ids[0]
 
 
@@ -178,13 +209,15 @@ def check_signal(case, pcm, channels):
     values = [value for value, in struct.iter_unpack("<f", pcm)]
     if not all(map(math.isfinite, values)) or len(values) != FRAMES * channels:
         raise ValueError(f"{case.name} invalid PCM")
+    begin = 0 if case.name in AUTOMATED else 13
+    end = begin + 16000
     for c in range(channels):
         plane = values[c::channels]
         if case.name == "muted":
             if any(plane):
                 raise ValueError("mute leaked audio")
             continue
-        if any(plane[:13]) or any(plane[16013:]) or not plane[13] or not plane[16012]:
+        if any(plane[:begin]) or any(plane[end:]) or not plane[begin] or not plane[end - 1]:
             raise ValueError(f"{case.name} unexpected region boundaries, channel {c}")
         if case.name == "default":
             # 0 dB trim and fader, center balance. Check the original source
@@ -217,7 +250,96 @@ def check_reference(case, full, channels):
     return expected // 4
 
 
-def render_client(client, case, track, full, channels):
+def components(data):
+    return [value for value, in struct.iter_unpack("<f", data)]
+
+
+def differences(actual, expected):
+    """Count changes between deliberately different processing conditions."""
+    if len(actual) != len(expected) or not actual:
+        raise ValueError("control pass length mismatch")
+    left, right = components(actual), components(expected)
+    if not all(map(math.isfinite, left)) or not all(map(math.isfinite, right)):
+        raise ValueError("nonfinite control pass")
+    return sum(a != b for a, b in zip(left, right))
+
+
+def check_vectors(case, name, frames):
+    # These are the actual vectors consumed by native Amp::run, not a second
+    # implementation of the interpolator. Even short tails consume a full cycle.
+    count = ((frames + PAGE - 1) // PAGE) * PAGE
+    active = []
+    for parameter in ("gain", "trim"):
+        path = case / f"{name}-{parameter}.f32"
+        if not path.exists():
+            continue
+        vector = components(path.read_bytes())
+        if len(vector) != count or not all(map(math.isfinite, vector)):
+            raise ValueError(f"{path} expected {count} finite coefficients")
+        active.append(parameter)
+        if case.name.endswith("-empty") and set(vector) != {1.0}:
+            raise ValueError("empty Play list did not select descriptor.normal")
+        if case.name.endswith("-point") and set(vector) != {0.375 if parameter == "gain" else 1.125}:
+            raise ValueError("single point did not cover entire span")
+        if name == "ports" and case.name == "step-gain":
+            # 4096 samples spanning the *closed* [0,4096] interval sample
+            # the last knot at 4096. The 4095 plateau is skipped on this grid.
+            if [vector[i] for i in (0, 502, 503, 4094, 4095, 4096)] != [
+                    0.3125, 0.3125, 1.125, 0.25, 1.625, 1.625]:
+                raise ValueError("unexpected discrete automation at block boundary")
+    if tuple(active) != PLAY_CONTROLS[case.name]:
+        raise ValueError(f"{case.name} missing automation vectors")
+
+
+def check_play(case, channels):
+    """Compare independent transport starts with their own real port exports."""
+    references = {}
+    zeros = tails = 0
+    stride = 4 * channels
+    for stage, (start, end) in PLAY_RANGES.items():
+        name = "ports" if stage == "export" else stage
+        expected = (case / f"{name}.f32").read_bytes()
+        data = wave(case / f"{name}.wav", end - start, channels)
+        zeros += compare(f"{case.name} {stage} port export", data, expected, channels, start, bitwise=True)
+        references[start, end] = expected
+        check_vectors(case, name, end - start)
+        if (end - start) % PAGE:
+            short = (case / f"{name}-short.f32").read_bytes()
+            # The only change is the final vector's end and length.
+            prefix = ((end - start) // PAGE) * PAGE * stride
+            compare(f"{case.name} {stage} prefix", short[:prefix], expected[:prefix], channels, start, bitwise=True)
+            tails += differences(short, expected)
+    full = references[0, FRAMES]
+    again = (case / "again.f32").read_bytes()
+    compare(f"{case.name} Off -> Play seek", again, full, channels, 0, bitwise=True)
+    manual = differences((case / "manual.f32").read_bytes(), full)
+    smaller = differences((case / "smaller.f32").read_bytes(), full)
+    seeks = sum(differences(ref, full[a*stride:b*stride]) for (a, b), ref in references.items() if a)
+    steady = case.name.endswith(("-empty", "-point"))
+    if not manual or (steady and (smaller or tails or seeks)) or (not steady and not smaller):
+        raise ValueError(f"{case.name} inconsistent Play behavior")
+    if case.name == "gain-play" and not tails:
+        raise ValueError("short-tail negative control failed")
+    if case.name.endswith("-empty") or case.name == "step-gain":
+        raw = wave(case / "Base/interchange/Base/audiofiles/probe0.wav", FRAMES, 1)
+        if case.name.endswith("-empty"):
+            compare("empty Play unity", full, raw[7*4:16007*4] + bytes((FRAMES - 16000) * 4), 1, 0, bitwise=True)
+        else:
+            samples = components(raw)[7:]
+            pcm = components(full)
+            # Amp applies the previous filtered value, then updates it. The
+            # knot at 503 is first audible at 504. A fresh jump resets it.
+            jump = components(references[4096, 8192])
+            if (pcm[0] != samples[0] * .3125 or pcm[503] != samples[503] * .3125
+                    or pcm[504] in (samples[504] * .3125, samples[504] * 1.125)
+                    or jump[0] != samples[4096] * 1.625 or jump[0] == pcm[4096]):
+                raise ValueError("wrong first sample, step smoothing or seek state")
+    print(f"CONTROLS {case.name} changed samples vs manual={manual} vs block1024={smaller} "
+          f"vs truncated_tail={tails} vs timeline_slice={seeks}")
+    return references, zeros
+
+
+def render_client(client, case, track, full, channels, references=None):
     # The client sees no native reference, installed engine, external profile,
     # session outside this case, or writable source. Only WAV output is writable.
     out = case / "client"
@@ -228,14 +350,17 @@ def render_client(client, case, track, full, channels):
             "--", "/client", "--render-strip", "/session/Base/Base.ardour", track]
     stride = channels * 4
     total = zeros = 0
-    for start, end in (*RANGES, (0, FRAMES)):
+    bitwise = references is not None
+    if references is None:
+        references = {(a, b): full[a*stride:b*stride] for a, b in (*RANGES, (0, FRAMES))}
+    for (start, end), expected in references.items():
         path = out / f"{start}-{end}.wav"
         command = [*cmd, "--out", f"/output/{path.name}", "--range", str(start), str(end)]
         proc = subprocess.run(command, capture_output=True, text=True, timeout=30)
         if proc.returncode:
             raise RuntimeError(f"{case.name} {path.name} client exited {proc.returncode}\n{proc.stdout}\n{proc.stderr}")
         data = wave(path, end - start, channels)
-        zeros += compare(f"{case.name} client", data, full[start*stride:end*stride], channels, start)
+        zeros += compare(f"{case.name} client", data, expected, channels, start, bitwise=bitwise)
         total += len(data) // 4
     return total, zeros
 
@@ -245,22 +370,28 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def run(root, work, client, compile_only):
+def run(root, work, client, compile_only, automated):
     print(f"workspace={work}", flush=True)
     prefix = build(root, work)
-    rev = subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], text=True).strip()
-    print(f"Waf checkout={rev} cache_sha256={digest(root / 'build/c4che/_cache.py')}")
+    revision = root / "REVISION.local"
+    rev = (revision.read_text().strip() if revision.is_file()
+           else subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], text=True).strip())
+    print(f"Waf revision={rev} via={revision.name if revision.is_file() else 'git'} "
+          f"cache_sha256={digest(root / 'build/c4che/_cache.py')}")
     print(f"libardour_sha256={digest(work / 'libardour.so.3')}")
+    print(f"libevoral_sha256={digest(prefix / 'lib/ardour9/libevoral.so')}")
     for name in ("libpan1in2out", "libpanbalance", "libpan2in2out"):
         print(f"{name}_sha256={digest(prefix / 'lib/ardour9/panners' / (name + '.so'))}")
     if compile_only:
         return
-    print("XML 7003 Dummy 48000 Hz block=1024 track=1 region=1 inserts=0 "
+    cases = AUTOMATED if automated else CASES
+    ranges = tuple(PLAY_RANGES.values()) if automated else (*RANGES, (0, FRAMES))
+    print(f"XML 7003 Dummy 48000 Hz block={PAGE if automated else 1024} track=1 region=1 inserts=0 "
           "bounce_warmup=8 repeats=1 discarded=0")
-    print(f"ranges={RANGES} full=[0,{FRAMES}) client={client or 'skipped'}", flush=True)
+    print(f"ranges={ranges} client={client or 'skipped'}", flush=True)
     native_samples = export_samples = native_zeros = client_samples = client_zeros = 0
     inputs = {}
-    for name in CASES:
+    for name in cases:
         case = work / name
         case.mkdir()
         (case / ".strip-audio-synthetic").touch()
@@ -270,7 +401,7 @@ def run(root, work, client, compile_only):
         if xml.get("version") != "7003" or xml.find(f"Routes/Route[@id='{track}']") is None:
             raise ValueError(f"{name} missing track {track} in XML 7003")
         sources = list((case / "Base/interchange/Base/audiofiles").glob("probe*.wav"))
-        if len(sources) != (1 if name in ("mono", "direct") else 2):
+        if len(sources) != (1 if name in MONO_IN else 2):
             raise ValueError(f"{name} unexpected source count")
         # In particular, "muted" must have the same audible source as "balance".
         for path in sources:
@@ -278,29 +409,38 @@ def run(root, work, client, compile_only):
             if raw != inputs.setdefault(path.name, raw):
                 raise ValueError(f"{name} source signal changed: {path.name}")
         original = {p: digest(p) for p in (snapshot, *sources)}
-        for stage in ("render", "export"):
+        for stage in (("render", *PLAY_RANGES) if automated else ("render", "export")):
             if run_stage(work, prefix, case, stage) != track:
                 raise ValueError(f"{name} changed track id")
-        channels = 1 if name == "direct" else 2
-        full = (case / "timeline.f32").read_bytes()
+        channels = 1 if name in MONO_OUT else 2
+        references = None
+        if automated:
+            references, zeros = check_play(case, channels)
+            full = references[0, FRAMES]
+            export_samples += sum(len(data) // 4 for data in references.values())
+            native_samples += len(full) // 4
+        else:
+            full = (case / "timeline.f32").read_bytes()
+            native_samples += check_reference(case, full, channels)
+            exported = wave(case / "ports.wav", FRAMES, channels)
+            zeros = compare(f"{name} port export", exported, full, channels, 0)
+            export_samples += FRAMES * channels
         peak = check_signal(case, full, channels)
-        native_samples += check_reference(case, full, channels)
-        exported = wave(case / "ports.wav", FRAMES, channels)
-        zeros = compare(f"{name} port export", exported, full, channels, 0)
-        export_samples += FRAMES * channels
         native_zeros += zeros
         if client:
-            count, signed = render_client(client, case, track, full, channels)
+            count, signed = render_client(client, case, track, full, channels, references)
             client_samples += count
             client_zeros += signed
         if any(digest(path) != value for path, value in original.items()):
             raise ValueError(f"{name} session or PCM source changed")
         print(f"PASS {name} track={track} channels={channels} peak={peak:.9g} "
               f"export_signed_zero={zeros} PCM_SHA256={hashlib.sha256(full).hexdigest()}", flush=True)
-    print(f"PASS {len(CASES)} Waf sessions, {native_samples} bit-identical continuous/whole/split samples, "
-          f"{export_samples} exact port export samples ({native_zeros} signed zeros)")
+    label = "Play/Off/Play" if automated else "continuous/whole/split"
+    agreement = "bit-identical" if automated else "exact"
+    print(f"PASS {len(cases)} Waf sessions, {native_samples} bit-identical {label} samples, "
+          f"{export_samples} {agreement} port export samples ({native_zeros} signed zeros)")
     if client:
-        print(f"PASS {len(CASES) * (len(RANGES) + 1)} client WAVs, {client_samples} exact samples "
+        print(f"PASS {len(cases) * len(ranges)} client WAVs, {client_samples} {agreement} samples "
               f"({client_zeros} signed zeros)")
 
 
@@ -308,6 +448,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-root", type=Path, default=HERE.parents[2], help="configured Waf checkout")
     parser.add_argument("--keep-under", type=Path, help="retain the new workspace here for inspection")
+    parser.add_argument("--automated", action="store_true", help="run AudioTime Play profiles on 4096-frame cycles")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--client", type=Path, help="also compare this executable's --render-strip WAVs")
     action.add_argument("--compile-only", action="store_true", help="only compile the standalone observer")
@@ -320,10 +461,10 @@ def main():
         parser.error("--client must be an executable file")
     if args.keep_under:
         work = Path(tempfile.mkdtemp(prefix="strip-audio-", dir=args.keep_under.resolve(strict=True)))
-        run(root, work, client, args.compile_only)
+        run(root, work, client, args.compile_only, args.automated)
     else:
         with tempfile.TemporaryDirectory(prefix="strip-audio-") as directory:
-            run(root, Path(directory), client, args.compile_only)
+            run(root, Path(directory), client, args.compile_only, args.automated)
 
 
 if __name__ == "__main__":

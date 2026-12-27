@@ -91,6 +91,60 @@ class StripAudioTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             lab.check_signal(Path("bypass"), signal, 1)
 
+    def test_seek_must_use_its_own_reference(self):
+        # Automation resets to the first value of a new span, so a client
+        # returning a cropped timeline cannot pass this comparison.
+        full = struct.pack("<2f", .25, -.25) * 100
+        expected = struct.pack("<2f", .5, -.5) * 10
+
+        def stale(command, **kwargs):
+            output = self.case / "client" / Path(command[-4]).name
+            output.write_bytes(riff(fmt(), chunk(b"data", full[20*8:30*8])))
+            return subprocess.CompletedProcess(command, 0)
+
+        with patch.object(lab.subprocess, "run", side_effect=stale):
+            with self.assertRaisesRegex(ValueError, "frame=20 channel=0"):
+                lab.render_client(Path("/test"), self.case, "119", full, 2, {(20, 30): expected})
+
+    def test_automation_client_rejects_signed_zero(self):
+        def changed(command, **kwargs):
+            result = self.case / "client" / Path(command[-4]).name
+            result.write_bytes(riff(fmt(), chunk(b"data", struct.pack("<ff", -0., 0.))))
+            return subprocess.CompletedProcess(command, 0)
+
+        with patch.object(lab.subprocess, "run", side_effect=changed):
+            with self.assertRaisesRegex(ValueError, "signed zero"):
+                lab.render_client(Path("/test"), self.case, "119", bytes(8), 2, {(0, 1): bytes(8)})
+
+    def test_automation_requires_exact_cycle_vectors(self):
+        case = self.case / "gain-empty"
+        case.mkdir()
+        target = case / "edge-gain.f32"
+        target.write_bytes(struct.pack("<f", 1.) * (2 * lab.PAGE))
+        lab.check_vectors(case, "edge", lab.PAGE + 1)
+        for count, value in ((lab.PAGE + 1, 1.), (2 * lab.PAGE, .625), (2 * lab.PAGE, float("nan"))):
+            target.write_bytes(struct.pack("<f", value) * count)
+            with self.assertRaises(ValueError):
+                lab.check_vectors(case, "edge", lab.PAGE + 1)
+
+    def test_automation_refuses_preroll(self):
+        case = self.case / "gain-play"
+        case.mkdir()
+
+        def misaligned(command, *, stdout, **kwargs):
+            stdout.write("TRACK 119\nLATENCY 1024 0 1024 4096\nPASS export\n")
+            return subprocess.CompletedProcess(command, 0)
+
+        with patch.object(lab.subprocess, "run", side_effect=misaligned):
+            with self.assertRaisesRegex(ValueError, "nonzero export latency"):
+                lab.run_stage(self.case, self.case, case, "export")
+
+    def test_active_clip_starts_at_first_frame(self):
+        plane = struct.pack("<f", .5) * 16000 + bytes((lab.FRAMES - 16000) * 4)
+        self.assertEqual(lab.check_signal(Path("trim-point"), plane, 1), .5)
+        with self.assertRaises(ValueError):
+            lab.check_signal(Path("trim-point"), bytes(4) + plane[:-4], 1)
+
     def test_client_error_is_not_a_pass(self):
         failed = subprocess.CompletedProcess([], 3, "", "unsupported strip")
         with patch.object(lab.subprocess, "run", return_value=failed):
