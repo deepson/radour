@@ -216,8 +216,21 @@ impl Surface {
                 ),
                 (
                     "music.cc",
-                    "Write a controller point at an exact clip tick. Use -1 to remove. Linked repeats share the edit.",
+                    "Write a controller point at an exact clip tick. Use -1 to remove. Use music.program for bank selectors CC0/32. Linked repeats share the edit.",
                     json!({"clip":id,"channel":int(0,15),"tick":int(0,1000000000),"controller":int(0,119),"value":int(-1,127)}),
+                ),
+                (
+                    "music.expression",
+                    "Write a point at a clip tick before the instrument. Use pitch (0..16383, center 8192) or pressure (0..127) with key=-1. For poly pressure use key=0..127 and value=0..127. Set value=-1 to delete. Channel 0..15. Linked repeats share the edit.",
+                    json!({"clip":id,"channel":int(0,15),"tick":int(0,1000000000),
+                           "kind":{"type":"string","enum":["pitch","pressure","poly"]},
+                           "key":int(-1,127),"value":int(-1,16383)}),
+                ),
+                (
+                    "music.program",
+                    "Edit bank select MSB, LSB and program at a clip tick as one native patch change. Values 0..127, channel 0..15. Use program=-1 to delete. Linked repeats share the edit.",
+                    json!({"clip":id,"channel":int(0,15),"tick":int(0,1000000000),
+                           "bank_msb":int(0,127),"bank_lsb":int(0,127),"program":int(-1,127)}),
                 ),
                 (
                     "music.tempo",
@@ -2257,7 +2270,7 @@ mod live_catalog {
     #[test]
     fn no_remote_arming_and_strict_live_values() {
         let tools = Surface::Live.catalog();
-        assert_eq!(tools.len(), 379);
+        assert_eq!(tools.len(), 381);
         let bits = json!({"type":"integer","enum":[16,24,32]});
         assert!(Tool::valid_field(&bits, &json!(24)));
         for invalid in [json!(17), json!("24"), json!(24.5)] {
@@ -2266,6 +2279,30 @@ mod live_catalog {
 
         assert!(tools.iter().all(|t| !t.name.starts_with("take.")));
         let get = |name: &str| tools.iter().find(|t| t.name == name).unwrap();
+        let expr = get("music.expression");
+        let pitch =
+            json!({"clip":"2","channel":15,"tick":480,"kind":"pitch","key":-1,"value":16383});
+        assert!(expr.validate(&pitch).is_ok());
+        for (field, bad) in [
+            ("kind", json!("cc")),
+            ("key", json!(128)),
+            ("channel", json!(16)),
+            ("value", json!(16384)),
+            ("tick", json!(0.5)),
+            ("extra", json!(0)),
+        ] {
+            let mut invalid = pitch.clone();
+            invalid[field] = bad;
+            assert!(expr.validate(&invalid).is_err());
+        }
+        let patch = get("music.program");
+        let mut data =
+            json!({"clip":"2","channel":0,"tick":0,"bank_msb":127,"bank_lsb":0,"program":0});
+        assert!(patch.validate(&data).is_ok());
+        data["bank_msb"] = json!(128);
+        assert!(patch.validate(&data).is_err());
+        data.as_object_mut().unwrap().remove("bank_msb");
+        assert!(patch.validate(&data).is_err());
         let packet = json!({"track":"213","slot":"418","indices":[8,12,24],"values":[0.33,0.5,1.],"held":true});
         let review = get("workspace.select_xrun");
         assert!(review.validate(&json!({"forward":true})).is_ok());

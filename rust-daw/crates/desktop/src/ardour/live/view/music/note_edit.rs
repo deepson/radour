@@ -359,6 +359,9 @@ impl Live {
         if !self.roll.enabled || self.menu.is_some() {
             return false;
         }
+        if self.event_editor_key(k) {
+            return true;
+        }
         if matches!(self.gesture, Some(Gesture::Note(_))) {
             if k.key == "escape" {
                 self.cancel_drag();
@@ -407,6 +410,7 @@ impl Live {
         };
         let drag = self.piano_drag(c);
         json!({"clip":c.id,"notes":self.roll.picked(c),"step":self.roll.step,"page":self.roll.page,"bottom":self.roll.bottom,
+            "lanes":self.roll.lanes.info(),"channel":if drums(c){9}else{self.roll.channel},
             "tools":self.roll.tools,"preview":drag.map(|d|&d.after),"copy":drag.is_some_and(|d|d.copy)})
     }
     pub(super) fn piano_drag(&self, c: &Clip) -> Option<&NoteDrag> {
