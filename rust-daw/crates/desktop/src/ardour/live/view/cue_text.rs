@@ -48,6 +48,27 @@ impl Text {
             self.start = to;
         }
     }
+    fn select_word(&mut self, hit: usize) {
+        let at = caret_boundary(&self.value, hit);
+        if let Some((start, word)) = self
+            .value
+            .split_word_bound_indices()
+            .find(|(i, w)| *i + w.len() > at)
+        {
+            let end = start + word.len();
+            if caret_boundary(&self.value, start) == start
+                && caret_boundary(&self.value, end) == end
+            {
+                self.start = start;
+                self.end = end;
+                return;
+            }
+        }
+        // Word and grapheme boundaries can disagree. Only take the clicked
+        // cluster in that case. A hit past the last cluster clears selection.
+        self.select(at, false);
+        self.move_to("right", false, true);
+    }
     fn move_to(&mut self, key: &str, ctrl: bool, extend: bool) {
         let pos = self.end;
         let s = &self.value;
@@ -454,14 +475,7 @@ impl Dialog {
                             t.start = 0;
                             t.end = t.value.len();
                         } else if e.click_count == 2 {
-                            if let Some((i, word)) = t
-                                .value
-                                .split_word_bound_indices()
-                                .find(|(i, w)| *i + w.len() > pos)
-                            {
-                                t.start = i;
-                                t.end = i + word.len();
-                            }
+                            t.select_word(pos);
                         } else {
                             t.select(pos, e.modifiers.shift);
                         }
@@ -887,5 +901,21 @@ mod tests {
         assert!(d.redo.is_empty());
         assert_eq!(d.undo.len(), HISTORY_LIMIT);
         assert!(d.text.value.ends_with("яб"));
+    }
+
+    #[test]
+    fn word_selection_never_cuts_a_flag_or_leaves_an_old_selection_at_eof() {
+        let prefix = "🇷\u{fe0f}";
+        let mut d = Editor::new(&format!("{prefix}🇺🇸"));
+        d.text.select_word(prefix.len());
+        assert_eq!(&d.text.value[d.text.range()], "🇺🇸");
+        d.replace("!", None).unwrap();
+        assert_eq!(&*d.text.value, format!("{prefix}!"));
+        let mut d = Editor::new("Раз\nЁж");
+        d.text.select_word("Раз\n".len());
+        assert_eq!(&d.text.value[d.text.range()], "Ёж");
+        d.text.select_word(d.text.value.len());
+        d.replace("!", None).unwrap();
+        assert_eq!(&*d.text.value, "Раз\nЁж!");
     }
 }
