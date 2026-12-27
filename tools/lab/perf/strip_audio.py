@@ -59,7 +59,7 @@ PLAY_RANGES = {"export": (0, FRAMES), "seek": (2817, 12547), "edge": (4089, 8366
 RANGES = ((0, 1024), (57, 1081), (12514, 13485), (15927, 16157))
 
 
-def build(root, work):
+def build(root, work, source="strip_audio.cc"):
     # Same read-only Waf tree and restricted namespace as record_guard.py.
     cache = {}
     for line in (root / "build/c4che/_cache.py").read_text().splitlines():
@@ -73,7 +73,7 @@ def build(root, work):
     lib = prefix / "lib/ardour9"
     shutil.copyfile(root / "build/libs/ardour/libardour.so.3", work / "libardour.so.3")
     cpp = work / "native.cc"
-    shutil.copyfile(HERE / "strip_audio.cc", cpp)
+    shutil.copyfile(HERE / source, cpp)
     flags = cache["CXX"] + cache["CXXFLAGS"] + ["-Wno-deprecated-declarations", '-DPACKAGE="libardour"']
     # The observer enters the same bounce scope as Session::write_one_track.
     flags += ["-fno-access-control"]
@@ -113,7 +113,7 @@ def sandbox(profile):
     return command
 
 
-def run_stage(work, prefix, case, stage):
+def native_stage(work, prefix, case, stage):
     profile = case / f"profile-{stage}"
     command = sandbox(profile)
     lib = prefix / "lib/ardour9"
@@ -136,6 +136,11 @@ def run_stage(work, prefix, case, stage):
     output = log.read_text()
     if result.returncode or output.splitlines().count(f"PASS {stage}") != 1 or "[ERROR]" in output:
         raise RuntimeError(f"{case.name} {stage} exited with {result.returncode}\n{output}")
+    return output
+
+
+def run_stage(work, prefix, case, stage):
+    output = native_stage(work, prefix, case, stage)
     ids = [line.split()[1] for line in output.splitlines() if line.startswith("TRACK ")]
     if len(ids) != 1 or not ids[0].isdigit():
         raise ValueError(f"{case.name} missing unique track id")
@@ -400,7 +405,7 @@ def check_play(case, channels):
     return references, zeros
 
 
-def client_command(client, case, track):
+def client_base(client, case):
     # The client sees no native reference, installed engine, external profile,
     # session outside this case, or writable source. Only WAV output is writable.
     out = case / "client"
@@ -408,8 +413,13 @@ def client_command(client, case, track):
     cmd = sandbox(out / "profile")
     cmd += ["--ro-bind", client, "/client", "--ro-bind", case / "Base", "/session/Base",
             "--bind", out, "/output", "--chdir", "/output",
-            "--", "/client", "--render-strip", "/session/Base/Base.ardour", track]
+            "--", "/client"]
     return cmd, out
+
+
+def client_command(client, case, track):
+    cmd, out = client_base(client, case)
+    return [*cmd, "--render-strip", "/session/Base/Base.ardour", track], out
 
 
 def render_client(client, case, track, full, channels, references=None):
