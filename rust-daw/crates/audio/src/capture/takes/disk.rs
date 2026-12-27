@@ -20,13 +20,18 @@ const CHUNK: usize = 64 * 1024;
 
 /// Reject even dangling destination symlinks before arming. The later
 /// persist_noclobber is still required if a file appears during recording.
-pub(super) fn stage(path: &Path, plan: Plan) -> io::Result<NamedTempFile> {
+pub(super) fn fresh_parent(path: &Path) -> io::Result<&Path> {
     let dir = path.parent().ok_or(ErrorKind::InvalidInput)?;
     match path.symlink_metadata() {
         Ok(_) => return Err(ErrorKind::AlreadyExists.into()),
         Err(e) if e.kind() == ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
+    Ok(dir)
+}
+
+pub(super) fn stage(path: &Path, plan: Plan) -> io::Result<NamedTempFile> {
+    let dir = fresh_parent(path)?;
     let mut file = tempfile::Builder::new()
         .prefix(".radour-")
         .suffix(".partial")
@@ -110,6 +115,11 @@ pub(super) fn record(
 }
 
 pub(super) fn open_source(path: &Path) -> io::Result<File> {
+    // Avoid even opening a named device, socket or FIFO. Check again on
+    // the opened handle and reject symlinks in the final component.
+    if !path.symlink_metadata()?.is_file() {
+        return Err(ErrorKind::InvalidData.into());
+    }
     let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
     let file = File::from(open(path, flags, Mode::empty())?);
     if !file.metadata()?.is_file() {
@@ -188,26 +198,45 @@ impl Recovery {
             .filter(|_| self.frames > 0)
             .ok_or(ErrorKind::InvalidData)?;
         let mut src = open_source(&self.path)?;
-        src.seek(SeekFrom::Start(bwf::header_size(self.plan) as u64))?;
-        let mut out = stage(destination.as_ref(), self.plan)?;
-        let mut remaining = self.frames * u64::from(self.plan.config.channels) * 4;
-        let mut digest = blake3::Hasher::new();
-        let mut bytes = vec![0; CHUNK];
-        while remaining != 0 {
-            let count = remaining.min(CHUNK as u64) as usize;
-            src.read_exact(&mut bytes[..count])?;
-            digest.update(&bytes[..count]);
-            out.write_all(&bytes[..count])?;
-            remaining -= count as u64;
-        }
-        if digest.finalize() != expected {
-            return Err(io::Error::new(
-                ErrorKind::InvalidData,
-                "Recovery source changed",
-            ));
-        }
-        bwf::seal(&mut out, self.plan, self.frames, expected)?;
+        let out = copy_prefix(
+            &mut src,
+            destination.as_ref(),
+            self.plan,
+            self.frames,
+            expected,
+        )?;
         out.persist_noclobber(destination).map_err(|e| e.error)?;
         Ok(())
     }
+}
+
+/// Keep the same source handle throughout the copy. The caller publishes
+/// the sealed stage only after any additional input checks.
+pub(super) fn copy_prefix(
+    src: &mut File,
+    destination: &Path,
+    plan: Plan,
+    frames: u64,
+    expected: blake3::Hash,
+) -> io::Result<NamedTempFile> {
+    src.seek(SeekFrom::Start(bwf::header_size(plan) as u64))?;
+    let mut out = stage(destination, plan)?;
+    let mut remaining = frames * u64::from(plan.config.channels) * 4;
+    let mut digest = blake3::Hasher::new();
+    let mut bytes = vec![0; CHUNK];
+    while remaining != 0 {
+        let count = remaining.min(CHUNK as u64) as usize;
+        src.read_exact(&mut bytes[..count])?;
+        digest.update(&bytes[..count]);
+        out.write_all(&bytes[..count])?;
+        remaining -= count as u64;
+    }
+    if digest.finalize() != expected {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            "Recovery source changed",
+        ));
+    }
+    bwf::seal(&mut out, plan, frames, expected)?;
+    Ok(out)
 }

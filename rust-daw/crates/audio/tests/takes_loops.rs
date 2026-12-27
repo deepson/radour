@@ -3,7 +3,7 @@
 #[path = "support/realtime.rs"]
 mod realtime;
 use daw_lab_audio::capture::takes::{
-    Config, InputError, PassTable, Punch, Recovery, start_punched,
+    Config, InputError, PassLimits, PassTable, Punch, Recovery, recover_passes, start_punched,
 };
 use std::{
     fs,
@@ -298,6 +298,17 @@ fn recover_checkpoint_after_process_exit_and_fall_back_on_a_damaged_tail() {
     let recovery = Recovery::open_pending(&fragment).unwrap();
     assert_eq!(recovery.frames(), 4000); // 17 subsequent frames have no receipt
     let dest = root.join("rescued.wav");
+    // The earlier checkpoint would fit. A limit must refuse the job
+    // instead of silently publishing fewer passes than the latest receipt.
+    let limits = PassLimits {
+        max_passes: 2,
+        ..PassLimits::default()
+    };
+    assert_eq!(
+        recover_passes(&fragment, &dest, limits).unwrap_err().kind(),
+        ErrorKind::FileTooLarge
+    );
+    assert!(!dest.exists());
     recovery.save_as(&dest).unwrap();
     let table = PassTable::read(&dest).unwrap();
     assert_eq!(table.len(), 4);
@@ -312,11 +323,15 @@ fn recover_checkpoint_after_process_exit_and_fall_back_on_a_damaged_tail() {
     fs::write(&fragment, &bytes).unwrap();
     let earlier = Recovery::open_pending(&fragment).unwrap();
     assert_eq!(earlier.frames(), 2000);
-    earlier.save_as(root.join("earlier.wav")).unwrap();
+    let earlier_copy = recover_passes(&fragment, root.join("earlier.wav"), limits).unwrap();
+    assert_eq!(earlier_copy.passes, earlier.passes());
     bytes[data + 1000 * 4] ^= 1;
     fs::write(&fragment, bytes).unwrap();
     assert!(Recovery::open_pending(&fragment).is_err());
     assert!(PassTable::read(&fragment).is_err());
+    let refused = root.join("invalid.wav");
+    assert!(recover_passes(&fragment, &refused, limits).is_err());
+    assert!(!refused.exists());
 }
 
 #[test]

@@ -16,6 +16,7 @@ mod input;
 pub mod jack;
 mod journal;
 mod punch;
+mod split;
 #[cfg(test)]
 mod tests;
 
@@ -24,6 +25,7 @@ pub use input::Input;
 use input::Shared;
 use punch::Plan;
 pub use punch::{Pass, PassTable, Punch};
+pub use split::{PassInfo, PassLimits, list_passes, recover_passes, split_passes};
 use std::{
     fmt,
     fs::File,

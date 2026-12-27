@@ -116,31 +116,78 @@ fn parse(bytes: &[u8; SIZE]) -> io::Result<Plan> {
 }
 
 pub(super) fn read(file: &mut File, finalized: bool) -> io::Result<(Plan, u64, blake3::Hash)> {
+    read_limited(file, finalized, file.metadata()?.len(), u64::MAX)
+}
+
+// Validate the same Float32 contract as capture, even for a hand-crafted
+// file with a matching checksum. A torn newest prefix can still fall back
+// to the older receipt.
+fn pcm_hash(file: &mut File, bytes: u64) -> io::Result<Option<blake3::Hash>> {
+    let mut remaining = bytes;
+    let mut digest = blake3::Hasher::new();
+    let mut buffer = vec![0; 65536];
+    while remaining > 0 {
+        let n = remaining.min(buffer.len() as u64) as usize;
+        let part = &mut buffer[..n];
+        file.read_exact(part)?;
+        if !part
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|&x| super::super::valid_sample(f32::from_le_bytes(x)))
+        {
+            return Ok(None);
+        }
+        digest.update(part);
+        remaining -= n as u64;
+    }
+    Ok(Some(digest.finalize()))
+}
+
+pub(super) fn read_limited(
+    file: &mut File,
+    finalized: bool,
+    file_bytes: u64,
+    max_passes: u64,
+) -> io::Result<(Plan, u64, blake3::Hash)> {
     let mut bytes = [0; SIZE];
     file.read_exact_at(&mut bytes, AT as u64)?;
     let plan = parse(&bytes)?;
     let offset = bwf::header_size(plan) as u64;
-    let available = file.metadata()?.len().saturating_sub(offset);
+    let available = file_bytes.saturating_sub(offset);
     let stride = u64::from(plan.config.channels) * 4;
-    let mut slots = bytes[META..]
-        .as_chunks::<SLOT>()
-        .0
-        .iter()
-        .collect::<Vec<_>>();
+    let records = bytes[META..].as_chunks::<SLOT>().0;
+    let mut slots = [&records[0], &records[1]];
     let frames = |record: &[u8; SLOT]| u64::from_le_bytes(record[..8].try_into().unwrap());
     slots.sort_by_key(|r| std::cmp::Reverse(frames(r)));
-    for slot in slots {
+    let same = slots[0] == slots[1];
+    if finalized && !same {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            "Unsealed pass table",
+        ));
+    }
+    for slot in slots.into_iter().take(if same { 1 } else { 2 }) {
         let n = frames(slot);
         if n == 0 || n > available / stride || n > plan.punch.before(i64::MAX) {
             continue;
         }
+        let too_many = plan.table(n).len() > max_passes;
+        let pass_limit = || io::Error::new(ErrorKind::FileTooLarge, "Capture exceeds pass limit");
+        if finalized && too_many {
+            return Err(pass_limit());
+        }
         file.seek(SeekFrom::Start(offset))?;
-        let mut payload = (&mut *file).take(n * stride);
-        let mut digest = blake3::Hasher::new();
-        digest.update_reader(&mut payload)?;
-        let hash = digest.finalize();
-        if payload.limit() != 0 || *slot != receipt(plan, n, hash) {
+        let Some(hash) = pcm_hash(file, n * stride)? else {
             continue;
+        };
+        if *slot != receipt(plan, n, hash) {
+            continue;
+        }
+        // A valid but over-budget pending receipt is never silently
+        // shortened to the previous receipt.
+        if too_many {
+            return Err(pass_limit());
         }
         if finalized {
             // An earlier receipt must never turn a truncated final take
