@@ -173,28 +173,29 @@ impl Render for Material {
             .truncate()
     }
 }
-fn natural(mut a: &str, mut b: &str) -> Ordering {
-    // Ardour on Linux uses native signed bytes, so Cyrillic comes before ASCII.
-    while let (Some(&x), Some(&y)) = (a.as_bytes().first(), b.as_bytes().first()) {
+fn natural(a: &str, b: &str) -> Ordering {
+    // Match native signed-byte ordering (e.g. Cyrillic before ASCII). UTF-8
+    // continuation bytes are all negative and preserve code point order.
+    fn number(bytes: &[u8]) -> (&[u8], usize) {
+        let digits = bytes.iter().take_while(|d| d.is_ascii_digit()).count();
+        let zeros = bytes[..digits].iter().take_while(|&&d| d == b'0').count();
+        (&bytes[zeros..digits], digits)
+    }
+    let (mut a, mut b) = (a.as_bytes(), b.as_bytes());
+    while let (Some(&x), Some(&y)) = (a.first(), b.first()) {
         if x.is_ascii_digit() && y.is_ascii_digit() {
-            let ia = a.bytes().take_while(u8::is_ascii_digit).count();
-            let ib = b.bytes().take_while(u8::is_ascii_digit).count();
-            let (n, m) = (
-                a[..ia].trim_start_matches('0'),
-                b[..ib].trim_start_matches('0'),
-            );
+            let (n, ia) = number(a);
+            let (m, ib) = number(b);
             let cmp = n.len().cmp(&m.len()).then(n.cmp(m)).then(ia.cmp(&ib));
             if cmp != Ordering::Equal {
                 return cmp;
             }
             (a, b) = (&a[ia..], &b[ib..]);
         } else {
-            let (c, d) = (a.chars().next().unwrap(), b.chars().next().unwrap());
-            let cmp = (x as i8).cmp(&(y as i8)).then(c.cmp(&d));
-            if cmp != Ordering::Equal {
-                return cmp;
+            if x != y {
+                return (x as i8).cmp(&(y as i8));
             }
-            (a, b) = (&a[c.len_utf8()..], &b[d.len_utf8()..]);
+            (a, b) = (&a[1..], &b[1..]);
         }
     }
     a.len().cmp(&b.len())
@@ -1265,6 +1266,20 @@ mod tests {
             ["Анна", "Ника · 2", "Ника · 10", "Этюд", "Ян", "Keys"]
         );
         assert!(natural("Take123456789012345678901", "Take1000000000000000000000").is_lt());
+    }
+    #[test]
+    fn signed_utf8_order_and_numeric_padding_are_stable() {
+        let mut names = [
+            "Я 01", "Я 10", "0", "Ё", "Я 0", "Я 1", "Ю", "あ", "Я 00", "A", "Я", "😊", "É", "Я 2",
+        ];
+        names.sort_by(|a, b| natural(a, b));
+        assert_eq!(
+            names,
+            [
+                "É", "Ё", "Ю", "Я", "Я 0", "Я 00", "Я 1", "Я 01", "Я 2", "Я 10", "あ", "😊", "0",
+                "A"
+            ]
+        );
     }
     #[test]
     fn browser_width_includes_all_columns() {
