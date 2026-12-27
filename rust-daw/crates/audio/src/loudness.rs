@@ -2,8 +2,9 @@
 //! Streaming, offline programme loudness and peak measurement for f32 PCM.
 //! Feed one continuous range at its actual sample rate, in chronological
 //! order. No automatic gain, resampling, mixing or clipping. The meter grows
-//! two histories of window powers (at most 20 f64 values per second) and sorts
+//! two histories of window powers (at most 20 f64 values per second) and partitions
 //! one on completion. Run it on a worker, outside the audio callback.
+//! For a fixed range budget use [LoudnessMeter::with_frame_limit].
 //! For a fixed-memory time series use [profile::LoudnessProfile].
 //! For a two-pass, gain-only Float32 render use [normalize::plan].
 //!
@@ -54,6 +55,7 @@ pub enum LoudnessError {
         channel: u16,
     },
     FrameOverflow,
+    /// Reservation failed or the configured per-range frame limit was exceeded.
     HistoryFull,
 }
 
@@ -155,6 +157,7 @@ pub struct LoudnessMeter {
     channels: Vec<Channel>,
     interpolator: Interpolator,
     windows: Windows,
+    frame_limit: Option<u64>,
 }
 
 impl LoudnessMeter {
@@ -182,7 +185,43 @@ impl LoudnessMeter {
             channels,
             interpolator: Interpolator::new(),
             windows: Windows::new(rate),
+            frame_limit: None,
         })
+    }
+
+    /// Reserve the exact worst-case window counts for a range of up to
+    /// `max_frames` sample frames. Pushes beyond this limit return
+    /// [LoudnessError::HistoryFull] before changing any reading. The limit
+    /// applies independently after each [Self::reset] or [Self::finish_and_reset].
+    /// Existing buffers never shrink. For a strict memory budget set this
+    /// once on a fresh meter. This remains an offline analyzer.
+    pub fn with_frame_limit(mut self, max_frames: u64) -> Result<Self, LoudnessError> {
+        if max_frames < self.frames {
+            return Err(LoudnessError::HistoryFull);
+        }
+        self.windows.preallocate(max_frames)?;
+        self.frame_limit = Some(max_frames);
+        Ok(self)
+    }
+
+    /// Discard this range, including the pending interpolation tail. Keep
+    /// channel roles, sample rate, frame limit and allocated buffers.
+    pub fn reset(&mut self) {
+        self.frames = 0;
+        for channel in &mut self.channels {
+            channel.peaks = Peaks::new();
+            channel.filter.reset();
+        }
+        self.windows.reset();
+    }
+
+    /// Finalize the current range and start an independent one at frame
+    /// zero. No IIR decay, FIR samples, partial windows, gates or maxima
+    /// carry across the boundary. For a gap in one range use [Self::push_silence].
+    pub fn finish_and_reset(&mut self) -> LoudnessReport {
+        let report = self.report();
+        self.reset();
+        report
     }
 
     /// Accept whole frames, e.g. L R L R. A rejected block changes no reading.
@@ -190,6 +229,9 @@ impl LoudnessMeter {
         let channels = self.channels.len();
         if !block.len().is_multiple_of(channels) {
             return Err(LoudnessError::BlockShape);
+        }
+        if block.iter().all(|&x| x == 0.0) {
+            return self.push_silence((block.len() / channels) as u64);
         }
         self.push(block.len() / channels, |i, c| block[i * channels + c])
     }
@@ -199,6 +241,9 @@ impl LoudnessMeter {
         if block.len() != self.channels.len() || block.iter().any(|b| b.len() != block[0].len()) {
             return Err(LoudnessError::BlockShape);
         }
+        if block.iter().all(|plane| plane.iter().all(|&x| x == 0.0)) {
+            return self.push_silence(block[0].len() as u64);
+        }
         self.push(block[0].len(), |i, c| block[c][i])
     }
 
@@ -207,11 +252,34 @@ impl LoudnessMeter {
         frames: usize,
         sample: impl Fn(usize, usize) -> f32,
     ) -> Result<(), LoudnessError> {
-        if frames == 0 {
+        let end = checked_end(self.frames, frames, self.channels.len(), &sample)?;
+        self.reserve_history(end, false)?;
+        self.process(frames, sample);
+        self.frames = end;
+        Ok(())
+    }
+
+    fn reserve_history(&mut self, end: u64, silent: bool) -> Result<(), LoudnessError> {
+        if let Some(limit) = self.frame_limit {
+            if end > limit {
+                return Err(LoudnessError::HistoryFull);
+            }
             return Ok(());
         }
-        let end = checked_end(self.frames, frames, self.channels.len(), &sample)?;
-        self.windows.reserve(frames)?;
+        if end - self.frames < u64::from(self.windows.remaining()) {
+            return Ok(());
+        }
+        let horizon = if silent {
+            self.frames + self.silence_horizon(end - self.frames)
+        } else {
+            end
+        };
+        self.windows.reserve(self.frames, horizon)
+    }
+
+    // One arithmetic path for PCM and the active part of a gap. The caller
+    // has validated the whole input and reserved any required history.
+    fn process(&mut self, frames: usize, sample: impl Fn(usize, usize) -> f32) {
         for i in 0..frames {
             let mut power = 0.0;
             for (c, channel) in self.channels.iter_mut().enumerate() {
@@ -228,29 +296,99 @@ impl LoudnessMeter {
                 }
             }
         }
+    }
+
+    // Determine a safe reservation horizon before mutating any DSP state.
+    // Probe only for long gaps with an active IIR and dynamic histories.
+    // No fixed timeout or approximate decay threshold is assumed.
+    fn silence_horizon(&self, frames: u64) -> u64 {
+        let flush = self.windows.clear_frames();
+        let mut tail = 0;
+        for channel in &self.channels {
+            let mut k = channel.filter;
+            if k.at_rest() {
+                continue;
+            }
+            if frames <= flush {
+                return frames;
+            }
+            let mut elapsed = 0;
+            for hop in self.windows.hop_lengths() {
+                elapsed += u64::from(hop);
+                if elapsed >= frames - flush {
+                    return frames;
+                }
+                for _ in 0..hop {
+                    k.apply(0.0);
+                }
+                k.flush();
+                if k.at_rest() {
+                    break;
+                }
+            }
+            tail = tail.max(elapsed);
+        }
+        if tail == 0 && !self.windows.has_energy() {
+            0
+        } else {
+            frames.min(tail + flush)
+        }
+    }
+
+    /// Insert exactly `frames` digital-silence frames on every channel.
+    /// Equivalent to contiguous zero PCM, including FIR peaks across the
+    /// gap, K-weighting decay and all loudness windows. Do not use this to
+    /// conceal missing input or to round out an incomplete final interval.
+    pub fn push_silence(&mut self, frames: u64) -> Result<(), LoudnessError> {
+        if frames == 0 {
+            return Ok(());
+        }
+        let end = self
+            .frames
+            .checked_add(frames)
+            .ok_or(LoudnessError::FrameOverflow)?;
+        self.reserve_history(end, true)?;
+        let mut left = frames;
+        while left > 0 && self.channels.iter().any(|c| !c.filter.at_rest()) {
+            let n = left.min(u64::from(self.windows.remaining()));
+            self.process(n as usize, |_, _| 0.0);
+            left -= n;
+        }
+        // LFE, for example, can still have pending FIR samples even when
+        // all K-weighted channels are already at rest.
+        for channel in &mut self.channels {
+            channel.peaks.silence(left, &self.interpolator);
+        }
+        self.windows.silence(left);
         self.frames = end;
         Ok(())
     }
 
     /// Flush the interpolators, apply the two independent relative gates
     /// and return final readings. No zero-padding of the loudness windows.
-    pub fn finish(self) -> LoudnessReport {
-        self.finish_with_powers().0
+    pub fn finish(mut self) -> LoudnessReport {
+        self.report()
     }
 
-    fn finish_with_powers(self) -> (LoudnessReport, Vec<f64>) {
+    fn finish_with_powers(mut self) -> (LoudnessReport, Vec<f64>) {
+        (self.report(), self.windows.momentary.powers)
+    }
+
+    // Destructive finalization: flush FIR tails and partition the short-term
+    // powers in place. The caller must consume or reset this meter.
+    fn report(&mut self) -> LoudnessReport {
         let channels = self.channels.len() as u16;
         let mut sample = 0.0_f64;
         let mut interpolated = 0.0_f64;
-        for channel in self.channels {
+        for channel in &mut self.channels {
             let (a, b) = channel.peaks.finish(&self.interpolator);
             sample = sample.max(a);
             interpolated = interpolated.max(b);
         }
         let db = |v: f64| (v > 0.0).then(|| 20.0 * v.log10());
-        let m = self.windows.momentary;
-        let s = self.windows.short_term;
-        let report = LoudnessReport {
+        let m = &self.windows.momentary;
+        let s = &mut self.windows.short_term;
+        LoudnessReport {
             frames: self.frames,
             rate: self.rate,
             channels,
@@ -262,7 +400,6 @@ impl LoudnessMeter {
             range_lu: s.range(),
             sample_peak_dbfs: db(sample),
             true_peak_dbtp: db(interpolated),
-        };
-        (report, m.powers)
+        }
     }
 }
