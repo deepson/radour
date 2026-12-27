@@ -18,6 +18,44 @@ const WINDOW: Punch = Punch {
     repeat_every: None,
 };
 
+// A concurrently spawned child can hold the open file description
+// between fork and exec. Keep a duplicate alive without timing a fork.
+fn inherited_stage_descriptor(conflict: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("take.wav");
+    let (recorder, mut input) = start_punched(&dest, BUS, WINDOW).unwrap();
+    let stage = recorder.stage.as_ref().unwrap();
+    let inherited = stage.as_file().try_clone().unwrap();
+    let partial = stage.path().to_owned();
+    input.push_interleaved(BUS.start, &[0.5; 24]).unwrap();
+    wait_for(&recorder, 4);
+    assert_eq!(
+        Recovery::open_pending(&partial).unwrap_err().kind(),
+        ErrorKind::WouldBlock
+    );
+    if conflict {
+        fs::write(&dest, b"existing").unwrap();
+        let failure = recorder.finish().unwrap_err();
+        assert_eq!(failure.error.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&dest).unwrap(), b"existing");
+        assert_eq!(Recovery::open_pending(partial).unwrap().frames(), 4);
+    } else {
+        recorder.finish().unwrap();
+        File::open(&dest).unwrap().try_lock_shared().unwrap();
+    }
+    drop(inherited);
+}
+
+#[test]
+fn inherited_descriptor_does_not_block_salvage() {
+    inherited_stage_descriptor(true);
+}
+
+#[test]
+fn inherited_descriptor_does_not_block_published_readers() {
+    inherited_stage_descriptor(false);
+}
+
 fn wait_for(recorder: &Recorder, frames: u64) {
     let limit = std::time::Instant::now() + Duration::from_secs(5);
     while recorder.progress().written != frames {

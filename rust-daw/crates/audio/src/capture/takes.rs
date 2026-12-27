@@ -317,7 +317,12 @@ impl Recorder {
         let error = match result {
             Err(error) => error,
             Ok(()) => match stage.persist_noclobber(&self.path) {
-                Ok(_) => {
+                Ok(published) => {
+                    // A concurrent fork can keep the open file description
+                    // alive past close. Release only after final publication.
+                    if self.plan.journal {
+                        let _ = published.unlock();
+                    }
                     return Ok((
                         Take {
                             path: self.path.clone(),
@@ -335,6 +340,10 @@ impl Recorder {
                 }
             },
         };
+        // The worker has joined and no more changes to the prefix are possible.
+        if self.plan.journal {
+            let _ = stage.as_file().unlock();
+        }
         let partial = (progress.written != 0 || progress.io_failed)
             .then(|| Recovery::retain(stage, self.plan, &self.shared, digest));
         Err(Box::new(Failure {

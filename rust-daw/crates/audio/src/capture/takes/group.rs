@@ -25,12 +25,22 @@ use tempfile::TempDir;
 
 const SOURCE: &str = "capture.wav";
 
+// Do not rely on the last close. A concurrent fork can retain a duplicate
+// of the plan descriptor and keep a finished group locked until exec.
+struct PlanLock(File);
+
+impl Drop for PlanLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// Only this controller borrows the selection. The input can move to a
 /// different thread without retaining a reference to UI state.
 pub struct GroupRecorder<'a> {
     recorder: Recorder,
     spool: TempDir,
-    _plan_lock: File,
+    _plan_lock: PlanLock,
     arm: &'a ArmSet,
     dest: PathBuf,
 }
@@ -209,7 +219,7 @@ fn start_with<'a, T>(
         GroupRecorder {
             recorder,
             spool,
-            _plan_lock: lock,
+            _plan_lock: PlanLock(lock),
             arm,
             dest,
         },
@@ -265,4 +275,48 @@ impl GroupRecorder<'_> {
             }))),
         }
     }
+}
+
+#[test]
+fn inherited_plan_descriptor_excludes_only_while_recording() {
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("batch");
+    let arm = ArmSet::new(
+        1,
+        vec![Track {
+            id: "in".into(),
+            inputs: vec![0],
+            armed: true,
+            record_safe: false,
+        }],
+    )
+    .unwrap();
+    let config = Config {
+        channels: 1,
+        rate: 48000,
+        start: 0,
+        end: None,
+        max_block: 4,
+        queue_frames: 8,
+    };
+    let (recorder, mut input) = start(&dest, config, &arm).unwrap();
+    let inherited = recorder._plan_lock.0.try_clone().unwrap();
+    let spool = recorder.spool.path().to_owned();
+    input.push_interleaved(0, &[0.25; 4]).unwrap();
+    assert_eq!(
+        list_group(&spool, GroupLimits::default())
+            .unwrap_err()
+            .kind(),
+        ErrorKind::WouldBlock
+    );
+    std::fs::create_dir(&dest).unwrap();
+    assert!(matches!(
+        recorder.finish(),
+        Err(GroupFailure::Publication(_))
+    ));
+    assert_eq!(
+        list_group(spool, GroupLimits::default()).unwrap().state,
+        GroupState::Ready
+    );
+    drop(inherited);
 }
