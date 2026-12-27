@@ -645,6 +645,8 @@ intptr_t Vst2PluginBridge::dispatch(AEffect* /*plugin*/,
 template <typename T, bool replacing>
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 void Vst2PluginBridge::do_process(T** inputs, T** outputs, int sample_frames) {
+    if (loading_.load(std::memory_order_relaxed))
+        loading_.store(false, std::memory_order_relaxed);
     // A dead child must never block the next cycle, overwrite the dry input,
     // or get its previous output mistaken for a newly processed block.
     auto bypass = [&] {
@@ -945,7 +947,7 @@ void set_parameter_proxy(AEffect* plugin, int index, float value) {
     auto& bridge = get_bridge_instance(*plugin);
     if (bridge.health_.lost()) return;
     try {
-        dawlab::Deadline timeout(bridge.budget_.audio_ns());
+        dawlab::Deadline timeout(bridge.parameter_ns());
         bridge.set_parameter(plugin, index, value);
         if (index >= 0 && index < bridge.parameter_count_) bridge.parameters_[index] = value;
     } catch (const std::exception&) {
@@ -958,7 +960,7 @@ float get_parameter_proxy(AEffect* plugin, int index) {
     const bool cached = index >= 0 && index < bridge.parameter_count_;
     if (!bridge.health_.lost()) {
         try {
-            dawlab::Deadline timeout(bridge.budget_.audio_ns());
+            dawlab::Deadline timeout(bridge.parameter_ns());
             float value = bridge.get_parameter(plugin, index);
             if (cached) bridge.parameters_[index] = value;
             return value;

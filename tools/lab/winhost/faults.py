@@ -263,10 +263,10 @@ def exercise(directory, mode):
     quantum = os.environ["TEST_QUANTUM"]
     assert int(quantum) in (64, 128, 256, 512, 1024)
     print("Private JACK quantum", quantum, flush=True)
-    (directory/"host.json").write_text('{"group":0,"realtime":false}')
     if mode == "dry":
         session = duplicate(Path("/examples/Studio/Studio.ardour"))
     else:
+        (directory/"host.json").write_text('{"group":0,"realtime":false}')
         result = json.loads(sp.check_output([HOST/"dawlab-windows", "--sync"]))
         assert result["activated"] and result["count"] == 2, result
         session = fixture()

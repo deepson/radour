@@ -11,7 +11,7 @@ import benchmark
 import paired
 
 
-def delayed_fixture(probe, delay):
+def delayed_fixture(probe, delay, setup=False):
     build(probe)
     ui = paired.LAB/"ui_win_probe"
     code = (ui/"probe.c").read_text()
@@ -19,7 +19,15 @@ def delayed_fixture(probe, delay):
     assert code.count(marker) == 2
     # In the isolated run, only slot 0 starts at gain .5. The first call
     # processes an impulse, the next 375 blocks warm up the JACK client.
-    code = code.replace(marker, marker + """
+    if setup:
+        getter = "static float get(AEffect *effect, int index) {"
+        assert code.count(getter) == 1
+        code = code.replace(getter, getter + """
+    static int first = 1;
+    if (first) { first = 0; Sleep(DELAY); }
+""".replace("DELAY", str(delay)))
+    else:
+        code = code.replace(marker, marker + """
     static unsigned calls;
     if (gain == .5f && ++calls == 400) Sleep(DELAY);
 """.replace("DELAY", str(delay)), 1)
@@ -32,6 +40,20 @@ def delayed_fixture(probe, delay):
 
 
 build = paired.compile_fixture
+
+
+def parameter_setup(opt):
+    with tempfile.TemporaryDirectory() as work, patch.object(
+            paired, "compile_fixture", lambda probe: delayed_fixture(probe, 5, True)):
+        opt.record_flag = False
+        opt.block = 64
+        opt.results = Path(work)
+        opt.limit = 2
+        paired.run(opt, benchmark.sandbox, benchmark.DISPLAY)
+        for variant in ("isolated", "grouped"):
+            row = json.loads((opt.results/f"64-closed-01-{variant}.json").read_bytes())
+            assert row["valid"] and not row["skipped_calls"]
+        print("PASS 5 ms parameter initialization, independent slots, chunks and PCM")
 
 
 def exercise(opt, delay, recording, expect_loss):
@@ -72,9 +94,13 @@ if __name__ == "__main__":
     parser.add_argument("--gpui", type=Path, required=True)
     parser.add_argument("--wine", type=Path, required=True)
     parser.add_argument("--xbin", type=Path, default=Path("/usr/bin"))
+    parser.add_argument("--parameter-setup", action="store_true", help="delay first VST2 getParameter on the loader thread")
     parser.set_defaults(gui=False, normal=True, rtkit=False, compare=False, pairs=1, limit=1,
                         block=128, cycles=500, stop_file=None)
     opt = parser.parse_args()
+    if opt.parameter_setup:
+        parameter_setup(opt)
+        raise SystemExit(0)
     exercise(opt, 5, True, True)
     exercise(opt, 5, False, False)
     exercise(opt, 32, False, True)
