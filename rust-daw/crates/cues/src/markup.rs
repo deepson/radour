@@ -1,5 +1,34 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+// A '>' inside a quoted attribute is not a tag boundary. Only quotes
+// following '=' open a value (voice names can contain apostrophes).
+// Stop at the next possible tag even inside an unterminated value. This
+// bounds rescanning on malformed input while allowing e.g. title="1 < 2".
+fn html(source: &str) -> Option<(&str, &str)> {
+    let starts_tag = |s: &str| s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '/');
+    let body = source.strip_prefix('<').filter(|s| starts_tag(s))?;
+    let mut quote = None;
+    let mut after_equals = false;
+    for (i, b) in body.bytes().enumerate() {
+        if b == b'<' && (quote.is_none() || starts_tag(&body[i + 1..])) {
+            return None;
+        }
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+        } else if b == b'>' {
+            return Some((&body[..i], &body[i + 1..]));
+        } else if !b.is_ascii_whitespace() {
+            if after_equals && matches!(b, b'\'' | b'"') {
+                quote = Some(b);
+            }
+            after_equals = b == b'=';
+        }
+    }
+    None
+}
+
 fn html_tag(tag: &str) -> Option<&'static str> {
     if tag.starts_with(char::is_whitespace) {
         return None;
@@ -9,6 +38,28 @@ fn html_tag(tag: &str) -> Option<&'static str> {
         "br" => Some("\n"),
         "i" | "b" | "s" | "u" | "font" | "v" | "span" | "strong" | "em" => Some(""),
         _ => None,
+    }
+}
+
+// Only leading formatting may precede the voice. A later <v> in a
+// conversation must not attribute the whole cue to the second speaker.
+pub(super) fn voice(mut source: &str) -> Option<&str> {
+    loop {
+        source = source.trim_start();
+        if source.starts_with("{\\") {
+            source = enclosed(source, '{', '}')?.1;
+            continue;
+        }
+        let (tag, tail) = html(source)?;
+        if !html_tag(tag)?.is_empty() {
+            return None;
+        }
+        if let Some((name, actor)) = tag.split_once(char::is_whitespace)
+            && name.eq_ignore_ascii_case("v")
+        {
+            return Some(actor.trim());
+        }
+        source = tail;
     }
 }
 
@@ -85,7 +136,7 @@ pub(super) fn visit(
         }
         if !ass
             && c == '<'
-            && let Some((tag, tail)) = enclosed(source, '<', '>')
+            && let Some((tag, tail)) = html(source)
             && let Some(replacement) = html_tag(tag)
         {
             for ch in replacement.chars() {
