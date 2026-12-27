@@ -1,5 +1,6 @@
 use gpui::TaskExt;
 mod ardour;
+mod delivery;
 mod music_import;
 mod passes;
 mod ui;
@@ -24,6 +25,7 @@ const VERSION: &str = include_str!("../../../../VERSION");
 const USAGE: &str = "Radour · Rust / GPUI
   daw-lab --version
   daw-lab --recover-take JOURNAL --out DIR
+  daw-lab --encode-set FILE.wav --out NEW_DIR --formats flac,opus,mp3,vorbis [--quality compact|standard|high]
   daw-lab --list-passes FILE.wav
   daw-lab --split-passes FILE.wav --out NEW_DIR
   daw-lab --recover-passes FILE.partial --out NEW.wav
@@ -64,6 +66,10 @@ fn run() -> media::Result<()> {
         .is_some_and(|a| matches!(a, "--list-passes" | "--split-passes" | "--recover-passes"))
     {
         return passes::run(args);
+    }
+    if args.peek().is_some_and(|s| s == "--encode-set") {
+        args.next();
+        return delivery::run(args);
     }
     if args.peek().is_some_and(|s| s == "--list-playlists") {
         args.next();

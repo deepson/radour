@@ -105,6 +105,36 @@ def check(kit):
                 or not ab.is_file() or session.read_bytes() != before):
             raise SystemExit("Invalid A/B comparison or changed source snapshot")
         print("PASS saved playlist loudness, isolated A/B audition and true peak recheck")
+        profile = dest / "line.jsonl"
+        summary = report("--analyze-playlist", session, track["id"], "--range", "108000", "172800",
+                         "--profile", profile)
+        points = [json.loads(row) for row in profile.read_text(encoding="utf-8").splitlines()]
+        if (len(points) != 14 or points[0]["start"] != 108000 or points[-1]["end"] != 172800
+                or not points[-1]["partial"] or any(a["end"] != b["start"] for a,b in zip(points,points[1:]))
+                or summary["levels"] != levels):
+            raise SystemExit("Incorrect 100 ms profile or changed measured level")
+        normalized = dest / "Выдача.wav"
+        checked = report("--render-playlist", session, track["id"], "--out", normalized,
+                         "--range", "108000", "172800", "--normalize", "-23", "--ceiling", "-1",
+                         "--format", "s24", "--bwf", "--tpdf-seed", "127")
+        written = checked["normalization"]["encoded"]
+        header = normalized.read_bytes()
+        position = header.index(b"bext") + 8 + 338
+        if (int.from_bytes(header[position:position+8], "little") != 108000
+                or written["frames"] != 64800 or abs(written["integrated_lufs"]+23) > .01
+                or written["true_peak_dbtp"] > -1 or checked["saturated_samples"] != 0):
+            raise SystemExit("Wrong BWF time, normalized level, peak or length")
+        print("PASS 14 time bins, encoded LUFS-I, true peak, 24-bit BWF timestamp and TPDF")
+        delivery = dest / "Файлы для проверки"
+        package = report("--encode-set", normalized, "--out", delivery, "--formats", "flac",
+                         "--quality", "high")
+        single, = package["outputs"]
+        if (single["codec"] != "flac" or single["frames"] != written["frames"]
+                or not single["lossless_verified"] or not package["directory_synced"]
+                or not (delivery / "render.flac").is_file() or not (delivery / "report.tsv").is_file()
+                or normalized.read_bytes() != header or session.read_bytes() != before):
+            raise SystemExit("FLAC delivery failed or source modified")
+        print("PASS packaged FLAC, verified exact samples, unchanged source and project")
         source = base.read_bytes()
         run("engine", kit / "host/dawlab-engine", base, dest)
         if base.read_bytes() != source or len(list(dest.glob("*/Base/Base.ardour"))) != 1:
