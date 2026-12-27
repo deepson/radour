@@ -625,9 +625,14 @@ fn run() -> media::Result<()> {
     });
     Ok(())
 }
-fn main() {
-    if let Err(e) = run() {
-        eprintln!("Radour: {e}");
-        std::process::exit(1)
+fn main() -> std::process::ExitCode {
+    // A failed persist_noclobber returns the temporary file inside the
+    // error. Let its destructor unlink the losing export before exiting.
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("Radour: {e}");
+            std::process::ExitCode::FAILURE
+        }
     }
 }
