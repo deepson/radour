@@ -3,20 +3,30 @@
 // METER-03. Owner-side adaptation of RTAManager::RTA and RTAWindow.
 // https://github.com/Ardour/ardour/blob/22ed8656c2533e325322ff11831448e5123e0d4b/gtk2_ardour/rta_manager.cc#L297-L435
 // https://github.com/Ardour/ardour/blob/22ed8656c2533e325322ff11831448e5123e0d4b/gtk2_ardour/rta_window.cc#L719-L801
+#ifndef RADOUR_RUST_ANALYSIS
 using Analyzer=DSP::PerceptualAnalyzer;
+#endif
 struct RtaTap {
     std::string id;
     std::shared_ptr<Delivery> port;
     Delivery::RTABufferListPtr rings;
+#ifdef RADOUR_RUST_ANALYSIS
+    std::unique_ptr<RtaMeter> meter;
+#else
     std::vector<std::unique_ptr<Analyzer>> filters;
     unsigned offset=0;
+#endif
     bool shared=false;
 };
 mutable std::vector<RtaTap> rta;
 mutable bool rta_new=false;
 uint64_t rta_token=0;
 static constexpr unsigned rta_step=2048;
+#ifdef RADOUR_RUST_ANALYSIS
+static_assert (rta_step == RtaMeter::step);
+#else
 static constexpr unsigned rta_block=8192;
+#endif
 
 void replace_rta (std::vector<RtaTap> next) {
     // All allocations, planning and releases outside the process lock.
@@ -75,13 +85,20 @@ Json observe_rta (Json const& a) {
         require (tap.shared || owned || !port->analysis_active (), "rta_busy");
         if (tap.shared) tap.rings=buffers;
         else tap.rings.reset (new Delivery::RTABufferList);
+#ifdef RADOUR_RUST_ANALYSIS
+        tap.meter=std::make_unique<RtaMeter> (session.sample_rate (),count,
+            a["speed"].get<unsigned> (),a["warp"].get<unsigned> ());
+        require (tap.meter->valid (),"rta_config");
+#endif
         for (unsigned i=0;i<count;++i) {
             if (!tap.shared) tap.rings->push_back (std::make_shared<Delivery::RTARingBuffer> (session.sample_rate ()));
+#ifndef RADOUR_RUST_ANALYSIS
             auto filter=std::make_unique<Analyzer> (session.sample_rate (),rta_block);
             filter->set_wfact (static_cast<Analyzer::Warp> (a["warp"].get<unsigned> ()));
             filter->set_speed (static_cast<Analyzer::Speed> (a["speed"].get<unsigned> ()));
             std::fill_n (filter->ipdata (),rta_block,0.f);
             tap.filters.push_back (std::move (filter));
+#endif
         }
         next.push_back (std::move (tap));
     }
@@ -102,6 +119,18 @@ void consume_rta (Legacy& legacy) const {
             n=4*rta_step;
         }
         while (n>=rta_step) {
+#ifdef RADOUR_RUST_ANALYSIS
+            bool complete=true;
+            for (size_t c=0;c<tap.rings->size ();++c) {
+                float* chunk=tap.meter->channel (c);
+                if ((*tap.rings)[c]->read (chunk,rta_step)!=rta_step) {
+                    complete=false;
+                    continue;
+                }
+                if (tap.shared && n<2*rta_step) legacy (chunk);
+            }
+            rta_new|=tap.meter->process (complete);
+#else
             for (size_t c=0;c<tap.filters.size ();++c) {
                 auto& f=tap.filters[c];
                 float* chunk=f->ipdata ()+tap.offset;
@@ -111,6 +140,7 @@ void consume_rta (Legacy& legacy) const {
                 rta_new|=f->power ()->_valid;
             }
             tap.offset=(tap.offset+rta_step)%rta_block;
+#endif
             n-=rta_step;
         }
     }
@@ -120,6 +150,18 @@ Json rta_frame () const {
     if (!rta_new || rta.empty ()) return nullptr;
     rta_new=false;
     Json hz=Json::array (), rows=Json::object ();
+#ifdef RADOUR_RUST_ANALYSIS
+    for (auto const& tap:rta) {
+        auto const& meter=*tap.meter;
+        if (!meter.bins ()) continue;
+        if (hz.empty ()) {
+            for (size_t i=0;i<meter.bins ();++i) hz.push_back (meter.hz (i));
+        }
+        auto& points=rows[tap.id]=Json::array ();
+        for (size_t i=0;i<meter.bins ();++i) points.push_back (meter.tenths (i));
+    }
+    if (hz.empty ()) return nullptr;
+#else
     auto const& first=rta.front ().filters.front ();
     for (int i=1;i<=first->fftlen ();++i) {
         float f=first->freq_at_bin (i);
@@ -138,5 +180,6 @@ Json rta_frame () const {
             points.push_back (int (std::lround (10.f*std::min (peak,60.f))));
         }
     }
+#endif
     return {{"token",rta_token},{"hz",std::move (hz)},{"tenths",std::move (rows)}};
 }
