@@ -35,11 +35,13 @@ impl Scale {
     pub(super) fn drag_curve_sample(
         self,
         sample: i64,
-        from: Pixels,
+        from: i64,
         to: Pixels,
         magnet: Option<rulers::Magnet>,
     ) -> i64 {
-        let delta = self.time(to) - self.time(from);
+        // The press belongs to the original viewport. A subsequent pan
+        // changes the time under the pointer even at the same screen x.
+        let delta = self.time(to) - from;
         if delta == 0 {
             return sample;
         }
@@ -106,6 +108,8 @@ pub(super) struct Sweep {
     target: Selection,
     first: i64,
     origin: Point<Pixels>,
+    press: i64,
+    at: Point<Pixels>,
     scale: Scale,
     bypass: bool,
     handle: Handle,
@@ -113,8 +117,19 @@ pub(super) struct Sweep {
 }
 
 impl Sweep {
+    pub(super) fn edge_pointer(&self) -> Option<Point<Pixels>> {
+        (!matches!(self.handle, Handle::Lift(_))
+            && f32::from(self.at.x - self.origin.x).abs() >= 1.5)
+            .then_some(self.at)
+    }
+
+    pub(super) fn pan(&mut self, start: i64) {
+        self.scale.start = start;
+    }
+
     pub fn drag(&mut self, v: &mut Live, at: Point<Pixels>, finish: bool) {
         let Some(s) = v.state.as_ref() else { return };
+        self.at = at;
         let dx = f32::from(at.x - self.origin.x);
         let dy = (f32::from(self.origin.y - at.y) * self.scale.dpi).round() / self.scale.dpi;
         if matches!(self.handle, Handle::Lift(_)) && dx.abs() > 3. && dx.abs() > dy.abs() {
@@ -125,7 +140,7 @@ impl Sweep {
                 .scale
                 .drag_curve_sample(
                     sample,
-                    self.origin.x,
+                    self.press,
                     at.x,
                     v.views.current.timing.magnet(s, self.bypass, &v.anchors),
                 )
@@ -195,6 +210,8 @@ impl Live {
             },
             first,
             origin: e.position,
+            press: scale.time(e.position.x),
+            at: e.position,
             scale,
             bypass: e.modifiers.alt,
             handle,
@@ -341,7 +358,7 @@ mod tests {
         };
         let sample = scale.start + 10017;
         let grid = || Some(rulers::Magnet::Points(Arc::from([sample + 179])));
-        let from = px(181.6);
+        let from = scale.time(px(181.6));
         assert_eq!(
             scale.drag_curve_sample(sample, from, px(181.7), grid()),
             sample
@@ -357,6 +374,51 @@ mod tests {
         assert_eq!(
             scale.drag_curve_sample(sample, from, px(180.), None),
             sample - 160
+        );
+
+        let origin = super::point(px(181.6), px(18.));
+        let mut sweep = super::Sweep {
+            target: super::Selection {
+                route: "track".into(),
+                key: super::Endpoint {
+                    slot: "fx".into(),
+                    index: 1,
+                },
+                span: Some((sample, sample + 1_000)),
+            },
+            first: sample + 1_000,
+            origin,
+            press: from,
+            at: origin,
+            scale,
+            bypass: false,
+            handle: super::Handle::Edge(sample),
+            delta: 0.,
+        };
+        assert!(sweep.edge_pointer().is_none());
+        sweep.at.y = px(50.);
+        assert!(sweep.edge_pointer().is_none());
+        sweep.at.x = px(1081.);
+        assert_eq!(sweep.edge_pointer(), Some(sweep.at));
+        sweep.handle = super::Handle::Lift(80.);
+        assert!(sweep.edge_pointer().is_none());
+        sweep.handle = super::Handle::Select;
+        assert_eq!(sweep.edge_pointer(), Some(sweep.at));
+        sweep.handle = super::Handle::Edge(sample);
+        sweep.pan(scale.start + 179);
+        assert_eq!(sweep.first, sample + 1_000);
+        assert_eq!(
+            sweep
+                .scale
+                .drag_curve_sample(sample, sweep.press, origin.x, None),
+            sample + 179
+        );
+        sweep.pan(scale.start - 321);
+        assert_eq!(
+            sweep
+                .scale
+                .drag_curve_sample(sample, sweep.press, origin.x, None),
+            sample - 321
         );
     }
 }
