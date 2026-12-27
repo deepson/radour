@@ -1293,6 +1293,37 @@ def test_window():
                     assert len(long)==1028,len(long)
                     call("edit.undo")
                     print("PASS reverse motion, region anchors, 1024 fader points as one undoable command",flush=True)
+                    # Hold the pointer still at the right edge. The camera
+                    # must keep moving while the initial sample stays fixed.
+                    call("workspace.tool",mode="draw")
+                    call("workspace.fx_lane",**mute,enabled=False)
+                    call("workspace.fx_lane",**addr,enabled=True)
+                    call("workspace.zoom_focus",mode="left")
+                    call("workspace.navigate",action="all")
+                    all_s=wait_view(lambda v:v["span"]==768000 and v["start"]==0)
+                    call("workspace.navigate",action="in")
+                    z=wait_view(lambda v:v["span"]==all_s["span"]//2 and v["start"]==0)
+                    before=pan()
+                    xt.XTestFakeMotionEvent(display,-1,2008,695,0)
+                    x.XFlush(display);time.sleep(.12)
+                    control(True)
+                    xt.XTestFakeButtonEvent(display,1,1,0);x.XFlush(display);time.sleep(.15)
+                    try:
+                        xt.XTestFakeMotionEvent(display,-1,3839,728,0);x.XFlush(display)
+                        first_offset=wait_view(lambda v:v["start"]>0)["start"]
+                        wait_view(lambda v:v["start"]>first_offset+4096)
+                    finally:
+                        xt.XTestFakeButtonEvent(display,1,0,0);x.XFlush(display)
+                        control(False)
+                    wait_view(lambda v:not v["busy"])
+                    after=pan()
+                    print("RESULT edge stroke",z["span"],view()["start"],times(after),flush=True)
+                    anchor=round(z["span"]*690/1606)
+                    assert any(abs(t-anchor)<=1 for t in times(after)),times(after)
+                    assert max(times(after))>z["span"],times(after)
+                    call("edit.undo")
+                    assert pan()==before
+                    print("PASS sustained edge pan during automation, fixed stroke origin and one undo",flush=True)
                     call("session.save")
                     click(width-17,14)
                     assert app.wait(timeout=12)==0

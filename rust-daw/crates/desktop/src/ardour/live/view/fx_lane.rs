@@ -41,6 +41,8 @@ pub(super) struct Motion {
     route: String,
     key: Endpoint,
     scale: Scale,
+    press: Scale,
+    pointer: Option<Point<Pixels>>,
     top: f32,
     height: f32,
     held: bool,
@@ -99,9 +101,16 @@ pub(super) fn hold(points: &mut Vec<(i64, f64)>, at: i64, value: f64, base: f64)
     put(at, value);
 }
 impl Motion {
+    pub(super) fn edge_pointer(&self) -> Option<Point<Pixels>> {
+        self.pointer
+    }
+    pub(super) fn pan(&mut self, start: i64) {
+        self.scale.start = start;
+    }
     pub(super) fn drag(&mut self, v: &mut Live, at: Point<Pixels>, finish: bool) {
-        let stationary =
-            (at.x - self.start.x).abs() < px(1.5) && (at.y - self.start.y).abs() < px(1.5);
+        let stationary = self.press.start == self.scale.start
+            && (at.x - self.start.x).abs() < px(1.5)
+            && (at.y - self.start.y).abs() < px(1.5);
         if !stationary {
             self.pending = None;
         }
@@ -113,24 +122,31 @@ impl Motion {
         let dy = (f32::from(at.y - self.start.y) * self.scale.dpi).round() / self.scale.dpi;
         self.axis.motion(dx, dy);
         let frame = if let Some(prior) = self.prior {
-            if self.axis == rulers::points::Axis::Level || dx == 0. {
+            if self.axis == rulers::points::Axis::Level {
                 prior
             } else {
-                let t = prior + self.scale.time(at.x) - self.scale.time(self.start.x);
-                if let Some(s) = v.state.as_ref() {
-                    v.views
-                        .current
-                        .timing
-                        .magnet(s, self.bypass, &v.anchors)
-                        .map_or(t, |m| m.snap(t, self.scale))
-                } else {
-                    t
-                }
+                let magnet = v
+                    .state
+                    .as_ref()
+                    .and_then(|s| v.views.current.timing.magnet(s, self.bypass, &v.anchors));
+                self.scale
+                    .drag_curve_sample(prior, self.press.time(self.start.x), at.x, magnet)
             }
         } else {
             v.snap_pointer(self.scale, at.x, self.bypass)
         };
         self.frame = frame.clamp(self.left, self.right);
+        // Keep the original sample fixed while the camera moves. A simple
+        // click, a locked level or a ramp on a fixed range cannot pan.
+        self.pointer = (dx.abs() >= 1.5
+            && self.range.is_none()
+            && (self.prior.is_none() || self.axis != rulers::points::Axis::Level)
+            && if f32::from(at.x) < self.scale.left + 1. {
+                self.frame > self.left
+            } else {
+                self.frame < self.right
+            })
+        .then_some(at);
         self.unit = if self.prior.is_some() && self.range.is_none() {
             self.axis.level(self.initial, dy, self.height - 1.5)
         } else if stationary && self.first && !self.held && self.range.is_none() {
@@ -145,7 +161,7 @@ impl Motion {
             && (!stationary || draw.len() > 1)
         {
             let frame = v
-                .snap_pointer(self.scale, self.start.x, self.bypass)
+                .snap_pointer(self.press, self.start.x, self.bypass)
                 .clamp(self.left, self.right);
             // The native brush uses canvas coordinates. Point clicks
             // use the inset hit box, half a device pixel at 200%.
@@ -590,7 +606,7 @@ impl Live {
                         v.status="Сначала выделите диапазон инструментом R".into();cx.notify();return;
                     }
                     let mut motion=Motion{
-                        route:route.clone(),key:k.clone(),scale,top,height,held,start:at,initial:hit.map_or(initial,|i|points[i].1),step,pending,
+                        route:route.clone(),key:k.clone(),scale,press:scale,pointer:None,top,height,held,start:at,initial:hit.map_or(initial,|i|points[i].1),step,pending,
                         axis:rulers::points::Axis::new(e,v.views.current.lock_time),
                         bypass:e.modifiers.alt,prior:hit.map(|i|points[i].0),
                         stroke:(v.edit.drawing() && hit.is_none() && range.is_none()).then(||stroke::Stroke::new(e.modifiers.control || e.modifiers.platform)),

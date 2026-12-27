@@ -1524,6 +1524,18 @@ impl Live {
                     return false;
                 }
             }
+            Some(Gesture::CurveSpan(d)) => match d.edge_pointer() {
+                Some(at) => at.x,
+                None => return false,
+            },
+            Some(Gesture::RegionParameter(d)) => match d.edge_pointer() {
+                Some(at) => at.x,
+                None => return false,
+            },
+            Some(Gesture::Parameter(d)) => match d.edge_pointer() {
+                Some(at) => at.x,
+                None => return false,
+            },
             _ => return false,
         };
         let x = f32::from(position) - scale.left;
@@ -1560,6 +1572,24 @@ impl Live {
                 d.pan(start);
                 let at = d.at;
                 self.drag(at, false);
+            }
+            Some(Gesture::CurveSpan(d)) => {
+                if let Some(at) = d.edge_pointer() {
+                    d.pan(start);
+                    self.drag(at, false);
+                }
+            }
+            Some(Gesture::RegionParameter(d)) => {
+                if let Some(at) = d.edge_pointer() {
+                    d.pan(start);
+                    self.drag(at, false);
+                }
+            }
+            Some(Gesture::Parameter(d)) => {
+                if let Some(at) = d.edge_pointer() {
+                    d.pan(start);
+                    self.drag(at, false);
+                }
             }
             _ => (),
         }
