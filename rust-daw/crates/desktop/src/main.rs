@@ -1,6 +1,7 @@
 use gpui::TaskExt;
 mod ardour;
 mod music_import;
+mod passes;
 mod ui;
 mod video;
 use daw_lab_audio::{Cache, Pcm, media};
@@ -23,6 +24,9 @@ const VERSION: &str = include_str!("../../../../VERSION");
 const USAGE: &str = "Radour · Rust / GPUI
   daw-lab --version
   daw-lab --recover-take JOURNAL --out DIR
+  daw-lab --list-passes FILE.wav
+  daw-lab --split-passes FILE.wav --out NEW_DIR
+  daw-lab --recover-passes FILE.partial --out NEW.wav
   daw-lab --list-playlists FILE.ardour
   daw-lab --list-takes FILE.ardour TRACK_ID
   daw-lab --analyze-playlist FILE.ardour TRACK_ID [--range START END] [--layout F,F,F,LFE,S,S] [--profile FILE.jsonl]
@@ -54,6 +58,13 @@ fn text(p: &Path) -> media::Result<String> {
 }
 fn run() -> media::Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
+    if args
+        .peek()
+        .and_then(|a| a.to_str())
+        .is_some_and(|a| matches!(a, "--list-passes" | "--split-passes" | "--recover-passes"))
+    {
+        return passes::run(args);
+    }
     if args.peek().is_some_and(|s| s == "--list-playlists") {
         args.next();
         let path = next(&mut args)?;
