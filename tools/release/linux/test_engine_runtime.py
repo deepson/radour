@@ -22,6 +22,28 @@ class InstalledEngine(unittest.TestCase):
         self.lib = self.root / "build/libs"
         self.lib.mkdir(parents=True)
 
+    def test_patchfiles_are_private_to_the_selected_tree(self):
+        folder = self.root / "share/patchfiles"
+        folder.mkdir(parents=True)
+        other = self.root / "elsewhere"
+        other.mkdir()
+        (other / "External.midnam").write_bytes(b"external")
+        (folder / "README").write_bytes(b"not a patch")
+        (folder / "more").symlink_to(other, target_is_directory=True)
+        (folder / "Example.midnam").write_bytes(b"1")
+        with self.assertRaisesRegex(ValueError, "missing general MIDI"):
+            runtime.patchfiles(self.root)
+        (folder / "MIDI.midnam").write_bytes(b"2")
+        self.assertEqual(runtime.patchfiles(self.root), [
+            Path("share/patchfiles/Example.midnam"), Path("share/patchfiles/MIDI.midnam")])
+        (folder / "Out.midnam").symlink_to(other / "External.midnam")
+        with self.assertRaisesRegex(ValueError, "invalid MIDI patch"):
+            runtime.patchfiles(self.root)
+        (folder / "Out.midnam").unlink()
+        (folder / "Empty.midnam").touch()
+        with self.assertRaisesRegex(ValueError, "invalid MIDI patch"):
+            runtime.patchfiles(self.root)
+
     def test_external_link_cannot_be_packaged(self):
         other = self.root / "private"
         other.write_bytes(b"untouched")

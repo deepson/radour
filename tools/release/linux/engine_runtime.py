@@ -26,6 +26,20 @@ def dependencies(binary):
         yield value
 
 
+def patchfiles(tree):
+    """Use only the shipped, flat MIDNAM directory in the selected build tree."""
+    folder = tree / "share/patchfiles"
+    if not folder.is_dir() or folder.resolve(strict=True) != folder:
+        raise ValueError(f"invalid MIDI patch directory {folder}")
+    entries = sorted(folder.glob("*.midnam"))
+    if folder / "MIDI.midnam" not in entries:
+        raise ValueError("missing general MIDI patch document")
+    for item in entries:
+        if item.is_symlink() or not item.is_file() or not item.stat().st_size:
+            raise ValueError(f"invalid MIDI patch document {item}")
+    return [item.relative_to(tree) for item in entries]
+
+
 def stage(tree, host):
     tree = tree.resolve(strict=True)
     host = host.resolve(strict=True)
@@ -69,6 +83,9 @@ def stage(tree, host):
                      "build/libs/panners/stereobalance/libpanbalance.so",
                      "build/libs/panners/vbap/libpanvbap.so"):
             include(Path(name))
+        patches = patchfiles(tree)
+        for document in patches:
+            include(document)
         for pattern in ("share/export/*.format", "share/export/*.preset"):
             for preset in tree.glob(pattern):
                 include(preset.relative_to(tree))
@@ -95,7 +112,7 @@ def stage(tree, host):
         links.rename(temp / "links")
         private.rename(links)
         data.rename(host / "ardour")
-        print(f"Installed {len(copied)} Waf libraries, JACK, Dummy, panners, Vamp and LV2")
+        print(f"Installed {len(copied)} Waf libraries, JACK, Dummy, panners, Vamp, LV2 and {len(patches)} MIDI patch documents")
 
 
 if __name__ == "__main__":
