@@ -5,13 +5,14 @@ use std::ffi::OsString;
 
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn run(_: impl Iterator<Item = OsString>) -> Result<()> {
-    Err("Пакетное кодирование пока доступно в сборке для Linux".into())
+    Err("Пакетное кодирование и выбор звуковой дорожки доступны в сборке для Linux".into())
 }
 
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
     use daw_lab_audio::wave::delivery::{Codec, Quality, encode_set};
+    use daw_lab_audio::wave::streams;
     use std::{io::Write, path::PathBuf};
 
     const USAGE: &str =
@@ -69,7 +70,48 @@ mod linux {
         })
     }
 
-    pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
+    pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
+        const SELECT: &str = "--audio-streams FILE или --extract-stream FILE INDEX --out NEW.wav";
+        let action = args.next().ok_or(SELECT)?;
+        if action == "--audio-streams" || action == "--extract-stream" {
+            let path = PathBuf::from(args.next().ok_or(SELECT)?);
+            if action == "--audio-streams" {
+                if args.next().is_some() {
+                    return Err(SELECT.into());
+                }
+                let report = streams::probe(&path)?;
+                let mut out = std::io::stdout().lock();
+                serde_json::to_writer(&mut out, &report)?;
+                writeln!(out)?;
+                return Ok(());
+            }
+            let index = args
+                .next()
+                .and_then(|v| v.to_str()?.parse::<u32>().ok())
+                .ok_or(SELECT)?;
+            if args.next().as_deref() != Some(std::ffi::OsStr::new("--out")) {
+                return Err(SELECT.into());
+            }
+            let output = PathBuf::from(args.next().ok_or(SELECT)?);
+            if args.next().is_some()
+                || !output
+                    .extension()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("wav"))
+            {
+                return Err(SELECT.into());
+            }
+            let report = streams::extract(&path, index, &output)?;
+            if !report.directory_synced {
+                eprintln!("Файл сохранён. Не удалось подтвердить запись каталога на диск.");
+            }
+            let mut out = std::io::stdout().lock();
+            serde_json::to_writer(&mut out, &report)?;
+            writeln!(out)?;
+            return Ok(());
+        }
+        if action != "--encode-set" {
+            return Err(USAGE.into());
+        }
         let req = parse(args)?;
         let report = encode_set(&req.input, &req.output, &req.formats, req.quality)?;
         if !report.directory_synced {
