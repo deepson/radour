@@ -10,7 +10,7 @@ pub(super) struct Index {
     model: Weak<Session>,
     shapes: Weak<clips::Map>,
     lanes: HashMap<String, Lane>,
-    by_id: HashMap<String, usize>,
+    by_id: Arc<HashMap<String, usize>>,
     // Store only references, not all events in every repeated clip.
     marked: Vec<(usize, usize)>,
 }
@@ -24,7 +24,7 @@ struct Span {
 }
 
 struct Lane {
-    spans: Vec<Span>,
+    spans: Arc<[Span]>,
     layers: u32,
 }
 
@@ -50,7 +50,22 @@ impl Lane {
                 spans[parent].max_end = spans[parent].max_end.max(spans[i].max_end);
             }
         }
-        Self { spans, layers }
+        Self {
+            spans: spans.into(),
+            layers,
+        }
+    }
+
+    fn same_geometry(&self, model: &Session, rows: &std::ops::Range<usize>) -> bool {
+        self.spans.len() == rows.len()
+            && self.spans.iter().all(|span| {
+                if !rows.contains(&span.row) {
+                    return false;
+                }
+                let r = &model.regions[span.row];
+                let start = model.start(r) as i64;
+                start == span.start && start.saturating_add(r.frames as i64) == span.end
+            })
     }
 
     fn candidates(&self, left: i64, right: i64) -> impl Iterator<Item = &Span> {
@@ -95,30 +110,66 @@ impl Index {
     pub(super) fn refresh(this: &mut Arc<Self>, model: &Arc<Session>, shapes: &Arc<clips::Map>) {
         let source = Arc::downgrade(model);
         let curves = Arc::downgrade(shapes);
-        if this.model.ptr_eq(&source) && this.shapes.ptr_eq(&curves) {
+        let same_model = this.model.ptr_eq(&source);
+        if same_model && this.shapes.ptr_eq(&curves) {
             return;
         }
+        // A gain, fade or source trim can replace the whole session snapshot.
+        // Match IDs independently of time: moving a clip need not copy the map.
+        let same_rows = same_model
+            || (this.by_id.len() == model.regions.len()
+                && model
+                    .regions
+                    .iter()
+                    .enumerate()
+                    .all(|(row, r)| this.row(&r.id) == Some(row)));
+        let by_id = if same_rows {
+            this.by_id.clone()
+        } else {
+            Arc::new(
+                model
+                    .regions
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| (r.id.clone(), i))
+                    .collect(),
+            )
+        };
         let mut next = Self {
             model: source,
             shapes: curves,
             lanes: HashMap::with_capacity(model.tracks.len()),
-            by_id: HashMap::with_capacity(model.regions.len()),
+            by_id,
             marked: Vec::new(),
         };
         for (t, track) in model.tracks.iter().enumerate() {
-            let lane = Lane::build(track.regions.clone().map(|row| {
+            // Refresh layer counts and XRUN markers even if all positions
+            // match: trims can hide markers even with the same playlist bounds.
+            let mut layer = |row: usize| {
                 let r = &model.regions[row];
-                next.by_id.insert(r.id.clone(), row);
-                let a = model.start(r) as i64;
-                let layer = shapes.get(&r.id).map_or(0, |h| {
+                shapes.get(&r.id).map_or(0, |h| {
                     let marks = model.capture_marks(&h.sources);
                     if !marks.visible(r.offset as i64, r.frames as i64).is_empty() {
                         next.marked.push((t, row));
                     }
                     h.layer
-                });
-                (row, a, a.saturating_add(r.frames as i64), layer)
-            }));
+                })
+            };
+            let lane = if let Some(old) = this.lanes.get(&track.id)
+                && (same_model || old.same_geometry(model, &track.regions))
+            {
+                let top = track.regions.clone().map(layer).max().unwrap_or(0);
+                Lane {
+                    spans: old.spans.clone(),
+                    layers: top.saturating_add(1),
+                }
+            } else {
+                Lane::build(track.regions.clone().map(|row| {
+                    let r = &model.regions[row];
+                    let a = model.start(r) as i64;
+                    (row, a, a.saturating_add(r.frames as i64), layer(row))
+                }))
+            };
             next.lanes.insert(track.id.clone(), lane);
         }
         *this = Arc::new(next);
@@ -149,8 +200,77 @@ impl Index {
 }
 
 #[cfg(test)]
+pub(super) fn fixture(rows: usize) -> (tempfile::TempDir, Arc<Session>) {
+    use std::{fmt::Write as _, fs};
+    let root = tempfile::tempdir().unwrap();
+    let media = root.path().join("interchange/test/audiofiles");
+    fs::create_dir_all(&media).unwrap();
+    fs::write(media.join("audio.wav"), []).unwrap();
+    let path = root.path().join("test.ardour");
+    let mut xml = String::from(
+        r#"<Session version="7003" name="test" sample-rate="96000"><TempoMap superclocks-per-second="96000"/><Config/><Sources><Source type="audio" id="s" name="audio.wav"/></Sources><Playlists>"#,
+    );
+    for track in 0..2 {
+        write!(xml, r#"<Playlist id="p{track}">"#).unwrap();
+        for row in track * rows / 2..(track + 1) * rows / 2 {
+            write!(xml,r#"<Region id="r{row}" name="cut" type="audio" channels="1" source-0="s" length="a80@a{}" start="a0"/>"#, row * 100).unwrap();
+        }
+        xml.push_str("</Playlist>");
+    }
+    xml.push_str(r#"</Playlists><Routes><Route id="t0" name="a" audio-playlist="p0"><PresentationInfo order="0"/></Route><Route id="t1" name="b" audio-playlist="p1"><PresentationInfo order="1"/></Route></Routes></Session>"#);
+    fs::write(&path, xml).unwrap();
+    let session = Arc::new(Session::open(&path).unwrap());
+    (root, session)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ten_thousand_regions_reuse_unchanged_spans_and_id_rows_across_edits() {
+        let (_dir, mut model) = fixture(10_000);
+        let mut index = Arc::new(Index::default());
+        let shapes = Arc::new(clips::Map::default());
+        Index::refresh(&mut index, &model, &shapes);
+        let initial = index.clone();
+        let other_shapes = Arc::new(clips::Map::default());
+        Index::refresh(&mut index, &model, &other_shapes);
+        assert!(std::ptr::eq(&initial.by_id["r9999"], &index.by_id["r9999"]));
+        assert_eq!(
+            initial.lanes["t0"].spans.as_ptr(),
+            index.lanes["t0"].spans.as_ptr()
+        );
+        let old = model.clone();
+        let r = &mut Arc::make_mut(&mut model).regions[9999];
+        r.state.gain = 0.25;
+        r.offset = 80;
+        Index::refresh(&mut index, &model, &other_shapes);
+        assert!(std::ptr::eq(&initial.by_id["r9999"], &index.by_id["r9999"]));
+        assert_eq!(
+            initial.lanes["t1"].spans.as_ptr(),
+            index.lanes["t1"].spans.as_ptr()
+        );
+        Arc::make_mut(&mut model).regions[9999].state.ticks = 10;
+        Index::refresh(&mut index, &model, &other_shapes);
+        assert!(std::ptr::eq(&initial.by_id["r9999"], &index.by_id["r9999"]));
+        assert_eq!(
+            initial.lanes["t0"].spans.as_ptr(),
+            index.lanes["t0"].spans.as_ptr()
+        );
+        assert_ne!(
+            initial.lanes["t1"].spans.as_ptr(),
+            index.lanes["t1"].spans.as_ptr()
+        );
+        let visible = |idx: &Index| idx.visible("t1", 5000..10_000, 0, 20, [].into_iter()).1;
+        assert!(visible(&initial).is_empty());
+        assert_eq!(visible(&index), [9999]);
+        Arc::make_mut(&mut model).regions.swap(9998, 9999);
+        Index::refresh(&mut index, &model, &other_shapes);
+        assert_eq!(index.row("r9999"), Some(9998));
+        assert_eq!(visible(&index), [9998]);
+        assert_eq!(old.regions[9999].state.ticks, 999900);
+    }
     #[test]
     fn unsorted_overlap_with_hidden_layers_and_offscreen_drag() {
         let lane = Lane::build(
