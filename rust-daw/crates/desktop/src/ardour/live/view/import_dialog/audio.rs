@@ -2,29 +2,8 @@
 //! One explicit audio selection per container. Only the current request
 //! can complete, even when the same path is deselected and reselected.
 use super::*;
-use std::sync::{
-    Weak,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::Weak;
 use streams::Pick;
-
-// An already running external query can outlive a closed window. Keep at most
-// one such query in flight, including across rapid closes and reopens.
-static ACTIVE: AtomicBool = AtomicBool::new(false);
-struct ProbeSlot;
-impl ProbeSlot {
-    fn claim() -> Option<Self> {
-        ACTIVE
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .ok()
-            .map(|_| Self)
-    }
-}
-impl Drop for ProbeSlot {
-    fn drop(&mut self) {
-        ACTIVE.store(false, Ordering::Release);
-    }
-}
 
 #[derive(Default)]
 pub(super) enum Audio {
@@ -193,20 +172,8 @@ impl Live {
             return;
         };
         let token = d.token.clone();
-        let executor = cx.background_executor().clone();
-        let job = cx.background_spawn(async move {
-            let _slot = loop {
-                if request.strong_count() == 0 {
-                    return None;
-                }
-                if let Some(slot) = ProbeSlot::claim() {
-                    break slot;
-                }
-                executor.timer(Duration::from_millis(32)).await;
-            };
-            let request = request.upgrade()?;
-            let result = Pick::probe(&request).map_err(|e| e.to_string());
-            Some((request, result))
+        let job = jobs::VIDEO.run(cx, request, |path| {
+            Pick::probe(path).map_err(|e| e.to_string())
         });
         // The dialog owns the task. Dropping it cancels any queued job, and
         // repeated marks replace only the pending path stored in Audio.

@@ -45,15 +45,22 @@ pub(super) fn midi_path(path: &Path) -> bool {
 pub(super) fn midi_info(path: &Path) -> DawResult<daw_lab_core::midi::SmfInfo> {
     use std::io::Read;
     let metadata = path.symlink_metadata()?;
-    if !metadata.is_file() || metadata.len() > 64 * 1024 * 1024 {
-        return Err("Нужен обычный файл MIDI до 64 МиБ".into());
+    if !metadata.is_file() || !(1..=64 * 1024 * 1024).contains(&metadata.len()) {
+        return Err("Нужен непустой обычный файл MIDI до 64 МиБ".into());
     }
-    let mut bytes = Vec::new();
-    fs::File::open(path)?
+    let mut input = staging::open(path)?;
+    if !staging::same_file(&metadata, &input.metadata()?) {
+        return Err("Файл MIDI изменился".into());
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize + 1);
+    input
+        .by_ref()
         .take(metadata.len() + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 != metadata.len() {
-        return Err("Размер файла MIDI изменился".into());
+    if bytes.len() as u64 != metadata.len()
+        || !staging::same_file(&metadata, &path.symlink_metadata()?)
+    {
+        return Err("Файл MIDI изменился".into());
     }
     let info = daw_lab_core::midi::inspect_smf(&bytes)
         .map_err(|_| "Нужен исправный MIDI-файл типа 0 или 1 с метрическим временем")?;

@@ -12,6 +12,8 @@ use daw_lab_audio::wave::resample::Quality;
 mod audio;
 mod bwf;
 mod channels;
+mod jobs;
+mod midi;
 use audio::Audio;
 use channels::Width;
 
@@ -26,11 +28,13 @@ pub(super) struct Dialog {
     options: MidiOptions,
     quality: Option<Quality>,
     summary: String,
-    inspected: Option<PathBuf>,
+    inspected: Option<Arc<PathBuf>>,
+    inspecting: Option<Task<()>>,
+    picking: Option<Arc<()>>,
     audio: Audio,
     channels: Channels,
     width: Width,
-    checking_width: bool,
+    checking_width: Option<Task<()>>,
     probing: Option<Task<()>>,
     start: i64,
     end: i64,
@@ -98,6 +102,7 @@ impl Dialog {
             self.checked.insert(i);
         }
         if count != self.checked.len() {
+            self.picking = None;
             self.reset_channels();
         }
     }
@@ -438,7 +443,23 @@ impl Dialog {
             .saturating_add_signed(step)
             .min(self.choices.len().saturating_sub(1));
     }
+    fn begin_picker(&mut self) -> Option<Arc<()>> {
+        if self.picking.is_some() {
+            return None;
+        }
+        let ticket = Arc::new(());
+        self.picking = Some(ticket.clone());
+        Some(ticket)
+    }
+    fn finish_picker(&mut self, ticket: &Arc<()>) -> bool {
+        self.picking
+            .take_if(|pending| Arc::ptr_eq(pending, ticket))
+            .is_some()
+    }
     fn replace(&mut self, paths: Vec<PathBuf>, select: bool) {
+        self.picking = None;
+        self.inspected = None;
+        self.summary.clear();
         self.note.clear();
         self.reset_channels();
         self.audio = Audio::None;
@@ -465,60 +486,7 @@ impl Live {
         if d.target == 1 && !d.lane_available() {
             d.target = 0;
         }
-        let path = d.choices.get(d.cursor).filter(|p| midi_path(p));
-        if d.inspected.as_ref() == path {
-            return;
-        }
-        d.inspected = path.cloned();
-        d.summary.clear();
-        let Some(path) = path.cloned() else { return };
-        let token = d.token.clone();
-        let job = cx.background_spawn(async move {
-            let info = midi_info(&path)
-                .map(|p| {
-                    let used = (0..16)
-                        .filter(|i| p.channels & (1 << i) != 0)
-                        .map(|i| (i + 1).to_string())
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let tempo = p
-                        .tempo_us
-                        .map(|t| format!("    ·    {:.1} BPM", 60_000_000. / f64::from(t)))
-                        .unwrap_or_default();
-                    let meter = p
-                        .meter
-                        .map(|(n, d)| format!(" · {n}/{d}"))
-                        .unwrap_or_default();
-                    let tempo = if p.tempos > 1 || p.meters > 1 {
-                        format!(
-                            "{tempo}{meter} · смен темпа {}, размера {}",
-                            p.tempos.saturating_sub(1),
-                            p.meters.saturating_sub(1)
-                        )
-                    } else {
-                        format!("{tempo}{meter}")
-                    };
-                    format!(
-                        "MIDI {} · Дорожек {} · Каналы {} · {} PPQN{}",
-                        p.format, p.tracks, used, p.ppqn, tempo
-                    )
-                })
-                .unwrap_or_else(|e| e.to_string());
-            (path, info)
-        });
-        cx.spawn(async move |this, cx| {
-            let (path, info) = job.await;
-            let _ = this.update(cx, |v, cx| {
-                if let Some(d) = &mut v.import_dialog
-                    && Arc::ptr_eq(&d.token, &token)
-                    && d.inspected.as_ref() == Some(&path)
-                {
-                    d.summary = info;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+        self.refresh_midi(cx);
     }
     pub(super) fn can_import(&self) -> bool {
         !self.waiting
@@ -568,10 +536,12 @@ impl Live {
             quality: None,
             summary: String::new(),
             inspected: None,
+            inspecting: None,
+            picking: None,
             audio: Audio::None,
             channels: Channels::Native,
             width: Width::None,
-            checking_width: false,
+            checking_width: None,
             probing: None,
             lane_midi,
             start: s.snap.session.start,
@@ -594,7 +564,9 @@ impl Live {
                     && d.choices.is_empty()
                 {
                     match list {
-                        Ok(paths) => d.replace(paths, false),
+                        // An initial list can arrive while a picker is open.
+                        // It must not invalidate that newer user request.
+                        Ok(paths) => d.choices = paths,
                         Err(e) => d.note = e,
                     }
                     v.refresh_import(cx);
@@ -606,8 +578,9 @@ impl Live {
         cx.notify();
     }
     fn pick_audio(&mut self, cx: &mut Context<Self>) {
-        let Some(d) = &self.import_dialog else { return };
-        let token = d.token.clone();
+        let Some(ticket) = self.import_dialog.as_mut().and_then(Dialog::begin_picker) else {
+            return;
+        };
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -618,7 +591,7 @@ impl Live {
             let paths = picker.await;
             let _ = this.update(cx, |v, cx| {
                 if let Some(d) = &mut v.import_dialog
-                    && Arc::ptr_eq(&token, &d.token)
+                    && d.finish_picker(&ticket)
                 {
                     match paths {
                         Ok(Ok(Some(files))) => d.replace(files, true),
