@@ -11,6 +11,7 @@ pub mod media;
 pub mod read_ahead;
 pub mod region;
 pub mod routing;
+pub mod spectrum;
 pub mod wave;
 use daw_lab_core::{Edit, Param, Span};
 use std::sync::Arc;
