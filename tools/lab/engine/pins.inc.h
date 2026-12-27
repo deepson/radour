@@ -105,6 +105,10 @@ void set_sc (Strip const& r, Insert const& fx, bool enabled) {
         auto pins=fx->sidechain_input_pins ();
         if (pins.n_total ()==0) pins.set_audio (1);
         require (!fx->sidechain_input ()->connected () && ports==pins,"protected_sidechain");
+        // An offline key is still assigned. Removing the sidechain would
+        // hide its label and prevent the user from clearing it explicitly.
+        if (auto hints=fx->extra_xml (port_hints_node))
+            require (hints->children ("Hint").empty (),"protected_sidechain");
     }
     require (r->add_remove_sidechain (fx,enabled),"incompatible_pins");
 }

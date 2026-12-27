@@ -134,6 +134,11 @@ def exercise(call, invoke, key, click, double, wait_for, page, shot, voice, effe
     hints=ET.parse(saved).findall(".//Processor/Extra/RadourPortHints/Hint")
     assert sorted(h.get("name") for h in hints)==["KeyProbe:capture_key","KeyProbe:envelope"]
     assert detector()==[0]
+    # The disconnected labels still belong to this sidechain. The user
+    # can either reconnect or explicitly forget them before removing it.
+    rev=call("workspace.status")["revision"]
+    assert invoke("console.pin_sidechain",**target,enabled=False)["isError"]
+    assert call("workspace.status")["revision"]==rev and detector()==[0]
     panel()
     jack()
     shot("key-offline")
@@ -144,6 +149,8 @@ def exercise(call, invoke, key, click, double, wait_for, page, shot, voice, effe
     click(773,offline)
     control(False,b"Shift_L")
     time.sleep(.45)
+    assert call("workspace.status")["revision"]==rev+1 and detector()==[0]
+    assert invoke("console.pin_sidechain",**target,enabled=False)["isError"]
     assert call("workspace.status")["revision"]==rev+1 and detector()==[0]
     call("session.save")
     copies=set(Path("exports").glob("dawlab-*/Studio/Studio.ardour"))-{saved}
@@ -164,4 +171,8 @@ def exercise(call, invoke, key, click, double, wait_for, page, shot, voice, effe
     assert detector()==[0]
     call("session.save")
     probe.communicate("q",timeout=4)
-    print("PASS disconnected label survives reopen, explicit reconnect and disconnect",flush=True)
+    call("console.pin_sidechain",**target,enabled=False)
+    assert not effects()[0]["pins"]["sidechain"]
+    call("edit.undo")
+    assert detector()==[0]
+    print("PASS offline labels block removal until explicitly cleared, removal and undo after disconnect",flush=True)
