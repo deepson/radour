@@ -43,6 +43,17 @@ impl Timebase {
         }
     }
 
+    /// Keep a sub-frame cue's distance to the nearest picture edge. A
+    /// moved frame can be one tick shorter, so measuring only from its
+    /// start could move a cue on the final tick to the exclusive end.
+    pub fn rebase_cue(self, t: Tick, origin: Tick, dest: Tick) -> Tick {
+        if self.scale == TICKS_PER_SECOND || origin == dest {
+            return dest + (t - origin);
+        }
+        let edge = self.fps.snap_nearest(t);
+        self.rebase(edge, origin, dest) + (t - edge)
+    }
+
     /// Keep a sub-frame address in its original units. At a frame edge,
     /// recover the exact rational time before rounding to audio or UI units.
     fn time(self, t: Tick) -> Result<(i128, i128)> {

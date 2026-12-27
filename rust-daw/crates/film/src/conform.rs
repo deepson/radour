@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! VIDEO-04. One master sequence in FilmCraft ticks. A montage is a permutation
 //! of half-open spans. Picture, linked sound and every caption use the same map.
+mod pcm;
 mod timebase;
 use super::*;
 use filmcraft_project::{Caption, CaptionTrack, ClipId, Project, Sequence, TrackId, TrackKind};
@@ -198,6 +199,63 @@ pub(super) fn picture_end(session: &Session) -> Result<(i64, i64)> {
     let (end, units) = linked_end(session, None)?;
     Ok((end.0, units.ticks(end)?))
 }
+fn caption_rows(q: &Sequence, units: Timebase) -> Result<Vec<Value>> {
+    if q.caption_tracks
+        .iter()
+        .map(|t| t.captions.len())
+        .sum::<usize>()
+        > daw_cues::MAX_CUES
+    {
+        return Err("Слишком много реплик".into());
+    }
+    // Older projects can also have pre-roll captions before time zero.
+    let ms = |t: Tick| {
+        if t < Tick::ZERO {
+            Ok(sample(t, 1000))
+        } else {
+            units.sample(t, 1000)
+        }
+    };
+    let mut rows: Vec<(&Caption, i64, i64)> = Vec::new();
+    for tr in &q.caption_tracks {
+        let lane = rows.len();
+        for c in &tr.captions {
+            let mut start = ms(c.start)?;
+            let mut end = ms(c.end())?;
+            // Cutting on a fractional millisecond may round a positive
+            // fragment to nothing. Use the millisecond containing its
+            // midpoint, without changing the saved tick boundaries.
+            if start == end && c.duration > Tick::ZERO {
+                let mid = c.start + Tick(c.duration.0 / 2);
+                start = mid.0.div_euclid(TICKS_PER_SECOND / 1000);
+                end = start + 1;
+            }
+            // Two touching fragments can now share a millisecond. Avoid
+            // duplicating that line while the pieces are still together.
+            if let Some((prev, _, until)) = rows[lane..].last_mut()
+                && prev.end() == c.start
+                && start < *until
+                && prev.speaker == c.speaker
+                && prev.text == c.text
+            {
+                *until = (*until).max(end);
+            } else {
+                rows.push((c, start, end));
+            }
+        }
+    }
+    rows.sort_by_key(|(c, ..)| c.start);
+    Ok(rows
+        .into_iter()
+        .map(|(c, start, end)| {
+            json!({
+                "start_ms":start, "end_ms":end,
+                "actor":c.speaker.as_deref().unwrap_or_default(), "text":c.text
+            })
+        })
+        .collect())
+}
+
 fn summary(session: &Session, rate: u64) -> Result<Value> {
     let q = sequence(session)?;
     let (end, units) = linked_end(session, Some(rate))?;
@@ -266,12 +324,7 @@ fn summary(session: &Session, rate: u64) -> Result<Value> {
             ]);
         }
     }
-    let mut captions: Vec<_> = q.caption_tracks.iter().flat_map(|t| &t.captions).collect();
-    captions.sort_by_key(|c| c.start);
-    if captions.len() > daw_cues::MAX_CUES {
-        return Err("Слишком много реплик".into());
-    }
-    let rows: Vec<_>=captions.iter().map(|c|json!({"start_ms":sample(c.start,1000),"end_ms":sample(c.end(),1000),"actor":c.speaker.as_deref().unwrap_or_default(),"text":c.text})).collect();
+    let rows = caption_rows(q, units)?;
     Ok(
         json!({"rate":rate,"fps":q.settings.frame_rate.as_f64(),"end":units.sample(end,rate)?,"ticks_per_second":units.scale,"frame_ticks":units.period,
               "video":video,"audio":records(&q.audio_tracks)?,"captions":rows}),
@@ -350,7 +403,9 @@ fn conform(s: &mut Session, p: &Value, rate: u64) -> Result<()> {
     let project = Arc::make_mut(&mut s.project);
     let mut q = project.sequence(id).ok_or("Нет секвенции")?.clone();
     let mut links = BTreeMap::new();
+    let mut sound = pcm::Pcm::new(&q, units, rate)?;
     for tr in q.video_tracks.iter_mut().chain(&mut q.audio_tracks) {
+        sound.start_lane();
         let old = std::mem::take(&mut tr.items);
         let mut from = cut_search(&old, |c| c.end());
         let mut dest = Tick::ZERO;
@@ -363,20 +418,12 @@ fn conform(s: &mut Session, p: &Value, rate: u64) -> Result<()> {
                 piece.duration = units.rebase(c.end().min(b), a, dest) - piece.start;
                 if lo != c.start {
                     piece.id = ClipId(project.alloc_id());
-                    // The host slices PCM at rounded absolute sample edges.
-                    // Rounding just the elapsed ticks can lose or repeat one
-                    // sample at a cut. Persist the exact offset in the audio
-                    // item so reopening or trimming it again uses the same PCM.
-                    if tr.kind == TrackKind::Audio {
-                        let offset = units.sample(c.source_in, rate)? + units.sample(lo, rate)?
-                            - units.sample(c.start, rate)?;
-                        if units.sample(piece.source_in, rate)? != offset {
-                            piece.source_in = Tick::from_units(offset, rate as i64);
-                        }
-                    }
                     piece.link = c
                         .link
                         .map(|k| *links.entry((k, a)).or_insert_with(|| project.alloc_id()));
+                }
+                if tr.kind == TrackKind::Audio {
+                    sound.place(c, lo, &mut piece)?;
                 }
                 tr.items.push(piece);
             }
@@ -391,8 +438,8 @@ fn conform(s: &mut Session, p: &Value, rate: u64) -> Result<()> {
             for c in old[from(a)..].iter().take_while(|c| c.start < b) {
                 let lo = c.start.max(a);
                 let mut piece = c.clone();
-                piece.start = units.rebase(lo, a, dest);
-                piece.duration = units.rebase(c.end().min(b), a, dest) - piece.start;
+                piece.start = units.rebase_cue(lo, a, dest);
+                piece.duration = units.rebase_cue(c.end().min(b), a, dest) - piece.start;
                 if lo != c.start {
                     piece.id = ClipId(project.alloc_id())
                 }
@@ -613,6 +660,7 @@ mod tests {
     use super::*;
     mod grid;
     mod lookup;
+    mod recut;
     mod validation;
     fn example() -> Session {
         open(concat!(
