@@ -5,6 +5,7 @@ use super::*;
 use daw_lab_audio::wave::resample::Quality;
 use std::fs;
 pub(super) mod channels;
+mod staging;
 pub(super) mod streams;
 use channels::Channels;
 const LIMIT: u64 = 2 * 1024 * 1024 * 1024;
@@ -290,13 +291,10 @@ impl Desk {
         } else if batch.channels != Channels::Native || batch.preview.is_some() {
             // Release pinned source descriptors before opening the derived WAVs.
             let preview = batch.preview.take().ok_or("Проверьте каналы заново")?;
-            preview.check(&batch.files)?;
             if batch.stamped {
                 expected = Some(preview.expected_origins(batch.channels)?);
             }
-            let files = stage_inputs(dir, &batch.files, Some(&preview))?;
-            preview.check(&batch.files)?;
-            files
+            stage_inputs(dir, &batch.files, Some(&preview))?
         } else {
             stage(dir, &batch.files)?
         };
@@ -431,55 +429,18 @@ fn stage_inputs(
     files: &[PathBuf],
     preview: Option<&channels::Preview>,
 ) -> DawResult<Vec<String>> {
-    use std::io::{self, Read};
-    let mut total = 0u64;
+    if let Some(info) = preview {
+        info.check(files)?;
+    }
+    let (mut total, entries) = staging::plan(files)?;
     let mut names = vec![];
-    for (index, path) in files.iter().enumerate() {
-        let name = path
-            .file_name()
-            .and_then(|p| p.to_str())
-            .filter(|s| allowed(s))
-            .ok_or("Выберите аудио или MIDI с коротким именем без разделителей пути")?;
-        let meta = path.symlink_metadata()?;
-        if !meta.is_file() || meta.len() == 0 || meta.len() > LIMIT - total {
-            return Err("Нужны обычные файлы суммарно до 2 ГиБ".into());
-        }
-        let mut leaf = name.to_owned();
-        if names.contains(&leaf) {
-            leaf = format!("{}-{name}", names.len() + 1);
-        }
-        if !allowed(&leaf) {
-            return Err("Слишком длинное имя".into());
-        }
-        // A selected channel belongs to the underlying object that was
-        // inspected. Never reopen an interchangeable path to copy its bytes.
-        let mut input = match preview {
-            Some(info) => info.cursor(index, path)?,
-            None => fs::File::open(path)?,
-        };
-        if !input.metadata()?.is_file() {
-            return Err("Источник недоступен".into());
-        }
-        let mut output = fs::File::create_new(dir.join(&leaf))?;
-        let count = io::copy(&mut input.by_ref().take(meta.len() + 1), &mut output)?;
-        if count != meta.len() || input.metadata()?.modified()? != meta.modified()? {
-            return Err("Файл изменился во время копирования".into());
-        }
-        total += count;
-        drop(output);
+    for (index, entry) in entries.iter().enumerate() {
+        let pinned = preview.map(|p| p.cursor(index, entry.path)).transpose()?;
+        entry.copy(dir, pinned)?;
         // Keep lossless originals on libardour's native path. Only decode
-        // unsupported containers in the private import directory. libardour
-        // owns SRC, channel mapping and the final session copy.
-        if let Some(format) = demuxer(&leaf) {
-            let wave = format!(
-                "{}-{}.wav",
-                names.len() + 1,
-                Path::new(&leaf)
-                    .file_stem()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-            );
-            if !allowed(&wave) || dir.join(&wave).exists() {
+        // unsupported containers in the private import directory.
+        if let Some((wave, format)) = &entry.decode {
+            if dir.join(wave).try_exists()? {
                 return Err("Переименуйте файл для преобразования в WAV".into());
             }
             let remaining = LIMIT - total;
@@ -492,6 +453,7 @@ fn stage_inputs(
                     "-loglevel",
                     "error",
                     "-n",
+                    "-xerror",
                     "-protocol_whitelist",
                     "file",
                     "-format_whitelist",
@@ -500,7 +462,7 @@ fn stage_inputs(
                     format,
                     "-i",
                 ])
-                .arg(dir.join(&leaf))
+                .arg(dir.join(&entry.leaf))
                 .args([
                     "-map",
                     "0:a:0",
@@ -514,20 +476,35 @@ fn stage_inputs(
                     "-fs",
                 ])
                 .arg(remaining.to_string())
-                .arg(dir.join(&wave))
+                .arg(dir.join(wave))
                 .status()
                 .map_err(|_| "Для декодирования этого формата нужен FFmpeg")?;
             if !status.success() {
                 return Err("FFmpeg не смог прочитать аудиодорожку".into());
             }
-            let n = fs::metadata(dir.join(&wave))?.len();
+            let mut file = staging::open(&dir.join(wave))?;
+            let n = file.metadata()?.len();
             if n == 0 || n >= remaining {
                 return Err("Неполное преобразование или превышен лимит 2 ГиБ".into());
             }
+            use daw_lab_audio::wave::{Encoding, WaveLayout};
+            let layout = WaveLayout::inspect(&mut file)
+                .map_err(|_| "Пустой или неполный WAV после декодирования")?;
+            if layout.encoding() != Encoding::F32 {
+                return Err("Неверный формат WAV после декодирования".into());
+            }
             total += n;
-            leaf = wave;
+            names.push(wave.clone());
+        } else {
+            names.push(entry.leaf.clone());
         }
-        names.push(leaf);
+    }
+    if let Some(info) = preview {
+        info.check(files)?;
+    } else {
+        for entry in entries {
+            entry.check()?;
+        }
     }
     Ok(names)
 }
@@ -753,11 +730,33 @@ mod tests {
                 .success()
         );
         let target = tempfile::tempdir().unwrap();
-        let names = stage(target.path(), &[file]).unwrap();
+        let names = stage(target.path(), std::slice::from_ref(&file)).unwrap();
         assert_eq!(names.len(), 1);
         let wav = fs::read(target.path().join(&names[0])).unwrap();
         assert_eq!(&wav[..4], b"RIFF");
         assert!(wav.len() > 40000);
+
+        // Only this synthetic single-track MP4. Destroy one complete AAC
+        // packet: a permissive decoder can exit successfully with fewer frames.
+        let mut bytes = fs::read(&file).unwrap();
+        let data = bytes.windows(4).position(|w| w == b"mdat").unwrap() + 4;
+        let table = bytes.windows(4).position(|w| w == b"stsz").unwrap() + 8;
+        let word = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        assert_eq!(word(table), 0);
+        let packet = word(table + 4) / 2;
+        assert!(packet > 1);
+        let size = |i| word(table + 8 + 4 * i);
+        let offset = data + (0..packet).map(size).sum::<usize>();
+        let end = offset + size(packet);
+        bytes[offset..end].fill(0);
+        fs::write(&file, &bytes).unwrap();
+        let result = with_stage(tmp.path(), |dir| {
+            stage(dir, &[target.path().join(&names[0]), file.clone()])?;
+            Ok("unexpected partial decode".into())
+        });
+        assert!(result.unwrap_err().to_string().contains("FFmpeg"));
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+        assert_eq!(fs::read(file).unwrap(), bytes);
     }
     #[test]
     fn only_regular_media_from_the_dedicated_folder() {

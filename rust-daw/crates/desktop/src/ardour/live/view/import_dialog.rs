@@ -680,10 +680,9 @@ impl Live {
         let at = d.at();
         let files = d.selected_paths();
         let stamped = d.stamped();
-        let preview = match &d.width {
-            Width::Ready(p) if stamped || channels != Channels::Native => Some(p.clone()),
-            _ => None,
-        };
+        // Preserve the inspected object even for ordinary placement. An
+        // unfinished probe never delays a native import at the playhead.
+        let preview = d.width.confirmed();
         let midi = d.midi().then_some(d.options);
         // Never send a container through the legacy first-track path on error.
         let Ok(stream) = d.audio.confirmed(&files) else {
@@ -699,6 +698,7 @@ impl Live {
             || quality.is_some()
             || stamped
             || stream.is_some()
+            || preview.is_some()
             || channels != Channels::Native
         {
             self.import_files(Batch {
