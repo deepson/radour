@@ -2,11 +2,15 @@
 //! VIDEO-04. One master sequence in FilmCraft ticks. A montage is a permutation
 //! of half-open spans. Picture, linked sound and every caption use the same map.
 use super::*;
-use filmcraft_project::{Caption, CaptionTrack, ClipId, Project, Sequence, TrackId};
+use filmcraft_project::{Caption, CaptionTrack, ClipId, Project, Sequence, TrackId, TrackKind};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 const HISTORY: usize = 64;
+// V1 maps one day of picture onto a single stereo playlist (film.inc).
+const MAX_CUTS: usize = 4096;
+const MAX_SOURCES: usize = 32;
+const DAY: Tick = Tick(86_400 * TICKS_PER_SECOND);
 #[derive(Default, Clone)]
 pub(super) struct Cuts {
     past: VecDeque<Arc<Project>>,
@@ -18,7 +22,26 @@ fn sequence(s: &Session) -> Result<&Sequence> {
 fn check(q: &Sequence) -> Result<Tick> {
     q.check()?;
     let mut end = Tick::ZERO;
-    for t in q.video_tracks.iter().chain(&q.audio_tracks) {
+    if q.video_tracks
+        .first()
+        .is_some_and(|t| t.items.len() > MAX_CUTS)
+        || q.audio_tracks.iter().map(|t| t.items.len()).sum::<usize>() > MAX_CUTS
+    {
+        return Err(format!("Предел в {MAX_CUTS} фрагментов"));
+    }
+    if q.video_tracks.iter().any(|t| t.kind != TrackKind::Video)
+        || q.audio_tracks.iter().any(|t| t.kind != TrackKind::Audio)
+    {
+        return Err("Не совпадает тип дорожки".into());
+    }
+    for t in q.all_tracks() {
+        // Check before slicing or rounding. Even -1 tick rounds to sample 0.
+        if t.items
+            .iter()
+            .any(|c| c.source_in < Tick::ZERO || c.source_in > Tick::MAX - c.duration)
+        {
+            return Err("Смещение клипа вне диапазона".into());
+        }
         if t.locked
             || !t.transitions.is_empty()
             || t.items
@@ -41,8 +64,17 @@ fn check(q: &Sequence) -> Result<Tick> {
         }
         end = c.end();
     }
-    if end.0 <= 0 || q.audio_tracks.iter().any(|t| t.end() > end) {
-        return Err("Проверьте границы звука и видео".into());
+    if end <= Tick::ZERO || end > DAY {
+        return Err(
+            "Длительность связанного монтажа должна быть больше нуля и не более суток".into(),
+        );
+    }
+    let mut previous = Tick::ZERO;
+    for c in q.audio_tracks.iter().flat_map(|t| &t.items) {
+        if c.start < previous || c.end() > end || c.source_in > DAY {
+            return Err("Проверьте границы и порядок звуковых фрагментов".into());
+        }
+        previous = c.end();
     }
     Ok(end)
 }
@@ -54,12 +86,11 @@ fn sample(t: Tick, rate: u64) -> i64 {
 /// The preceding sample must still resolve to the previous picture.
 pub(super) fn clock(q: &Sequence, p: &Value) -> Result<Tick> {
     let t = ticks(p)?;
-    if t > Tick::MAX {
-        return Err("Позиция вне диапазона".into());
-    }
+    q.settings.validate()?;
     let nearest = q.settings.frame_rate.snap_nearest(t);
     let rate = p["rate"].as_u64().ok_or("rate")?;
-    if rate <= 768000 && Some(sample(nearest, rate)) == p["frame"].as_i64() {
+    if nearest <= Tick::MAX && rate <= 768000 && Some(sample(nearest, rate)) == p["frame"].as_i64()
+    {
         Ok(nearest)
     } else {
         Ok(t)
@@ -97,9 +128,64 @@ fn revision(project: &Project, item: filmcraft_project::ItemId) -> Option<String
     revision.update(&stamp.modified.to_le_bytes());
     Some(revision.finalize().to_hex().to_string())
 }
-fn summary(session: &Session, rate: u64) -> Result<Value> {
+/// Validate the same sequence before publishing the linked map or exporting
+/// its picture. Only the map has a host sample rate. An estimated media end
+/// can fall within the last program frame, so keep the edit's own duration.
+pub(super) fn linked_end(session: &Session, rate: Option<u64>) -> Result<Tick> {
     let q = sequence(session)?;
     let end = check(q)?;
+    for track in q.all_tracks() {
+        for c in &track.items {
+            if rate.is_some_and(|r| sample(c.start, r) >= sample(c.end(), r)) {
+                return Err("Длительность фрагмента меньше одного отсчёта".into());
+            }
+            let (_, media, _) = session
+                .project
+                .resolve_media(c.item)
+                .ok_or("Нет исходного клипа")?;
+            let duration = media.duration();
+            if !(Tick(1)..=Tick::MAX).contains(&duration) {
+                return Err("Длительность исходного клипа вне диапазона".into());
+            }
+            // PCM is padded to the last program frame. A rounded offset
+            // can be slightly later than the nominal end of a VFR file.
+            let source_end = if track.kind == TrackKind::Audio {
+                let fps = q.settings.frame_rate;
+                fps.tick_of(fps.frame_at(duration - Tick(1)) + 1)
+            } else {
+                duration
+            };
+            if c.source_in >= source_end {
+                return Err("Начало фрагмента вне исходного клипа".into());
+            }
+            if track.kind == TrackKind::Video {
+                let v = media
+                    .info
+                    .video
+                    .as_ref()
+                    .ok_or("Нет исходной видеодорожки")?;
+                filmcraft_project::validate_frame_size(v.width, v.height)?;
+                if v.frame_rate.num <= 0 || v.frame_rate.den <= 0 {
+                    return Err("Некорректная частота исходного видео".into());
+                }
+            } else {
+                // The linked PCM importer always reads the primary audio stream.
+                let a = media
+                    .info
+                    .audio_streams
+                    .first()
+                    .ok_or("Нет исходной аудиодорожки")?;
+                if c.audio_stream != 0 || a.sample_rate == 0 || a.channels == 0 {
+                    return Err("Проверьте параметры исходной аудиодорожки".into());
+                }
+            }
+        }
+    }
+    Ok(end)
+}
+fn summary(session: &Session, rate: u64) -> Result<Value> {
+    let q = sequence(session)?;
+    let end = linked_end(session, Some(rate))?;
     let records = |tracks: &[filmcraft_project::Track]| {
         tracks.iter().enumerate().flat_map(|(lane,t)|t.items.iter().map(move |c|
         json!({"lane":lane,"id":c.id.0,"source":c.item.0,"name":c.name,"start":sample(c.start,rate),"end":sample(c.end(),rate),
@@ -166,8 +252,7 @@ fn summary(session: &Session, rate: u64) -> Result<Value> {
     )
 }
 type Span = (Tick, Tick);
-fn spans(q: &Sequence, p: &Value) -> Result<Vec<Span>> {
-    let end = check(q)?;
+fn spans(q: &Sequence, p: &Value, end: Tick) -> Result<Vec<Span>> {
     let t = clock(q, p)?;
     if t < Tick::ZERO || t >= end {
         return Err("Указатель за пределами видео".into());
@@ -204,13 +289,14 @@ fn spans(q: &Sequence, p: &Value) -> Result<Vec<Span>> {
         }
         _ => return Err("Нет соседнего клипа или это последний фрагмент".into()),
     }
-    if parts.len() > 4096 {
-        return Err("Предел в 4096 фрагментов".into());
+    if parts.len() > MAX_CUTS {
+        return Err(format!("Предел в {MAX_CUTS} фрагментов"));
     }
     Ok(parts)
 }
 fn conform(s: &mut Session, p: &Value, rate: u64) -> Result<()> {
-    let parts = spans(sequence(s)?, p)?;
+    let end = linked_end(s, Some(rate))?;
+    let parts = spans(sequence(s)?, p, end)?;
     let id = s.state.active_sequence.ok_or("Нет секвенции")?;
     let project = Arc::make_mut(&mut s.project);
     let mut q = project.sequence(id).ok_or("Нет секвенции")?.clone();
@@ -232,7 +318,7 @@ fn conform(s: &mut Session, p: &Value, rate: u64) -> Result<()> {
                     // Rounding just the elapsed ticks can lose or repeat one
                     // sample at a cut. Persist the exact offset in the audio
                     // item so reopening or trimming it again uses the same PCM.
-                    if tr.kind == filmcraft_project::TrackKind::Audio {
+                    if tr.kind == TrackKind::Audio {
                         let offset =
                             sample(c.source_in, rate) + sample(lo, rate) - sample(c.start, rate);
                         if sample(piece.source_in, rate) != offset {
@@ -266,8 +352,8 @@ fn conform(s: &mut Session, p: &Value, rate: u64) -> Result<()> {
             dest += b - a;
         }
     }
-    check(&q)?;
-    *project.sequence_mut(id).unwrap() = q;
+    // Cuts::edit validates the result in summary before publishing.
+    *project.sequence_mut(id).ok_or("Нет секвенции")? = q;
     Ok(())
 }
 fn captions(s: &mut Session, rows: &Value, start: Tick) -> Result<()> {
@@ -277,7 +363,12 @@ fn captions(s: &mut Session, rows: &Value, start: Tick) -> Result<()> {
     let end = check(sequence(s)?)?;
     let id = s.state.active_sequence.ok_or("Нет секвенции")?;
     let project = Arc::make_mut(&mut s.project);
-    let mut tracks = std::mem::take(&mut project.sequence_mut(id).unwrap().caption_tracks);
+    let mut tracks = std::mem::take(
+        &mut project
+            .sequence_mut(id)
+            .ok_or("Нет секвенции")?
+            .caption_tracks,
+    );
     let ms = |v: &Value| {
         v.as_i64()
             .filter(|n| *n >= 0)
@@ -322,7 +413,10 @@ fn captions(s: &mut Session, rows: &Value, start: Tick) -> Result<()> {
             settings: String::new(),
         });
     }
-    project.sequence_mut(id).unwrap().caption_tracks = tracks;
+    project
+        .sequence_mut(id)
+        .ok_or("Нет секвенции")?
+        .caption_tracks = tracks;
     Ok(())
 }
 // FilmCraft places a new item by rounding its duration to the nearest
@@ -372,7 +466,12 @@ pub(super) fn include_last_frame(s: &mut Session, item: u64) -> Result<()> {
 }
 fn init(s: &mut Session, p: &Value) -> Result<()> {
     captions(s, &p["captions"], Tick::ZERO)?;
-    if let Some(paths) = p["append"].as_array() {
+    if !p["append"].is_null() {
+        let paths = p["append"].as_array().ok_or("append")?;
+        // The first input is already open (desktop --append-video).
+        if paths.len() >= MAX_SOURCES {
+            return Err(format!("Предел в {MAX_SOURCES} исходных ролика"));
+        }
         for file in paths {
             let at = check(sequence(s)?)?;
             let path = std::fs::canonicalize(file["path"].as_str().ok_or("path")?)
@@ -458,6 +557,7 @@ impl Cuts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod validation;
     fn example() -> Session {
         open(concat!(
             env!("CARGO_MANIFEST_DIR"),
