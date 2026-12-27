@@ -4335,6 +4335,10 @@ def test_window():
                     key("space");key("Down");key("Down");key("space");key("Tab");key("b")
                     key("q");key("q")
                     wait_view(lambda v:dict(track=track,bwf=True,at=None,checked=2,quality="high").items()<=v["import_dialog"].items())
+                    def expect_origins(values):
+                        p=wait_view(lambda v:((v["import_dialog"] or {}).get("bwf_preview") or {}).get("state") in ("error","ready"))["import_dialog"]["bwf_preview"]
+                        assert p==dict(state="ready",count=len(values),positions=values,first=min(values),last=max(values),error=None),p
+                    expect_origins([790000,120000])
                     shot("import-stamped")
                     key("Return")
                     wait_view(lambda v:not v["import_dialog"] and not v["export_busy"] and not v["busy"])
@@ -4426,6 +4430,7 @@ def test_window():
                     key("0")
                     key("c");key("Right")
                     wait_view(lambda v:dict(track="new",channel_mode="split",at=120000).items()<=v["import_dialog"].items())
+                    assert view()["import_dialog"]["bwf_preview"] is None
                     shot("import-split")
                     prior=pcm_assets()
                     key("Return")
@@ -4444,6 +4449,7 @@ def test_window():
                     key("2");key("Tab");key("b")
                     wait_view(lambda v:dict(track=track,bwf=True,at=None,channel_mode="mono",channel=2).items()<=v["import_dialog"].items())
                     wait_view(lambda v:(v["import_dialog"]["channel_probe"] or {}).get("state")=="ready" and not v["import_dialog"]["channel_error"])
+                    expect_origins([144000])
                     shot("import-chan2")
                     prior=pcm_assets()
                     key("Return")
