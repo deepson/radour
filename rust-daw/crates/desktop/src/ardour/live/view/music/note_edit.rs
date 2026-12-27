@@ -181,6 +181,7 @@ impl NoteDrag {
                 } else {
                     self.before.clone()
                 };
+                self.after.retain(|n| v.roll.shown(n));
                 if finish {
                     v.roll.set_notes(&self.after);
                 }
@@ -193,7 +194,9 @@ impl NoteDrag {
                     n[2] = (end.min(c.length) - n[0]).max(1);
                 }
                 self.after = vec![n];
-                if finish {
+                if finish && v.roll.channels.zone.is_some() {
+                    v.commit_notes(self.clip.clone(), &[], &self.after, "insert");
+                } else if finish {
                     v.roll.set_notes(&self.after);
                     v.send(Action::Music(json!({"op":"music.add","clip":self.clip,"tick":n[0],"key":n[1],"length":n[2],"velocity":n[3],"channel":n[4]})));
                 }
@@ -258,10 +261,15 @@ impl Live {
         to: &[MusicNote],
         mode: &str,
     ) {
-        let Some(c) = self.state.as_deref().and_then(|s| self.roll.clip(s)) else {
+        let Some(s) = self.state.as_deref() else {
             return;
         };
-        if c.id != clip || !self.note_editable(c) || from.is_empty() || from.len() > 1024 {
+        let Some(c) = self.roll.clip(s) else { return };
+        if c.id != clip
+            || !self.note_editable(c)
+            || (from.is_empty() && mode != "insert")
+            || from.len() > 1024
+        {
             self.status = "Правка до 1024 нот · остановите транспорт и снимите блокировку".into();
             return;
         }
@@ -276,17 +284,32 @@ impl Live {
             self.status = "Перекрытие нот одной высоты и канала · правка отменена".into();
             return;
         }
-        self.roll.set_notes(to);
-        self.send(Action::Music(
-            json!({"op":"music.notes","clip":clip,"mode":mode,"before":from,"after":to}),
-        ));
+        let mut args = json!({"op":"music.notes","clip":clip,"mode":mode,"before":from,"after":to});
+        if let Some(zone) = self.roll.channels.zone {
+            if mode == "voicing" {
+                self.status = "Для смены аккорда на одном канале выключите перенос MPE".into();
+                return;
+            }
+            args["op"] = json!("music.mpe");
+            args["zone"] = json!(zone);
+        }
+        let rev = s.snap.version.revision;
+        self.roll
+            .expect_notes(c, rev, if mode == "copy" { &[] } else { from }, to.len());
+        self.send(Action::Music(args));
     }
     pub(crate) fn note_action(&mut self, j: usize) {
         let Some(c) = self.state.as_deref().and_then(|s| self.roll.clip(s)) else {
             return;
         };
         if j == 14 {
-            self.roll.set_notes(&c.notes);
+            let notes: Vec<_> = c
+                .notes
+                .iter()
+                .copied()
+                .filter(|n| self.roll.shown(n))
+                .collect();
+            self.roll.set_notes(&notes);
             return;
         }
         let ns = self.roll.picked(c);
@@ -359,6 +382,10 @@ impl Live {
         if !self.roll.enabled || self.menu.is_some() {
             return false;
         }
+        if self.roll.channels.open && k.key == "escape" {
+            self.roll.channels.open = false;
+            return true;
+        }
         if self.event_editor_key(k) {
             return true;
         }
@@ -410,6 +437,7 @@ impl Live {
         };
         let drag = self.piano_drag(c);
         json!({"clip":c.id,"notes":self.roll.picked(c),"step":self.roll.step,"page":self.roll.page,"bottom":self.roll.bottom,
+            "mpe":self.roll.channels.zone,"solo_channel":self.roll.channels.solo,"channel_colors":self.roll.channels.color,
             "lanes":self.roll.lanes.info(),"channel":if drums(c){9}else{self.roll.channel},
             "tools":self.roll.tools,"preview":drag.map(|d|&d.after),"copy":drag.is_some_and(|d|d.copy)})
     }

@@ -372,6 +372,7 @@ void make_midi_region (Json const& a, uint64_t& revision) {
 }
 
 #include "session_options.inc.h"
+#include "mpe.inc.h"
 #include "note_batch.inc.h"
 #include "section.inc.h"
 #include "midi_clips.inc.h"
@@ -522,7 +523,8 @@ void music_edit (Json const& a, uint64_t& revision) {
 	std::shared_ptr<MidiRegion> clip;
 	midi_regions ([&] (auto, auto c) { if (a["clip"] == c->id ().to_s ()) clip = c; });
 	require (clip && !clip->locked () && clip->midi_source ()->writable () && clip->model (), "protected_clip");
-	if (a["op"]=="music.notes" || a["op"]=="music.quantize") return note_batch (a,clip,revision);
+	if (a["op"]=="music.notes" || a["op"]=="music.quantize" || a["op"]=="music.mpe" || a["op"]=="music.mpe_quantize")
+		return note_batch (a,clip,revision);
 	auto m = clip->model ();
 	auto offset = clip->start ().beats ().to_ticks ();
 	auto length = clip->length ().beats ().to_ticks ();
@@ -534,7 +536,7 @@ void music_edit (Json const& a, uint64_t& revision) {
 		// Native MIDI files consume these two controllers as a bank
 		// selector. A standalone point would disappear on reopening.
 		require (controller != 0 && controller != 32, "bank_requires_program");
-		return edit_midi_point (m, Evoral::Parameter (MidiCCAutomation, channel, controller), start, value, revision);
+		return edit_midi_point (clip, Evoral::Parameter (MidiCCAutomation, channel, controller), start, value, revision);
 	}
 	if (a["op"] == "music.expression") {
 		require (a.contains ("kind") && (a["kind"] == "pitch" || a["kind"] == "pressure" || a["kind"] == "poly"), "invalid_expression");
@@ -542,7 +544,7 @@ void music_edit (Json const& a, uint64_t& revision) {
 		int key = poly ? num ("key", 0, 127) : num ("key", -1, -1);
 		int value = num ("value", -1, pitch ? 16383 : 127);
 		auto type = pitch ? MidiPitchBenderAutomation : poly ? MidiNotePressureAutomation : MidiChannelPressureAutomation;
-		return edit_midi_point (m, Evoral::Parameter (type, channel, poly ? key : 0), start, value, revision);
+		return edit_midi_point (clip, Evoral::Parameter (type, channel, poly ? key : 0), start, value, revision);
 	}
 	if (a["op"] == "music.program") {
 		int bank = (num ("bank_msb", 0, 127) << 7) | num ("bank_lsb", 0, 127);

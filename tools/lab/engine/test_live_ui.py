@@ -5565,7 +5565,7 @@ def test_window():
                     assert script.wait(timeout=12)==0
                     print("PASS two sidechain ports, measured ducking, rendered undo, redo, Lua reopen",flush=True)
                     return
-                if os.getenv("MIDI_EXPORT")=="1" or os.getenv("MIDI_EXPRESSION")=="1":
+                if os.getenv("MIDI_EXPORT")=="1" or os.getenv("MIDI_EXPRESSION")=="1" or os.getenv("MPE")=="1":
                     def status():return call("session.status")
                     def completed():
                         for _ in range(160):
@@ -5613,9 +5613,10 @@ def test_window():
                                 events.append((round(tick*1920/ppqn),command,*message))
                         print("RESULT PPQN",ppqn,len(events),events[:15],events[-3:],flush=True)
                         return events
-                    if os.getenv("MIDI_EXPRESSION")=="1":
+                    if os.getenv("MIDI_EXPRESSION")=="1" or os.getenv("MPE")=="1":
                         from runpy import run_path
-                        run_path("/midi_expression.py")["exercise"](
+                        scenario="/mpe.py" if os.getenv("MPE")=="1" else "/midi_expression.py"
+                        run_path(scenario)["exercise"](
                             call,invoke,view,wait_for,completed,smf,key,click,control,shot,
                             app,children,launch,references,width,height)
                         return
@@ -17384,6 +17385,7 @@ def run():
     parser.add_argument("--midi-grid",action="store_true")
     parser.add_argument("--midi-return",action="store_true")
     parser.add_argument("--midi-gtk",type=Path,help="Studio test prefix for an independent GTK replay of --midi-ensemble")
+    parser.add_argument("--mpe",action="store_true",help="MPE voice editing, channel picker, SMF and Lua")
     parser.add_argument("--midi-ensemble",action="store_true",help="MIDI-01/02 three JACK inputs, native channel filters and replay")
     parser.add_argument("--midi-expression",action="store_true",help="MIDI-05 native expression, programs, channel isolation, SMF and piano lanes")
     parser.add_argument("--bindings",action="store_true")
@@ -17511,6 +17513,10 @@ def run():
         if not (args.workspace and args.launcher and args.dpi==2) or args.capture_run:
             parser.error("--midi-ensemble requires independent --workspace --launcher --dpi 2")
         args.parity=True
+    if args.mpe:
+        if not (args.workspace and args.launcher and args.dpi==2) or args.capture_run or args.midi_expression:
+            parser.error("--mpe requires independent --workspace --launcher --dpi 2")
+        args.parity=True
     if args.midi_expression:
         if not (args.workspace and args.launcher and args.dpi==2) or args.capture_run:
             parser.error("--midi-expression requires independent --workspace --launcher --dpi 2")
@@ -17623,6 +17629,8 @@ def run():
                 (root/"jack-only").mkdir()
                 shutil.copyfile(studio/backends/"libjack_audiobackend.so",root/"jack-only/libjack_audiobackend.so")
                 cmd+=["--ro-bind",studio,"/gtk","--ro-bind",root/"jack-only","/gtk/"+backends]
+        if args.mpe:
+            cmd += ["--ro-bind",Path(__file__).with_name("test_mpe.py").resolve(),"/mpe.py","--setenv","MPE","1"]
         if args.midi_expression:
             cmd += ["--ro-bind",Path(__file__).with_name("test_midi_expression.py").resolve(),"/midi_expression.py",
                     "--setenv","MIDI_EXPRESSION","1"]

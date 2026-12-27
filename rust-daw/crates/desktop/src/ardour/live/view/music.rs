@@ -3,6 +3,7 @@
 use super::*;
 pub(super) mod note_edit;
 use daw_control::engine::{Clip, MusicNote};
+mod channels;
 mod lanes;
 mod tools;
 use note_edit::GridPos;
@@ -38,6 +39,7 @@ pub(super) struct Roll {
     keys: std::collections::BTreeSet<(i64, i64, i64)>,
     selection: Option<(i64, i64, i64)>,
     lanes: lanes::Lanes,
+    channels: channels::Channels,
     velocity: i64,
     channel: i64,
 }
@@ -54,6 +56,7 @@ impl Default for Roll {
             keys: Default::default(),
             selection: None,
             lanes: lanes::Lanes::default(),
+            channels: channels::Channels::default(),
             velocity: 96,
             channel: 0,
         }
@@ -83,6 +86,7 @@ impl Roll {
     }
     pub(super) fn choose(&mut self, i: usize, c: &Clip) {
         self.lanes.editor = None;
+        self.channels = channels::Channels::default();
         self.clip = i;
         self.set_notes(&[]);
         self.page = 0;
@@ -536,21 +540,11 @@ impl Live {
                     v.roll.bottom = (v.roll.bottom + 12).min(103)
                 }));
         }
-        let mut ruler = row().h(px(27.)).bg(rgb(0x141619)).gap_0().child(
-            btn(
-                cx,
-                "channel",
-                format!("Кан. {}", if drum { 10 } else { self.roll.channel + 1 }),
-                false,
-                move |v, _, _| {
-                    if !drum {
-                        v.roll.channel = (v.roll.channel + 1) % 16;
-                        v.roll.set_notes(&[]);
-                    }
-                },
-            )
-            .w(px(KEY)),
-        );
+        let mut ruler = row()
+            .h(px(27.))
+            .bg(rgb(0x141619))
+            .gap_0()
+            .child(self.channel_button(cx, drum));
         for i in 0..16 {
             let p = base + step * i;
             let tick = c.start + p;
@@ -595,7 +589,7 @@ impl Live {
             } else {
                 let mut offsets = std::collections::BTreeMap::<i64, usize>::new();
                 for n in notes.iter().copied() {
-                    if (base..base + span).contains(&n[0]) {
+                    if self.roll.shown(&n) && (base..base + span).contains(&n[0]) {
                         let on = keys.contains(&selected(n));
                         let slot = offsets.entry(n[0]).or_default();
                         let left = (x(n[0]) + 2. + 8. * (*slot as f32)).min(width - 7.);
@@ -616,7 +610,11 @@ impl Live {
                                         cx.notify()
                                     }),
                                 )
-                                .bg(rgb(if on { GOLD } else { CYAN })),
+                                .bg(rgb(if on {
+                                    GOLD
+                                } else {
+                                    self.roll.note_color(n, CYAN)
+                                })),
                         );
                     }
                 }
@@ -709,7 +707,9 @@ impl Live {
             }
             for n in notes
                 .iter()
-                .filter(|n| n[1] == key && n[0] + n[2] > base && n[0] < base + span)
+                .filter(|n| {
+                    self.roll.shown(n) && n[1] == key && n[0] + n[2] > base && n[0] < base + span
+                })
                 .copied()
             {
                 let on = keys.contains(&selected(n));
@@ -727,7 +727,8 @@ impl Live {
                     } else if drum {
                         0xc9947c
                     } else {
-                        0x8c423e + ((n[3] as u32 * 86 / 127) << 16)
+                        self.roll
+                            .note_color(n, 0x8c423e + ((n[3] as u32 * 86 / 127) << 16))
                     }))
                     .overflow_hidden()
                     .text_size(px(11.))
@@ -835,7 +836,8 @@ impl Live {
             .child(lanes)
             .child(self.inspector(cx, c))
             .relative()
-            .children(self.event_editor(cx, c));
+            .children(self.event_editor(cx, c))
+            .children(self.channel_panel(cx, c));
         div()
             .flex()
             .flex_1()

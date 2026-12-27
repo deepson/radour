@@ -1,20 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // MIDI-05. Edit the native event lists, including pressure per pitch.
 // The clip origin has already been translated to source time.
-void edit_midi_point (std::shared_ptr<MidiModel> const& m, Evoral::Parameter param,
+void edit_midi_point (std::shared_ptr<MidiRegion> const& clip, Evoral::Parameter param,
                       Temporal::Beats start, int value, uint64_t& revision) {
+	auto m = clip->model ();
+	auto source = clip->midi_source ();
 	Temporal::timepos_t when (start);
 	int before = -1;
+	bool empty = false;
+	auto const style = source->interpolation_of (param);
 	{
 		auto lock = m->read_lock ();
 		auto ctl = m->control (param, false);
+		empty = !ctl || !ctl->list () || ctl->list ()->empty ();
 		if (ctl && ctl->list ()) for (auto const& point : ctl->list ()->events ()) {
 			if (point->when != when) continue;
 			require (before == -1, "ambiguous_cc");
 			before = int (point->value);
 		}
 	}
-	edit ({[this, m, param, when, before, value] (double v) {
+	// Match captured performance data. Native linear automation can
+	// otherwise emit bends long before the first note on this channel.
+	bool discrete = empty && (param.type () != MidiCCAutomation || param.id () == 74);
+	edit ({[this, m, source, param, when, before, value, discrete, style] (double v) {
 		require (stopped () && graph_editable (), "stop_first");
 		{
 			auto lock = m->edit_lock ();
@@ -28,6 +36,8 @@ void edit_midi_point (std::shared_ptr<MidiModel> const& m, Evoral::Parameter par
 			}
 			m->set_edited (true);
 		}
+		// InterpolationChanged takes the model control lock itself.
+		if (discrete) source->set_interpolation_of (param, v < 0 ? style : AutomationList::Discrete);
 		m->ContentsChanged ();
 		session.set_dirty ();
 	}, double (before), double (value)}, revision);

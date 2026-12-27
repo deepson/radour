@@ -131,9 +131,26 @@ impl Roll {
         if notes.iter().any(|n| !available.contains(n)) {
             return Err("Выделение устарело".into());
         }
+        if notes.iter().any(|n| n[4] != self.channel) {
+            self.channels.solo = false;
+        }
         self.tools.open = a["tools"] == true;
         self.set_notes(&notes);
         Ok(())
+    }
+    pub(super) fn expect_notes(&mut self, c: &Clip, rev: u64, removed: &[MusicNote], count: usize) {
+        let old: BTreeSet<_> = removed.iter().copied().collect();
+        self.pending = Some(Pending {
+            clip: c.id.clone(),
+            rev,
+            count,
+            remaining: c
+                .notes
+                .iter()
+                .copied()
+                .filter(|n| !old.contains(n))
+                .collect(),
+        });
     }
     pub(crate) fn after_notes(&mut self, s: &State) {
         if let Some(p) = self.pending.as_ref()
@@ -227,21 +244,16 @@ impl Live {
             self.status = "Включите привязку начала или конца".into();
             return;
         }
-        let args = json!({"op":"music.quantize","clip":c.id,"before":before,
+        let mut args = json!({"op":"music.quantize","clip":c.id,"before":before,
             "start":opts.enabled[0],"end":opts.enabled[1],"start_grid":ticks(opts.grid[0],self.roll.step),
             "end_grid":ticks(opts.grid[1],self.roll.step),"strength":opts.strength,
             "swing":if opts.swing{opts.amount}else{0},"threshold":opts.threshold});
-        self.roll.pending = Some(Pending {
-            clip: c.id.clone(),
-            rev: s.snap.version.revision,
-            count: before.len(),
-            remaining: c
-                .notes
-                .iter()
-                .copied()
-                .filter(|r| !self.roll.keys.contains(&selected(*r)))
-                .collect(),
-        });
+        if let Some(zone) = self.roll.channels.zone {
+            args["op"] = json!("music.mpe_quantize");
+            args["zone"] = json!(zone);
+        }
+        self.roll
+            .expect_notes(c, s.snap.version.revision, &before, before.len());
         self.send(Action::Music(args));
     }
     fn chord_action(&mut self, action: usize) {
