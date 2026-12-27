@@ -261,3 +261,38 @@ fn srt_voice_before_the_first_visible_character_survives_nested_markup() {
         source.replace("Голос: тут", "Снова здесь")
     );
 }
+
+#[test]
+fn utf16_ass_round_trip_preserves_64_columns_and_rejects_control_injection() {
+    let extra: String = (0..59).map(|i| format!("X{i},")).collect();
+    let source = format!(
+        "\u{feff}[Script Info]\r\nTitle: 🎙️\r[Events]\n\
+         Format: Start, Text, End, Style, {extra}Actor\r\n\
+         Dialogue: 9999:59:59.98,{{\\an8\\pos(10,20)\\t(0,200,\\b1)\\k30}}Ёж, тут{{\\k10}}\\Nснова,9999:59:59.99,Курсив,{}Я",
+        "данные,".repeat(59)
+    );
+    let old = "Ёж, тут\nснова";
+    let new = "Он, здесь\nснова";
+    for endian in [u16::to_le_bytes, u16::to_be_bytes] {
+        let encode = |s: &str| s.encode_utf16().flat_map(endian).collect::<Vec<_>>();
+        let data = encode(&source);
+        let (raw, report) = replace_text(&data, 0, old, new).unwrap();
+        assert_eq!(raw, encode(&source.replace("Ёж, тут", "Он, здесь")));
+        let cue = &report.cues[0];
+        assert_eq!(cue.actor, "Я");
+        assert_eq!((cue.start_ms, cue.end_ms), (35_999_999_980, 35_999_999_990));
+        assert_eq!(replace_text(&raw, 0, new, old).unwrap().0, data);
+        for bad in [
+            "Заменить оба слога",
+            "{\\r}тут\nснова",
+            "Он\\Nтут\nснова",
+            "Он\\hтут\nснова",
+            "Он\u{1b}тут\nснова",
+            "Он\0тут\nснова",
+            "Он\rтут\nснова",
+        ] {
+            assert!(replace_text(&data, 0, old, bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(parse(&data).unwrap().cues[0].text, old);
+    }
+}
