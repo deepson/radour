@@ -649,3 +649,142 @@ fn edge_plans_use_absolute_half_open_ranges_without_trimming_the_profile() {
     }
     assert_eq!(fs::read(file).unwrap(), before);
 }
+
+fn saved_strip(tmp: &TempDir) -> String {
+    let path = tmp.path().join("Studio.ardour");
+    let mut xml = fs::read_to_string(&path).unwrap();
+    let a = xml.find("<Route ").unwrap();
+    let b = xml.find("</Route>").unwrap();
+    xml.replace_range(a..b,r#"<Route id="119" name="Voice" version="7003" default-type="audio"
+        mode="Normal" active="1" disk-io-point="DiskIOPreFader" audio-playlist="182">
+    <PresentationInfo flags="AudioTrack" order="1"/>
+    <Controllable name="solo" value="0" self-solo="0" soloed-by-upstream="0" soloed-by-downstream="0"/>
+    <Controllable name="solo-safe" value="0" solo-safe="0"/>
+    <Controllable name="solo-iso" value="0" solo-isolated="0"/>
+    <IO direction="Input" name="Voice" default-type="audio">
+        <Port name="in1" direction="Input" type="audio"/><Port name="in2" direction="Input" type="audio"/>
+    </IO>
+    <IO direction="Output" name="Voice" default-type="audio">
+        <Port name="out1" direction="Output" type="audio"/><Port name="out2" direction="Output" type="audio"/>
+    </IO>
+    <MuteMaster mute-point="Main" muted="0"/>
+    <Controllable name="mute" value="0"/>
+    <Controllable name="phase" value="1" phase-invert="01"/>
+    <Controllable name="monitor" value="0" monitoring=""/>
+    <Controllable name="rec-enable" value="0"/>
+    <Pannable>
+        <Controllable name="pan-azimuth" value="0.5"/>
+        <Controllable name="pan-width" value="0"/>
+    </Pannable>
+    <Processor type="diskwriter" active="1"/>
+    <Processor type="diskreader" active="1"/>
+    <Processor type="polarity" active="1"/>
+    <Processor type="trim" active="1"><Controllable name="trimcontrol" value="0.5"/></Processor>
+    <Processor type="amp" active="1"><Controllable name="gaincontrol" value="0.25"/>
+        <Automation><AutomationList automation-id="gain" interpolation-style="Linear"
+            time-domain="AudioTime" state="Play"><events>a0 1</events></AutomationList></Automation>
+    </Processor>
+    <Processor type="main-outs" active="1" role="Main" own-output="0" output="Voice">
+        <PannerShell bypassed="0" user-panner="" linked-to-route="1"/>
+    </Processor>
+    <Slavable/>"#);
+    xml = xml.replace(
+        r#"<Playlist id="pl">"#,
+        r#"<Playlist id="182" type="audio">"#,
+    );
+    fs::write(path, &xml).unwrap();
+    xml
+}
+
+#[test]
+fn analyze_and_render_use_the_same_isolated_strip_without_loading_user_plugins() {
+    let tmp = fixture();
+    let xml = saved_strip(&tmp);
+    let dir = tmp.path();
+    let file = dir.join("Studio.ardour");
+    let render = [
+        "--render-strip",
+        "Studio.ardour",
+        "119",
+        "--out",
+        "post.wav",
+    ];
+    run(dir, &render, true);
+    let mut wav = hound::WavReader::open(dir.join("post.wav")).unwrap();
+    let pcm = wav.samples::<f32>().collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(pcm.len(), (8192 + 2) * 2);
+    assert_eq!(&pcm[..4], &[0.; 4]);
+    // Source gain, negative region scale, trim, left polarity, Play
+    // overriding the saved fader, and a centered balance panner.
+    assert!(
+        pcm[4..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .all(|&p| p == [-0.015625, -0.125])
+    );
+    let analyze = [
+        "--analyze-strip",
+        "Studio.ardour",
+        "119",
+        "--profile",
+        "post.jsonl",
+        "--edges",
+        "strict",
+        "--local-spline",
+    ];
+    let result: serde_json::Value = serde_json::from_str(&run(dir, &analyze, true)).unwrap();
+    assert_eq!(result["point"], "strip");
+    assert_eq!(result["local_spline"], true);
+    let db = result["profile"]["sample_peak_dbfs"].as_f64().unwrap();
+    assert!((db - 20. * 0.125_f64.log10()).abs() < 1e-4);
+    assert_eq!(result["profile"]["peak_frame"], 2);
+    run(dir, &render, false);
+    run(dir, &analyze, false);
+    assert_eq!(fs::read_to_string(&file).unwrap(), xml);
+    let bad = xml.replace("<Slavable/>", r#"<Processor type="lv2" active="1"/>"#);
+    fs::write(&file, bad).unwrap();
+    for op in ["--render-strip", "--analyze-strip"] {
+        let (flag, output) = if op == "--render-strip" {
+            ("--out", "bad.wav")
+        } else {
+            ("--profile", "bad.jsonl")
+        };
+        run(dir, &[op, "Studio.ardour", "119", flag, output], false);
+        assert!(!dir.join(output).exists());
+    }
+    run(
+        dir,
+        &[
+            "--render-playlist",
+            "Studio.ardour",
+            "119",
+            "--out",
+            "dry.wav",
+        ],
+        true,
+    );
+    run(
+        dir,
+        &[
+            "--analyze-playlist",
+            "Studio.ardour",
+            "119",
+            "--local-spline",
+        ],
+        false,
+    );
+    run(
+        dir,
+        &[
+            "--render-strip",
+            "Studio.ardour",
+            "119",
+            "--out",
+            "bad.wav",
+            "--local-spline",
+            "--local-spline",
+        ],
+        false,
+    );
+}

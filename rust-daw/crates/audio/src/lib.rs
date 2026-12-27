@@ -3,11 +3,13 @@ pub mod automation;
 pub mod ballistics;
 pub mod capture;
 pub mod device;
+pub mod fader;
 mod instrument;
 #[cfg(unix)]
 pub mod library;
 pub mod loudness;
 pub mod media;
+pub mod panner;
 pub mod read_ahead;
 pub mod region;
 pub mod routing;

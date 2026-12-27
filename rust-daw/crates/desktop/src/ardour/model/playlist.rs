@@ -29,7 +29,9 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::path::Path;
 
+mod delivery;
 pub(crate) mod levels;
+mod strip;
 
 const PAGE: usize = 4096;
 const MAX_SEGMENTS: usize = 1 << 20;
@@ -266,6 +268,7 @@ mod portable {
 }
 
 struct TrackReader {
+    delivery: Option<delivery::Delivery>,
     disk: DiskPlaylist<File>,
     sources: Vec<SourceVersion>,
     channels: usize,
@@ -375,6 +378,7 @@ fn reader(session: &Session, id: &str, isolate: Option<&str>) -> Result<TrackRea
     let disk = DiskPlaylist::from_files(plan, files, inputs, session.rate, channels, PAGE)
         .map_err(|e| format!("Не удалось открыть звуковые источники · {e:?}"))?;
     Ok(TrackReader {
+        delivery: None,
         disk,
         sources,
         channels,
@@ -392,11 +396,20 @@ impl TrackReader {
             return Err("Нужен непустой диапазон до 4294967295 отсчётов".into());
         }
         let mut channel = vec![0_f32; PAGE];
+        if let Some(strip) = &mut self.delivery {
+            strip.begin_pass()?;
+        }
         let mut pcm = vec![0_f32; PAGE * self.channels];
         let mut at = start;
         while at < end {
             let n = (end - at).min(PAGE as i64) as usize;
             let block = &mut pcm[..n * self.channels];
+            if let Some(strip) = &mut self.delivery {
+                strip.read(&mut self.disk, at, block)?;
+                sink(block)?;
+                at += n as i64;
+                continue;
+            }
             for c in 0..self.channels {
                 self.disk
                     .read(c, at, &mut channel[..n])
@@ -485,7 +498,41 @@ fn destination(
     Ok(tempfile::NamedTempFile::new_in(dir)?)
 }
 
+/// The same signal point and quantum drive file export and loudness reports.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SignalPoint {
+    Playlist,
+    Strip { local_spline: bool },
+}
+
+impl SignalPoint {
+    fn reader(self, session: &Session, id: &str) -> Result<TrackReader> {
+        let mut track = reader(session, id, None)?;
+        if let Self::Strip { local_spline } = self {
+            let strip = delivery::Delivery::from_route(
+                &session.xml,
+                id,
+                track.channels,
+                session.rate,
+                session.clock,
+                local_spline,
+            )?;
+            track.channels = strip.channels();
+            track.delivery = Some(strip);
+        }
+        Ok(track)
+    }
+
+    fn annotate(self, report: &mut serde_json::Value) {
+        if let Self::Strip { local_spline } = self {
+            report["point"] = "strip".into();
+            report["local_spline"] = local_spline.into();
+        }
+    }
+}
+
 pub(crate) struct Format {
+    pub point: SignalPoint,
     pub container: Container,
     pub encoding: Encoding,
     pub bwf: bool,
@@ -501,7 +548,7 @@ pub(crate) fn render(
     format: Format,
 ) -> Result<()> {
     let s = session_for_audio(path)?;
-    let mut playlist = reader(&s, id, None)?;
+    let mut playlist = format.point.reader(&s, id)?;
     let (start, end) = range.unwrap_or((0, playlist.end));
     let channels = playlist.channels;
     if start < 0 || end <= start {
@@ -564,19 +611,26 @@ pub(crate) fn render(
     verify_inputs(&s, path, &playlist.sources)?;
     temp.persist_noclobber(out)?;
     if let Some(levels) = levels {
-        println!(
-            "{}",
-            serde_json::json!({"frames":report.frames,"rf64":report.rf64,"container":name,
-            "saturated_samples":report.saturated_samples,"normalization":levels})
-        );
+        let mut result = serde_json::json!({"frames":report.frames,"rf64":report.rf64,"container":name,
+            "saturated_samples":report.saturated_samples,"normalization":levels});
+        format.point.annotate(&mut result);
+        println!("{result}");
         return Ok(());
     }
     println!(
-        "{} Гц · {} каналов · [{}, {}) · до обработки дорожки · {} {:?}{} · ограничено отсчётов {}",
+        "{} Гц · {} каналов · [{}, {}) · {} · {} {:?}{} · ограничено отсчётов {}",
         s.rate,
         channels,
         start,
         end,
+        match format.point {
+            SignalPoint::Playlist => "до обработки дорожки",
+            SignalPoint::Strip {
+                local_spline: false,
+            } => "выход дорожки до мастера",
+            SignalPoint::Strip { local_spline: true } =>
+                "выход дорожки до мастера · локальные сплайны",
+        },
         name,
         spec.encoding,
         if format.bwf { " BWF" } else { "" },

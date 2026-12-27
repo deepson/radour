@@ -10,6 +10,10 @@ mod envelope;
 #[cfg(test)]
 mod tests;
 
+pub(super) fn level_bounds(trim: bool) -> (f32, f32) {
+    controls::bounds(trim)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Pan {
     Bypass,
@@ -156,12 +160,14 @@ fn selected<'a>(root: Xml<'a>, id: &str) -> Check<Xml<'a>> {
 
 /// `channels` is the number of source channels in the prepared playlist.
 /// The output count comes from the saved route, independently of its wiring.
+#[cfg(test)]
 pub(super) fn parse(xml: &str, id: &str, channels: usize) -> Result<Strip, String> {
     read(xml, id, channels, false, false).map(|(strip, _, _)| strip)
 }
 
 /// Allow Play automation for the selected track's gain and trim. Strip
 /// retains the saved static settings even if an envelope drives the level.
+#[cfg(test)]
 pub(super) fn with_levels(xml: &str, id: &str, channels: usize) -> Result<(Strip, Levels), String> {
     read(xml, id, channels, true, false).map(|(strip, levels, _)| (strip, levels))
 }

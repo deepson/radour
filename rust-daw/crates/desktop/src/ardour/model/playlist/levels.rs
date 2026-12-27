@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Saved-session analysis. Read exactly the same raw pre-strip PCM as the
+//! Saved-session analysis. Read exactly the same signal as the
 //! independent renderer, including its block boundaries and version checks.
 use super::*;
 use daw_lab_audio::loudness::edges::{EdgeAnalyzer, EdgeSettings};
@@ -60,6 +60,7 @@ fn profile_line(output: &mut impl std::io::Write, p: ProfilePoint) -> std::io::R
 }
 
 pub(crate) fn analyze(
+    point: SignalPoint,
     path: &Path,
     id: &str,
     range: Option<(i64, i64)>,
@@ -68,7 +69,7 @@ pub(crate) fn analyze(
     edges: Option<(&str, Option<f32>)>,
 ) -> Result<()> {
     let s = session_for_audio(path)?;
-    let mut playlist = reader(&s, id, None)?;
+    let mut playlist = point.reader(&s, id)?;
     let span = range.unwrap_or((0, playlist.end));
     let mut meter = meter(s.rate, playlist.channels, layout)?;
     let mut edge_meter = edges
@@ -146,6 +147,7 @@ pub(crate) fn analyze(
     }
     let report = meter.finish();
     let mut result = json!({"track":id,"start":span.0,"end":span.1,"point":"playlist","layout":layout,"levels":report});
+    point.annotate(&mut result);
     if let (Some(edge_meter), Some((preset, _))) = (edge_meter, edges) {
         let edges = edge_meter.finish()?;
         let absolute = |start: u64, end: u64| -> Result<[u64; 2]> {

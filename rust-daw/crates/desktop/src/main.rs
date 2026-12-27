@@ -36,9 +36,12 @@ const USAGE: &str = "Radour · Rust / GPUI
   daw-lab --list-playlists FILE.ardour
   daw-lab --list-takes FILE.ardour TRACK_ID
   daw-lab --analyze-playlist FILE.ardour TRACK_ID [--range START END] [--layout F,F,F,LFE,S,S] [--profile FILE.jsonl] [--edges strict|voice [--threshold-dbfs DB]]
+  daw-lab --analyze-strip FILE.ardour TRACK_ID [--local-spline] [параметры --analyze-playlist]
   daw-lab --compare-takes FILE.ardour REGION_A REGION_B --fps 60/1 [--ceiling -1] [--out AB.wav]
   daw-lab --render-playlist FILE.ardour TRACK_ID --out FILE [--container wav|aiff|caf|w64] [--range START END] [--bwf] [--format f32|s16|s24] [--tpdf-seed N] [--normalize LUFS --ceiling DBTP [--layout F,F]]
+  daw-lab --render-strip FILE.ardour TRACK_ID --out FILE [--local-spline] [те же параметры]
 --render-playlist сохраняет аудиорегионы до микшера. Границы в отсчётах, END не включён.
+--render-strip учитывает трим и фейдер (включая Play в AudioTime), полярность, заглушение и панораму дорожки. --local-spline вычисляет Curved на коротких локальных отрезках. Без мастера. Неподдерживаемая обработка вызывает ошибку.
   daw-lab --new NAME [--out DIR] [--mcp | --lua SCRIPT.lua]
   daw-lab --ardour FILE.ardour --live [--video VIDEO [--montage] [--append-video VIDEO [--append-subs FILE]]...] [--subs FILE.ass|FILE.srt] [--speaker REGEX] [--lead-ms N] [--latency-frames N] [--out DIR] [--mcp | --lua SCRIPT.lua]
   daw-lab --ardour FILE.ardour [--out DIR] [--backend NAME] [--render DRY.wav | --take MONO_OR_STEREO.wav | --mic [--bwf] | --overdub [--bwf] [--latency-frames N]]
@@ -103,7 +106,9 @@ fn run() -> media::Result<()> {
         }
         return ardour::playlist::levels::list_takes(&path, &track);
     }
-    if args.peek().is_some_and(|s| s == "--analyze-playlist") {
+    use ardour::playlist::SignalPoint;
+    let analyze_strip = args.peek().is_some_and(|s| s == "--analyze-strip");
+    if analyze_strip || args.peek().is_some_and(|s| s == "--analyze-playlist") {
         args.next();
         let path = next(&mut args)?;
         let track = args
@@ -115,6 +120,7 @@ fn run() -> media::Result<()> {
         let mut profile = None;
         let mut edges = None;
         let mut threshold = None;
+        let mut local_spline = false;
         while let Some(flag) = args.next() {
             if flag == "--range" && range.is_none() {
                 let mut sample = || {
@@ -123,6 +129,8 @@ fn run() -> media::Result<()> {
                         .ok_or(USAGE)
                 };
                 range = Some((sample()?, sample()?));
+            } else if analyze_strip && flag == "--local-spline" && !local_spline {
+                local_spline = true;
             } else if flag == "--profile" && profile.is_none() {
                 profile = Some(next(&mut args)?);
             } else if flag == "--edges" && edges.is_none() {
@@ -152,6 +160,11 @@ fn run() -> media::Result<()> {
             return Err("Порог --threshold-dbfs применим только вместе с --edges".into());
         }
         return ardour::playlist::levels::analyze(
+            if analyze_strip {
+                SignalPoint::Strip { local_spline }
+            } else {
+                SignalPoint::Playlist
+            },
             &path,
             &track,
             range,
@@ -189,7 +202,8 @@ fn run() -> media::Result<()> {
         }
         return ardour::playlist::levels::compare(&path, [&a, &b], fps, ceiling, out.as_deref());
     }
-    if args.peek().is_some_and(|s| s == "--render-playlist") {
+    let after_strip = args.peek().is_some_and(|s| s == "--render-strip");
+    if after_strip || args.peek().is_some_and(|s| s == "--render-playlist") {
         args.next();
         let path = next(&mut args)?;
         let track = args
@@ -205,6 +219,7 @@ fn run() -> media::Result<()> {
         let mut range = None;
         let mut encoding = None;
         let mut bwf = false;
+        let mut local_spline = false;
         let mut tpdf_seed = None;
         let mut target = None;
         let mut ceiling = None;
@@ -232,6 +247,8 @@ fn run() -> media::Result<()> {
                     Some("s24") => Encoding::I24,
                     _ => return Err(USAGE.into()),
                 });
+            } else if after_strip && flag == "--local-spline" && !local_spline {
+                local_spline = true;
             } else if flag == "--normalize" && target.is_none() {
                 target = Some(
                     args.next()
@@ -268,6 +285,11 @@ fn run() -> media::Result<()> {
             _ => return Err(USAGE.into()),
         };
         let format = ardour::playlist::Format {
+            point: if after_strip {
+                SignalPoint::Strip { local_spline }
+            } else {
+                SignalPoint::Playlist
+            },
             container: container.unwrap_or(Container::Wav),
             normalize,
             encoding: encoding.unwrap_or(Encoding::F32),
