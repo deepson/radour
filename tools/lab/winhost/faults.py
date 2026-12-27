@@ -163,6 +163,20 @@ def read_pcm(path):
     return array.array("f", data)
 
 
+def check_samples(actual, reference, label):
+    assert len(actual) == len(reference), (label, len(actual), len(reference))
+    if actual == reference:
+        return
+    first = next(i for i, (a, b) in enumerate(zip(actual, reference)) if a != b)
+    last = next(i for i in reversed(range(len(reference))) if actual[i] != reference[i])
+    count = sum(a != b for a, b in zip(actual, reference))
+    peak = max(abs(a - b) for a, b in zip(actual, reference))
+    raise AssertionError((label, "differing samples", count, "first frame/channel", divmod(first, 2),
+                          "last", divmod(last, 2), "expected", reference[first], "actual", actual[first],
+                          "maximum difference", peak, "hashes", hashlib.sha256(reference).hexdigest(),
+                          hashlib.sha256(actual).hexdigest()))
+
+
 def render(session, fault=None, grouped=False, pause=False, native=False):
     f = duplicate(session)
     p = open_peer(f, False)
@@ -381,7 +395,7 @@ def exercise(directory, mode):
         reference = render(session, native=True)
         directory.mkdir(parents=True, exist_ok=True)
         (directory/"host.json").write_text('{"isolate_reverb":true}')
-        assert render(session, native=True) == reference, "isolated ACE changed reference mix"
+        check_samples(render(session, native=True), reference, "isolated ACE changed reference mix")
         print("PASS direct/isolated ACE render", len(reference), hashlib.sha256(reference).hexdigest(), flush=True)
     else:
         (directory/"host.json").write_text('{"group":0,"realtime":false}')
@@ -409,7 +423,7 @@ def exercise(directory, mode):
                 return
             if mode == "native-late":
                 saved = record(session, ("ACE", signal.SIGSTOP), False, source, resume=True)
-                assert render(saved, native=True) == reference, "late ACE changed the recovered mix"
+                check_samples(render(saved, native=True), reference, "late ACE changed the recovered mix")
                 print("PASS ACE resumed during capture, controls, dry WAV and exact render", flush=True)
                 return
             if mode == "v3-late":
