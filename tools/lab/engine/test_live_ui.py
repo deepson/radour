@@ -12755,6 +12755,10 @@ def test_window():
                     def stop(frame):
                         key("space")
                         wait_for(recording=False,playing=False,frame=frame)
+                        # The engine status may precede GPUI's final Done
+                        # event. This case tests a new pre-roll on an idle
+                        # editor; hot re-arm is audited by the D4 series.
+                        wait_view(lambda v: not v["busy"])
                         assert not list(Path("exports").rglob(".dawlab-recording.json"))
                     def fresh(reg):
                         values=regions()
@@ -12897,6 +12901,40 @@ def test_window():
                     assert notes()["open"]==2
                     call("edit.redo")
                     assert notes()["open"]==1 and regions()==complete
+                    # A second take on the same lane has its own identity.
+                    rid=r["id"]
+                    link=dict(region=rid,token=notes()["token"],start=192010,end=192011,text="Дубль с затактом")
+                    for bad in [dict(start=191999),dict(end=192010),dict(end=192001+r["length"]),dict(region="missing")]:
+                        assert invoke("review.take",**dict(link,**bad))["isError"]
+                    call("review.take",**link)
+                    def linked_take():return notes()["items"][2]
+                    def position(at):
+                        assert linked_take()["position"]==dict(region=rid,track=tid,start=at,end=at+1)
+                    position(192010)
+                    call("clip.move",region=rid,at=201600)
+                    position(201610)
+                    call("clip.trim",region=rid,start=201601,end=201600+r["length"])
+                    position(201610)
+                    call("clip.copy",region=rid,at=290400)
+                    call("clip.trim",region=rid,start=201612,end=201600+r["length"])
+                    assert not linked_take()["available"] and linked_take()["position"] is None
+                    for i in range(4):call("edit.undo")
+                    position(192010)
+                    assert regions()==complete
+                    sync()
+                    call("workspace.select_objects",regions=[rid])
+                    key("j",alt=True)
+                    wait_view(lambda v:v["review_panel"] is not None)
+                    key("t")
+                    wait_view(lambda v:v["cue_editor"] and v["cue_editor"]["review"])
+                    key("x");key("Return")
+                    wait_view(lambda v:v["review_panel"] and v["review_panel"]["total"]==4 and not v["busy"])
+                    take=notes()["items"][3]
+                    assert take["target"]["mark"]["region"]==rid and take["position"]["end"]==192000+r["length"]
+                    key("Up");key("Return")
+                    wait_for(frame=192010,playing=False)
+                    assert view()["selection"]["regions"]==[rid] and regions()==complete
+                    print("PASS GPUI take note, exact source sample after move and trim, no retarget to duplicate, undo",flush=True)
                     call("session.save")
                     print("PASS one-sample and text review, revision checks, history and both takes unchanged",flush=True)
                     saved,=set(Path("exports").glob("dawlab-*/Studio/Studio.ardour"))-references
@@ -12905,14 +12943,16 @@ def test_window():
                     Path("roll.lua").write_text("""
                         local old=daw.session.regions()
                         local n=daw.review.list({first=0})
-                        assert(n.total==2 and n.open==1 and n.items[2].text=="Уточнить текст")
+                        assert(n.total==4 and n.open==3 and n.items[2].text=="Уточнить текст")
+                        assert(n.items[3].position.start==192010 and n.items[3].position["end"]==192011)
+                        assert(n.items[3].target.mark.region==n.items[4].target.mark.region and n.items[4].available)
                         local note=n.items[1]
                         assert(note.available and note.target.start==192000 and note.target["end"]==192001)
                         assert(note.text=="Сверить атаку" and note.resolved)
                         daw.review.resolve({id=note.id,token=n.token,resolved=false})
-                        assert(daw.review.list({first=0}).open==2)
+                        assert(daw.review.list({first=0}).open==4)
                         daw.edit.undo()
-                        assert(daw.review.list({first=0}).open==1)
+                        assert(daw.review.list({first=0}).open==3)
                         assert(#daw.session.regions()==#old)
                         local a=daw.workspace.record_lead({lead="bars"})
                         assert(a.layout.record_lead=="bars")

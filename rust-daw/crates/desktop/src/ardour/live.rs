@@ -1357,7 +1357,7 @@ impl Desk {
         }
         if matches!(
             id,
-            "review.add" | "review.frame" | "review.cue" | "review.resolve"
+            "review.add" | "review.frame" | "review.take" | "review.cue" | "review.resolve"
         ) {
             self.execute(Action::Review(a))?;
             let first = if id != "review.resolve" {

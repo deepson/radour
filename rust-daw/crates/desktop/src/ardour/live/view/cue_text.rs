@@ -302,6 +302,7 @@ impl Dialog {
         if let Some(target) = &self.note {
             return s.note_token().as_ref() == Some(&self.token)
                 && match target {
+                    Target::Take { mark } => s.take_position(mark).is_some(),
                     Target::Cue { mark } => s
                         .cues
                         .as_ref()
@@ -468,6 +469,14 @@ impl Live {
                 Target::Text {} => json!({"start":0,"end":0,"track":"project"}),
                 Target::Audio { start, end, track } => {
                     json!({"start":start,"end":end,"track":track.as_deref().unwrap_or("project")})
+                }
+                Target::Take { mark } => {
+                    let Some((r, [start, end])) =
+                        self.state.as_deref().and_then(|s| s.take_position(mark))
+                    else {
+                        return;
+                    };
+                    json!({"region":r.id,"start":start,"end":end})
                 }
                 Target::Cue { mark } => {
                     let Some(s) = self.state.as_deref() else {

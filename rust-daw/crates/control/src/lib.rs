@@ -1977,6 +1977,11 @@ impl Surface {
                     json!({"token":{"type":"string","minLength":64,"maxLength":64},"track":id,"start":frame,"end":frame,"text":{"type":"string","minLength":1,"maxLength":768}}),
                 ),
                 (
+                    "review.take",
+                    "Add a note to source samples in one audio region. Use a fresh review.list token, region ID and an absolute nonempty session range [start,end) inside it. Follows source samples through moves and trims. No changes to the recording. Stopped. Undo via edit.undo.",
+                    json!({"token":{"type":"string","minLength":64,"maxLength":64},"region":id,"start":frame,"end":frame,"text":{"type":"string","minLength":1,"maxLength":768}}),
+                ),
+                (
                     "review.cue",
                     "Add a note to one embedded subtitle. Use token from review.list, index and cue_token from cue.list (item.token). Follows inline text replacements and updated offsets. Stopped. Undo via edit.undo.",
                     json!({"token":{"type":"string","minLength":64,"maxLength":64},"index":int(0,99999),"cue_token":{"type":"string","minLength":64,"maxLength":64},"text":{"type":"string","minLength":1,"maxLength":768}}),
@@ -2347,7 +2352,7 @@ mod live_catalog {
     #[test]
     fn no_remote_arming_and_strict_live_values() {
         let tools = Surface::Live.catalog();
-        assert_eq!(tools.len(), 394);
+        assert_eq!(tools.len(), 395);
         let bits = json!({"type":"integer","enum":[16,24,32]});
         assert!(Tool::valid_field(&bits, &json!(24)));
         for invalid in [json!(17), json!("24"), json!(24.5)] {
@@ -2420,6 +2425,7 @@ mod live_catalog {
         assert!(patch.validate(&data).is_err());
         let packet = json!({"track":"213","slot":"418","indices":[8,12,24],"values":[0.33,0.5,1.],"held":true});
         assert!(get("review.list").read_only);
+        assert!(!get("review.take").read_only);
         assert!(!get("review.cue").read_only);
         assert!(!get("review.frame").read_only);
         assert!(!get("review.add").read_only && !get("review.resolve").read_only);

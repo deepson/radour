@@ -3,6 +3,7 @@
 //! or unrecognized document byte-for-byte, without making the session unusable.
 use super::{Arc, DawResult, Desk, Engine, Snapshot, State, Value, json};
 use base64::prelude::{BASE64_STANDARD, Engine as _};
+use daw_lab_core::review::notes::TakeMark;
 use daw_lab_core::review::notes::{Book, Note, Target};
 use daw_lab_core::review::picture::{FrameMark, Position};
 use sha2::{Digest, Sha256};
@@ -64,10 +65,36 @@ impl State {
     pub(super) fn mark_position(&self, mark: &FrameMark) -> Option<Position> {
         mark.locate(self.film.as_deref()?, self.snap.session.rate)
     }
+    pub(super) fn take_mark(&self, id: &str, span: Option<[u64; 2]>) -> Option<TakeMark> {
+        let r = self.regions.iter().find(|r| r.id == id)?;
+        let origin = u64::try_from(r.start).ok()?;
+        let length = u64::try_from(r.length).ok()?;
+        let span = span.unwrap_or([origin, origin.checked_add(length)?]);
+        TakeMark::new(
+            &r.id,
+            &self.shapes.get(id)?.sources,
+            origin,
+            r.offset.try_into().ok()?,
+            length,
+            span,
+        )
+    }
+    pub(super) fn take_position(&self, mark: &TakeMark) -> Option<(&super::AudioRegion, [u64; 2])> {
+        let r = self.regions.iter().find(|r| r.id == mark.region)?;
+        let span = mark.locate(
+            &r.id,
+            &self.shapes.get(&r.id)?.sources,
+            r.start.try_into().ok()?,
+            r.offset.try_into().ok()?,
+            r.length.try_into().ok()?,
+        )?;
+        Some((r, span))
+    }
     pub(super) fn note_valid(&self, n: &Note) -> bool {
         let s = &self.snap.session;
         match &n.target {
             Target::Text {} => true,
+            Target::Take { mark } => n.rate == s.rate && self.take_position(mark).is_some(),
             Target::Cue { mark } => {
                 n.rate == s.rate && self.cues.as_ref().and_then(|c| c.marked(mark)).is_some()
             }
@@ -90,6 +117,10 @@ impl State {
             .map(|n| {
                 let mut item = json!(n);
                 item["available"] = json!(self.note_valid(n));
+                if let Target::Take {mark}=&n.target {
+                    item["position"]=self.take_position(mark).filter(|_|n.rate==self.snap.session.rate)
+                        .map_or(Value::Null,|(r,[start,end])|json!({"region":r.id,"track":r.track_id,"start":start,"end":end}));
+                }
                 if let Target::Cue { mark } = &n.target {
                     item["position"] = self.cues.as_ref().filter(|_|n.rate==self.snap.session.rate)
                         .and_then(|c| {
@@ -145,7 +176,17 @@ impl Desk {
                 .ok_or("id")?;
             (note, doc.data[index].as_str())
         } else {
-            let target = if let Some(token) = change.get("cue_token") {
+            let target = if let Some(id) = change.get("region") {
+                let range = [
+                    change["start"].as_u64().ok_or("start")?,
+                    change["end"].as_u64().ok_or("end")?,
+                ];
+                Target::Take {
+                    mark: s
+                        .take_mark(id.as_str().ok_or("region")?, Some(range))
+                        .ok_or("Выберите непустой участок внутри одного дубля")?,
+                }
+            } else if let Some(token) = change.get("cue_token") {
                 let c = s.cues.as_ref().ok_or("Нет субтитров")?;
                 let index = usize::try_from(change["index"].as_u64().ok_or("index")?)?;
                 let current = c

@@ -27,6 +27,9 @@ impl CueMark {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Target {
+    Take {
+        mark: TakeMark,
+    },
     Text {},
     Cue {
         mark: CueMark,
@@ -56,6 +59,67 @@ fn valid_id(id: &str) -> bool {
             .bytes()
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
 }
+/// Stable source samples of a particular placement. A copy, a split,
+/// and a different recording on the same lane are distinct placements.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TakeMark {
+    pub region: String,
+    pub sources: String,
+    pub first: u64,
+    pub last_exclusive: u64,
+}
+impl TakeMark {
+    fn valid(&self) -> bool {
+        !self.region.is_empty()
+            && self.region.len() <= 64
+            && self.region.bytes().all(|v| v.is_ascii_digit())
+            && valid_id(&self.sources)
+            && self.first < self.last_exclusive
+            && self.last_exclusive <= 1 << 48
+    }
+
+    /// Convert a nonempty half-open session interval to source samples.
+    pub fn new(
+        region: &str,
+        sources: &[String],
+        origin: u64,
+        offset: u64,
+        length: u64,
+        range: [u64; 2],
+    ) -> Option<Self> {
+        if sources.is_empty()
+            || sources
+                .iter()
+                .any(|id| id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()))
+            || range[1] > origin.checked_add(length)?
+        {
+            return None;
+        }
+        let mark = Self {
+            region: region.to_string(),
+            sources: blake3::hash(&serde_json::to_vec(sources).ok()?).to_hex()[..32].to_owned(),
+            first: offset.checked_add(range[0].checked_sub(origin)?)?,
+            last_exclusive: offset.checked_add(range[1].checked_sub(origin)?)?,
+        };
+        mark.valid().then_some(mark)
+    }
+    pub fn locate(
+        &self,
+        region: &str,
+        sources: &[String],
+        origin: u64,
+        offset: u64,
+        length: u64,
+    ) -> Option<[u64; 2]> {
+        let range = [
+            origin.checked_add(self.first.checked_sub(offset)?)?,
+            origin.checked_add(self.last_exclusive.checked_sub(offset)?)?,
+        ];
+        (Self::new(region, sources, origin, offset, length, range)? == *self).then_some(range)
+    }
+}
+
 impl Note {
     pub fn validate(&self) -> Result<(), &'static str> {
         if !valid_id(&self.id) || self.rate == 0 {
@@ -66,6 +130,11 @@ impl Note {
             || self.text.chars().any(|c| c.is_control() && c != '\n')
         {
             return Err("Введите замечание длиной от 1 до 768 символов");
+        }
+        if let Target::Take { mark } = &self.target
+            && !mark.valid()
+        {
+            return Err("Проверьте ссылку на дубль");
         }
         if let Target::Cue { mark } = &self.target
             && !mark.valid()
@@ -166,6 +235,23 @@ mod tests {
             start: a,
             end: b,
             track: Some("214".into()),
+        }
+    }
+    #[test]
+    fn take_follows_original_samples_only_while_they_exist() {
+        let ids = ["33".to_string(), "45".to_string()];
+        let rev = [ids[1].clone(), ids[0].clone()];
+        let mark = super::TakeMark::new("10", &ids, 90, 130, 100, [110, 111]).unwrap();
+        assert_eq!((mark.first, mark.last_exclusive), (150, 151));
+        assert_eq!(mark.locate("10", &ids, 120, 130, 100), Some([140, 141]));
+        assert_eq!(mark.locate("10", &ids, 140, 150, 1), Some([140, 141]));
+        assert!(mark.locate("10", &ids, 140, 151, 1).is_none());
+        assert!(mark.locate("10", &ids, 140, 149, 1).is_none());
+        assert!(mark.locate("11", &ids, 140, 150, 1).is_none());
+        assert!(mark.locate("10", &rev, 140, 150, 1).is_none());
+        assert!(mark.locate("10", &ids, u64::MAX, 0, 1).is_none());
+        for range in [[89, 100], [95, 191], [101, 101], [130, 119]] {
+            assert!(super::TakeMark::new("10", &ids, 90, 130, 100, range).is_none());
         }
     }
     #[test]
