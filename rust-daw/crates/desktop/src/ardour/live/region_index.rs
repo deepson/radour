@@ -18,8 +18,8 @@ pub(super) struct Index {
 struct Span {
     start: i64,
     end: i64,
-    // Furthest end up to and including this entry, in timeline order.
-    through: i64,
+    // Maximum end in the Fenwick interval ending at this row.
+    max_end: i64,
     row: usize,
 }
 
@@ -37,18 +37,38 @@ impl Lane {
                 Span {
                     start,
                     end,
-                    through: end,
+                    max_end: end,
                     row,
                 }
             })
             .collect();
         spans.sort_by_key(|r| r.start);
-        let mut through = i64::MIN;
-        for span in &mut spans {
-            through = through.max(span.end);
-            span.through = through;
+        // Build a range maximum tree in place, in one linear pass.
+        for i in 0..spans.len() {
+            let parent = i | (i + 1);
+            if parent < spans.len() {
+                spans[parent].max_end = spans[parent].max_end.max(spans[i].max_end);
+            }
         }
         Self { spans, layers }
+    }
+
+    fn candidates(&self, left: i64, right: i64) -> impl Iterator<Item = &Span> {
+        let mut end = self.spans.partition_point(|s| s.start < right);
+        std::iter::from_fn(move || {
+            while end > 0 {
+                let span = &self.spans[end - 1];
+                // The block [end & (end - 1), end) ends before the viewport.
+                // A long bed under the cuts only keeps its own blocks alive.
+                if span.max_end <= left {
+                    end &= end - 1;
+                } else {
+                    end -= 1;
+                    return Some(span);
+                }
+            }
+            None
+        })
     }
 
     fn intersect(
@@ -57,12 +77,8 @@ impl Lane {
         right: i64,
         selected: impl Iterator<Item = usize>,
     ) -> Vec<usize> {
-        let last = self.spans.partition_point(|s| s.start < right);
-        let prefix = &self.spans[..last];
-        // An early, long clip may extend under any number of short takes.
-        let first = prefix.partition_point(|s| s.through <= left);
-        let mut rows: Vec<_> = prefix[first..]
-            .iter()
+        let mut rows: Vec<_> = self
+            .candidates(left, right)
             .filter(|s| s.end > left)
             .map(|s| s.row)
             .chain(selected)
@@ -157,6 +173,29 @@ mod tests {
         assert_eq!(lane.intersect(110, 115, [].into_iter()), [1, 3]);
         assert!(lane.intersect(1000, 1500, [].into_iter()).is_empty());
         assert_eq!(lane.intersect(-120, 0, [0].into_iter()), [0]);
+    }
+
+    #[test]
+    fn scrolling_over_a_long_bed_skips_finished_cuts() {
+        let lane = Lane::build((0..10_000).map(|row| {
+            let start = row as i64 * 100;
+            let end = if row == 0 { 1_000_000 } else { start + 80 };
+            (row, start, end, 0)
+        }));
+        let mut checked = 0;
+        for row in 9_000..10_000 {
+            let left = row as i64 * 100;
+            let right = left + 70;
+            checked += lane.candidates(left, right).count();
+            assert_eq!(lane.intersect(left, right, [].into_iter()), [0, row]);
+            assert_eq!(
+                lane.intersect(left + 80, left + 100, [row, 0].into_iter()),
+                [0, row]
+            );
+        }
+        // A prefix maximum over the same windows visited 9,500,500 ends.
+        eprintln!("individual ends checked: {checked}");
+        assert!(checked < 20_000);
     }
 
     #[test]
