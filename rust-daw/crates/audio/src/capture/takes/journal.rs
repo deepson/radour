@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Punched files carry a fixed-size rdtk chunk before data. Two alternating
+//! receipts retain the last intact prefix if the process exits during a write.
+//! Only worker/control threads read or update this chunk.
+use super::{Config, Plan, Punch, bwf};
+use std::{
+    fs::File,
+    io::{self, ErrorKind, Read, Seek, SeekFrom},
+    os::unix::fs::FileExt,
+};
+
+pub(super) const AT: usize = bwf::HEADER - 8;
+const META: usize = 48;
+const SLOT: usize = 8 + 32;
+pub(super) const SIZE: usize = META + 2 * SLOT;
+
+fn metadata(plan: Plan) -> [u8; META] {
+    let mut bytes = [0; META];
+    bytes[..4].copy_from_slice(b"rdtk");
+    bytes[4..8].copy_from_slice(&((SIZE - 8) as u32).to_le_bytes());
+    bytes[8..16].copy_from_slice(b"Radour01");
+    bytes[16..20].copy_from_slice(&plan.config.rate.to_le_bytes());
+    bytes[20..22].copy_from_slice(&plan.config.channels.to_le_bytes());
+    bytes[24..32].copy_from_slice(&plan.punch.start.to_le_bytes());
+    bytes[32..40].copy_from_slice(&plan.punch.end.unwrap_or(-1).to_le_bytes());
+    bytes[40..48].copy_from_slice(&plan.punch.repeat_every.unwrap_or(-1).to_le_bytes());
+    bytes
+}
+
+fn receipt(plan: Plan, frames: u64, hash: blake3::Hash) -> [u8; SLOT] {
+    let mut bytes = [0; SLOT];
+    let mut tag = blake3::Hasher::new();
+    tag.update(&metadata(plan))
+        .update(&frames.to_le_bytes())
+        .update(hash.as_bytes());
+    bytes[..8].copy_from_slice(&frames.to_le_bytes());
+    bytes[8..].copy_from_slice(tag.finalize().as_bytes());
+    bytes
+}
+
+pub(super) fn append(out: &mut Vec<u8>, plan: Plan, frames: u64, hash: Option<blake3::Hash>) {
+    if plan.journal {
+        let record = hash.map_or([0; SLOT], |hash| receipt(plan, frames, hash));
+        out.extend_from_slice(&metadata(plan));
+        out.extend_from_slice(&record);
+        out.extend_from_slice(&record);
+    }
+}
+
+pub(super) struct Checkpoints {
+    file: File,
+    plan: Plan,
+    slot: usize,
+    next: u64,
+}
+
+impl Checkpoints {
+    pub fn new(plan: Plan, file: &File) -> io::Result<Option<Self>> {
+        if !plan.journal {
+            return Ok(None);
+        }
+        file.try_lock()?;
+        Ok(Some(Self {
+            file: file.try_clone()?,
+            plan,
+            slot: 0,
+            next: 1,
+        }))
+    }
+
+    pub fn update(&mut self, frames: u64, digest: &blake3::Hasher) -> io::Result<()> {
+        if frames >= self.next {
+            let at = AT + META + self.slot * SLOT;
+            self.file
+                .write_all_at(&receipt(self.plan, frames, digest.finalize()), at as u64)?;
+            self.slot ^= 1;
+            self.next = frames + u64::from(self.plan.config.rate) / 4;
+        }
+        Ok(())
+    }
+}
+
+/// Update one receipt at a time before changing the WAV lengths. Never
+/// rewrite the immutable schedule during finalization.
+pub(super) fn seal(file: &File, header: &[u8]) -> io::Result<()> {
+    for slot in [1, 0] {
+        let at = AT + META + slot * SLOT;
+        file.write_all_at(&header[at..at + SLOT], at as u64)?;
+    }
+    file.write_all_at(&header[..AT], 0)?;
+    file.write_all_at(&header[AT + SIZE..], (AT + SIZE) as u64)
+}
+
+fn parse(bytes: &[u8; SIZE]) -> io::Result<Plan> {
+    let word = |at| i64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+    let optional = |at| (word(at) != -1).then(|| word(at));
+    let punch = Punch {
+        start: word(24),
+        end: optional(32),
+        repeat_every: optional(40),
+    };
+    // Callback capacity isn't session metadata. No queue is allocated here.
+    let config = Config {
+        rate: u32::from_le_bytes(bytes[16..20].try_into().unwrap()),
+        channels: u16::from_le_bytes(bytes[20..22].try_into().unwrap()),
+        start: punch.start,
+        end: None,
+        max_block: 1,
+        queue_frames: 1,
+    };
+    let plan = Plan::new(config, Some(punch)).map_err(|_| ErrorKind::InvalidData)?;
+    if bytes[..META] != metadata(plan) {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    Ok(plan)
+}
+
+pub(super) fn read(file: &mut File, finalized: bool) -> io::Result<(Plan, u64, blake3::Hash)> {
+    let mut bytes = [0; SIZE];
+    file.read_exact_at(&mut bytes, AT as u64)?;
+    let plan = parse(&bytes)?;
+    let offset = bwf::header_size(plan) as u64;
+    let available = file.metadata()?.len().saturating_sub(offset);
+    let stride = u64::from(plan.config.channels) * 4;
+    let mut slots = bytes[META..]
+        .as_chunks::<SLOT>()
+        .0
+        .iter()
+        .collect::<Vec<_>>();
+    let frames = |record: &[u8; SLOT]| u64::from_le_bytes(record[..8].try_into().unwrap());
+    slots.sort_by_key(|r| std::cmp::Reverse(frames(r)));
+    for slot in slots {
+        let n = frames(slot);
+        if n == 0 || n > available / stride || n > plan.punch.before(i64::MAX) {
+            continue;
+        }
+        file.seek(SeekFrom::Start(offset))?;
+        let mut payload = (&mut *file).take(n * stride);
+        let mut digest = blake3::Hasher::new();
+        digest.update_reader(&mut payload)?;
+        let hash = digest.finalize();
+        if payload.limit() != 0 || *slot != receipt(plan, n, hash) {
+            continue;
+        }
+        if finalized {
+            // An earlier receipt must never turn a truncated final take
+            // into a successful shorter take. Salvage is explicit.
+            bwf::verify(file, plan, n, hash)?;
+        }
+        return Ok((plan, n, hash));
+    }
+    Err(io::Error::new(
+        ErrorKind::InvalidData,
+        "No intact capture checkpoint",
+    ))
+}

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::{
-    Config, bwf,
+    PassTable, Plan, bwf,
     input::{Sample, Shared},
+    journal,
 };
 use rtrb::Consumer;
 use rustix::fs::{Mode, OFlags, open};
@@ -19,7 +20,7 @@ const CHUNK: usize = 64 * 1024;
 
 /// Reject even dangling destination symlinks before arming. The later
 /// persist_noclobber is still required if a file appears during recording.
-pub(super) fn stage(path: &Path, config: Config) -> io::Result<NamedTempFile> {
+pub(super) fn stage(path: &Path, plan: Plan) -> io::Result<NamedTempFile> {
     let dir = path.parent().ok_or(ErrorKind::InvalidInput)?;
     match path.symlink_metadata() {
         Ok(_) => return Err(ErrorKind::AlreadyExists.into()),
@@ -30,7 +31,7 @@ pub(super) fn stage(path: &Path, config: Config) -> io::Result<NamedTempFile> {
         .prefix(".radour-")
         .suffix(".partial")
         .tempfile_in(dir)?;
-    bwf::begin(&mut file, config)?;
+    bwf::begin(&mut file, plan)?;
     Ok(file)
 }
 
@@ -44,6 +45,7 @@ pub(super) fn record(
     mut queue: Consumer<Sample>,
     channels: usize,
     shared: &Shared,
+    mut checkpoints: Option<journal::Checkpoints>,
 ) -> Outcome {
     let stride = channels * 4;
     let mut digest = blake3::Hasher::new();
@@ -81,10 +83,18 @@ pub(super) fn record(
                 let complete = offset / stride;
                 digest.update(&bytes[..complete * stride]);
                 written += complete as u64;
+                let checkpoint = if failure.is_none()
+                    && let Some(writer) = &mut checkpoints
+                {
+                    writer.update(written, &digest)
+                } else {
+                    Ok(())
+                };
                 shared.written.store(written, Release);
                 if let Some(error) = failure {
                     return Err(error);
                 }
+                checkpoint?;
             }
             chunk.commit_all();
         }
@@ -99,12 +109,21 @@ pub(super) fn record(
     }
 }
 
-/// A failed take is never published automatically. Keep the staging file
-/// and a receipt for its confirmed prefix. The receipt is process-local.
+pub(super) fn open_source(path: &Path) -> io::Result<File> {
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    let file = File::from(open(path, flags, Mode::empty())?);
+    if !file.metadata()?.is_file() {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    Ok(file)
+}
+
+/// A failed take is never published automatically. The live receipt covers
+/// the entire acknowledged prefix. A punched take also has checkpoints.
 #[derive(Debug)]
 pub struct Recovery {
     path: PathBuf,
-    config: Config,
+    plan: Plan,
     frames: u64,
     digest: Option<blake3::Hash>,
 }
@@ -112,17 +131,42 @@ pub struct Recovery {
 impl Recovery {
     pub(super) fn retain(
         mut stage: NamedTempFile,
-        config: Config,
+        plan: Plan,
         shared: &Shared,
         digest: Option<blake3::Hash>,
     ) -> Self {
         stage.disable_cleanup(true);
         Self {
             path: stage.path().to_owned(),
-            config,
+            plan,
             frames: shared.written.load(Acquire),
             digest,
         }
+    }
+
+    /// Reopen an abandoned punched .partial file after a process exit.
+    /// Uses the newest intact on-disk checkpoint, possibly older than
+    /// the in-memory prefix. Refuses an active writer and unverified data.
+    pub fn open_pending(path: impl AsRef<Path>) -> io::Result<Self> {
+        let path = std::path::absolute(path)?;
+        if path.extension().is_none_or(|s| s != "partial") {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        let mut file = open_source(&path)?;
+        file.try_lock_shared()?;
+        let (plan, frames, hash) = journal::read(&mut file, false)?;
+        Ok(Self {
+            path,
+            plan,
+            frames,
+            digest: Some(hash),
+        })
+    }
+
+    /// Layers are limited to the exact confirmed prefix, including a
+    /// partially written final pass when the disk stopped mid-window.
+    pub fn passes(&self) -> PassTable {
+        self.plan.table(self.frames)
     }
 
     /// The original, possibly torn, file. Never modified by save_as.
@@ -143,14 +187,10 @@ impl Recovery {
             .digest
             .filter(|_| self.frames > 0)
             .ok_or(ErrorKind::InvalidData)?;
-        let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
-        let mut src = File::from(open(&self.path, flags, Mode::empty())?);
-        if !src.metadata()?.is_file() {
-            return Err(ErrorKind::InvalidData.into());
-        }
-        src.seek(SeekFrom::Start(bwf::HEADER as u64))?;
-        let mut out = stage(destination.as_ref(), self.config)?;
-        let mut remaining = self.frames * u64::from(self.config.channels) * 4;
+        let mut src = open_source(&self.path)?;
+        src.seek(SeekFrom::Start(bwf::header_size(self.plan) as u64))?;
+        let mut out = stage(destination.as_ref(), self.plan)?;
+        let mut remaining = self.frames * u64::from(self.plan.config.channels) * 4;
         let mut digest = blake3::Hasher::new();
         let mut bytes = vec![0; CHUNK];
         while remaining != 0 {
@@ -166,7 +206,7 @@ impl Recovery {
                 "Recovery source changed",
             ));
         }
-        bwf::seal(&mut out, self.config, self.frames)?;
+        bwf::seal(&mut out, self.plan, self.frames, expected)?;
         out.persist_noclobber(destination).map_err(|e| e.error)?;
         Ok(())
     }

@@ -14,12 +14,16 @@ mod disk;
 mod input;
 #[cfg(target_os = "linux")]
 pub mod jack;
+mod journal;
+mod punch;
 #[cfg(test)]
 mod tests;
 
 pub use disk::Recovery;
 pub use input::Input;
 use input::Shared;
+use punch::Plan;
+pub use punch::{Pass, PassTable, Punch};
 use std::{
     fmt,
     fs::File,
@@ -37,9 +41,11 @@ pub struct Config {
     pub rate: u32,
     /// 1 through 64 physical inputs, kept in supplied order.
     pub channels: u16,
-    /// Absolute, nonnegative position on the DAW timeline, in frames.
+    /// Absolute position at the start of the first input block. Never
+    /// wrap this clock back to the beginning of a loop.
     pub start: i64,
-    /// Optional exclusive punch-out. An early Stop is an incomplete take.
+    /// Optional hard exclusive stop on the unrolled input clock. For a
+    /// free manual Stop (including a partial lap) leave this unset.
     pub end: Option<i64>,
     /// Maximum callback length in frames, at most 65,536.
     pub max_block: usize,
@@ -102,6 +108,8 @@ pub struct Loss {
 /// Live counters are individual atomic snapshots. The final report is stable.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Progress {
+    /// Input clock advancement, including pre-roll and gaps between windows.
+    pub received: u64,
     /// Frames accepted on the audio thread, including queued frames.
     pub accepted: u64,
     /// Whole frames acknowledged by write(). Durability needs final sync.
@@ -118,6 +126,7 @@ pub struct Take {
     pub path: PathBuf,
     pub config: Config,
     pub progress: Progress,
+    pub passes: PassTable,
 }
 
 #[derive(Debug)]
@@ -156,7 +165,7 @@ impl std::error::Error for Failure {
 
 /// Controller. Finalization, abort and drop may wait for disk I/O.
 pub struct Recorder {
-    config: Config,
+    plan: Plan,
     path: PathBuf,
     shared: Arc<Shared>,
     worker: Option<JoinHandle<disk::Outcome>>,
@@ -166,27 +175,48 @@ pub struct Recorder {
 /// Prepare all resources and spawn one disk worker. The destination must
 /// be a fresh name in an existing, trusted directory, stable for the take.
 pub fn start(path: impl AsRef<Path>, config: Config) -> io::Result<(Recorder, Input)> {
-    start_with(path.as_ref(), config, |file| file)
+    start_with(path.as_ref(), config, None, |file| file)
+}
+
+/// Capture only the selected windows in one BWF with an embedded pass
+/// table. The first accepted sample is punch.start. Use Input::next_frame
+/// for the next unrolled input position, even when the last push wrote 0.
+pub fn start_punched(
+    path: impl AsRef<Path>,
+    config: Config,
+    punch: Punch,
+) -> io::Result<(Recorder, Input)> {
+    start_with(path.as_ref(), config, Some(punch), |file| file)
 }
 
 fn start_with<W: Write + Send + 'static>(
     path: &Path,
     config: Config,
+    window: Option<Punch>,
     wrap: impl FnOnce(File) -> W,
 ) -> io::Result<(Recorder, Input)> {
-    config.validate()?;
+    let plan = Plan::new(config, window)?;
     let path = std::path::absolute(path)?;
-    let stage = disk::stage(&path, config)?;
+    let stage = disk::stage(&path, plan)?;
+    let checkpoints = journal::Checkpoints::new(plan, stage.as_file())?;
     let file = wrap(stage.as_file().try_clone()?);
     let shared = Arc::new(Shared::default());
-    let (input, queue) = Input::prepare(config, shared.clone());
+    let (input, queue) = Input::prepare(plan, shared.clone());
     let status = shared.clone();
     let worker = thread::Builder::new()
         .name("radour-bwf".into())
-        .spawn(move || disk::record(file, queue, usize::from(config.channels), &status))?;
+        .spawn(move || {
+            disk::record(
+                file,
+                queue,
+                usize::from(config.channels),
+                &status,
+                checkpoints,
+            )
+        })?;
     Ok((
         Recorder {
-            config,
+            plan,
             path,
             shared,
             worker: Some(worker),
@@ -203,7 +233,7 @@ impl Recorder {
     }
 
     pub fn progress(&self) -> Progress {
-        self.shared.progress(self.config)
+        self.shared.progress(self.plan.config)
     }
 
     /// Cancel and remove the temporary file. No destination is created.
@@ -231,8 +261,11 @@ impl Recorder {
         let digest = outcome.as_ref().map(|o| o.digest);
         let mut result =
             outcome.map_or_else(|| Err(io::Error::other("BWF worker failed")), |o| o.result);
-        if result.is_ok() && progress.written != 0 {
-            result = bwf::seal(&mut stage, self.config, progress.written);
+        if let Some(hash) = digest
+            && result.is_ok()
+            && progress.written != 0
+        {
+            result = bwf::seal(&mut stage, self.plan, progress.written, hash);
         }
         if result.is_err() {
             progress.io_failed = true;
@@ -243,10 +276,8 @@ impl Recorder {
             ));
         } else if progress.accepted == 0
             || progress.written != progress.accepted
-            || self
-                .config
-                .end
-                .is_some_and(|end| end != self.config.start + progress.written as i64)
+            || (self.plan.config.end.is_some()
+                && self.plan.stop != Some(self.plan.config.start + progress.received as i64))
         {
             result = Err(io::Error::new(
                 ErrorKind::UnexpectedEof,
@@ -259,7 +290,8 @@ impl Recorder {
                 Ok(_) => {
                     return Ok(Take {
                         path: self.path.clone(),
-                        config: self.config,
+                        config: self.plan.config,
+                        passes: self.plan.table(progress.written),
                         progress,
                     });
                 }
@@ -271,10 +303,10 @@ impl Recorder {
             },
         };
         let partial = (progress.written != 0 || progress.io_failed)
-            .then(|| Recovery::retain(stage, self.config, &self.shared, digest));
+            .then(|| Recovery::retain(stage, self.plan, &self.shared, digest));
         Err(Box::new(Failure {
             error,
-            prefix_end: self.config.start + progress.written as i64,
+            prefix_end: self.plan.prefix_end(progress.written),
             progress,
             partial,
         }))
