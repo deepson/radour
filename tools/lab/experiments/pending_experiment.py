@@ -35,10 +35,14 @@ def isolated_source():
     text = (REPO / "libs/ardour/session_state.cc").read_text()
     preamble = text[:text.index("\nvoid\nSession::pre_engine_init")]
     function = text[text.index("\nint\nSession::save_state ("):text.index("\nint\nSession::recover_recordings (")]
-    function = replace_once(function, "if (!(stream ? PendingXML::write_pending (tree, tmp_path) : tree.write (tmp_path))) {", """
+    # Use the complete PBD tree for the legacy writer comparison. Activate
+    # the production path for an additional independent recovery case.
+    function = replace_once(function, "stream ? &blocks : nullptr",
+                            "pending && pack_regions ? &blocks : nullptr")
+    function = replace_once(function, "if (!(stream ? PendingXML::write_pending (tree, tmp_path, &blocks) : tree.write (tmp_path))) {", """
     (void)stream;
     const gint64 before_write = g_get_monotonic_time ();
-    const bool success = pending && stream_pending ? PendingXML::write_pending (tree, tmp_path) : tree.write (tmp_path);
+    const bool success = pending && stream_pending ? PendingXML::write_pending (tree, tmp_path, &blocks) : tree.write (tmp_path);
     serialization_us = g_get_monotonic_time () - before_write;
     if (pending) ++pending_calls;
     if (!success) {""")
@@ -46,9 +50,12 @@ def isolated_source():
     probe = replace_once(probe, " << spent << std::endl;",
                          " << spent << ' ' << serialization_us << ' ' << pending_calls << std::endl;")
     probe = replace_once(probe, "SessionUtils::init ();", """
-    stream_pending = g_file_test ("stream", G_FILE_TEST_EXISTS);
+    pack_regions = g_file_test ("blocks", G_FILE_TEST_EXISTS);
+    stream_pending = pack_regions || g_file_test ("stream", G_FILE_TEST_EXISTS);
     SessionUtils::init ();""")
     probe = replace_once(probe, "SessionUtils::unload_session (session);", """
+    struct rusage usage {};
+    if (!getrusage (RUSAGE_SELF, &usage)) std::cout << "PEAK_KIB " << usage.ru_maxrss << std::endl;
     if (!result && g_file_test ("recover", G_FILE_TEST_EXISTS)) std::_Exit (0);
     SessionUtils::unload_session (session);""")
     probe = replace_once(probe, "int result = 0;", """
@@ -60,7 +67,9 @@ def isolated_source():
     return preamble + """
 #include "session_pending.h"
 #include "pending_failures.h"
+#include <sys/resource.h>
 static bool stream_pending = false;
+static bool pack_regions = false;
 static gint64 serialization_us = 0;
 static int pending_calls = 0;
 """ + function + probe
@@ -111,8 +120,8 @@ def isolated_env(job, prefix):
 
 
 def run_capture(work, prefix, seed, job, n, repeats, mode, recover=False, *, fixture=stop.make_fixture):
-    if mode == "stream":
-        (job / "stream").touch()
+    if mode in ("stream", "blocks"):
+        (job / mode).touch()
     if recover:
         (job / "recover").touch()
     session = job / "Base"
@@ -129,6 +138,8 @@ def run_capture(work, prefix, seed, job, n, repeats, mode, recover=False, *, fix
         raise RuntimeError("The capture probe overwrote the original session before recovery")
     rows = []
     for line in proc.stdout.splitlines():
+        if line.startswith("PEAK_KIB "):
+            print(f"{mode} / {n} regions, process peak RSS {int(line.split()[1])} KiB", flush=True)
         if line.startswith("TRIAL "):
             fields = line.split()[1:]
             if len(fields) != len(COLUMNS) - 2:
@@ -234,6 +245,7 @@ def verify(work, prefix, seed, count):
     cases = [("dom", count), ("stream", 10)]
     if count != 10:
         cases.append(("stream", count))
+    cases.append(("blocks", max(128, count)))
     for mode, n in cases:
         with tempfile.TemporaryDirectory(dir=work) as tmp:
             job = Path(tmp)
@@ -260,13 +272,15 @@ print('RECOVERY_OK')
                 raise RuntimeError(f"Recovery failed for {n} + 2 regions\n{log}")
             restored = audio_state(snapshot, n + 2)
             verify_regions(saved, restored)
-            print(f"PASS stream recovery: {n} + 2 stereo regions and their sources", flush=True)
+            print(f"PASS {mode} recovery: {n} + 2 stereo regions and their sources", flush=True)
 
 
 def report(rows):
     print("mode | p50/p95/max (ms) | write | pending save | stop through save | arm")
-    for mode in ("dom", "stream"):
+    for mode in ("dom", "stream", "blocks"):
         subset = [r for r in rows if r["mode"] == mode and int(r["trial"])]
+        if not subset:
+            continue
         def triple(key):
             values = sorted(int(r[key]) / 1000 for r in subset)
             return "/".join(f"{values[math.ceil(q * len(values)) - 1]:.2f}" for q in (0.50, 0.95, 1))
@@ -281,6 +295,8 @@ def main():
     parser.add_argument("--csv", type=Path, help="new file for raw microsecond timings")
     parser.add_argument("--report", type=Path, help="only summarize a previous CSV")
     parser.add_argument("--check-only", action="store_true", help="run differential, fault and recovery tests only")
+    parser.add_argument("--compare-regions", action="store_true",
+                        help="compare two stream writers, retaining all regions or encoding per playlist")
     args = parser.parse_args()
     if args.report:
         with args.report.open(newline="") as fp:
@@ -299,7 +315,8 @@ def main():
         with (args.csv or work / "samples.csv").open("x", newline="") as fp:
             writer = csv.DictWriter(fp, fieldnames=COLUMNS, lineterminator="\n")
             writer.writeheader()
-            for series, mode in enumerate(("dom", "stream", "stream", "dom")):
+            a, b = ("stream", "blocks") if args.compare_regions else ("dom", "stream")
+            for series, mode in enumerate((a, b, b, a)):
                 print(f"Series {series + 1} of 4 ({mode})", flush=True)
                 with tempfile.TemporaryDirectory(dir=work) as job:
                     for row in run_capture(work, prefix, seed, Path(job), args.regions, args.repeats, mode):

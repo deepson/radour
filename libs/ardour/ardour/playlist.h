@@ -55,6 +55,7 @@
 
 namespace ARDOUR {
 
+namespace PendingXML { class Regions; }
 class Session;
 class Playlist;
 class Crossfade;
@@ -430,6 +431,8 @@ protected:
 
 	virtual void region_going_away (std::weak_ptr<Region> /*region*/);
 
+	friend class SessionPlaylists;
+	XMLNode& checkpoint_state (bool, PendingXML::Regions*) const;
 	virtual XMLNode& state (bool) const;
 
 	bool add_region_internal (std::shared_ptr<Region>, timepos_t const & position, ThawList& thawlist);

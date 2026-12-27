@@ -24,6 +24,8 @@
 
 #include "ardour/debug.h"
 #include "ardour/playlist.h"
+#include "ardour/audioplaylist.h"
+#include <typeinfo>
 #include "ardour/playlist_factory.h"
 #include "ardour/session_playlists.h"
 #include "ardour/track.h"
@@ -423,8 +425,15 @@ get_id_sorted_playlists (const PlaylistSet& playlists, IDSortedList& id_sorted_p
 } // anonymous namespace
 
 void
-SessionPlaylists::add_state (XMLNode* node, bool save_template, bool include_unused) const
+SessionPlaylists::add_state (XMLNode* node, bool save_template, bool include_unused, PendingXML::Regions* blocks) const
 {
+	// Custom playlist types must retain their virtual state() behaviour.
+	auto full_state = [blocks] (std::shared_ptr<Playlist> const& pl) -> XMLNode& {
+		if (blocks && typeid (*pl) == typeid (AudioPlaylist)) {
+			return pl->checkpoint_state (true, blocks);
+		}
+		return pl->get_state ();
+	};
 	XMLNode* child = node->add_child ("Playlists");
 
 	IDSortedList id_sorted_playlists;
@@ -435,7 +444,7 @@ SessionPlaylists::add_state (XMLNode* node, bool save_template, bool include_unu
 			if (save_template) {
 				child->add_child_nocopy ((*i)->get_template ());
 			} else {
-				child->add_child_nocopy ((*i)->get_state ());
+				child->add_child_nocopy (full_state (*i));
 			}
 		}
 	}
@@ -456,7 +465,7 @@ SessionPlaylists::add_state (XMLNode* node, bool save_template, bool include_unu
 				if (save_template) {
 					child->add_child_nocopy ((*i)->get_template());
 				} else {
-					child->add_child_nocopy ((*i)->get_state());
+					child->add_child_nocopy (full_state (*i));
 				}
 			}
 		}

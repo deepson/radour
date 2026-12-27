@@ -8,6 +8,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <glib.h>
 #include <libxml/tree.h>
@@ -17,26 +18,55 @@
 namespace ARDOUR {
 namespace PendingXML {
 
+// A single checkpoint owns all fragments, in document order. Only Writer
+// can turn PBD nodes into the stored bytes. No external/pre-escaped XML is
+// accepted. The pointers refer to playlist parents in the very same tree.
+// Discard everything on failure. Never share fragments across edits.
+class Regions {
+public:
+	template <typename Range>
+	void collect (XMLNode const& playlist, Range const& regions);
+
+private:
+	friend class Writer;
+	struct Part {
+		XMLNode const* playlist;
+		std::vector<std::string> chunks;
+	};
+	std::vector<Part> parts;
+	bool valid = true;
+};
+
 // Stream the existing PBD tree into the session's temporary file.
 // XMLNode only distinguishes text from elements, as does PBD's writenode.
 class Writer {
 public:
-	explicit Writer (FILE* f) : file (f) {}
+	explicit Writer (FILE* f, Regions const* r = nullptr) : file (f), regions (r) {}
 
 	bool write (XMLNode const& root)
 	{
-		return !root.is_content () && append ("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n") &&
-		       node (root) && append ("\n") && drain ();
+		return (!regions || regions->valid) && !root.is_content () && append ("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n") &&
+		       node (root) && (!regions || cursor == regions->parts.size ()) && append ("\n") && drain ();
 	}
 
 private:
+	friend class Regions;
+	explicit Writer (std::vector<std::string>& chunks) : file (nullptr), fragment (&chunks) {}
+
 	FILE* file;
+	std::vector<std::string>* fragment = nullptr;
+	Regions const* regions = nullptr;
+	size_t cursor = 0;
 	char buffer[32768];
 	size_t used = 0;
 
 	bool drain ()
 	{
-		if (used && std::fwrite (buffer, 1, used, file) != used) {
+		if (fragment) {
+			// Do not grow a single multi-megabyte string by doubling.
+			// Each byte is retained once until the checkpoint is written.
+			if (used) fragment->emplace_back (buffer, used);
+		} else if (used && std::fwrite (buffer, 1, used, file) != used) {
 			return false;
 		}
 		used = 0;
@@ -112,11 +142,18 @@ private:
 				return false;
 			}
 		}
-		if (n.children ().empty ()) {
+		const bool has_regions = regions && cursor < regions->parts.size () &&
+		                         regions->parts[cursor].playlist == &n;
+		if (n.children ().empty () && !has_regions) {
 			return append ("/>");
 		}
 		if (!append (">")) {
 			return false;
+		}
+		if (has_regions) {
+			for (auto const& chunk : regions->parts[cursor++].chunks) {
+				if (!append (chunk)) return false;
+			}
 		}
 		for (auto const* c : n.children ()) {
 			if (!node (*c)) {
@@ -127,26 +164,49 @@ private:
 	}
 };
 
+// Serialize each region while its nodes are hot, then release them before
+// constructing the next one. Preserve the region read lock, FadeEventCache
+// and the order relative to any following extra XML. Plain saves keep the
+// complete tree and the existing libxml writer.
+template <typename Range>
+void
+Regions::collect (XMLNode const& playlist, Range const& regions)
+{
+	if (!valid || regions.empty ()) {
+		return;
+	}
+	parts.push_back ({&playlist, {}});
+	Writer writer (parts.back ().chunks);
+	for (auto const& r : regions) {
+		std::unique_ptr<XMLNode> state (&r->get_state ());
+		if (!writer.node (*state)) {
+			valid = false;
+			return;
+		}
+	}
+	valid = writer.drain ();
+}
+
 // Takes ownership even on errors. A failure during flush or close is a
 // failed save: the caller must keep both the old snapshot and capture log.
 inline bool
-write_and_close (XMLNode const& root, FILE* stream)
+write_and_close (XMLNode const& root, FILE* stream, Regions const* regions = nullptr)
 {
 	auto close = [] (FILE* f) { std::fclose (f); };
 	std::unique_ptr<FILE, decltype (close)> file (stream, close);
 	if (!file) {
 		return false;
 	}
-	const bool ok = Writer (file.get ()).write (root) &&
+	const bool ok = Writer (file.get (), regions).write (root) &&
 	                std::fflush (file.get ()) == 0 && !std::ferror (file.get ());
 	return std::fclose (file.release ()) == 0 && ok;
 }
 
 inline bool
-write_pending (XMLTree const& tree, std::string const& path)
+write_pending (XMLTree const& tree, std::string const& path, Regions const* regions = nullptr)
 {
 	return tree.root () && !tree.compression () && path.find ('\0') == std::string::npos &&
-	       write_and_close (*tree.root (), g_fopen (path.c_str (), "wb"));
+	       write_and_close (*tree.root (), g_fopen (path.c_str (), "wb"), regions);
 }
 
 } // namespace PendingXML

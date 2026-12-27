@@ -46,6 +46,7 @@ class Region;
 class Source;
 class Session;
 class Crossfade;
+namespace PendingXML { class Regions; }
 class Track;
 
 class LIBARDOUR_API SessionPlaylists : public PBD::ScopedConnectionList
@@ -96,7 +97,7 @@ private:
 
 	void find_equivalent_playlist_regions (std::shared_ptr<Region>, std::vector<std::shared_ptr<Region> >& result);
 	void update_after_tempo_map_change ();
-	void add_state (XMLNode*, bool save_template, bool include_unused) const;
+	void add_state (XMLNode*, bool save_template, bool include_unused, PendingXML::Regions*) const;
 	bool maybe_delete_unused (std::function<int(std::shared_ptr<Playlist>)>);
 	int load (Session &, const XMLNode&);
 	int load_unused (Session &, const XMLNode&);

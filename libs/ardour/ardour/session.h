@@ -182,6 +182,7 @@ class SceneChanger;
 class SessionDirectory;
 class SessionMetadata;
 class SessionPlaylists;
+namespace PendingXML { class Regions; }
 class SoloMuteRelease;
 class Source;
 class Speakers;
@@ -2238,6 +2239,7 @@ private:
 		SwitchToSnapshot
 	};
 
+	XMLNode& checkpoint_state (bool, snapshot_t, bool, bool, PendingXML::Regions*) const;
 	XMLNode& state (bool save_template,
 	                snapshot_t snapshot_type = NormalSave,
 	                bool for_archive = false,

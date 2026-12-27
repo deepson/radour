@@ -887,11 +887,13 @@ Session::save_state_internal (string snapshot_name, bool pending, bool switch_to
 		mark_as_clean = false;
 	}
 
+	const bool stream = (pending || capture) && !tree.compression ();
+	PendingXML::Regions blocks;
 	if (template_only) {
 		mark_as_clean = false;
 		tree.set_root (&get_template());
 	} else {
-		tree.set_root (&state (false, fork_state, for_archive, only_used_assets));
+		tree.set_root (&checkpoint_state (false, fork_state, for_archive, only_used_assets, stream ? &blocks : nullptr));
 	}
 
 	if (snapshot_name.empty()) {
@@ -930,8 +932,7 @@ Session::save_state_internal (string snapshot_name, bool pending, bool switch_to
 	 * existing PBD tree into the regular temporary file without building
 	 * a second DOM. Keep explicit saves, templates and archives unchanged.
 	 * Never retry a failed write through a second serializer. */
-	const bool stream = (pending || capture) && !tree.compression ();
-	if (!(stream ? PendingXML::write_pending (tree, tmp_path) : tree.write (tmp_path))) {
+	if (!(stream ? PendingXML::write_pending (tree, tmp_path, &blocks) : tree.write (tmp_path))) {
 		error << string_compose (_("state could not be saved to %1"), tmp_path) << endmsg;
 		if (g_remove (tmp_path.c_str()) != 0) {
 			error << string_compose(_("Could not remove temporary session file at path \"%1\" (%2)"),
@@ -1850,6 +1851,12 @@ struct route_id_compare {
 XMLNode&
 Session::state (bool save_template, snapshot_t snapshot_type, bool for_archive, bool only_used_assets) const
 {
+	return checkpoint_state (save_template, snapshot_type, for_archive, only_used_assets, nullptr);
+}
+
+XMLNode&
+Session::checkpoint_state (bool save_template, snapshot_t snapshot_type, bool for_archive, bool only_used_assets, PendingXML::Regions* blocks) const
+{
 	LocaleGuard lg;
 	XMLNode* node = new XMLNode("Session");
 	XMLNode* child;
@@ -2190,7 +2197,7 @@ Session::state (bool save_template, snapshot_t snapshot_type, bool for_archive, 
 		}
 	}
 
-	_playlists->add_state (node, save_template, !only_used_assets);
+	_playlists->add_state (node, save_template, !only_used_assets, blocks);
 
 	child = node->add_child ("RouteGroups");
 	for (auto const & rg : _route_groups) {

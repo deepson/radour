@@ -4,6 +4,8 @@
 #include <cstdio>
 #include <fstream>
 #include <iostream>
+#include <iterator>
+#include <vector>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -30,6 +32,59 @@ same_state (XMLTree& tree, string const& dest)
 	require (a.read (original), "Unreadable DOM output");
 	require (b.read (streamed), "Unreadable compact output");
 	require (*a.root () == *b.root (), "Round-trip mismatch");
+}
+
+struct TestRegion {
+	size_t id;
+	bool valid = true;
+
+	XMLNode& get_state () const {
+		auto* r = new XMLNode (valid ? "Region" : "not an element");
+		r->set_property ("id", to_string (id));
+		r->set_property ("name", "Канал & < >\n\t");
+		r->add_child ("Envelope")->add_content (to_string (id) + " 0.75\r\n");
+		return *r;
+	}
+};
+
+static void
+test_regions (string const& dest)
+{
+	XMLTree a, b;
+	a.set_root (new XMLNode ("Session"));
+	b.set_root (new XMLNode ("Session"));
+	Regions blocks;
+	for (size_t count : {0, 1, 127, 128, 4096}) {
+		auto* parent = a.root ()->add_child ("Playlist");
+		auto* packed = b.root ()->add_child ("Playlist");
+		std::vector<std::unique_ptr<TestRegion>> clips;
+		for (size_t k = 0; k < count; ++k) {
+			clips.emplace_back (new TestRegion {k});
+			parent->add_child_nocopy (clips.back ()->get_state ());
+		}
+		blocks.collect (*packed, clips);
+		if (count % 2 == 0) {
+			parent->add_child ("Extra")->add_content ("keep after regions");
+			packed->add_child ("Extra")->add_content ("keep after regions");
+		}
+	}
+
+	const string plain = dest + "/plain.xml";
+	const string fast = dest + "/blocks.xml";
+	require (write_pending (a, plain), "ordinary write failed");
+	require (write_pending (b, fast, &blocks), "region write failed");
+	auto read = [] (string const& path) {
+		ifstream f (path, ios::binary);
+		require (bool (f), "read failed");
+		return string (istreambuf_iterator<char> (f), istreambuf_iterator<char> ());
+	};
+	require (read (plain) == read (fast), "regions changed serialized bytes");
+	require (!write_pending (a, fast, &blocks), "unconsumed region data accepted");
+
+	TestRegion bad {7, false};
+	Regions invalid;
+	invalid.collect (*b.root (), std::vector<TestRegion*> {&bad});
+	require (!write_pending (b, fast, &invalid), "malformed region data accepted");
 }
 
 static void
@@ -176,6 +231,7 @@ main (int argc, char** argv)
 	}
 	string dest = argv[1];
 	test_values (dest);
+	test_regions (dest);
 	test_rejection (dest);
 #ifdef __GLIBC__
 	test_failures ();
