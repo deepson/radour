@@ -26,7 +26,6 @@ impl Roles {
             version: s.snap.session.cue_version,
             ..Default::default()
         };
-        let mut counts = std::collections::BTreeMap::new();
         let mut target = selected;
         let has_selection = s
             .snap
@@ -39,17 +38,8 @@ impl Roles {
                 target = &sheet.scope;
             }
             d.total = sheet.rows.len();
-            for row in sheet.rows.iter().filter(|r| !r.actor.is_empty()) {
-                *counts.entry(&row.actor).or_insert(0usize) += 1;
-            }
+            d.actors = sheet.popular_actors().to_vec();
         }
-        let mut roles = counts.into_iter().collect::<Vec<_>>();
-        roles.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
-        d.actors = roles
-            .into_iter()
-            .take(6)
-            .map(|(a, n)| (a.clone(), n))
-            .collect();
         if let Some(t) = s
             .snap
             .session

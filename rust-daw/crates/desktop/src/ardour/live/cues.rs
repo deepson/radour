@@ -83,9 +83,175 @@ pub(super) struct Sheet {
     rate: i64,
     offset: i64,
     ends: Arc<[i64]>,
+    actors: Arc<Actors>,
+}
+
+// Keep one representative ordinal per distinct spelling, including the
+// empty name for ^$. A text edit preserves actors and all source ordinals.
+struct Actors {
+    first: Vec<usize>,
+    by_row: Vec<usize>,
+    common: Vec<(String, usize)>,
+}
+
+impl Actors {
+    fn new(rows: &[Cue]) -> Self {
+        let mut names = HashMap::new();
+        let mut first = Vec::new();
+        let mut counts = Vec::new();
+        let mut by_row = Vec::with_capacity(rows.len());
+        for (i, row) in rows.iter().enumerate() {
+            let code = *names.entry(row.actor.as_str()).or_insert_with(|| {
+                first.push(i);
+                counts.push(0);
+                first.len() - 1
+            });
+            counts[code] += 1;
+            by_row.push(code);
+        }
+
+        // Prepare the same six shortcuts as the role panel, off the UI
+        // thread. Sort ties by the original spelling, independent of hashing.
+        let mut top: Vec<_> = names
+            .into_iter()
+            .filter(|(name, _)| !name.is_empty())
+            .map(|(name, code)| (std::cmp::Reverse(counts[code]), name))
+            .collect();
+        if top.len() > 6 {
+            top.select_nth_unstable(6);
+            top.truncate(6);
+        }
+        top.sort_unstable();
+        let common = top
+            .into_iter()
+            .map(|(n, name)| (name.to_owned(), n.0))
+            .collect();
+        Self {
+            first,
+            by_row,
+            common,
+        }
+    }
+
+    fn matches(
+        &self,
+        rows: &[Cue],
+        pattern: &str,
+        role: &str,
+        offset: i64,
+    ) -> Result<Vec<usize>, String> {
+        let mut mask = Vec::new();
+        if !pattern.is_empty() {
+            let names: Vec<_> = self.first.iter().map(|&i| rows[i].actor.as_str()).collect();
+            mask.resize(names.len(), false);
+            for code in daw_cues::filter(pattern, &names)? {
+                mask[code] = true;
+            }
+        } else if !role.is_empty() {
+            mask = self
+                .first
+                .iter()
+                .map(|&i| rows[i].actor.trim().to_lowercase() == role)
+                .collect();
+            // An unmatched automatic name falls back to all speakers. An
+            // explicit regex returning zero matches really means no rows.
+            if !mask.contains(&true) {
+                mask.clear();
+            }
+        }
+        Ok((0..rows.len())
+            .filter(|&i| (mask.is_empty() || mask[self.by_row[i]]) && rows[i].end_ms + offset > 0)
+            .collect())
+    }
+}
+
+// A long background cue can outlive an entire book of short lines. Visit
+// actual intersections, not a prefix-max candidate range: both timeline
+// layers apply their 1000-item drawing budget directly to this iterator.
+struct Intersections<'a> {
+    ends: &'a [i64],
+    left: i64,
+    rows: std::ops::Range<usize>,
+}
+
+impl Intersections<'_> {
+    // Leaf i stores the end of row i in scope order. Walk up past expired
+    // subtrees, then descend the nearest live sibling, preferring left for
+    // iteration and right for the latest active row (GTK CueBook::active).
+    fn seek(&self, i: usize, backwards: bool) -> Option<usize> {
+        let base = self.ends.len() / 2;
+        let side = usize::from(backwards);
+        let mut node = base + i;
+        while self.ends[node] <= self.left {
+            while node > 1 && node % 2 != side {
+                node /= 2;
+            }
+            if node == 1 {
+                return None;
+            }
+            node ^= 1;
+        }
+        while node < base {
+            node = node * 2 + side;
+            if self.ends[node] <= self.left {
+                node ^= 1;
+            }
+        }
+        Some(node - base)
+    }
+}
+
+impl Iterator for Intersections<'_> {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<usize> {
+        if !self.rows.is_empty() {
+            self.rows.start = self.seek(self.rows.start, false).unwrap_or(self.rows.end);
+        }
+        self.rows.next()
+    }
+}
+
+impl DoubleEndedIterator for Intersections<'_> {
+    fn next_back(&mut self) -> Option<usize> {
+        if !self.rows.is_empty() {
+            self.rows.end = self.seek(self.rows.end - 1, true).map_or(0, |i| i + 1);
+        }
+        self.rows.next_back()
+    }
 }
 
 impl Sheet {
+    fn unfiltered(
+        rows: Vec<Cue>,
+        rate: i64,
+        settings: Arc<HashMap<String, Settings>>,
+    ) -> DawResult<Self> {
+        if rows.len() > daw_cues::MAX_CUES {
+            return Err(format!("В списке больше {} реплик", daw_cues::MAX_CUES).into());
+        }
+        Ok(Self {
+            actors: Arc::new(Actors::new(&rows)),
+            rows: rows.into(),
+            embedded: None,
+            origin: None,
+            settings,
+            scope: String::new(),
+            ids: Arc::from([]),
+            selected: None,
+            lead: 0,
+            through: None,
+            visible: true,
+            rate,
+            offset: 0,
+            ends: Arc::from([]),
+        })
+    }
+
+    pub(super) fn popular_actors(&self) -> &[(String, usize)] {
+        &self.actors.common
+    }
+
     pub fn load(xml: &str, rate: u32, options: &CueOptions) -> DawResult<Option<Self>> {
         let doc = roxmltree::Document::parse(xml)?;
         let saved = doc
@@ -138,25 +304,15 @@ impl Sheet {
         if report.skipped != 0 {
             eprintln!("{}", report.warning());
         }
-        let mut sheet = Self {
-            rows: report.cues.into(),
-            origin: options.path.is_none().then(|| {
+        let mut sheet = Self::unfiltered(report.cues, i64::from(rate), Arc::new(settings))?;
+        if options.path.is_none() {
+            sheet.origin = Some(
                 saved
                     .and_then(|n| n.attribute("radour-origin"))
-                    .map_or_else(|| Arc::from(fingerprint(&raw)), Arc::from)
-            }),
-            embedded: options.path.is_none().then(|| Arc::new(raw)),
-            settings: Arc::new(settings),
-            scope: String::new(),
-            ids: Arc::from([]),
-            selected: None,
-            lead: 0,
-            through: None,
-            visible: true,
-            rate: i64::from(rate),
-            offset: 0,
-            ends: Arc::from([]),
-        };
+                    .map_or_else(|| Arc::from(fingerprint(&raw)), Arc::from),
+            );
+            sheet.embedded = Some(Arc::new(raw));
+        }
         sheet.scope("", "")?;
         Ok(Some(sheet))
     }
@@ -180,29 +336,14 @@ impl Sheet {
                 });
             }
         }
-        let mut result = existing.cloned().unwrap_or_else(|| Self {
-            rows: Arc::from([]),
-            embedded: None,
-            origin: None,
-            settings: Arc::new(HashMap::from([(
+        let settings = existing.map(|old| old.settings.clone()).unwrap_or_else(|| {
+            Arc::new(HashMap::from([(
                 String::new(),
                 Settings::from(None, options),
-            )])),
-            scope: String::new(),
-            ids: Arc::from([]),
-            selected: None,
-            lead: 0,
-            through: None,
-            visible: true,
-            rate: i64::from(rate),
-            offset: 0,
-            ends: Arc::from([]),
+            )]))
         });
-        result.embedded = None;
-        result.origin = None;
-        result.rows = rows.into();
-        let id = result.scope.clone();
-        result.scope(&id, name)?;
+        let mut result = Self::unfiltered(rows, i64::from(rate), settings)?;
+        result.scope(existing.map_or("", |old| old.scope.as_str()), name)?;
         if let Some(old) = existing {
             result.lead = old.lead;
             result.visible = old.visible;
@@ -211,20 +352,14 @@ impl Sheet {
     }
     pub fn scope(&mut self, id: &str, name: &str) -> DawResult<()> {
         let opt = self.settings.get(id).unwrap_or(&self.settings[""]);
-        let actors: Vec<_> = self.rows.iter().map(|r| r.actor.as_str()).collect();
-        let mut ids = daw_cues::filter(&opt.pattern, &actors)?;
-        if opt.pattern.is_empty() && opt.auto && !id.is_empty() && !name.trim().is_empty() {
-            let role = name.trim().to_lowercase();
-            let exact: Vec<_> = ids
-                .iter()
-                .copied()
-                .filter(|&i| actors[i].trim().to_lowercase() == role)
-                .collect();
-            if !exact.is_empty() {
-                ids = exact;
-            }
-        }
-        ids.retain(|&i| self.rows[i].end_ms + opt.offset > 0);
+        let role = if opt.pattern.is_empty() && opt.auto && !id.is_empty() {
+            name.trim().to_lowercase()
+        } else {
+            String::new()
+        };
+        let ids = self
+            .actors
+            .matches(&self.rows, &opt.pattern, &role, opt.offset)?;
         self.offset = opt.offset;
         self.ids = ids.into();
         self.scope = id.to_string();
@@ -232,29 +367,35 @@ impl Sheet {
         self.visible = opt.visible;
         self.selected = None;
         self.through = None;
-        let mut latest = 0;
-        self.ends = (0..self.ids.len())
-            .map(|i| {
-                latest = latest.max(self.bounds(i).1);
-                latest
-            })
-            .collect();
+        let base = self.ids.len().next_power_of_two();
+        let mut ends = vec![i64::MIN; 2 * base];
+        for i in 0..self.ids.len() {
+            ends[base + i] = self.bounds(i).1;
+        }
+        for node in (1..base).rev() {
+            ends[node] = ends[node * 2].max(ends[node * 2 + 1]);
+        }
+        self.ends = ends.into();
         Ok(())
     }
-    pub fn window(&self, start: i64, end: i64) -> std::ops::Range<usize> {
-        let first = self.ends.partition_point(|&t| t <= start);
-        let last = self.ids.partition_point(|&i| self.bounds_index(i).0 < end);
-        first..last
+    pub fn window(&self, start: i64, end: i64) -> impl DoubleEndedIterator<Item = usize> + '_ {
+        let last = if start < end {
+            self.ids.partition_point(|&i| self.bounds_index(i).0 < end)
+        } else {
+            0
+        };
+        Intersections {
+            ends: &self.ends,
+            left: start,
+            rows: 0..last,
+        }
     }
     pub fn bounds(&self, i: usize) -> (i64, i64, i64) {
         self.bounds_index(self.ids[i])
     }
     pub fn target(&self, here: i64) -> Option<usize> {
         self.selected
-            .or_else(|| {
-                self.window(here, here + 1)
-                    .find(|&i| self.bounds(i).1 > here)
-            })
+            .or_else(|| self.window(here, here.saturating_add(1)).next_back())
             .or_else(|| self.choose(here, 1))
     }
     pub fn span(&self, i: usize, limit: i64, tail_ms: Option<u32>) -> Result<(i64, i64), String> {
@@ -518,21 +659,12 @@ impl super::Desk {
                 }
                 let policy = Settings::default();
                 let mut params = serde_json::to_value(&policy)?;
-                let mut sheet = Sheet {
-                    rows: report.cues.into(),
-                    embedded: None,
-                    origin: Some(Arc::from(fingerprint(&raw))),
-                    settings: Arc::new(HashMap::from([(String::new(), policy)])),
-                    scope: String::new(),
-                    ids: Arc::from([]),
-                    selected: None,
-                    lead: 0,
-                    through: None,
-                    visible: true,
-                    rate: i64::from(snap.session.rate),
-                    offset: 0,
-                    ends: Arc::from([]),
-                };
+                let mut sheet = Sheet::unfiltered(
+                    report.cues,
+                    i64::from(snap.session.rate),
+                    Arc::new(HashMap::from([(String::new(), policy)])),
+                )?;
+                sheet.origin = Some(Arc::from(fingerprint(&raw)));
                 sheet.scope("", "")?;
                 let at = stage(&mut self.engine, &snap.version, &raw)?;
                 sheet.embedded = Some(Arc::new(raw));
@@ -688,7 +820,7 @@ mod tests {
         assert_eq!(s.ids.len(), 4);
         assert_eq!(s.selected, None);
         assert_eq!(s.window(130000, 140000).next(), Some(0));
-        assert!(s.window(145200, 150000).is_empty());
+        assert!(s.window(145200, 150000).next().is_none());
     }
     #[test]
     fn track_override_and_explicit_pattern_take_precedence() {
@@ -719,5 +851,240 @@ mod tests {
             ..Default::default()
         };
         assert!(Sheet::load(&xml(), 48000, &bad).is_err());
+    }
+}
+
+#[cfg(test)]
+mod lookup_tests {
+    use super::{Arc, Cue, HashMap, Settings, Sheet};
+    use std::{hint::black_box, time::Instant};
+
+    fn settings(pattern: &str, offset: i64) -> Settings {
+        Settings {
+            pattern: pattern.into(),
+            auto: true,
+            offset,
+            lead: 125,
+            visible: true,
+        }
+    }
+
+    fn book(rows: Vec<Cue>, rate: i64) -> Sheet {
+        let settings = HashMap::from([
+            (String::new(), settings("", 0)),
+            ("role".into(), settings("(?i)^ЁЖ$", -10)),
+            ("bad".into(), settings("[", 0)),
+        ]);
+        let mut sheet = Sheet::unfiltered(rows, rate, Arc::new(settings)).unwrap();
+        sheet.scope("", "").unwrap();
+        sheet
+    }
+
+    fn row(i: i64, start_ms: i64, end_ms: i64) -> Cue {
+        Cue {
+            start_ms,
+            end_ms,
+            actor: if i % 2 == 0 { "Ёж" } else { "Анна" }.into(),
+            text: i.to_string(),
+        }
+    }
+
+    #[test]
+    fn long_background_does_not_spend_the_ruler_budget_on_expired_rows() {
+        let n = 100_000;
+        let mut s = book(
+            (0..n)
+                .map(|i| row(i, i, if i == 0 { n + 1 } else { i + 1 }))
+                .collect(),
+            48_000,
+        );
+        let here = (n - 1) * 48;
+        let shown = s
+            .window(here, here + 1)
+            .take(1000)
+            .filter(|&i| s.bounds(i).1 > here)
+            .collect::<Vec<_>>();
+        let t = Instant::now();
+        for _ in 0..256 {
+            black_box(
+                s.window(black_box(here), here + 1)
+                    .filter(|&i| s.bounds(i).1 > here)
+                    .take(3)
+                    .count(),
+            );
+        }
+        let query = t.elapsed();
+        let candidates = s.window(here, here + 1).count();
+        let t = Instant::now();
+        for _ in 0..8 {
+            s.scope("role", "Анна").unwrap();
+            assert_eq!(s.ids.len(), 49_996);
+            s.scope("", "").unwrap();
+        }
+        eprintln!(
+            "100k: window items {candidates}, 256 point queries {query:?}, 8 regex/project pairs {:?}",
+            t.elapsed()
+        );
+        assert_eq!(shown, [0, 99_999]);
+        assert_eq!(candidates, 2);
+    }
+
+    #[test]
+    fn dialogue_targets_explicit_selection_then_latest_active_then_next() {
+        let mut s = book(
+            vec![
+                row(0, 10, 200),
+                row(1, 20, 90),
+                row(2, 20, 40),
+                row(3, 240, 250),
+            ],
+            48_000,
+        );
+        assert_eq!(s.target(0), Some(0));
+        assert_eq!(s.target(20 * 48), Some(2));
+        assert_eq!(s.target(40 * 48), Some(1));
+        assert_eq!(s.target(90 * 48), Some(0));
+        assert_eq!(s.target(200 * 48), Some(3));
+        assert_eq!(s.target(250 * 48), None);
+        s.anchor(0, None);
+        assert_eq!(s.target(20 * 48), Some(0));
+    }
+
+    #[test]
+    fn exact_windows_match_a_full_scan_in_both_directions_after_scope_changes() {
+        let n = 2_003;
+        let mut s = book(
+            (0..n)
+                .map(|i| {
+                    let t = (i / 4) * 10;
+                    row(i, t, t + if i % 367 == 0 { 900 } else { 1 + (i * 43) % 70 })
+                })
+                .collect(),
+            44_100,
+        );
+        for (track, name) in [
+            ("", ""),
+            ("lane", "  анНА "),
+            ("role", "Анна"),
+            ("other", "Нет роли"),
+        ] {
+            s.scope(track, name).unwrap();
+            let expected: Vec<_> = (0..n)
+                .filter(|i| match track {
+                    "role" => i % 2 == 0 && s.rows[*i as usize].end_ms > 10,
+                    "lane" => i % 2 == 1,
+                    _ => true,
+                })
+                .map(|i| i as usize)
+                .collect();
+            assert_eq!(s.ids.as_ref(), expected);
+            for j in 0..750 {
+                let left = (j * 14591) % 258_000 - 1000;
+                let right = left + if j % 3 == 0 { 1 } else { 3307 };
+                let expected: Vec<_> = (0..s.ids.len())
+                    .filter(|&i| {
+                        let (a, b, _) = s.bounds(i);
+                        a < right && b > left
+                    })
+                    .collect();
+                assert!(s.window(left, right).eq(expected.iter().copied()));
+                assert!(
+                    s.window(left, right)
+                        .rev()
+                        .eq(expected.iter().rev().copied())
+                );
+                let mut mixed = s.window(left, right);
+                let mut reference = expected.into_iter();
+                while reference.len() != 0 {
+                    assert_eq!(mixed.next_back(), reference.next_back());
+                    assert_eq!(mixed.next(), reference.next());
+                }
+                assert_eq!(mixed.next_back(), None);
+                assert_eq!(mixed.next(), None);
+            }
+            assert!(s.window(1, 1).next().is_none());
+            assert!(s.window(20, 10).next_back().is_none());
+        }
+    }
+
+    #[test]
+    fn scope_errors_leave_navigation_intact_and_lead_in_uses_sample_boundaries() {
+        let mut s = book(
+            vec![
+                row(0, 0, 10),
+                row(1, 50, 80),
+                row(2, 136, 250),
+                row(3, 136, 260),
+                row(4, 136, 270),
+            ],
+            44_100,
+        );
+        s.scope("role", "Анна").unwrap();
+        assert_eq!(s.ids.as_ref(), [2, 4]);
+        // 136 - 10 - 125 = 1 ms. The two rows share a locate but not an end.
+        assert_eq!(s.bounds(0), (5557, 10584, 44));
+        assert_eq!(s.bounds(1), (5557, 11466, 44));
+        assert_eq!(s.choose(44, 1), Some(0));
+        s.anchor(0, None);
+        let before = s.ids.clone();
+        assert!(s.scope("bad", "").is_err());
+        assert!(Arc::ptr_eq(&before, &s.ids));
+        assert_eq!(s.scope, "role");
+        assert_eq!(s.choose(43, 1), Some(0));
+        assert_eq!(s.choose(44, 1), Some(1));
+        assert_eq!(s.choose(10583, 1), Some(1));
+        assert_eq!(s.choose(10584, 1), None);
+        assert_eq!(s.choose(10584, 0), Some(0));
+        s.scope("", "").unwrap();
+        assert_eq!(s.choose(44, 0), None);
+        assert_eq!(s.ids.len(), 5);
+    }
+
+    #[test]
+    fn role_shortcuts_and_regex_keep_exact_spellings_and_anonymous_rows() {
+        let actors = [
+            "Ян", "Б", "В", "Б", "В", "А", "Г", "Д", "Е", "", "", "Ёж", "ёж", "Ян",
+        ];
+        let rows = actors
+            .iter()
+            .enumerate()
+            .map(|(i, actor)| {
+                let mut cue = row(i as i64, 10, 11);
+                cue.actor = actor.to_string();
+                cue
+            })
+            .collect();
+        let mut s = book(rows, 48_000);
+        assert_eq!(
+            s.popular_actors()
+                .iter()
+                .map(|(a, n)| (a.as_str(), *n))
+                .collect::<Vec<_>>(),
+            [("Б", 2), ("В", 2), ("Ян", 2), ("Ёж", 1), ("А", 1), ("Г", 1)]
+        );
+        s.scope("lane", "  ЁЖ ").unwrap();
+        assert_eq!(s.ids.as_ref(), [11, 12]);
+        s.scope("role", "Ян").unwrap();
+        assert_eq!(s.ids.as_ref(), [11, 12]);
+        for pattern in [
+            "^$",
+            "^Ян$",
+            "^(Б|Е)$",
+            "(?i)^ЁЖ$",
+            "^Ёж$",
+            "несуществующая",
+        ] {
+            Arc::make_mut(&mut s.settings).insert("role".into(), settings(pattern, 0));
+            s.scope("role", "Анна").unwrap();
+            assert_eq!(s.ids.as_ref(), daw_cues::filter(pattern, &actors).unwrap());
+        }
+        assert!(s.ids.is_empty());
+        assert_eq!(s.target(0), None);
+        s.scope("lane", "Ян").unwrap();
+        assert_eq!(s.ids.as_ref(), [0, 13]);
+        s.scope("lane", "пропуск").unwrap();
+        assert_eq!(s.ids.len(), actors.len());
+        s.scope("", "Б").unwrap();
+        assert_eq!(s.ids.len(), actors.len());
     }
 }
