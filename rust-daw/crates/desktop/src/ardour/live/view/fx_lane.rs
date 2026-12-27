@@ -51,16 +51,93 @@ pub(super) struct Motion {
     step: bool,
     pending: Option<rulers::points::Pending>,
     axis: rulers::points::Axis,
-    prior: Option<i64>,
+    moving: Option<PointMove>,
+    revision: u64,
+    end: i64,
     range: Option<(i64, i64)>,
     frame: i64,
     unit: f64,
     first: bool,
     stroke: Option<stroke::Stroke>,
     initial: f64,
+}
+
+// Like AutomationLine::ContiguousControlPoints in gtk2_ardour/automation_line.cc,
+// constrain the two outer knots, then apply one displacement to the entire run.
+// Keep the grabbed knot as the snap reference even if it is in the middle.
+#[derive(Clone, Copy, Debug)]
+struct PointMove {
+    from: i64,
+    first: i64,
+    last: i64,
     left: i64,
     right: i64,
 }
+
+impl PointMove {
+    fn new(
+        points: &[(i64, f64, f64)],
+        i: usize,
+        span: Option<(i64, i64)>,
+        axis: rulers::points::Axis,
+        end: i64,
+    ) -> Self {
+        use rulers::points::Axis;
+        let from = points[i].0;
+        // Match the half-open selection in rulers::points::Pending. Only
+        // a time-constrained drag can move more than one knot. Shift may
+        // still resolve to Level, in which case only the grab is edited.
+        let (lo, hi) = match span {
+            Some((a, b)) if matches!(axis, Axis::Time | Axis::First) && (a..b).contains(&from) => (
+                points.partition_point(|p| p.0 < a),
+                points.partition_point(|p| p.0 < b),
+            ),
+            _ => (i, i + 1),
+        };
+        let first = points[lo].0;
+        let last = points[hi - 1].0;
+        // Preserve the single-point editor's sample resolution. For a
+        // group keep Ardour's 64-sample separation, without pushing an
+        // already closer neighbour away or jumping on the first frame.
+        let gap = if hi - lo > 1 { 64 } else { 1 };
+        let start = lo
+            .checked_sub(1)
+            .map_or(0, |j| points[j].0.saturating_add(gap).min(first));
+        let stop = points
+            .get(hi)
+            .map_or(end, |p| (p.0 - gap).max(last))
+            .min(end);
+        Self {
+            from,
+            first,
+            last,
+            left: start + (from - first),
+            right: stop - (last - from),
+        }
+    }
+
+    fn preview(self, points: &mut [(i64, f64)], at: i64, unit: f64) {
+        if at == self.from || self.first == self.last {
+            if let Ok(i) = points.binary_search_by_key(&self.from, |p| p.0) {
+                points[i] = (at, unit);
+            }
+            return;
+        }
+        let lo = points.partition_point(|p| p.0 < self.first);
+        let hi = points.partition_point(|p| p.0 <= self.last);
+        for p in &mut points[lo..hi] {
+            p.0 += at - self.from;
+        }
+    }
+
+    fn time_command(self, at: i64) -> Option<Value> {
+        (at != self.from).then(|| {
+            json!({"op":"console.curve_values","from":self.from,
+            "first":self.first,"last":self.last,"at":at,"value":0,"write":false})
+        })
+    }
+}
+
 pub(super) fn y(unit: f64, h: f32) -> f32 {
     PAD + (h - 1.5) * (1. - unit.clamp(0., 1.) as f32)
 }
@@ -101,6 +178,12 @@ pub(super) fn hold(points: &mut Vec<(i64, f64)>, at: i64, value: f64, base: f64)
     put(at, value);
 }
 impl Motion {
+    fn current(&self, v: &Live) -> bool {
+        v.state
+            .as_ref()
+            .is_some_and(|s| s.snap.version.revision == self.revision)
+    }
+
     pub(super) fn edge_pointer(&self) -> Option<Point<Pixels>> {
         self.pointer
     }
@@ -108,6 +191,15 @@ impl Motion {
         self.scale.start = start;
     }
     pub(super) fn drag(&mut self, v: &mut Live, at: Point<Pixels>, finish: bool) {
+        // A newly inserted knot inside the original bounds must never
+        // get swept into an outstanding group edit.
+        if !self.current(v) {
+            self.pointer = None;
+            if finish {
+                v.status = "Автоматизация обновилась. Повторите жест".into();
+            }
+            return;
+        }
         let stationary = self.press.start == self.scale.start
             && (at.x - self.start.x).abs() < px(1.5)
             && (at.y - self.start.y).abs() < px(1.5);
@@ -121,40 +213,50 @@ impl Motion {
         let dx = f32::from(at.x - self.start.x);
         let dy = (f32::from(at.y - self.start.y) * self.scale.dpi).round() / self.scale.dpi;
         self.axis.motion(dx, dy);
-        let frame = if let Some(prior) = self.prior {
+        let (left, right) = self.moving.map_or((0, self.end), |m| (m.left, m.right));
+        let frame = if let Some(m) = self.moving {
+            if stationary || self.axis == rulers::points::Axis::First {
+                self.frame = m.from;
+                self.unit = self.initial;
+                self.pointer = None;
+                return;
+            }
             if self.axis == rulers::points::Axis::Level {
-                prior
+                m.from
             } else {
                 let magnet = v
                     .state
                     .as_ref()
                     .and_then(|s| v.views.current.timing.magnet(s, self.bypass, &v.anchors));
                 self.scale
-                    .drag_curve_sample(prior, self.press.time(self.start.x), at.x, magnet)
+                    .drag_curve_sample(m.from, self.press.time(self.start.x), at.x, magnet)
             }
         } else {
             v.snap_pointer(self.scale, at.x, self.bypass)
         };
-        self.frame = frame.clamp(self.left, self.right);
+        self.frame = frame.clamp(left, right);
         // Keep the original sample fixed while the camera moves. A simple
         // click, a locked level or a ramp on a fixed range cannot pan.
         self.pointer = (dx.abs() >= 1.5
             && self.range.is_none()
-            && (self.prior.is_none() || self.axis != rulers::points::Axis::Level)
+            && (self.moving.is_none() || self.axis != rulers::points::Axis::Level)
             && if f32::from(at.x) < self.scale.left + 1. {
-                self.frame > self.left
+                self.frame > left
             } else {
-                self.frame < self.right
+                self.frame < right
             })
         .then_some(at);
-        self.unit = if self.prior.is_some() && self.range.is_none() {
+        let time_only = self.axis == rulers::points::Axis::Time || dy == 0.;
+        self.unit = if self.moving.is_some() {
             self.axis.level(self.initial, dy, self.height - 1.5)
         } else if stationary && self.first && !self.held && self.range.is_none() {
             self.initial
         } else {
             unit(self.top, at.y, self.scale.dpi, self.height)
         };
-        if self.step {
+        if self.moving.is_some() && time_only {
+            self.unit = self.initial;
+        } else if self.step {
             self.unit = self.unit.round();
         }
         if let Some(draw) = self.stroke.as_mut()
@@ -162,7 +264,7 @@ impl Motion {
         {
             let frame = v
                 .snap_pointer(self.press, self.start.x, self.bypass)
-                .clamp(self.left, self.right);
+                .clamp(left, right);
             // The native brush uses canvas coordinates. Point clicks
             // use the inset hit box, half a device pixel at 200%.
             let initial = unit(self.top - PAD, self.start.y, self.scale.dpi, self.height);
@@ -188,17 +290,16 @@ impl Motion {
             json!({"op":"console.curve_step","at":self.frame,"value":self.unit})
         } else if let Some((start, end)) = self.range {
             json!({"op":"console.curve_range","start":start,"end":end,"value":self.unit,"ramp_ms":v.edit.ramp_ms()})
-        } else {
-            if stationary && self.prior.is_some() {
+        } else if let Some(m) = self.moving
+            && time_only
+        {
+            let Some(cmd) = m.time_command(self.frame) else {
                 return;
-            }
-            if let Some(from) = self.prior
-                && (self.axis == rulers::points::Axis::Time || dy == 0.)
-            {
-                json!({"op":"console.curve_values","from":from,"first":from,"last":from,"at":self.frame,"value":0,"write":false})
-            } else {
-                json!({"op":"console.curve_point","from":self.prior.unwrap_or(self.frame),"at":self.frame,"value":self.unit})
-            }
+            };
+            cmd
+        } else {
+            let from = self.moving.map_or(self.frame, |m| m.from);
+            json!({"op":"console.curve_point","from":from,"at":self.frame,"value":self.unit})
         };
         v.send(self.key.edit(&self.route, cmd));
     }
@@ -350,7 +451,7 @@ impl Live {
                 let trim = slot.kind == "fader" && p.index == 1;
                 stroke.preview(
                     &mut line_points,
-                    d.right,
+                    d.end,
                     if lane.beats { 1 } else { 64 },
                     |pair, t| {
                         if gain {
@@ -381,12 +482,17 @@ impl Live {
                 );
                 return line_points;
             }
+            if let Some(m) = d.moving {
+                m.preview(&mut line_points, d.frame, d.unit);
+                return line_points;
+            }
             if line_points.is_empty() && d.frame > 0 {
                 line_points.push((0, p.unit));
             }
-            line_points.retain(|q| Some(q.0) != d.prior && q.0 != d.frame);
-            let at = line_points.partition_point(|p| p.0 < d.frame);
-            line_points.insert(at, (d.frame, d.unit));
+            match line_points.binary_search_by_key(&d.frame, |p| p.0) {
+                Ok(i) => line_points[i].1 = d.unit,
+                Err(i) => line_points.insert(i, (d.frame, d.unit)),
+            }
         }
         line_points
     }
@@ -398,7 +504,10 @@ impl Live {
         let lane = p.automation.as_ref()?;
         let preview = match &self.gesture {
             Some(Gesture::Parameter(d))
-                if d.route == r.id && d.key.slot == slot.id && d.key.index == index =>
+                if d.route == r.id
+                    && d.key.slot == slot.id
+                    && d.key.index == index
+                    && d.current(self) =>
             {
                 Some(d.as_ref())
             }
@@ -465,7 +574,9 @@ impl Live {
                 .as_ref()
                 .is_some_and(|s| s.shapes.lanes.contains_key(&r.id));
         let preview = match &self.gesture {
-            Some(Gesture::Parameter(d)) if d.route == r.id && d.key == *key => Some(d.as_ref()),
+            Some(Gesture::Parameter(d)) if d.route == r.id && d.key == *key && d.current(self) => {
+                Some(d.as_ref())
+            }
             _ => None,
         };
         let name = if fx.kind == "fader" {
@@ -550,6 +661,7 @@ impl Live {
             );
         let top = Rc::new(Cell::new(0.));
         let bounds = top.clone();
+        let revision = self.state.as_ref()?.snap.version.revision;
         let data = Arc::new(lane.points.clone());
         let points = data.clone();
         let route = r.id.clone();
@@ -616,16 +728,15 @@ impl Live {
                     if e.modifiers.shift && hit.is_none() && range.is_none(){
                         v.status="Сначала выделите диапазон инструментом R".into();cx.notify();return;
                     }
+                    let axis=rulers::points::Axis::new(e,v.views.current.lock_time);
+                    let moving=hit.map(|i| PointMove::new(&points,i,armed,axis,end));
+                    if moving.is_some_and(|m| m.first<0 || m.last>end){return;}
                     let mut motion=Motion{
                         route:route.clone(),key:k.clone(),scale,press:scale,pointer:None,top,height,held,start:at,initial:hit.map_or(initial,|i|points[i].1),step,pending,
-                        axis:rulers::points::Axis::new(e,v.views.current.lock_time),
-                        bypass:e.modifiers.alt,prior:hit.map(|i|points[i].0),
+                        axis,moving,revision,end,bypass:e.modifiers.alt,
                         stroke:(v.edit.drawing() && hit.is_none() && range.is_none()).then(||stroke::Stroke::new(e.modifiers.control || e.modifiers.platform)),
                         range,frame:0,unit:0.,first:points.is_empty(),
-                        left:hit.and_then(|i|i.checked_sub(1)).map_or(0,|i|points[i].0+1),
-                        right:hit.and_then(|i|points.get(i+1)).map_or(end,|p|p.0-1).min(end),
                     };
-                    if motion.left>motion.right{return;}
                     motion.drag(v,at,false);
                     v.gesture=Some(Gesture::Parameter(Box::new(motion)));
                     cx.notify()
@@ -850,6 +961,68 @@ fn paint(
 #[cfg(test)]
 mod tests {
     use super::{eval, unit, y};
+    #[test]
+    fn shift_time_drag_moves_the_run_across_its_old_knots_as_one_native_edit() {
+        use super::{PointMove, rulers::points::Axis};
+        let points = [
+            (0, 0., 0.),
+            (200, 0.25, 0.125),
+            (300, 0.75, 0.375),
+            (301, 0.125, 0.0625),
+            (600, 1., 0.5),
+        ];
+        let span = Some((200, 600));
+        let m = PointMove::new(&points, 2, span, Axis::First, 1024);
+        assert_eq!((m.left, m.right), (164, 535));
+        for (request, to) in [(-100, 164), (450, 450), (999, 535)] {
+            let at = request.clamp(m.left, m.right);
+            let mut line = points.map(|(t, u, _)| (t, u));
+            m.preview(&mut line, at, 0.75);
+            assert_eq!(
+                line,
+                [
+                    (0, 0.),
+                    (to - 100, 0.25),
+                    (to, 0.75),
+                    (to + 1, 0.125),
+                    (600, 1.)
+                ]
+            );
+            assert_eq!(
+                m.time_command(at),
+                Some(super::json!({
+                    "op":"console.curve_values","from":300,"first":200,
+                    "last":301,"at":to,"write":false,"value":0
+                }))
+            );
+        }
+        // The right edge is excluded just as in the numeric point editor.
+        let outside = PointMove::new(&points, 4, span, Axis::Time, 1024);
+        assert_eq!((outside.first, outside.last, outside.left), (600, 600, 302));
+        let ordinary = PointMove::new(&points, 2, span, Axis::Both, 1024);
+        assert_eq!((ordinary.left, ordinary.right), (201, 300));
+        // A Shift gesture resolving vertically edits only the grabbed level.
+        let mut line = points.map(|(t, u, _)| (t, u));
+        m.preview(&mut line, 300, 0.5);
+        assert_eq!(line[1..4], [(200, 0.25), (300, 0.5), (301, 0.125)]);
+    }
+
+    #[test]
+    fn group_motion_respects_one_sample_steps_and_session_edges_without_jumping() {
+        use super::{PointMove, rulers::points::Axis};
+        let points = [(199, 0., 0.), (200, 0., 0.), (201, 1., 1.), (202, 1., 1.)];
+        let pinned = PointMove::new(&points, 1, Some((200, 202)), Axis::Time, 500);
+        assert_eq!((pinned.left, pinned.right), (200, 200));
+        assert!(pinned.time_command(200).is_none());
+        let all = PointMove::new(&points, 2, Some((0, 500)), Axis::Time, 500);
+        assert_eq!((all.left, all.right), (2, 499));
+        for at in [all.left, all.right] {
+            let mut line = points.map(|(t, u, _)| (t, u));
+            all.preview(&mut line, at, 1.);
+            assert_eq!(line, [(at - 2, 0.), (at - 1, 0.), (at, 1.), (at + 1, 1.)]);
+        }
+    }
+
     #[test]
     fn lifted_preview_preserves_neighbours_and_stops_at_session_end() {
         let mut lane = super::PluginLane {
