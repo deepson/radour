@@ -30,7 +30,7 @@ def duplicate(source):
 def open_peer(session, live):
     p = Peer.__new__(Peer)
     env = dict(os.environ, DAWLAB_HOST_LIVE="1", DAWLAB_HOST_DATA_HOME=os.environ["XDG_DATA_HOME"])
-    if os.environ.get("TEST_FAULTS") not in ("native", "dry"):
+    if os.environ.get("TEST_FAULTS") not in ("native", "native-late", "dry"):
         env["DAWLAB_WINDOWS_DATA_HOME"] = os.environ["XDG_DATA_HOME"]
     p.p = sp.Popen([HOST/"dawlab-engine", session, "--live" if live else "--verify"], env=env,
                    stdin=sp.PIPE, stdout=sp.PIPE)
@@ -238,7 +238,7 @@ def record(session, fault, grouped, source, resume=False):
     if fault:
         inject(hosts[module], sig)
         if resume:
-            assert sig == signal.SIGSTOP and not grouped and module == MODULES[1]
+            assert sig == signal.SIGSTOP and not grouped and module in ("ACE", MODULES[1])
             time.sleep(.025)
             inject(hosts[module], signal.SIGCONT)
             time.sleep(.14)
@@ -330,12 +330,12 @@ def exercise(directory, mode):
         raise RuntimeError("private fixture only")
     quantum = os.environ["TEST_QUANTUM"]
     assert int(quantum) in (64, 128, 256, 512, 1024)
-    if mode == "v3-late":
+    if mode in ("v3-late", "native-late"):
         assert int(quantum) <= 512, "25 ms test pulse needs a sufficiently short quantum"
     print("Private JACK quantum", quantum, flush=True)
     if mode == "dry":
         session = duplicate(Path("/examples/Studio/Studio.ardour"))
-    elif mode == "native":
+    elif mode in ("native", "native-late"):
         session = fixture(native=True)
         reference = render(session, native=True)
         directory.mkdir(parents=True, exist_ok=True)
@@ -359,6 +359,11 @@ def exercise(directory, mode):
         try:
             if mode == "dry":
                 record(session, None, False, source)
+                return
+            if mode == "native-late":
+                saved = record(session, ("ACE", signal.SIGSTOP), False, source, resume=True)
+                assert render(saved, native=True) == reference, "late ACE changed the recovered mix"
+                print("PASS ACE resumed during capture, controls, dry WAV and exact render", flush=True)
                 return
             if mode == "v3-late":
                 saved = record(session, (MODULES[1], signal.SIGSTOP), False, source, resume=True)

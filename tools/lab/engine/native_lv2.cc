@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// HOST-04/14. A single child owns one instance. A timed-out buffer is never
-// reused. The engine can still save the controls or remove the failed insert.
+// HOST-04/14. A single child owns one instance. Never reuse the shared
+// buffer before a matching reply. Controls stay in the engine after failure.
 #include "native_ace.h"
 #include "../winhost/src/common/communication/capture_budget.h"
 #if __has_include(<lv2/core/lv2.h>)
@@ -40,20 +40,30 @@ class Proxy {
     double rate;
     bool reset=true, failed=false;
     uint64_t serial=0;
+    enum class Reply { ready, missing, broken };
+    bool pending=false;
+    Clock::time_point expires;
+
+    Reply receive () {
+        uint64_t ack=0;
+        auto n=recv (wire.fd,&ack,sizeof ack,MSG_TRUNC|MSG_DONTWAIT);
+        if (n<0 && (errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR)) return Reply::missing;
+        return n==sizeof ack && ack==serial ? Reply::ready : Reply::broken;
+    }
 
     // One fixed-size response per request, including the initial handshake.
-    bool exchange (void const* msg, size_t size, Clock::time_point end) {
-        if (send (wire.fd,msg,size,MSG_DONTWAIT|MSG_NOSIGNAL)!=ssize_t (size)) return false;
+    Reply exchange (void const* msg, size_t size, Clock::time_point end) {
+        if (send (wire.fd,msg,size,MSG_DONTWAIT|MSG_NOSIGNAL)!=ssize_t (size)) return Reply::broken;
         for (;;) {
             auto left=duration_cast<nanoseconds> (end-Clock::now ()).count ();
-            if (left<=0) return false;
+            if (left<=0) return receive ();
             timespec timeout {left/1000000000,left%1000000000};
             pollfd f {wire.fd,POLLIN,0};
             auto n=ppoll (&f,1,&timeout,nullptr);
             if (n<0 && errno==EINTR) continue;
-            uint64_t ack=0;
-            return n==1 && (f.revents&POLLIN) &&
-                recv (wire.fd,&ack,sizeof ack,MSG_TRUNC|MSG_DONTWAIT)==sizeof ack && ack==serial;
+            if (n<0 || (n && !(f.revents&POLLIN))) return Reply::broken;
+            auto reply=receive ();
+            if (!n || reply!=Reply::missing) return reply;
         }
     }
 
@@ -99,6 +109,16 @@ class Proxy {
     bool process (uint32_t frames) {
         if (frames>maximum) return false;
         auto now=Clock::now ();
+        if (pending) {
+            // Only one request may be outstanding. Check once per block with
+            // no extra wait. Ignore its output and clear the discontinuous
+            // reverb tail before processing the next block.
+            auto reply=now<expires ? receive () : Reply::broken;
+            if (reply==Reply::missing) return false;
+            pending=false;
+            if (reply!=Reply::ready) return false;
+            reset=true;
+        }
         auto budget=nanoseconds (int64_t (std::max (1u,frames)*900000000.0/rate));
         budget=std::min (budget,50000000ns);
         bool recording=status->recording.load (std::memory_order_relaxed);
@@ -114,7 +134,12 @@ class Proxy {
         block->enable=port[6] ? *port[6] : 0;
         Request msg {++serial,frames,reset};
         reset=false;
-        if (!exchange (&msg,sizeof msg,now+limit)) return false;
+        auto reply=exchange (&msg,sizeof msg,now+limit);
+        if (reply!=Reply::ready) {
+            pending=status->live && reply==Reply::missing;
+            expires=now+50ms;
+            return false;
+        }
         for (int i=2;i<4;++i) if (port[i]) memcpy (port[i],block->audio[i],bytes);
         if (status->live && Clock::now ()>now+budget) status->late.fetch_add (1,std::memory_order_relaxed);
         return true;
@@ -138,14 +163,16 @@ public:
     bool open () {
         if (!start ()) return false;
         Start msg {version,sizeof (Block),rate};
-        return exchange (&msg,sizeof msg,Clock::now ()+3s);
+        return exchange (&msg,sizeof msg,Clock::now ()+3s)==Reply::ready;
     }
     void run (uint32_t n) {
         if (!failed) {
             if (process (n)) return;
-            failed=true;
-            ++status->failed;
-            shutdown (wire.fd,SHUT_RDWR);
+            if (!pending || n>maximum) {
+                failed=true;
+                ++status->failed;
+                shutdown (wire.fd,SHUT_RDWR);
+            }
         }
         ++status->skipped;
         for (int i=0;i<2;++i) {

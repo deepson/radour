@@ -38,7 +38,7 @@ def run_fixture():
     parser.add_argument("--ui-fault", action="store_true", help="check GPUI warning and save after losing VST2")
     parser.add_argument("--quantum", type=int, default=512, choices=(64, 128, 256, 512, 1024),
                         help="private JACK quantum for --faults (default 512)")
-    parser.add_argument("--faults", choices=["dry", "native", "all", "v2-crash", "v2-hang", "v3-crash",
+    parser.add_argument("--faults", choices=["dry", "native", "native-late", "all", "v2-crash", "v2-hang", "v3-crash",
                                               "v3-hang", "v3-late", "group", "group-crash", "group-hang"],
                         help="exercise capture and export directly in libardour")
     opt = parser.parse_args()
@@ -60,7 +60,7 @@ def run_fixture():
     root = (opt.engine_root or HERE.parents[2]).resolve()
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
-        windows = opt.faults not in ("dry", "native")
+        windows = opt.faults not in ("dry", "native", "native-late")
         for version in ([2, 3] if windows else []):
             build = HERE.parent / "ui_win_probe"
             if version == 3:
@@ -314,7 +314,7 @@ def private():
         found = json.loads(sp.check_output([helper, "--prefix", target]))
         assert not found["activated"] and found["candidates"] == 2
 
-    if os.environ.get("TEST_FAULTS") not in ("dry", "native"):
+    if os.environ.get("TEST_FAULTS") not in ("dry", "native", "native-late"):
         seed(default, 96)
     if os.environ.get("TEST_QUARANTINE"):
         sys.path.insert(0, "/winhost")

@@ -16,6 +16,7 @@
 #include <fstream>
 #include <iostream>
 #include <set>
+#include <sys/wait.h>
 #include <unistd.h>
 
 namespace fs = std::filesystem;
@@ -95,6 +96,53 @@ int main (int argc, char** argv) {
         std::cout << "PASS native PCM " << rate << " Hz, " << samples << " f32\n";
     }
     status.live=true;
+    {
+        Insert victim (via,48000), direct_reset (dsp,48000);
+        auto ids=children ();
+        for (auto pid : baseline) ids.erase (pid);
+        assert (ids.size ()==1);
+        pid_t pid=*ids.begin ();
+        assert (pid>1 && fs::equivalent ("/proc/"+std::to_string (pid)+"/exe",host/"dawlab-native-worker"));
+        // Fill the delay lines. A late reply and its tail must not be mixed
+        // into a later block, even if the child has already sent the reply.
+        for (int i=0;i<32;++i) {
+            victim.run (512,i+1);
+            direct_reset.run (512,i+1);
+        }
+        assert (!status.failed && !status.skipped);
+        status.recording=true;
+        assert (!kill (pid,SIGSTOP));
+        int state=0;
+        for (int i=0;i<100;++i) {
+            if (waitpid (pid,&state,WUNTRACED|WNOHANG)==pid) break;
+            usleep (1000);
+        }
+        bool stopped=WIFSTOPPED (state);
+        for (int i=0;i<3;++i) {
+            victim.run (128,i+1);
+            for (int c=0;c<2;++c)
+                assert (!memcmp (victim.block.audio[c],victim.block.audio[c+2],128*sizeof (float)));
+        }
+        bool pending=!status.failed && status.skipped==3;
+        assert (!kill (pid,SIGCONT));
+        usleep (10000);
+        status.recording=false;
+        // The worker completed only the first outstanding request. LV2
+        // activate clears the delay lines but preserves the mix smoother.
+        // Compare with the real lifecycle on that exact input history.
+        direct_reset.run (128,1);
+        dsp->deactivate (direct_reset.h);
+        dsp->activate (direct_reset.h);
+        for (int i=0;i<20;++i) {
+            direct_reset.run (512,i+128);
+            victim.run (512,i+128);
+            for (int c=2;c<4;++c)
+                assert (!memcmp (direct_reset.block.audio[c],victim.block.audio[c],512*sizeof (float)));
+        }
+        assert (stopped && pending && !status.failed && status.skipped==3);
+    }
+    assert (baseline==children () && !status.failed && !status.instances);
+    std::cout << "PASS native short stall, discarded reply and fresh tail\n";
     for (auto sig : {SIGKILL,SIGSTOP}) {
         auto skipped=status.skipped.load ();
         {
@@ -111,6 +159,7 @@ int main (int argc, char** argv) {
             assert (!kill (pid,sig));
             auto t=std::chrono::steady_clock::now ();
             for (int i=0;i<32;++i) {
+                if (i==31 && sig==SIGSTOP) usleep (60000);
                 victim.run (128,i+1);
                 for (int c=0;c<2;++c)
                     assert (!memcmp (victim.block.audio[c],victim.block.audio[c+2],128*sizeof (float)));
