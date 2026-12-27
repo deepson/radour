@@ -1471,6 +1471,11 @@ impl Surface {
                     json!({}),
                 ),
                 (
+                    "workspace.review",
+                    "Read one local review snapshot: project revision, transport and visible cursor, selection, active and selected cue bounds, montage frame and source ticks. No media or edits.",
+                    json!({}),
+                ),
+                (
                     "workspace.metering",
                     "Store profile defaults for new tracks, buses and masters and update metering. Hold is in ms. Falloff in tenths of dB per second, zero until reset. Line-up and DIN in dBFS, VU in dBu, alert threshold in tenths of dBFS. Undo with workspace history. Read workspace.status.metering.",
                     json!({"hold_ms":{"type":"integer","enum":[0,1600,4000,8000]},"falloff_tenths":{"type":"integer","enum":[0,66,86,120,133,200,320]},"lineup":{"type":"integer","enum":[-24,-20,-18,-15]},"din":{"type":"integer","enum":[-24,-20,-18,-15]},"vu":{"type":"integer","enum":[-2,0,4,8]},"threshold_tenths":int(-100,0),"master":meter,"track":meter,"bus":meter}),
@@ -1994,6 +1999,7 @@ impl Surface {
                             | "clip.next_transient"
                             | "automation.snapshot"
                             | "workspace.status"
+                            | "workspace.review"
                             | "video.snapshot"
                     ),
                 });
@@ -2257,7 +2263,7 @@ mod live_catalog {
     #[test]
     fn no_remote_arming_and_strict_live_values() {
         let tools = Surface::Live.catalog();
-        assert_eq!(tools.len(), 379);
+        assert_eq!(tools.len(), 380);
         let bits = json!({"type":"integer","enum":[16,24,32]});
         assert!(Tool::valid_field(&bits, &json!(24)));
         for invalid in [json!(17), json!("24"), json!(24.5)] {
@@ -2457,9 +2463,15 @@ mod live_catalog {
                 .is_err()
         );
         assert!(get("cue.list").read_only);
+        assert!(
+            get("workspace.review")
+                .validate(&json!({"frame":0}))
+                .is_err()
+        );
         assert!(get("music.snapshot").read_only);
         for id in [
             "workspace.status",
+            "workspace.review",
             "console.snapshot",
             "video.snapshot",
             "clip.snapshot",

@@ -374,6 +374,16 @@ def test_window():
                 key("Left",shift=True)
                 wait_for(frame=46080)
                 assert call("video.step",forward=True)["frame"]==48000
+                wait_view(lambda _:call("workspace.review")["cursor"]==48000)
+                current=call("workspace.review")
+                clip=picture()["video"][0]
+                pic=current["picture"]
+                assert current["rate"]==48000 and pic["frame"]==25,current
+                assert pic["insert"]==clip["id"] and pic["source"]==clip["source"],pic
+                assert pic["source_ticks"]==clip["in_ticks"]+pic["ticks_per_second"],pic
+                assert invoke("workspace.review",frame=0)["isError"]
+                assert call("workspace.review")["revision"]==current["revision"]
+                print("PASS read-only review frame, insert and source ticks",flush=True)
                 key("s",alt=True,shift=True)
                 time.sleep(.45)
                 assert len(picture()["video"])==3, picture()
@@ -409,6 +419,8 @@ def test_window():
                     local v=daw.video.snapshot({})
                     assert(v["end"]==153600 and #v.audio==4 and v.captions==4)
                     assert(daw.cue.list({first=0}).total==2)
+                    local review=daw.workspace.review({})
+                    assert(review.rate==48000 and review.cues.total==2)
                     daw.transport.seek({frame=24000})
                     assert(daw.video.edit({edit="split"}).undo==1)
                     assert(daw.video.edit({edit="undo"})["end"]==153600)
@@ -4928,12 +4940,28 @@ def test_window():
                         now=view()
                         print("RESULT after key",now.get("notice"),now.get("busy"),now["menu"],flush=True)
                         raise
+                    first=call("workspace.review")
+                    assert first["cursor"]==156000 and first["rate"]==48000,first
+                    assert first["cues"]["selected"]["index"]==2
+                    assert first["cues"]["selected"]["locate"]==156000
+                    assert first["cues"]["selected"]["start"]==168000
+                    assert [c["index"] for c in first["cues"]["active"]]==[0]
+                    assert first["cues"]["lead_ms"]==250
+                    assert not first["selection"]["truncated"]
+                    assert "text" not in first["cues"]["selected"]
+                    print("PASS review separates selected pre-roll from the audible line",flush=True)
                     print("PASS bounded context and navigation between simultaneous starts",flush=True)
                     result=segment(0,"listen")
                     assert 110400<=result["frame"]<129600,result
                     wait_for(playing=False,frame=163200)
                     pick=call("workspace.cue_select",first=1,count=2)
                     assert pick["selection"]["ranges"]==[[168000,297600]]
+                    current=call("workspace.review")
+                    assert current["project"]==first["project"] and current["instance"]==first["instance"]
+                    assert current["selection"]["ranges"]==pick["selection"]["ranges"]
+                    assert current["selection"]["tracks"]==pick["selection"]["tracks"]
+                    assert current["cursor"]==163200 and current["cues"]["active"]==[]
+                    assert current["revision"]==pick["revision"]
                     call("workspace.selection_history",redo=False)
                     call("cue.scope",track=tid)
                     assert call("cue.list",first=0)["total"]==3

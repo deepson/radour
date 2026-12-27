@@ -81,6 +81,7 @@ mod play_clock;
 mod plugin_manager;
 mod plugin_tags;
 mod preferences;
+mod review;
 mod roles;
 mod rulers;
 mod selection;

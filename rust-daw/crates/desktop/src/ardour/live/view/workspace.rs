@@ -1144,6 +1144,7 @@ impl Live {
         let revision = s.snap.version.revision;
         match id {
             "workspace.status" => (),
+            "workspace.review" => return Ok(self.review_context(s)),
             "workspace.metering" => self.set_meter_options(a)?,
             "workspace.loudness_view" => self.configure_measurements(&a)?,
             "workspace.spectral_view" => self.configure_compare(&a)?,
