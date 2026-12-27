@@ -5,31 +5,44 @@
 use super::*;
 use std::collections::BTreeSet;
 
-type Keys = BTreeSet<(i64, i64, i64)>;
+// Match the complete six-field row used by note_batch. A unison can have
+// the same onset, pitch and channel yet differ in length or either velocity.
+type Keys = BTreeSet<MusicNote>;
+pub(super) const AMBIGUOUS: &str = "Выделенные ноты изменились или совпадают. Выберите их заново";
 impl Roll {
     pub(super) fn set_notes(&mut self, notes: &[MusicNote]) {
-        self.keys = notes.iter().copied().map(selected).collect();
-        self.selection = notes.first().copied().map(selected);
+        self.keys = notes.iter().copied().collect();
+        self.selection = notes.first().copied();
         if let Some(n) = notes.first() {
             self.velocity = n[3];
             self.channel = n[4];
         }
     }
     pub(super) fn picked(&self, c: &Clip) -> Vec<MusicNote> {
-        let mut rows: Vec<_> = c
-            .notes
-            .iter()
-            .copied()
-            .filter(|n| self.keys.contains(&selected(*n)))
-            .collect();
-        if let Some(i) = rows
-            .iter()
-            .position(|n| Some(selected(*n)) == self.selection)
-        {
-            rows.swap(0, i);
-        }
-        rows
+        picked_rows(&c.notes, &self.keys, self.selection)
     }
+}
+
+pub(super) fn picked_rows(
+    notes: &[MusicNote],
+    keys: &Keys,
+    lead: Option<MusicNote>,
+) -> Vec<MusicNote> {
+    if keys.is_empty() || keys.len() > notes.len() {
+        return Vec::new();
+    }
+    let mut rows: Vec<_> = notes.iter().copied().filter(|n| keys.contains(n)).collect();
+    // The host sorts by full row. An exact duplicate has no unambiguous
+    // address, and a partial selection must never turn into a partial edit.
+    if rows.len() != keys.len() || rows.windows(2).any(|p| p[0] == p[1]) {
+        return Vec::new();
+    }
+    if let Some(i) = rows.iter().position(|&n| Some(n) == lead) {
+        // The inspector keeps the other rows in clip order when the user
+        // adds a third or subsequent note to the draft.
+        rows[..=i].rotate_right(1);
+    }
+    rows
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Motion {
@@ -130,7 +143,7 @@ fn marquee(notes: &[MusicNote], a: (i64, i64), b: (i64, i64), previous: &Keys) -
         .iter()
         .copied()
         .filter(|n| {
-            previous.contains(&selected(*n))
+            previous.contains(n)
                 || (a.1.min(b.1)..=a.1.max(b.1)).contains(&n[1])
                     && n[0] <= a.0.max(b.0)
                     && n[0] + n[2] > a.0.min(b.0)
@@ -187,6 +200,7 @@ pub(crate) struct NoteDrag {
     mode: Motion,
     step: i64,
     copy: bool,
+    was_selected: bool,
     moved: bool,
     cursor: Point<Pixels>,
 }
@@ -255,17 +269,20 @@ impl NoteDrag {
                     n[2] = (end.min(c.length) - n[0]).max(1);
                 }
                 self.after = vec![n];
-                if finish && v.roll.channels.zone.is_some() {
+                if finish {
                     v.commit_notes(self.clip.clone(), &[], &self.after, "insert");
-                } else if finish {
-                    v.roll.set_notes(&self.after);
-                    v.send(Action::Music(json!({"op":"music.add","clip":self.clip,"tick":n[0],"key":n[1],"length":n[2],"velocity":n[3],"channel":n[4]})));
                 }
                 return;
             }
             _ => {}
         }
         if !self.moved {
+            // As in Ardour NoteDrag::finished, defer a plain click on the
+            // group until release. A drag must still move/copy every member.
+            if finish && self.mode == Motion::Move {
+                v.roll
+                    .set_notes(click_selection(&self.before, self.copy, self.was_selected));
+            }
             return;
         }
         self.after = transform(
@@ -353,10 +370,14 @@ impl Live {
             }
             args["op"] = json!("music.mpe");
             args["zone"] = json!(zone);
+        } else if mode == "insert"
+            && let [n] = to
+        {
+            // Keep the original one-note command on hosts without batch insert.
+            args = json!({"op":"music.add","clip":clip,"tick":n[0],"key":n[1],"length":n[2],"velocity":n[3],"channel":n[4]});
         }
-        let rev = s.snap.version.revision;
         self.roll
-            .expect_notes(c, rev, if mode == "copy" { &[] } else { from }, to.len());
+            .expect_notes(s, c, if mode == "copy" { &[] } else { from }, Some(to));
         self.send(Action::Music(args));
     }
     pub(crate) fn note_action(&mut self, j: usize) {
@@ -375,6 +396,9 @@ impl Live {
         }
         let ns = self.roll.picked(c);
         if ns.is_empty() {
+            if !self.roll.keys.is_empty() {
+                self.status = AMBIGUOUS.into();
+            }
             return;
         }
         let step = self.roll.step;
@@ -525,7 +549,7 @@ impl Live {
     }
     pub(super) fn note_menu(&mut self, n: Option<MusicNote>, at: Point<Pixels>) {
         if let Some(n) = n
-            && !self.roll.keys.contains(&selected(n))
+            && !self.roll.keys.contains(&n)
         {
             self.roll.set_notes(&[n]);
         }
@@ -556,6 +580,7 @@ impl Live {
             mode: Motion::Ramp(bottom),
             step: self.roll.step,
             copy: false,
+            was_selected: false,
             moved: false,
             picked: self.roll.keys.clone(),
             after: before.clone(),
@@ -577,37 +602,35 @@ impl Live {
         let tick = grid.tick(e.position.x);
         let ctrl = e.modifiers.control || e.modifiers.platform;
         let step = if e.modifiers.alt { 1 } else { self.roll.step };
+        let was_selected = n.is_some_and(|row| self.roll.keys.contains(&row));
         let (mode, before) = if let Some(row) = n {
-            let k = selected(row);
             if e.modifiers.shift {
                 let mut notes = self.roll.picked(c);
-                if self.roll.keys.contains(&k) {
-                    notes.retain(|n| selected(*n) != k)
+                if was_selected {
+                    notes.retain(|n| *n != row)
                 } else {
                     notes.insert(0, row)
                 }
                 self.roll.set_notes(&notes);
                 return;
             }
-            if self.roll.keys.contains(&k) {
-                self.roll.selection = Some(k)
-            } else {
-                self.roll.set_notes(&[row])
-            }
             let x = f32::from(e.position.x) - grid.left(row[0]);
-            let width = row[2] as f32 * grid.scale;
-            let grip = grip(width);
             let mode = if velocity {
                 Motion::Velocity
             } else if c.note_mode == "percussive" {
                 Motion::Move
-            } else if x <= grip {
-                Motion::Start
-            } else if x >= width - grip {
-                Motion::End
             } else {
-                Motion::Move
+                hit_note(x, note_width(row[2], grid.scale))
             };
+            if was_selected {
+                self.roll.selection = Some(row);
+            } else if ctrl && mode == Motion::Move {
+                let mut notes = self.roll.picked(c);
+                notes.insert(0, row);
+                self.roll.set_notes(&notes);
+            } else {
+                self.roll.set_notes(&[row]);
+            }
             (mode, self.roll.picked(c))
         } else if e.modifiers.shift || ctrl {
             let from = if ctrl { self.roll.picked(c) } else { vec![] };
@@ -624,11 +647,15 @@ impl Live {
                 vec![[start, key, len, self.roll.velocity, self.roll.channel, 64]],
             )
         };
+        if mode != Motion::Box && before.is_empty() {
+            self.status = AMBIGUOUS.into();
+            return;
+        }
         if mode != Motion::Box && (!self.note_editable(c) || before.len() > 1024) {
             self.status = "Правка до 1024 нот · остановите транспорт и снимите блокировку".into();
             return;
         }
-        let picked = before.iter().copied().map(selected).collect();
+        let picked = before.iter().copied().collect();
         self.gesture = Some(Gesture::Note(Box::new(NoteDrag {
             clip: c.id.clone(),
             rev: s.snap.version.revision,
@@ -639,6 +666,7 @@ impl Live {
             mode,
             step,
             copy: ctrl && mode == Motion::Move,
+            was_selected,
             moved: false,
             picked,
             after: before.clone(),
@@ -656,18 +684,22 @@ impl Live {
         let Some(d) = self.piano_drag(c) else {
             return (Cow::Borrowed(&c.notes), Cow::Borrowed(&self.roll.keys));
         };
-        let keys = Cow::Owned(d.after.iter().copied().map(selected).collect());
+        let keys = Cow::Owned(d.after.iter().copied().collect());
         if d.mode == Motion::Box || d.mode != Motion::Draw && (!d.moved || d.after == d.before) {
             return (Cow::Borrowed(&c.notes), keys);
         }
         if matches!(d.mode, Motion::Velocity | Motion::Ramp(_)) {
             // Keep each bar in its chord slot while previewing the drag.
-            let preview: std::collections::BTreeMap<_, _> =
-                d.after.iter().map(|n| (selected(*n), *n)).collect();
+            let preview: std::collections::BTreeMap<_, _> = d
+                .before
+                .iter()
+                .copied()
+                .zip(d.after.iter().copied())
+                .collect();
             let notes = c
                 .notes
                 .iter()
-                .map(|n| *preview.get(&selected(*n)).unwrap_or(n))
+                .map(|n| *preview.get(n).unwrap_or(n))
                 .collect();
             return (Cow::Owned(notes), keys);
         }
@@ -675,7 +707,7 @@ impl Live {
             .notes
             .iter()
             .copied()
-            .filter(|n| d.copy || d.mode == Motion::Draw || !d.picked.contains(&selected(*n)))
+            .filter(|n| d.copy || d.mode == Motion::Draw || !d.picked.contains(n))
             .chain(d.after.iter().copied())
             .collect();
         (Cow::Owned(notes), keys)
@@ -706,6 +738,33 @@ impl Live {
 }
 pub(super) fn grip(width: f32) -> f32 {
     (width * 0.25).min(7.)
+}
+
+// Hit-test the actual painted rectangle, including its minimum width. A
+// one-tick note can be shorter than a pixel and still needs a move handle.
+pub(super) fn note_width(duration: i64, scale: f32) -> f32 {
+    (scale * duration as f32 - 1.).max(3.)
+}
+
+fn hit_note(x: f32, width: f32) -> Motion {
+    let edge = grip(width);
+    if x <= edge {
+        Motion::Start
+    } else if x >= width - edge {
+        Motion::End
+    } else {
+        Motion::Move
+    }
+}
+
+fn click_selection(notes: &[MusicNote], ctrl: bool, was_selected: bool) -> &[MusicNote] {
+    // The first row is the note under the pointer. Ctrl already added it on
+    // mouse-down if it wasn't part of the original selection.
+    match (notes.split_first(), ctrl, was_selected) {
+        (Some((first, _)), false, _) => std::slice::from_ref(first),
+        (Some((_, rest)), true, true) => rest,
+        _ => notes,
+    }
 }
 
 fn conflicts(all: &[MusicNote], before: &[MusicNote], after: &[MusicNote], copy: bool) -> bool {
@@ -743,6 +802,53 @@ mod tests {
     use super::{Keys, Motion, MusicNote, conflicts, legato, marquee, transform, velocity_ramp};
     const A: MusicNote = [40, 60, 55, 96, 0, 23];
     const B: MusicNote = [100, 61, 40, 4, 0, 97];
+    #[test]
+    fn coincident_unisons_keep_release_velocity_and_never_expand_a_selection() {
+        let short = [40, 60, 35, 96, 0, 23];
+        let loud = [40, 60, 55, 97, 0, 23];
+        let release = [40, 60, 55, 96, 0, 81];
+        let all = [short, A, release, loud, B];
+        let group = Keys::from([A, release, B]);
+        assert_eq!(super::picked_rows(&all, &group, Some(B)), [B, A, release]);
+        let keys = Keys::from([release, B]);
+        assert_eq!(super::picked_rows(&all, &keys, Some(B)), [B, release]);
+        assert!(super::picked_rows(&[short, A, B], &keys, Some(B)).is_empty());
+        assert!(super::picked_rows(&[release, release, B], &keys, Some(B)).is_empty());
+    }
+
+    #[test]
+    fn release_on_lead_distinguishes_plain_click_and_ctrl_toggle() {
+        let group = [B, A];
+        assert_eq!(super::click_selection(&group, false, true), [B]);
+        assert_eq!(super::click_selection(&group, true, true), [A]);
+        assert_eq!(super::click_selection(&group, true, false), group);
+        assert!(super::click_selection(&[A], true, true).is_empty());
+    }
+    #[test]
+    fn smallest_painted_notes_still_have_distinct_grips_and_a_body() {
+        for duration in [1, 2, 37, 480, 1920] {
+            for scale in [0.0625, 0.25, 0.5] {
+                let width = super::note_width(duration, scale);
+                assert_eq!(super::hit_note(0.5, width), Motion::Start);
+                assert_eq!(super::hit_note(width / 2., width), Motion::Move);
+                assert_eq!(super::hit_note(width - 0.5, width), Motion::End);
+            }
+        }
+    }
+
+    #[test]
+    fn one_tick_neighbors_and_overlap_are_checked_in_the_final_group() {
+        let a = [0, 60, 1, 92, 3, 7];
+        let b = [1, 60, 1, 45, 3, 31];
+        let same_tick = [2, 60, 1, 87, 4, 50];
+        let moved = transform(&[a, b], Motion::Move, 1, 0, 3);
+        assert_eq!(moved, [[1, 60, 1, 92, 3, 7], [2, 60, 1, 45, 3, 31]]);
+        assert!(!conflicts(&[a, b, same_tick], &[a, b], &moved, false));
+        assert!(conflicts(&[a, b, same_tick], &[a, b], &moved, true));
+        assert!(conflicts(&[a, b], &[a], &moved[..1], false));
+        assert_eq!(transform(&moved, Motion::End, 480, 0, 3), moved);
+    }
+
     #[test]
     fn moving_a_chord_preserves_internal_spacing() {
         let src = [A, B];

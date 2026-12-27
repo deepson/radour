@@ -7,6 +7,7 @@ mod channels;
 mod lanes;
 mod note_list;
 mod note_mode;
+mod selection;
 mod sequence;
 mod source;
 mod step_entry;
@@ -36,7 +37,7 @@ const KEY: f32 = 78.;
 
 pub(super) struct Roll {
     tools: tools::Tools,
-    pending: Option<tools::Pending>,
+    history: Option<selection::History>,
     entry: Option<step_entry::Entry>,
     seq: sequence::Sequence,
     tuning: Option<tuning::Editor>,
@@ -48,8 +49,8 @@ pub(super) struct Roll {
     page: i64,
     bottom: i64,
     step: i64,
-    keys: std::collections::BTreeSet<(i64, i64, i64)>,
-    selection: Option<(i64, i64, i64)>,
+    keys: std::collections::BTreeSet<MusicNote>,
+    selection: Option<MusicNote>,
     lanes: lanes::Lanes,
     channels: channels::Channels,
     list: Option<note_list::Draft>,
@@ -60,7 +61,7 @@ impl Default for Roll {
     fn default() -> Self {
         Self {
             tools: Default::default(),
-            pending: None,
+            history: None,
             entry: None,
             seq: Default::default(),
             tuning: None,
@@ -88,8 +89,13 @@ fn name(key: i64) -> String {
 fn drums(clip: &Clip) -> bool {
     clip.octet
 }
-fn selected(n: MusicNote) -> (i64, i64, i64) {
-    (n[0], n[1], n[4])
+// Pages are sixteen cells wide. A different subdivision must not move the
+// user away from a visible selection or jump back to the start of the clip.
+fn grid_page(base: i64, old_step: i64, next_step: i64, focus: Option<i64>) -> i64 {
+    let tick = focus
+        .filter(|t| (base..base + old_step * 16).contains(t))
+        .unwrap_or(base);
+    tick / (next_step * 16)
 }
 impl Roll {
     fn clip<'a>(&self, s: &'a State) -> Option<&'a Clip> {
@@ -99,12 +105,10 @@ impl Roll {
             .or_else(|| s.music.clips.first())
     }
     fn visible(&self, c: &Clip) -> Option<MusicNote> {
-        c.notes
-            .iter()
-            .copied()
-            .find(|&n| Some(selected(n)) == self.selection)
+        c.notes.iter().copied().find(|&n| Some(n) == self.selection)
     }
     pub(super) fn choose(&mut self, i: usize, c: &Clip) {
+        self.history = None;
         self.lanes.editor = None;
         self.channels = channels::Channels::default();
         self.list = None;
@@ -132,10 +136,14 @@ impl Live {
             .notes
             .iter()
             .copied()
-            .filter(|n| n[1] == key && n[0] <= tick && tick < n[0] + n[2])
+            .filter(|n| self.roll.shown(n) && n[1] == key && n[0] <= tick && tick < n[0] + n[2])
             .max_by_key(|n| n[4] == self.roll.channel);
         if let Some(n) = hit {
-            if Some(selected(n)) == self.roll.selection {
+            if Some(n) == self.roll.selection {
+                if self.roll.picked(c).is_empty() {
+                    self.status = note_edit::AMBIGUOUS.into();
+                    return;
+                }
                 self.commit_notes(c.id.clone(), &[n], &[], "remove");
             } else {
                 self.roll.set_notes(&[n]);
@@ -144,10 +152,8 @@ impl Live {
             let at = tick / self.roll.step * self.roll.step;
             let duration = (self.roll.step * 4 / 5).min(c.length - at);
             let channel = if drums(c) { 9 } else { self.roll.channel };
-            let a = json!({"op":"music.add","clip":c.id,"tick":at,"key":key,"channel":channel,"length":duration,"velocity":self.roll.velocity});
-            self.roll
-                .set_notes(&[[at, key, duration, self.roll.velocity, channel, 64]]);
-            self.send(Action::Music(a));
+            let note = [at, key, duration, self.roll.velocity, channel, 64];
+            self.commit_notes(c.id.clone(), &[], &[note], "insert");
         }
     }
     pub(super) fn music_bar(&self, cx: &Context<Self>, s: &State) -> Div {
@@ -504,6 +510,18 @@ impl Live {
             .find(|b| b.source == c.source && (b.start..b.start + b.length).contains(&at))
             .map_or(-1, |b| at - b.start + b.offset - c.offset);
         let last_page = ((c.length - 1) / span).max(0);
+        let focus = self
+            .roll
+            .selection
+            .filter(|k| (base..base + span).contains(&k[0]))
+            .or_else(|| {
+                self.roll
+                    .keys
+                    .range([base, 0, 0, 0, 0, 0]..[base + span, 0, 0, 0, 0, 0])
+                    .next()
+                    .copied()
+            })
+            .map(|k| k[0]);
         let mut top = row().h(px(40.)).px_2().bg(rgb(BAR));
         let linked = s
             .music
@@ -600,11 +618,11 @@ impl Live {
                         240 => 960,
                         _ => 480,
                     };
-                    v.roll.page = 0;
+                    v.roll.page = grid_page(base, step, v.roll.step, focus);
                 },
             ))
-            .child(btn(cx, "earlier", "‹", false, |v, _, _| {
-                v.roll.page = (v.roll.page - 1).max(0)
+            .child(btn(cx, "earlier", "‹", false, move |v, _, _| {
+                v.roll.page = (base / span - 1).max(0)
             }))
             .child(label(
                 format!("{}–{}", base, (base + span).min(c.length)),
@@ -722,7 +740,7 @@ impl Live {
                 let mut labels = std::collections::BTreeMap::<i64, Vec<String>>::new();
                 for n in notes.iter().copied() {
                     if self.roll.shown(&n) && (base..base + span).contains(&n[0]) {
-                        let on = keys.contains(&selected(n));
+                        let on = keys.contains(&n);
                         let chord = labels.entry(n[0]).or_default();
                         let left = (x(n[0]) + 2. + 8. * chord.len() as f32).min(width - 7.);
                         chord.push(n[3].to_string());
@@ -886,11 +904,11 @@ impl Live {
                 })
                 .copied()
             {
-                let on = keys.contains(&selected(n));
+                let on = keys.contains(&n);
                 let width = if percussive {
                     h.clamp(9., 17.)
                 } else {
-                    (scale * n[2] as f32 - 1.).max(3.)
+                    note_edit::note_width(n[2], scale)
                 };
                 let margin = if percussive {
                     ((h - width) / 2.).max(0.5)
@@ -1052,5 +1070,18 @@ impl Live {
                 self.instruments(cx, s, c)
             })
             .child(main)
+    }
+}
+
+#[cfg(test)]
+mod grid_tests {
+    use super::grid_page;
+
+    #[test]
+    fn zoom_preserves_visible_lead_or_left_boundary_in_musical_ticks() {
+        assert_eq!(grid_page(7680, 480, 240, Some(12_800)), 3);
+        assert_eq!(grid_page(7680, 480, 240, Some(15_360)), 2);
+        assert_eq!(grid_page(7680, 480, 240, Some(100)), 2);
+        assert_eq!(grid_page(15_360, 240, 960, None), 1);
     }
 }

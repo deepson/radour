@@ -110,12 +110,6 @@ impl Tools {
         }
     }
 }
-pub(super) struct Pending {
-    clip: String,
-    rev: u64,
-    remaining: BTreeSet<MusicNote>,
-    count: usize,
-}
 impl Roll {
     pub(crate) fn piano_select(&mut self, a: &Value, s: &State, busy: bool) -> Result<(), String> {
         if !self.enabled || busy {
@@ -127,9 +121,11 @@ impl Roll {
             .ok_or("Выберите активный регион F8")?;
         let notes: Vec<MusicNote> =
             serde_json::from_value(a["notes"].clone()).map_err(|_| "Неверные MIDI-данные")?;
-        let available: BTreeSet<_> = c.notes.iter().copied().collect();
-        if notes.iter().any(|n| !available.contains(n)) {
-            return Err("Выделение устарело".into());
+        let keys: BTreeSet<_> = notes.iter().copied().collect();
+        if keys.len() != notes.len()
+            || note_edit::picked_rows(&c.notes, &keys, None).len() != notes.len()
+        {
+            return Err(note_edit::AMBIGUOUS.into());
         }
         if notes.iter().any(|n| n[4] != self.channel) {
             self.channels.solo = false;
@@ -138,46 +134,6 @@ impl Roll {
         self.tools.open = a["tools"] == true;
         self.set_notes(&notes);
         Ok(())
-    }
-    pub(super) fn expect_notes(&mut self, c: &Clip, rev: u64, removed: &[MusicNote], count: usize) {
-        let old: BTreeSet<_> = removed.iter().copied().collect();
-        self.pending = Some(Pending {
-            clip: c.id.clone(),
-            rev,
-            count,
-            remaining: c
-                .notes
-                .iter()
-                .copied()
-                .filter(|n| !old.contains(n))
-                .collect(),
-        });
-    }
-    pub(crate) fn after_notes(&mut self, s: &State) {
-        self.after_crop(s);
-        if let Some(p) = self.pending.as_ref()
-            && s.snap.version.revision != p.rev
-        {
-            if let Some(c) = self.clip(s)
-                && c.id == p.clip
-                && s.snap.version.revision == p.rev + 1
-            {
-                let fresh: Vec<_> = c
-                    .notes
-                    .iter()
-                    .copied()
-                    .filter(|n| !p.remaining.contains(n))
-                    .collect();
-                if fresh.len() == p.count {
-                    self.set_notes(&fresh)
-                }
-            }
-            self.pending = None;
-        }
-    }
-    pub(crate) fn clear_pending(&mut self) {
-        self.cancel_crop();
-        self.pending = None
     }
 }
 
@@ -255,8 +211,7 @@ impl Live {
             args["op"] = json!("music.mpe_quantize");
             args["zone"] = json!(zone);
         }
-        self.roll
-            .expect_notes(c, s.snap.version.revision, &before, before.len());
+        self.roll.expect_notes(s, c, &before, None);
         self.send(Action::Music(args));
     }
     fn chord_action(&mut self, action: usize) {

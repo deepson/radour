@@ -158,7 +158,7 @@ impl Live {
                                 v.roll.channels.solo = !v.roll.channels.solo;
                                 if v.roll.channels.solo {
                                     let channel = v.roll.channel;
-                                    v.roll.keys.retain(|n| n.2 == channel);
+                                    v.roll.keys.retain(|n| n[4] == channel);
                                     v.roll.selection = v.roll.keys.first().copied();
                                 }
                             },

@@ -58,6 +58,37 @@ struct Event {
     lsb: i64,
 }
 
+// Hit testing precedes snapping. In particular a click past a partial last
+// cell must never land on the previous controller, even on a zoomed page.
+fn lane_target(
+    points: &[Event],
+    page: std::ops::Range<i64>,
+    x: f32,
+    scale: f32,
+    snap: i64,
+    erase: bool,
+) -> Option<(i64, Option<Event>)> {
+    if page.is_empty() || !(0.0..(page.end - page.start) as f32 * scale).contains(&x) {
+        return None;
+    }
+    let hit = points
+        .iter()
+        .filter_map(|p| {
+            let distance = ((p.tick - page.start) as f32 * scale + 3. - x).abs();
+            (distance <= 5.).then_some((distance, p))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0));
+    if let Some((_, point)) = hit {
+        return Some((point.tick, Some(*point)));
+    }
+    // Right-click erases a hit, not the event at the start of an empty cell.
+    if erase {
+        return None;
+    }
+    let offset = ((x / scale).floor() as i64).min(page.end - page.start - 1);
+    Some((page.start + offset / snap * snap, None))
+}
+
 /// Clip a native controller curve at the visible grid edges. A step
 /// retains the previous value until the next event, even across a page.
 fn contour(points: &[Event], discrete: bool, range: std::ops::Range<i64>) -> Vec<(i64, f32)> {
@@ -638,28 +669,16 @@ impl Live {
                         return;
                     }
                     let x = f32::from(e.position.x - b.left());
-                    let nearest = points
-                        .iter()
-                        .filter_map(|p| {
-                            let dist = ((p.tick - base) as f32 * scale + 3. - x).abs();
-                            (dist <= 5.).then_some((dist, p))
-                        })
-                        .min_by(|a, b| a.0.total_cmp(&b.0))
-                        .map(|(_, p)| *p);
-                    let offset = (x / scale).floor().max(0.) as i64;
-                    let tick = nearest.map_or_else(
-                        || {
-                            base + if e.modifiers.alt {
-                                offset
-                            } else {
-                                offset / step * step
-                            }
-                        },
-                        |p| p.tick,
-                    );
-                    if tick >= length {
+                    let Some((tick, nearest)) = lane_target(
+                        &points,
+                        base..(base + 16 * step).min(length),
+                        x,
+                        scale,
+                        if e.modifiers.alt { 1 } else { step },
+                        button == MouseButton::Right,
+                    ) else {
                         return;
-                    }
+                    };
                     let y = f32::from(b.bottom() - e.position.y) / f32::from(b.size.height);
                     let value = (y.clamp(0., 1.) * kind.max() as f32).round() as i64;
                     let mut event = nearest.unwrap_or(Event {
@@ -861,7 +880,36 @@ impl Live {
 
 #[cfg(test)]
 mod tests {
-    use super::{Event, contour};
+    use super::{Event, contour, lane_target};
+
+    #[test]
+    fn controller_hit_precedes_snap_and_clip_end_is_exclusive() {
+        let event = Event {
+            tick: 7680,
+            value: 67,
+            msb: 7,
+            lsb: 11,
+        };
+        let points = [
+            event,
+            Event {
+                tick: 7900,
+                value: 77,
+                ..event
+            },
+        ];
+        let at = |x, snap, erase| lane_target(&points, 7680..7920, x, 0.25, snap, erase);
+        assert_eq!(at(3., 480, true), Some((7680, Some(event))));
+        assert_eq!(at(58., 480, true), Some((7900, Some(points[1]))));
+        assert_eq!(at(39., 480, true), None); // empty space is never a delete
+        assert_eq!(at(39., 480, false), Some((7680, None)));
+        assert_eq!(at(39., 1, false), Some((7836, None)));
+        for x in [-0.01, 60., 75., 119.] {
+            assert_eq!(at(x, 480, false), None);
+            assert_eq!(at(x, 480, true), None);
+        }
+    }
+
     #[test]
     fn native_interpolation_across_grid_edges() {
         let point = |tick, value| Event {
