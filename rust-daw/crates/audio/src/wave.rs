@@ -12,6 +12,7 @@ mod aiff;
 mod caf;
 pub mod resample;
 mod riff;
+pub mod writer;
 
 const MAX_CHUNKS: usize = 4096;
 
@@ -96,6 +97,7 @@ impl Format {
             offset,
             frames,
             format: self,
+            bext: riff::Bext::Absent,
         })
     }
 }
@@ -105,6 +107,7 @@ pub struct WaveLayout {
     offset: u64,
     frames: u64,
     format: Format,
+    bext: riff::Bext,
 }
 
 fn invalid() -> io::Error {
@@ -152,6 +155,15 @@ impl WaveLayout {
             b"caff" => caf::inspect(input, end),
             _ => Err(invalid()),
         }
+    }
+
+    /// Read BWF v0, v1 or v2 TimeReference in **source frames** from the
+    /// same open, unchanged RIFF/RF64 file used for inspection. No bext
+    /// returns None. A timestamp of zero is Some(0). Ambiguous or malformed
+    /// metadata is an error here, without preventing ordinary sample reads.
+    /// This operation may seek. Use resample::time_reference to map rates.
+    pub fn time_reference(self, input: &mut (impl Read + Seek)) -> io::Result<Option<u64>> {
+        self.bext.time_reference(input)
     }
 
     pub fn rate(self) -> u32 {

@@ -209,3 +209,127 @@ fn interleaved_channels_and_random_access_match_libsndfile_bit_for_bit() {
     }
     println!("{files} files, {samples} samples equal libsndfile bit for bit");
 }
+
+#[test]
+fn exports_match_libsndfile_and_ffprobe_including_bwf_and_sparse_rf64() {
+    use daw_lab_audio::wave::writer::{Spec, WaveWriter};
+    use std::io::{Seek, SeekFrom, Write};
+    use std::process::Command;
+
+    let start = (1u64 << 40) + 19001;
+    let mut total = 0;
+    for (encoding, codec, subtype, width) in [
+        (Encoding::I16, "pcm_s16le", 2, 2),
+        (Encoding::I24, "pcm_s24le", 3, 3),
+        (Encoding::F32, "pcm_f32le", 6, 4),
+    ] {
+        for (channels, frames, at) in [
+            (1u16, 1009u64, None),
+            (2, 30, Some(0)),
+            (6, 31, Some(start)),
+            (1, (1 << 32) + 1, Some(start)),
+        ] {
+            let spec = Spec {
+                encoding,
+                rate: 48000,
+                channels,
+                frames,
+                time_reference: at,
+                tpdf_seed: None,
+            };
+            let mut file = NamedTempFile::new().unwrap();
+            let large = frames > u64::from(u32::MAX);
+            let mut writer = WaveWriter::new(&mut file, spec).unwrap();
+            let expected = if large {
+                // Use a hole instead of writing a multi-GiB stream. Only
+                // the header is from the writer in this boundary case.
+                drop(writer);
+                let last = file.stream_position().unwrap() + (frames - 1) * width;
+                file.as_file().set_len(spec.file_bytes().unwrap()).unwrap();
+                file.seek(SeekFrom::Start(last)).unwrap();
+                let sample: &[u8] = match encoding {
+                    Encoding::I16 => &[0, 64],
+                    Encoding::I24 => &[0, 0, 64],
+                    Encoding::F32 => &0.5_f32.to_le_bytes(),
+                    _ => unreachable!(),
+                };
+                file.write_all(sample).unwrap();
+                vec![0.5]
+            } else {
+                let samples: Vec<_> = (0..frames as usize * usize::from(channels))
+                    .map(|i| {
+                        let x = signal(i);
+                        match encoding {
+                            Encoding::I16 => (x >> 16) as f32 / 32768.,
+                            Encoding::I24 => (x >> 8) as f32 / 8388608.,
+                            Encoding::F32 if i % 7 == 1 => -0.,
+                            _ => x as f32 / 363_118_719.,
+                        }
+                    })
+                    .collect();
+                writer.write_interleaved(&samples).unwrap();
+                assert_eq!(writer.finish().unwrap().saturated_samples, 0);
+                samples
+            };
+            assert_eq!(
+                file.as_file().metadata().unwrap().len(),
+                spec.file_bytes().unwrap()
+            );
+            let mut reader = file.reopen().unwrap();
+            let layout = WaveLayout::inspect(&mut reader).unwrap();
+            assert_eq!(layout.time_reference(&mut reader).unwrap(), at);
+            let reference = file.reopen().unwrap();
+            let mut info = Info::default();
+            let mut pcm = vec![0.; expected.len()];
+            let offset = if large { frames - 1 } else { 0 };
+            let count = (frames - offset) as i64;
+            // SAFETY: the reader borrows this file descriptor through close.
+            // Check the channel layout and size before reading into pcm.
+            unsafe {
+                let handle = sf_open_fd(reference.as_raw_fd(), 0x10, &mut info, 0);
+                assert!(!handle.is_null(), "{spec:?}");
+                assert_eq!(
+                    (info.rate, info.channels, info.frames),
+                    (48000, i32::from(channels), frames as i64),
+                    "{spec:?}"
+                );
+                assert_eq!(info.format & 0xffff, subtype);
+                assert_eq!(info.format & 0x0fff0000, if large { RF64 } else { WAV });
+                assert_eq!(pcm.len(), count as usize * usize::from(channels));
+                assert_eq!(sf_seek(handle, offset as i64, 0), offset as i64);
+                assert_eq!(sf_readf_float(handle, pcm.as_mut_ptr(), count), count);
+                assert_eq!(sf_close(handle), 0);
+            }
+            for (a, b) in expected.iter().zip(pcm) {
+                assert_eq!(a.to_bits(), b.to_bits(), "{spec:?}");
+            }
+            let probe = Command::new("ffprobe")
+                .args([
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "stream=codec_name,channels,sample_rate,duration_ts:format_tags=time_reference",
+                    "-of",
+                    "json",
+                ])
+                .arg(file.path())
+                .output()
+                .unwrap();
+            assert!(
+                probe.status.success(),
+                "{spec:?} {}",
+                String::from_utf8_lossy(&probe.stderr)
+            );
+            let json: serde_json::Value = serde_json::from_slice(&probe.stdout).unwrap();
+            let stream = &json["streams"][0];
+            assert_eq!(stream["codec_name"], codec, "{spec:?}");
+            assert_eq!(stream["channels"], channels);
+            assert_eq!(stream["sample_rate"], "48000");
+            assert_eq!(stream["duration_ts"], frames, "{spec:?}");
+            let tag = json["format"]["tags"]["time_reference"].as_str();
+            assert_eq!(tag.map(|s| s.parse::<u64>().unwrap()), at, "{spec:?}");
+            total += 1;
+        }
+    }
+    println!("{total} independent WAV/BWF/RF64 checks with libsndfile and ffprobe");
+}

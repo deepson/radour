@@ -35,6 +35,18 @@ pub fn output_frames(input_frames: u64, src_hz: u32, dst_hz: u32) -> io::Result<
     u64::try_from(numerator / u128::from(src_hz)).map_err(|_| ErrorKind::InvalidInput.into())
 }
 
+/// Map an unsigned BWF origin to the session's signed frame timeline.
+/// Round once in integer arithmetic using the same rule as [output_frames].
+/// No negative position, saturation or wraparound is permitted.
+pub fn time_reference(at: u64, src_hz: u32, dst_hz: u32) -> io::Result<i64> {
+    // Ardour SndFileImportableSource rejects a set sign bit. Downsampling
+    // must not turn a negative or corrupt source position into a valid one.
+    if at > i64::MAX as u64 {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    i64::try_from(output_frames(at, src_hz, dst_hz)?).map_err(|_| ErrorKind::InvalidInput.into())
+}
+
 /// Single-use converter. Supply complete frames of finite samples in physical
 /// channel order. Output chunks never exceed 1024 frames. The caller should
 /// publish staged output only after finish succeeds. An error poisons the
