@@ -10,6 +10,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 
 mod aiff;
 mod caf;
+pub mod resample;
 mod riff;
 
 const MAX_CHUNKS: usize = 4096;
