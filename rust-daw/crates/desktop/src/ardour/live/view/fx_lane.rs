@@ -196,13 +196,13 @@ impl Motion {
         if !self.current(v) {
             self.pointer = None;
             if finish {
-                v.status = "Автоматизация обновилась. Повторите жест".into();
+                v.status = "Сессия изменилась. Повторите жест".into();
             }
             return;
         }
-        let stationary = self.press.start == self.scale.start
-            && (at.x - self.start.x).abs() < px(1.5)
-            && (at.y - self.start.y).abs() < px(1.5);
+        let dx = f32::from(at.x - self.start.x);
+        let dy = f32::from(at.y - self.start.y);
+        let stationary = self.press.start == self.scale.start && dx.abs() < 1.5 && dy.abs() < 1.5;
         if !stationary {
             self.pending = None;
         }
@@ -210,9 +210,10 @@ impl Motion {
             panel.present(v);
             return;
         }
-        let dx = f32::from(at.x - self.start.x);
-        let dy = (f32::from(at.y - self.start.y) * self.scale.dpi).round() / self.scale.dpi;
+        // Use the same raw threshold for a click and Shift's first axis.
+        // At 2x, rounding a 1.3 px wobble to 1.5 would lock Level early.
         self.axis.motion(dx, dy);
+        let dy = (dy * self.scale.dpi).round() / self.scale.dpi;
         let (left, right) = self.moving.map_or((0, self.end), |m| (m.left, m.right));
         let frame = if let Some(m) = self.moving {
             if stationary || self.axis == rulers::points::Axis::First {
