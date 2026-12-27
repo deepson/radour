@@ -18,6 +18,9 @@ pub(super) struct Queue {
     options: [Vec<String>; 3],
     filters: [String; 3],
     menu: Option<usize>,
+    facet_cursor: usize,
+    facet_scroll: ScrollHandle,
+    facet_search: String,
     picks: Vec<String>,
     selected: usize,
     scroll: ScrollHandle,
@@ -34,6 +37,87 @@ const FILTERS: [&str; 5] = [
 ];
 
 impl Queue {
+    fn open_facet(&mut self, i: usize) {
+        self.menu = Some(i);
+        self.facet_search.clear();
+        self.facet_cursor = self.options[i]
+            .iter()
+            .position(|v| v == &self.filters[i])
+            .map_or(0, |n| n + 1);
+        self.facet_scroll.scroll_to_item(self.facet_cursor);
+    }
+
+    fn facet_value(&self, i: usize, n: usize) -> &str {
+        n.checked_sub(1)
+            .and_then(|j| self.options[i].get(j))
+            .map_or("", String::as_str)
+    }
+
+    fn apply_facet(&mut self, i: usize, n: usize) {
+        self.filters[i] = self.facet_value(i, n).to_owned();
+        self.menu = None;
+        self.focus(0);
+    }
+
+    // Keep navigation and confirmation inside the menu. In particular,
+    // Enter here must never insert anything into the live signal path.
+    fn facet_key(&mut self, key: &str, text: Option<&str>, shift: bool) {
+        let Some(i) = self.menu else { return };
+        let n = self.facet_cursor;
+        let last = self.options[i].len();
+        if matches!(key, "up" | "down" | "pageup" | "pagedown" | "home" | "end") {
+            self.facet_search.clear();
+        }
+        match key {
+            "escape" => self.menu = None,
+            "enter" | "return" => self.apply_facet(i, n),
+            "left" | "right" | "tab" => self.open_facet(
+                (i + if key == "left" || key == "tab" && shift {
+                    2
+                } else {
+                    1
+                }) % 3,
+            ),
+            "home" => self.facet_cursor = 0,
+            "end" => self.facet_cursor = last,
+            "up" => self.facet_cursor = n.saturating_sub(1),
+            "down" => self.facet_cursor = (n + 1).min(last),
+            "pageup" => self.facet_cursor = n.saturating_sub(9),
+            "pagedown" => self.facet_cursor = (n + 9).min(last),
+            _ => {
+                let mut query = self.facet_search.clone();
+                if key == "backspace" {
+                    query.pop();
+                } else {
+                    let c = if key == "space" {
+                        " "
+                    } else {
+                        text.unwrap_or(key)
+                    };
+                    if c.chars().count() != 1
+                        || c.chars().any(char::is_control)
+                        || query.len() > 128
+                    {
+                        return;
+                    }
+                    query.push_str(&c.to_lowercase());
+                }
+                if query.is_empty() {
+                    self.facet_cursor = 0;
+                } else if let Some(found) = self.options[i]
+                    .iter()
+                    .position(|s| s.to_lowercase().starts_with(&query))
+                {
+                    self.facet_cursor = found + 1;
+                } else {
+                    return;
+                }
+                self.facet_search = query;
+            }
+        }
+        self.facet_scroll.scroll_to_item(self.facet_cursor);
+    }
+
     fn rows<'a>(&self, s: &'a State, p: &Layout) -> Vec<&'a Effect> {
         let text = self.query.to_lowercase();
         let words = text.split_whitespace().collect::<Vec<_>>();
@@ -103,9 +187,14 @@ impl Queue {
     pub(super) fn status(&self, s: &State, p: &Layout) -> Value {
         let rows = self.rows(s, p);
         let index = self.index.min(rows.len().saturating_sub(1));
+        let facet = self.menu.map(|i| {
+            json!({"column":i,"index":self.facet_cursor,
+            "count":self.options[i].len()+1,"value":self.facet_value(i,self.facet_cursor),
+            "search":self.facet_search})
+        });
         json!({"query":self.query,"index":index,"count":rows.len(),"uri":rows.get(index).map(|fx|&fx.uri),
            "route":self.route,"post":self.post,"filter":self.filter,"category":self.filters[0],"maker":self.filters[1],"format":self.filters[2],"uris":self.picks,"selected":self.selected,
-           "pending":self.pending.is_some(),"notice":self.notice})
+           "pending":self.pending.is_some(),"notice":self.notice,"facet":facet})
     }
 }
 impl Live {
@@ -246,14 +335,18 @@ impl Live {
         if q.pending.is_some() {
             return true;
         }
-        if q.menu.is_some() {
-            q.menu = None;
-            if k.key == "escape" {
-                return true;
-            }
-        }
         let key = k.key.as_str();
         let ctrl = k.modifiers.control || k.modifiers.platform;
+        if k.modifiers.alt && !ctrl && matches!(key, "1" | "2" | "3") {
+            q.open_facet((key.as_bytes()[0] - b'1') as usize);
+            return true;
+        }
+        if q.menu.is_some() {
+            if !ctrl && !k.modifiers.alt {
+                q.facet_key(key, k.key_char.as_deref(), k.modifiers.shift);
+            }
+            return true;
+        }
         let Some(s) = &self.state else {
             self.chain_queue = None;
             return true;
@@ -510,28 +603,30 @@ impl Queue {
             .p_1();
         let mut items = stack()
             .id(("facet-list", i))
+            .track_scroll(&self.facet_scroll)
             .overflow_y_scroll()
             .max_h(px(240.));
         for (n, item) in std::iter::once(String::new())
             .chain(self.options[i].iter().cloned())
             .enumerate()
         {
-            let name = if n == 0 {
+            let mut name = if n == 0 {
                 "Все".to_string()
             } else {
                 item.clone()
             };
+            if item == self.filters[i] {
+                name.insert_str(0, "✓ ");
+            }
             items = items.child(
                 tool(
                     cx,
                     ("facet-option", n),
                     name,
-                    item == self.filters[i],
+                    n == self.facet_cursor,
                     move |v, _, cx| {
                         if let Some(q) = v.chain_queue.as_mut() {
-                            q.filters[i] = item.clone();
-                            q.menu = None;
-                            q.focus(0);
+                            q.apply_facet(i, n);
                             cx.notify()
                         }
                     },
@@ -542,7 +637,18 @@ impl Queue {
                 .overflow_hidden(),
             );
         }
-        menu = menu.child(items);
+        menu = menu.child(items).child(
+            label(
+                if self.facet_search.is_empty() {
+                    "↑ ↓ выбор   ·   Enter применить".to_string()
+                } else {
+                    format!("Поиск  {}", self.facet_search)
+                },
+                MUTED,
+            )
+            .text_size(px(11.))
+            .truncate(),
+        );
         menu
     }
     fn chosen(&self, s: &State, cx: &Context<Live>, w: f32) -> Div {
@@ -805,7 +911,11 @@ impl Queue {
                     !f.is_empty() || self.menu == Some(i),
                     move |v, _, cx| {
                         if let Some(q) = v.chain_queue.as_mut() {
-                            q.menu = (q.menu != Some(i)).then_some(i);
+                            if q.menu == Some(i) {
+                                q.menu = None;
+                            } else {
+                                q.open_facet(i);
+                            }
                             cx.notify()
                         }
                     },
@@ -894,5 +1004,46 @@ impl Queue {
             .justify_center()
             .bg(dialog_style::scrim(0x00000040))
             .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Queue;
+
+    #[test]
+    fn menu_search_and_confirmation_leave_the_draft_intact() {
+        let mut q = Queue {
+            query: "lead".into(),
+            picks: vec!["dry".into()],
+            index: 4,
+            ..Default::default()
+        };
+        q.options[0] = vec!["Дилей".into(), "Компрессор".into(), "Лимитер".into()];
+        q.options[1] = vec!["ACE".into(), "Calf".into()];
+        q.open_facet(0);
+        for ch in ["К", "о", "м"] {
+            q.facet_key(ch, Some(ch), false);
+        }
+        assert_eq!(q.facet_cursor, 2);
+        q.facet_key("escape", None, false);
+        assert_eq!(q.filters[0], "");
+        assert_eq!(q.index, 4);
+        q.open_facet(0);
+        q.facet_key("end", None, false);
+        q.facet_key("up", None, false);
+        q.facet_key("enter", None, false);
+        assert_eq!(q.filters[0], "Компрессор");
+        assert!(q.menu.is_none());
+        assert_eq!(q.index, 0);
+        q.open_facet(0);
+        assert_eq!(q.facet_cursor, 2);
+        q.facet_key("tab", None, false);
+        q.facet_key("c", Some("c"), false);
+        q.facet_key("return", None, false);
+        assert_eq!(q.filters[1], "Calf");
+        assert_eq!(q.query, "lead");
+        assert_eq!(q.picks, ["dry"]);
+        assert!(q.pending.is_none());
     }
 }

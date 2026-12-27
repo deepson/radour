@@ -31,6 +31,7 @@ def run_fixture():
     parser.add_argument("--engine-root", type=Path, help="Checkout with configured libardour and its share tree")
     parser.add_argument("--discover-only", action="store_true", help="stop before activation or running plugins")
     parser.add_argument("--quarantine", action="store_true", help="exercise scanner crash, timeout and retry")
+    parser.add_argument("--runtime-profiles", action="store_true", help="test a private Wine tree and a mock Proton layout")
     parser.add_argument("--embedded", action="store_true", help="Drive the real editors through the channel surface")
     parser.add_argument("--external", action="store_true", help="Switch from a populated catalog to an existing Wine prefix")
     parser.add_argument("--journey", action="store_true", help="cue, take, room, key send, VST failure and recovery in one project")
@@ -41,6 +42,8 @@ def run_fixture():
                                               "v3-hang", "v3-late", "group", "group-crash", "group-hang"],
                         help="exercise capture and export directly in libardour")
     opt = parser.parse_args()
+    if opt.runtime_profiles and (opt.quarantine or opt.embedded or opt.external or opt.faults or opt.discover_only or opt.journey):
+        parser.error("--runtime-profiles runs separately")
     if opt.quarantine and (opt.embedded or opt.external or opt.faults or opt.discover_only or opt.journey):
         parser.error("--quarantine runs separately in its own prefix")
     if opt.journey:
@@ -101,11 +104,22 @@ def run_fixture():
         if windows:
             cmd.extend(["--ro-bind", wine.resolve(), "/kit/"+KIT+"/runtime/wine",
                         "--ro-bind", (scanners/"lib/ardour9").resolve(), "/kit/"+KIT+"/lib/ardour9"])
+        if opt.embedded:
+            # The compressor UI is distributed separately from the DSP bank.
+            # Mount only this kit 67 overlay for the picker thumbnail check.
+            bank = Path("share/dawlab/editors/calf/lv2/dawlab-compressor-ui.lv2")
+            source = scanners.resolve()/bank
+            if source.is_dir():
+                gui = source/"libcalflv2gui.so"
+                if gui.resolve() != gui or hashlib.sha256(gui.read_bytes()).hexdigest() != (
+                        "69ca2fb666f2a8256bc5c3b50628d6ddf3a98af7fcdf0ed6d6a7f7d648630912"):
+                    raise ValueError("Unexpected kit 67 compressor UI")
+                cmd.extend(["--ro-bind", source, Path("/kit")/KIT/bank])
         for path, target in [(HERE, "/engine"),
                              (xbin.resolve(), "/xbin"), (client/"examples", "/examples"),
                              (host, "/kit/GPUI/host"), (client/"bin", "/kit/GPUI/bin")]:
             cmd.extend(["--ro-bind", path, target])
-        if opt.faults or opt.ui_fault or opt.quarantine:
+        if opt.faults or opt.ui_fault or opt.quarantine or opt.runtime_profiles:
             cmd.extend(["--ro-bind", HERE.parent/"winhost", "/winhost"])
         if opt.quarantine:
             cmd.extend(["--setenv", "TEST_QUARANTINE", "1"])
@@ -119,7 +133,13 @@ def run_fixture():
         for path in [*Path("/usr/bin").glob("yabridge*"), *Path("/usr/lib").glob("libyabridge*.so")]:
             if path.is_file() and not path.is_symlink():
                 cmd.extend(["--ro-bind", "/dev/null", path])
-        cmd.extend(["--bind", folder, "/test", "--setenv", "HOME", "/test/home",
+        cmd.extend(["--bind", folder, "/test"])
+        if opt.runtime_profiles:
+            for name in ("Wine", "Proton/files"):
+                (folder/name).mkdir(parents=True)
+                cmd.extend(["--ro-bind", wine.resolve(), "/test/"+name])
+            cmd.extend(["--setenv", "TEST_RUNTIME_PROFILES", "1"])
+        cmd.extend(["--setenv", "HOME", "/test/home",
                     "--setenv", "XDG_DATA_HOME", "/test/home/.local/share",
                     # Fixed coordinates exercise the retained classic toolbar.
                     "--setenv", "DAWLAB_CLASSIC_UI", "1",
@@ -301,6 +321,11 @@ def private():
         from test_quarantine import exercise
         exercise(default, directory, helper)
         return
+    if os.environ.get("TEST_RUNTIME_PROFILES"):
+        sys.path.insert(0, "/winhost")
+        from test_runtime_profiles import exercise
+        exercise(default, directory, helper)
+        return
     if os.environ["TEST_DISCOVER"] == "1":
         assert not list(directory.glob("gpui-*.json")) and not (directory/"scan").exists()
         print("PASS private Wine prefix, two candidates, no activation")
@@ -470,16 +495,44 @@ def private():
         has_calf = any(fx["uri"] == "http://calf.sourceforge.net/plugins/Compressor"
                        for fx in call("console.snapshot")["effects"])
         if has_calf:
-            input_at(977, 217)
-            input_at(965, 290)  # Calf
+            def tap(name):
+                key(name, 1)
+                key(name, 0)
+
+            def choose(column, value):
+                # Installed banks change the number and order of labels.
+                # Traverse the real menu by keyboard, without relying on Y.
+                state = picker()
+                assert state["facet"]["column"] == column and not state["uris"], state
+                for _ in range(state["facet"]["count"]):
+                    if picker()["facet"]["value"] == value:
+                        tap("Return")
+                        assert picker()["facet"] is None and not picker()["uris"]
+                        return
+                    tap("Down")
+                raise AssertionError((value, picker()))
+
+            input_at(977, 217)  # Open maker menu
+            tap("c")
+            tap("a")
+            assert picker()["facet"]["search"] == "ca"
+            choose(1, "Calf")
             input_at(897, 218)
-            input_at(900, 381)  # Compressor
+            tap("Right")
+            assert picker()["facet"]["column"] == 1
+            tap("Left")
+            choose(0, "Компрессор")
             input_at(1041, 218)
-            input_at(1091, 272)  # LV2
+            choose(2, "LV2")
             result = picker()
             assert (result["maker"], result["category"], result["format"]) == ("Calf", "Компрессор", "LV2"), result
             assert result["count"] == 1 and result["uri"].endswith("/Compressor")
             wait(lambda: any((directory.parent/"previews").glob("*.png")))
+            for picture in (directory.parent/"previews").glob("*.png"):
+                image = picture.read_bytes()
+                assert 24 < len(image) <= 256 * 1024 and image.startswith(b"\x89PNG\r\n\x1a\n")
+                assert 0 < int.from_bytes(image[16:20], "big") <= 288
+                assert 0 < int.from_bytes(image[20:24], "big") <= 168
             shot("filters")
             input_at(1101, 218)
         for letter in "windows":

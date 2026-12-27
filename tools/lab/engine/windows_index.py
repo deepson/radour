@@ -135,14 +135,19 @@ def selection_path(directory, root):
     return directory / ("gpui-" + hashlib.sha256(os.fsencode(root)).hexdigest() + ".json")
 
 
+def bundled_index(directory, root, prefix):
+    loader = Path(root) / "runtime/wine/bin/wine"
+    key = hashlib.sha256(b"\0".join(map(os.fsencode, (root, prefix, loader)))).hexdigest()
+    return directory / "scan" / key / "gpui.json"
+
+
 def existing_keys(active, directory, plan):
     # Favorites, visibility and UI overrides are keyed by class, even across
     # prefixes. Seed from the old default-only index on the first activation.
     if active.exists():
         return json.loads(active.read_bytes())["keys"]
     default = directory / "default/pfx"
-    key = hashlib.sha256(b"\0".join(map(os.fsencode, (plan["root"], default, plan["wine"])))).hexdigest()
-    legacy = directory / "scan" / key / "gpui.json"
+    legacy = bundled_index(directory, plan["root"], default)
     return json.loads(legacy.read_bytes())["keys"] if legacy.exists() else {}
 
 
@@ -158,6 +163,20 @@ def index_profile(bin_dir, env, plan, verified, *, retry_failed=False):
     with active.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         keys = existing_keys(active, directory, plan)
+        # A pinned render can still refer to another prefix. Do not lose
+        # its explicit runtime choice when the active prefix is changed.
+        runtimes = json.loads(active.read_bytes()).get("runtimes", {}) if active.exists() else {}
+        if not isinstance(runtimes, dict):
+            raise ValueError("Повреждён список загрузчиков Wine")
+        runtime = runtimes.get(plan["prefix"])
+        if runtime is not None and (not plan.get("runtime") or runtime["key"] != index.parent.name):
+            raise ValueError("Изменился загрузчик Wine. Повторите поиск")
+        if plan.get("runtime"):
+            # A second activation could have committed after discovery.
+            # Check under the same lock, before running even one scanner.
+            if runtime is None and bundled_index(directory, plan["root"], plan["prefix"]).exists():
+                raise ValueError("Префикс уже связан с комплектным Wine. Выберите отдельную копию префикса.")
+            runtimes[plan["prefix"]] = dict(key=index.parent.name, sha256=plan["sha256"])
         old = {} if retry_failed else previous(index.parent)
         results = {}
         targets = set(plan["targets"])
@@ -204,8 +223,13 @@ def index_profile(bin_dir, env, plan, verified, *, retry_failed=False):
         publish(index.parent/"scan-results.json", report)
         if not modules:
             raise ValueError("Нет доступных VST. " + " ".join(errors[:2]))
+        selection = dict(prefix=plan["prefix"], keys=keys)
+        if runtimes:
+            selection["runtimes"] = runtimes
+        if len(json.dumps(selection)) > 1048576:
+            raise ValueError("Слишком много сохранённых профилей")
         publish(index, dict(provider=plan.get("provider", "legacy"), profile=cache.parent.name, sha256=plan["sha256"], keys=keys, modules=modules))
         # Only a successfully indexed profile may become the launch default.
-        publish(active, dict(prefix=plan["prefix"], keys=keys))
+        publish(active, selection)
     return dict(count=len(seen), skipped=len(errors), errors=errors[:2],
                 quarantined=sum(r["quarantined"] for r in results.values()))
