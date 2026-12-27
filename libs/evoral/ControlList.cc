@@ -1342,6 +1342,7 @@ ControlList::thaw ()
 void
 ControlList::mark_dirty () const
 {
+	++_search_cache.revision;
 	_lookup_cache.left         = timepos_t::max (time_domain());
 	_lookup_cache.range.first  = _events.end ();
 	_lookup_cache.range.second = _events.end ();
@@ -1711,31 +1712,37 @@ ControlList::multipoint_eval (timepos_t const& xtime) const
 }
 
 void
-ControlList::build_search_cache_if_necessary (timepos_t const& start_time) const
+ControlList::build_search_cache_if_necessary (SearchCache& cursor, timepos_t const& start_time) const
 {
 	timepos_t start = start_time;
 
+	// A direct ControlList edit (e.g. drawing in GTK) need not replace
+	// the Sequence. Never examine an iterator into the old list.
+	if (cursor.revision != _search_cache.revision) {
+		cursor.revision = _search_cache.revision;
+		cursor.left = timepos_t::max (time_domain ());
+	}
 	if (_events.empty ()) {
 		/* Empty, nothing to cache, move to end. */
-		_search_cache.first = _events.end ();
-		_search_cache.left  = timepos_t::max (time_domain());
+		cursor.first = _events.end ();
+		cursor.left  = timepos_t::max (time_domain());
 		return;
-	} else if ((_search_cache.left == timepos_t::max (time_domain())) || (_search_cache.left > start)) {
+	} else if ((cursor.left == timepos_t::max (time_domain())) || (cursor.left > start)) {
 		/* Marked dirty (left == max), or we're too far forward, re-search. */
 
 		const ControlEvent start_point (start, 0);
 
-		_search_cache.first = lower_bound (_events.begin (), _events.end (), &start_point, time_comparator);
-		_search_cache.left  = start;
+		cursor.first = lower_bound (_events.begin (), _events.end (), &start_point, time_comparator);
+		cursor.left  = start;
 	}
 
 	/* We now have a search cache that is not too far right, but it may be too
 	   far left and need to be advanced. */
 
-	while (_search_cache.first != end () && (*_search_cache.first)->when < start) {
-		++_search_cache.first;
+	while (cursor.first != end () && (*cursor.first)->when < start) {
+		++cursor.first;
 	}
-	_search_cache.left = start;
+	cursor.left = start;
 }
 
 /** Get the earliest event after \a start without interpolation.
@@ -1748,12 +1755,22 @@ ControlList::build_search_cache_if_necessary (timepos_t const& start_time) const
 bool
 ControlList::rt_safe_earliest_event_discrete_unlocked (timepos_t const& start_time, timepos_t& x, double& y, bool inclusive) const
 {
+	return rt_safe_earliest_event_discrete_unlocked (_search_cache, start_time, x, y, inclusive);
+}
+
+bool
+ControlList::rt_safe_earliest_event_discrete_unlocked (SearchCache& cursor, timepos_t const& start_time, timepos_t& x, double& y, bool inclusive) const
+{
 	timepos_t start = start_time;
 
-	build_search_cache_if_necessary (start);
+	build_search_cache_if_necessary (cursor, start);
 
-	if (_search_cache.first != _events.end ()) {
-		const ControlEvent* const first = *_search_cache.first;
+	// After a fresh lookup the last emitted point can still be present.
+	while (!inclusive && cursor.first != _events.end () && (*cursor.first)->when == start) {
+		++cursor.first;
+	}
+	if (cursor.first != _events.end ()) {
+		const ControlEvent* const first = *cursor.first;
 
 		const bool past_start = (inclusive ? first->when >= start : first->when > start);
 
@@ -1764,8 +1781,8 @@ ControlList::rt_safe_earliest_event_discrete_unlocked (timepos_t const& start_ti
 
 			/* Move left of cache to this point
 			 * (Optimize for immediate call this cycle within range) */
-			_search_cache.left = first->when;
-			++_search_cache.first;
+			cursor.left = first->when;
+			++cursor.first;
 
 			assert (x >= start);
 			return true;
@@ -1790,6 +1807,12 @@ ControlList::rt_safe_earliest_event_discrete_unlocked (timepos_t const& start_ti
 bool
 ControlList::rt_safe_earliest_event_linear_unlocked (Temporal::timepos_t const& start_time, Temporal::timepos_t& x, double& y, bool inclusive, Temporal::timecnt_t min_x_delta) const
 {
+	return rt_safe_earliest_event_linear_unlocked (_search_cache, start_time, x, y, inclusive, min_x_delta);
+}
+
+bool
+ControlList::rt_safe_earliest_event_linear_unlocked (SearchCache& cursor, Temporal::timepos_t const& start_time, Temporal::timepos_t& x, double& y, bool inclusive, Temporal::timecnt_t min_x_delta) const
+{
 	timepos_t start = start_time;
 
 	/* the max value is given as an out-of-bounds default value, when the
@@ -1812,21 +1835,21 @@ ControlList::rt_safe_earliest_event_linear_unlocked (Temporal::timepos_t const& 
 		return false;
 	} else if (_events.end () == ++length_check_iter) {
 		/* one event, which decomposes to the same logic as the discrete one */
-		return rt_safe_earliest_event_discrete_unlocked (start + min_x_delta, x, y, inclusive);
+		return rt_safe_earliest_event_discrete_unlocked (cursor, start + min_x_delta, x, y, inclusive);
 	}
 
 	if (min_x_delta > 0) {
 		/* if there is an event between [start ... start + min_x_delta], use it,
 		 */
-		build_search_cache_if_necessary (start);
-		const ControlEvent* first = *_search_cache.first;
-		if (_search_cache.first != _events.end ()) {
+		build_search_cache_if_necessary (cursor, start);
+		if (cursor.first != _events.end ()) {
+			const ControlEvent* first = *cursor.first;
 			if (((first->when > start) || (inclusive && first->when == start)) && ((first->when < start + min_x_delta) || (!inclusive && first->when == start + min_x_delta))) {
 				x = first->when;
 				y = first->value;
 				/* Move left of cache to this point
 				 * (Optimize for immediate call this cycle within range) */
-				_search_cache.left = x;
+				cursor.left = x;
 				return true;
 			}
 		}
@@ -1839,9 +1862,9 @@ ControlList::rt_safe_earliest_event_linear_unlocked (Temporal::timepos_t const& 
 	start += min_x_delta;
 
 	// Hack to avoid infinitely repeating the same event
-	build_search_cache_if_necessary (start);
+	build_search_cache_if_necessary (cursor, start);
 
-	if (_search_cache.first == _events.end ()) {
+	if (cursor.first == _events.end ()) {
 		/* No points in the future, so no steps (towards them) in the future */
 		return false;
 	}
@@ -1849,23 +1872,23 @@ ControlList::rt_safe_earliest_event_linear_unlocked (Temporal::timepos_t const& 
 	const ControlEvent* first = NULL;
 	const ControlEvent* next  = NULL;
 
-	if (_search_cache.first == _events.begin () || (*_search_cache.first)->when <= start) {
+	if (cursor.first == _events.begin () || (*cursor.first)->when <= start) {
 		/* Start is after first */
-		first = *_search_cache.first;
-		++_search_cache.first;
-		if (_search_cache.first == _events.end ()) {
+		first = *cursor.first;
+		++cursor.first;
+		if (cursor.first == _events.end ()) {
 			/* no later events, nothing to interpolate towards */
 			return false;
 		}
-		next = *_search_cache.first;
+		next = *cursor.first;
 
 	} else {
 		/* Start is before first */
-		assert (_search_cache.first != _events.begin ());
-		const_iterator prev = _search_cache.first;
+		assert (cursor.first != _events.begin ());
+		const_iterator prev = cursor.first;
 		--prev;
 		first = *prev;
-		next  = *_search_cache.first;
+		next  = *cursor.first;
 	}
 
 	if (inclusive && first->when == start) {
@@ -1876,7 +1899,7 @@ ControlList::rt_safe_earliest_event_linear_unlocked (Temporal::timepos_t const& 
 		/* Move left of cache to this point
 		 * (Optimize for immediate call this cycle within range)
 		 */
-		_search_cache.left = first->when;
+		cursor.left = first->when;
 		return true;
 	} else if (next->when < start || (!inclusive && next->when == start)) {
 		/* "Next" is before the start, no points left. */
@@ -1894,7 +1917,7 @@ ControlList::rt_safe_earliest_event_linear_unlocked (Temporal::timepos_t const& 
 			y = next->value;
 			/* Move left of cache to this point
 			 * (Optimize for immediate call this cycle within range) */
-			_search_cache.left = next->when;
+			cursor.left = next->when;
 			return true;
 		} else {
 			/* no suitable point can be determined */
@@ -1941,17 +1964,17 @@ ControlList::rt_safe_earliest_event_linear_unlocked (Temporal::timepos_t const& 
 	if (past_start) {
 		/* Move left of cache to this point
 		 * (Optimize for immediate call this cycle within range) */
-		_search_cache.left = x;
+		cursor.left = x;
 		assert (inclusive ? x >= start : x > start);
 		return true;
 	}
 
 	if (inclusive) {
 		x                  = next->when;
-		_search_cache.left = next->when;
+		cursor.left = next->when;
 	} else {
 		x                  = start;
-		_search_cache.left = x;
+		cursor.left = x;
 	}
 
 	return true;

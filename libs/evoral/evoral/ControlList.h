@@ -300,6 +300,7 @@ public:
 		SearchCache () : left (std::numeric_limits<Temporal::timepos_t>::max()) {}
 		Temporal::timepos_t left;  /* leftmost x coordinate used when finding "first" */
 		ControlList::const_iterator first;
+		uint64_t revision = 0; // Discard the iterator after an edit, before comparing it.
 	};
 
 	/** @return the list of events */
@@ -318,7 +319,9 @@ public:
 	double unlocked_eval (Temporal::timepos_t const & x) const;
 
 	bool rt_safe_earliest_event_discrete_unlocked (Temporal::timepos_t const & start, Temporal::timepos_t & x, double& y, bool inclusive) const;
+	bool rt_safe_earliest_event_discrete_unlocked (SearchCache& cursor, Temporal::timepos_t const & start, Temporal::timepos_t & x, double& y, bool inclusive) const;
 	bool rt_safe_earliest_event_linear_unlocked (Temporal::timepos_t const & start, Temporal::timepos_t & x, double& y, bool inclusive, Temporal::timecnt_t min_x_delta = Temporal::timecnt_t::max()) const;
+	bool rt_safe_earliest_event_linear_unlocked (SearchCache& cursor, Temporal::timepos_t const & start, Temporal::timepos_t & x, double& y, bool inclusive, Temporal::timecnt_t min_x_delta = Temporal::timecnt_t::max()) const;
 
 	void create_curve();
 	void destroy_curve();
@@ -382,7 +385,7 @@ public:
 	/** Called by unlocked_eval() to handle cases of 3 or more control points. */
 	double multipoint_eval (Temporal::timepos_t const & x) const;
 
-	void build_search_cache_if_necessary (Temporal::timepos_t const & start) const;
+	void build_search_cache_if_necessary (SearchCache& cursor, Temporal::timepos_t const & start) const;
 
 	std::shared_ptr<ControlList> cut_copy_clear (Temporal::timepos_t const &, Temporal::timepos_t const &, int op);
 	bool erase_range_internal (Temporal::timepos_t const & start, Temporal::timepos_t const & end, EventList &);

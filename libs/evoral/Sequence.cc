@@ -149,10 +149,16 @@ Sequence<Time>::const_iterator::const_iterator(const Sequence<Time>&            
 		Temporal::timepos_t xtime (Temporal::BeatTime); /* domain may change */
 		double y;
 		bool ret;
-		if (_force_discrete || i->second->list()->interpolation() == ControlList::Discrete) {
-			ret = i->second->list()->rt_safe_earliest_event_discrete_unlocked (Temporal::timepos_t (t), xtime, y, true);
-		} else {
-			ret = i->second->list()->rt_safe_earliest_event_linear_unlocked(Temporal::timepos_t (t), xtime, y, true);
+		auto list = i->second->list ();
+		ControlList::SearchCache cursor;
+		{
+			PBD::RWLock::ReaderLock guard (list->lock ());
+			cursor.left = Temporal::timepos_t::max (list->time_domain ());
+			if (_force_discrete || list->interpolation() == ControlList::Discrete) {
+				ret = list->rt_safe_earliest_event_discrete_unlocked (cursor, Temporal::timepos_t (t), xtime, y, true);
+			} else {
+				ret = list->rt_safe_earliest_event_linear_unlocked (cursor, Temporal::timepos_t (t), xtime, y, true);
+			}
 		}
 
 		if (!ret) {
@@ -171,7 +177,7 @@ Sequence<Time>::const_iterator::const_iterator(const Sequence<Time>&            
 
 		DEBUG_TRACE (DEBUG::Sequence, string_compose ("Iterator: CC %1 added (%2, %3)\n", i->first.id(), xtime, y));
 
-		const ControlIterator new_iter(i->second->list(), xtime, y);
+		const ControlIterator new_iter (list, xtime, y, cursor);
 		_control_iters.push_back(new_iter);
 
 		// Found a new earliest_control
@@ -298,6 +304,11 @@ template<typename Time>
 void
 Sequence<Time>::const_iterator::set_event()
 {
+	// Copies compare equal until either advances. Do not overwrite another
+	// iterator's current event. The normal single-reader path reuses its buffer.
+	if (_type != NIL && _event.use_count() > 1) {
+		_event = std::make_shared<Event<Time> > (NO_EVENT, Time(), 4, nullptr, true);
+	}
 	switch (_type) {
 	case NOTE_ON:
 		DEBUG_TRACE(DEBUG::Sequence, "iterator = note on\n");
@@ -373,11 +384,15 @@ Sequence<Time>::const_iterator::operator++()
 		break;
 	case CONTROL:
 		// Increment current controller iterator
-		if (_force_discrete || _control_iter->list->interpolation() == ControlList::Discrete) {
-			ret = _control_iter->list->rt_safe_earliest_event_discrete_unlocked (_control_iter->x, x, y, false);
-		} else {
-			ret = _control_iter->list->rt_safe_earliest_event_linear_unlocked (
-				_control_iter->x, x, y, false, Temporal::timecnt_t::from_ticks (time_between_interpolated_controller_outputs.to_ticks()));
+		{
+			auto& it = *_control_iter;
+			PBD::RWLock::ReaderLock guard (it.list->lock ());
+			if (_force_discrete || it.list->interpolation() == ControlList::Discrete) {
+				ret = it.list->rt_safe_earliest_event_discrete_unlocked (it.cursor, it.x, x, y, false);
+			} else {
+				ret = it.list->rt_safe_earliest_event_linear_unlocked (
+					it.cursor, it.x, x, y, false, Temporal::timecnt_t::from_ticks (time_between_interpolated_controller_outputs.to_ticks()));
+			}
 		}
 		assert(!ret || x > _control_iter->x);
 		if (ret) {
@@ -442,6 +457,9 @@ template<typename Time>
 typename Sequence<Time>::const_iterator&
 Sequence<Time>::const_iterator::operator=(const const_iterator& other)
 {
+	if (this == &other) {
+		return *this;
+	}
 	_seq           = other._seq;
 	_event         = other._event;
 	_active_notes  = other._active_notes;
@@ -454,11 +472,9 @@ Sequence<Time>::const_iterator::operator=(const const_iterator& other)
 	_force_discrete = other._force_discrete;
 	_active_patch_change_message = other._active_patch_change_message;
 
-	if (other._lock) {
-		_lock = _seq->read_lock();
-	} else {
-		_lock.reset();
-	}
+	// Keep the same read transaction alive until the last copy is gone.
+	// Re-locking can block behind a pending writer that waits for other.
+	_lock = other._lock;
 
 	if (other._control_iter == other._control_iters.end()) {
 		_control_iter = _control_iters.end();

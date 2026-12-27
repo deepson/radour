@@ -195,3 +195,93 @@ SequenceTest::controlInterpolationTest ()
 		last_value = i->second;
 	}
 }
+
+void
+SequenceTest::independentControlReadersTest ()
+{
+	using namespace Temporal;
+	auto c = seq->control (Parameter (DummyTypeMap::CONTROL, 1, 1), true);
+	CPPUNIT_ASSERT (c);
+	c->list()->fast_simple_add (timepos_t (Time::ticks (0)), 31);
+	c->list()->fast_simple_add (timepos_t (Time::ticks (960)), 44);
+	c->list()->fast_simple_add (timepos_t (Time::ticks (1920)), 53);
+
+	// Reading or copying one region must not consume controller data from
+	// another reader of its source, including independent seeks at tick 0.
+	for (auto law : { ControlList::Discrete, ControlList::Linear }) {
+		c->list()->set_interpolation (law);
+		auto playback = seq->begin (Time (), false);
+		auto fork = seq->begin (Time (), true);
+		auto tail = seq->begin (Time::ticks (960), true);
+		CPPUNIT_ASSERT (playback != seq->end() && fork != seq->end() && tail != seq->end());
+		CPPUNIT_ASSERT_EQUAL (int (31), int (playback->buffer()[2]));
+		CPPUNIT_ASSERT_EQUAL (int (31), int (fork->buffer()[2]));
+		CPPUNIT_ASSERT_EQUAL (int (44), int (tail->buffer()[2]));
+		++fork;
+		CPPUNIT_ASSERT (fork != seq->end());
+		CPPUNIT_ASSERT_EQUAL (int (44), int (fork->buffer()[2]));
+		++playback;
+		CPPUNIT_ASSERT (playback != seq->end());
+		CPPUNIT_ASSERT_EQUAL (law == ControlList::Discrete ? 44 : 32, int (playback->buffer()[2]));
+		for (auto i : { &tail, &fork }) {
+			++(*i);
+			CPPUNIT_ASSERT (*i != seq->end());
+			CPPUNIT_ASSERT_EQUAL (int (53), int ((*i)->buffer()[2]));
+			++(*i);
+			CPPUNIT_ASSERT (*i == seq->end());
+		}
+	}
+}
+
+void
+SequenceTest::copyControlReaderTest ()
+{
+	using namespace Temporal;
+	auto c = seq->control (Parameter (DummyTypeMap::CONTROL, 1, 1), true);
+	CPPUNIT_ASSERT (c);
+	c->list()->fast_simple_add (timepos_t (Time::ticks (0)), 31);
+	c->list()->fast_simple_add (timepos_t (Time::ticks (960)), 44);
+	c->list()->fast_simple_add (timepos_t (Time::ticks (1920)), 53);
+
+	auto source = seq->begin (Time (), true);
+	auto copied (source);
+	MySequence<Time>::const_iterator assigned;
+	assigned = source;
+	CPPUNIT_ASSERT (source == copied && source == assigned);
+	++copied;
+	CPPUNIT_ASSERT (copied != seq->end());
+	CPPUNIT_ASSERT_EQUAL (int (44), int (copied->buffer()[2]));
+	CPPUNIT_ASSERT_EQUAL (int (31), int (source->buffer()[2]));
+	++source;
+	++source;
+	CPPUNIT_ASSERT (source != seq->end());
+	CPPUNIT_ASSERT_EQUAL (int (53), int (source->buffer()[2]));
+	CPPUNIT_ASSERT_EQUAL (int (44), int (copied->buffer()[2]));
+	CPPUNIT_ASSERT_EQUAL (int (31), int (assigned->buffer()[2]));
+	source.invalidate (false);
+	++assigned;
+	CPPUNIT_ASSERT (assigned != seq->end());
+	CPPUNIT_ASSERT_EQUAL (int (44), int (assigned->buffer()[2]));
+}
+
+void
+SequenceTest::editBetweenControlReadsTest ()
+{
+	using namespace Temporal;
+	auto c = seq->control (Parameter (DummyTypeMap::CONTROL, 1, 1), true);
+	CPPUNIT_ASSERT (c);
+	auto list = c->list ();
+	list->fast_simple_add (timepos_t (Time::ticks (0)), 31);
+	list->fast_simple_add (timepos_t (Time::ticks (960)), 44);
+	list->fast_simple_add (timepos_t (Time::ticks (1920)), 53);
+	auto it = seq->begin (Time (), true);
+	CPPUNIT_ASSERT (it != seq->end());
+	CPPUNIT_ASSERT_EQUAL (int (31), int (it->buffer()[2]));
+	list->erase (timepos_t (Time::ticks (960)), 44);
+	++it;
+	CPPUNIT_ASSERT (it != seq->end());
+	CPPUNIT_ASSERT_EQUAL (int (53), int (it->buffer()[2]));
+	list->clear ();
+	++it;
+	CPPUNIT_ASSERT (it == seq->end());
+}

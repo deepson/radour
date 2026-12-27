@@ -51,15 +51,19 @@ template<typename Time> class Event;
  */
 class /*LIBEVORAL_API*/ ControlIterator {
 public:
-	ControlIterator(std::shared_ptr<const ControlList> al, Temporal::timepos_t const & ax, double ay)
+	ControlIterator(std::shared_ptr<const ControlList> al, Temporal::timepos_t const & ax, double ay, ControlList::SearchCache const& acursor)
 		: list(al)
 		, x(ax)
 		, y(ay)
+		, cursor (acursor)
 	{}
 
 	std::shared_ptr<const ControlList> list;
 	Temporal::timepos_t x;
 	double y;
+	// Each read-locked iterator advances independently, even on a linked
+	// region or while another thread writes this model to a new source.
+	ControlList::SearchCache cursor;
 };
 
 
@@ -229,6 +233,7 @@ public:
 	class LIBEVORAL_API const_iterator {
 	public:
 		const_iterator();
+		const_iterator(const const_iterator& other) { *this = other; }
 		const_iterator(const Sequence<Time>&               seq,
 		               Time                                t,
 		               bool                                force_discrete,

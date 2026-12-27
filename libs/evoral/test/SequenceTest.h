@@ -121,6 +121,9 @@ class SequenceTest : public CppUnit::TestFixture
 	CPPUNIT_TEST (preserveEventOrderingTest);
 	CPPUNIT_TEST (iteratorSeekTest);
 	CPPUNIT_TEST (controlInterpolationTest);
+	CPPUNIT_TEST (independentControlReadersTest);
+	CPPUNIT_TEST (copyControlReaderTest);
+	CPPUNIT_TEST (editBetweenControlReadsTest);
 	CPPUNIT_TEST_SUITE_END ();
 
 public:
@@ -151,6 +154,9 @@ public:
 	void preserveEventOrderingTest ();
 	void iteratorSeekTest ();
 	void controlInterpolationTest ();
+	void independentControlReadersTest ();
+	void copyControlReaderTest ();
+	void editBetweenControlReadsTest ();
 
 private:
 	DummyTypeMap*       type_map;
