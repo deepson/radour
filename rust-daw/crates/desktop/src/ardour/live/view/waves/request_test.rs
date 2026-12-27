@@ -355,6 +355,14 @@ fn edits_outside_the_crop_keep_the_trace_but_invalidate_the_wide_view() {
         Grid::crop(-32763, 65536, 3, 11, 330).unwrap(),
         &shape,
     );
+    assert_eq!(pool.submitted, 2); // exact subset, no new job
+    // Cross the old right edge to force a fresh entry into the overview.
+    request(
+        &mut pool,
+        Grid::crop(-32769, 65536, 3, 11, 330).unwrap(),
+        &shape,
+    );
+    assert_eq!(pool.submitted, 3);
     let after = request(&mut pool, wide, &shape);
     assert_eq!(pool.submitted, 4);
     assert_ne!(before[6].rms, after[6].rms);
@@ -372,4 +380,201 @@ fn edits_outside_the_crop_keep_the_trace_but_invalidate_the_wide_view() {
     Arc::make_mut(&mut change.env).points[32760 / 8].1 = 0.25;
     let revised = request(&mut pool, close, &shape);
     assert_eq!(revised[0].lo, trace[0].lo * 0.25);
+}
+
+fn assert_exact(pool: &Pool, expected: &Job) {
+    let entry = &pool.entries[&expected.key];
+    assert_eq!(entry.grid, expected.grid);
+    assert!(entry.preview.is_none());
+    let got = entry.result().unwrap().as_ref().unwrap();
+    let cold = Cache::default().project(expected).unwrap();
+    assert_eq!(got.len(), cold.len());
+    for (a, b) in got.iter().zip(cold.iter()) {
+        assert_eq!((a.lo, a.hi, a.rms), (b.lo, b.hi, b.rms));
+    }
+}
+
+#[::core::prelude::v1::test]
+fn full_queue_keeps_an_aligned_crop_of_the_pending_request() {
+    let (_dir, mut j, _) = tests::file(4099);
+    let (mut pool, rx, tx) = manual_pool();
+    let request = |pool: &mut Pool, grid| {
+        pool.request(&j.key, &j.key, &j.source, (j.rate, None), grid, None);
+    };
+    request(&mut pool, Grid::crop(0, 4096, 3, 4096, 1024).unwrap());
+    // The sole slot is occupied. No new request can be sent during resize.
+    for i in 1..=128 {
+        j.grid = Grid::crop(-4 * i, 4096, 3, 4096 - 8 * i, 1024 - 2 * i as usize).unwrap();
+        request(&mut pool, j.grid);
+    }
+    let job = rx.try_recv().unwrap();
+    eprintln!(
+        "resize 128, deferred={}, cancelled={}, submitted={}",
+        pool.deferred,
+        job.guard.load(Ordering::Relaxed),
+        pool.submitted
+    );
+    assert!(!job.guard.load(Ordering::Relaxed));
+    assert_eq!(pool.deferred, 0);
+    assert_eq!(pool.submitted, 1);
+    assert!(pool.entries[&j.key].result().is_none());
+    finish(job, &tx, &mut pool);
+    assert_exact(&pool, &j);
+
+    // Trim both ends on exact source boundaries, then cut through the last bin.
+    j.grid = Grid::crop(0, 2048, 1027, 2048, 512).unwrap();
+    request(&mut pool, j.grid);
+    assert!(rx.try_recv().is_err());
+    assert_exact(&pool, &j);
+    j.grid = Grid::crop(0, 2047, 1027, 2048, 512).unwrap();
+    request(&mut pool, j.grid);
+    assert!(pool.entries[&j.key].result().is_none());
+    finish(rx.try_recv().unwrap(), &tx, &mut pool);
+    assert_exact(&pool, &j);
+}
+
+#[::core::prelude::v1::test]
+fn pending_trace_can_zoom_out_again_but_cannot_switch_channels() {
+    let (_dir, mut j, _) = tests::file(4099);
+    let (mut pool, rx, tx) = manual_pool();
+    let request = |pool: &mut Pool, j: &Job| {
+        pool.request(
+            &j.key,
+            &j.key,
+            &j.source,
+            (j.rate, j.shape.clone()),
+            j.grid,
+            None,
+        );
+    };
+    j.shape = Some(Arc::new(projection_test::shape(4096)));
+    j.grid = Grid::crop(-200, 4096, 3, 2000, 2000).unwrap();
+    request(&mut pool, &j);
+    let left = rx.try_recv().unwrap();
+    let late = Cache::default().project(&left);
+    for (x, span, width) in [(400, 8, 800), (320, 450, 563), (502, 211, 1700)] {
+        j.grid = Grid::crop(-x, 4096, 3, span, width).unwrap();
+        request(&mut pool, &j);
+        assert!(rx.try_recv().is_err());
+    }
+    assert!(!left.guard.load(Ordering::Relaxed));
+    j.source.channel = 1;
+    request(&mut pool, &j);
+    let right = rx.try_recv().unwrap();
+    assert!(left.guard.load(Ordering::Relaxed));
+    tx.try_send((left.key, left.guard, late)).unwrap();
+    assert!(!pool.poll());
+    assert!(pool.entries[&j.key].result().is_none());
+    j.grid = Grid::crop(-504, 4096, 3, 80, 175).unwrap();
+    request(&mut pool, &j);
+    finish(right, &tx, &mut pool);
+    assert_exact(&pool, &j);
+    // Include both neighbouring samples, even at a non-integral zoom.
+    assert_eq!(j.grid.range(), 503..585);
+    assert_eq!(pool.submitted, 2);
+}
+
+#[::core::prelude::v1::test]
+fn failed_wide_request_retries_only_the_visible_crop() {
+    let (_dir, mut j, _) = tests::file(1027);
+    let (mut pool, rx, tx) = manual_pool();
+    let request = |pool: &mut Pool, grid| {
+        pool.request(&j.key, &j.key, &j.source, (j.rate, None), grid, None);
+    };
+    request(&mut pool, Grid::crop(0, 2048, 3, 2048, 512).unwrap());
+    let wide = rx.try_recv().unwrap();
+    let error = Cache::default().project(&wide);
+    assert!(error.is_err());
+    j.grid = Grid::crop(0, 2048, 3, 1024, 256).unwrap();
+    request(&mut pool, j.grid);
+    assert!(rx.try_recv().is_err());
+    tx.try_send((wide.key, wide.guard, error)).unwrap();
+    assert!(pool.poll());
+    assert!(pool.entries[&j.key].result().is_none());
+    request(&mut pool, j.grid);
+    let crop = rx.try_recv().unwrap();
+    assert_eq!(crop.grid, j.grid);
+    finish(crop, &tx, &mut pool);
+    assert_exact(&pool, &j);
+}
+
+#[::core::prelude::v1::test]
+fn growing_back_rechecks_the_pending_gain_and_trim_rechecks_the_fade_origin() {
+    let (_dir, mut j, _) = tests::file(4099);
+    let (mut pool, rx, tx) = manual_pool();
+    let request = |pool: &mut Pool, j: &Job| {
+        pool.request(
+            &j.key,
+            &j.key,
+            &j.source,
+            (j.rate, j.shape.clone()),
+            j.grid,
+            None,
+        );
+    };
+    let mut shape = projection_test::shape(4096);
+    shape.trim = None;
+    shape.fader = None;
+    shape.in_on = false;
+    j.shape = Some(Arc::new(shape));
+    let wide = Grid::crop(0, 4096, 3, 4096, 1024).unwrap();
+    j.grid = wide;
+    request(&mut pool, &j);
+    let old = rx.try_recv().unwrap();
+    let late = Cache::default().project(&old);
+    let edited = Arc::make_mut(j.shape.as_mut().unwrap());
+    Arc::make_mut(&mut edited.env).points[1].1 = 0.001;
+    j.grid = Grid::crop(-2048, 4096, 3, 1024, 256).unwrap();
+    request(&mut pool, &j);
+    assert!(!old.guard.load(Ordering::Relaxed));
+    j.grid = wide;
+    request(&mut pool, &j);
+    assert!(old.guard.load(Ordering::Relaxed));
+    tx.try_send((old.key, old.guard, late)).unwrap();
+    assert!(!pool.poll());
+    finish(rx.try_recv().unwrap(), &tx, &mut pool);
+    assert_exact(&pool, &j);
+
+    // Keep the very same Arc but move the end of the fade by four frames.
+    let before = pool.entries[&j.key].result().unwrap().as_ref().unwrap()[1022].hi;
+    j.grid = Grid::crop(0, 4092, 3, 4096, 1024).unwrap();
+    request(&mut pool, &j);
+    assert!(pool.entries[&j.key].result().is_none());
+    finish(rx.try_recv().unwrap(), &tx, &mut pool);
+    assert_exact(&pool, &j);
+    assert_ne!(
+        before,
+        pool.entries[&j.key].result().unwrap().as_ref().unwrap()[1022].hi
+    );
+}
+
+#[::core::prelude::v1::test]
+fn trim_preview_never_shows_a_peak_from_the_discarded_sample() {
+    let (_dir, mut j, _) = tests::file(4099);
+    let (mut pool, rx, tx) = manual_pool();
+    j.grid = Grid::crop(0, 4096, 3, 4096, 1024).unwrap();
+    pool.request(&j.key, &j.key, &j.source, (j.rate, None), j.grid, None);
+    finish(rx.try_recv().unwrap(), &tx, &mut pool);
+    let old = pool.entries[&j.key]
+        .result()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .clone();
+    assert_eq!(old[1023].hi, 1.25);
+    let preview = Some((j.grid, old));
+    j.grid = Grid::crop(0, 4095, 3, 4096, 1024).unwrap();
+    let e = pool
+        .request(&j.key, &j.key, &j.source, (j.rate, None), j.grid, preview)
+        .unwrap();
+    assert!(e.result().is_none());
+    let (g, columns) = e.preview.as_ref().unwrap();
+    let shown = g.preview_columns(j.grid);
+    assert_eq!(shown, 0..1023);
+    assert!(columns[shown].iter().all(|c| c.hi < 1.));
+    finish(rx.try_recv().unwrap(), &tx, &mut pool);
+    assert_exact(&pool, &j);
+    let exact = pool.entries[&j.key].result().unwrap().as_ref().unwrap();
+    assert_eq!(exact.len(), 1024);
+    assert!(exact[1023].hi < 1.);
 }

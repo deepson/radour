@@ -16,6 +16,7 @@ struct Bank {
 #[derive(Hash, Eq, PartialEq)]
 struct Key {
     columns: usize,
+    len: usize,
     chain: Vec<usize>,
     height: usize,
     dpi: u32,
@@ -54,31 +55,25 @@ impl Tiles {
         bank.bytes = bytes;
     }
 
-    pub(super) fn get(
-        &self,
-        data: &Arc<[Column]>,
-        h: usize,
-        dpi: f32,
-        style: Style,
-    ) -> Option<Surface> {
-        self.group(data, &[], h, dpi, style)
-    }
     pub(super) fn group(
         &self,
         data: &Arc<[Column]>,
+        range: std::ops::Range<usize>,
         rest: &[Arc<[Column]>],
         h: usize,
         dpi: f32,
         style: Style,
     ) -> Option<Surface> {
-        let w = data.len() + rest.iter().map(|a| a.len()).sum::<usize>();
+        let first = data.get(range)?;
+        let w = first.len() + rest.iter().map(|a| a.len()).sum::<usize>();
         if !(1..=4096).contains(&w) || !(1..=2048).contains(&h) {
             return None;
         }
         let mut bank = self.0.borrow_mut();
         let used = bank.tick;
         let key = Key {
-            columns: data.as_ptr() as usize,
+            columns: first.as_ptr() as usize,
+            len: first.len(),
             chain: rest.iter().map(|a| a.as_ptr() as usize).collect(),
             height: h,
             dpi: dpi.to_bits(),
@@ -98,13 +93,13 @@ impl Tiles {
         }
         let mut joins = Vec::new();
         let bitmap = if rest.is_empty() {
-            bitmap(data, h, dpi, style, &mut joins)
+            bitmap(first, h, dpi, style, &mut joins)
         } else {
             // Same column/gain transfer as one region. Suppress interpolating
             // strokes across cuts, even for abutting clips from one source.
             let mut columns = Vec::with_capacity(w);
             let mut cuts = Vec::with_capacity(rest.len());
-            columns.extend_from_slice(data);
+            columns.extend_from_slice(first);
             for part in rest {
                 cuts.push(columns.len());
                 columns.extend_from_slice(part);
