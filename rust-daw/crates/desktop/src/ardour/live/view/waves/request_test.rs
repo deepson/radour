@@ -15,7 +15,7 @@ fn finish(job: Job, tx: &SyncSender<Answer>, pool: &mut Pool) {
     assert!(pool.poll());
 }
 
-#[test]
+#[::core::prelude::v1::test]
 fn aligned_motion_keeps_in_flight_columns_until_the_exact_reply() {
     let (_dir, j, _) = tests::file(1003);
     let (mut pool, rx, tx) = manual_pool();
@@ -39,7 +39,7 @@ fn aligned_motion_keeps_in_flight_columns_until_the_exact_reply() {
     assert_eq!(rx.try_recv().unwrap().grid, grid(501));
 }
 
-#[test]
+#[::core::prelude::v1::test]
 fn deferred_envelope_edit_hides_the_probe_and_retries_with_the_preview() {
     let (_dir, j, _) = tests::file(1003);
     let (mut pool, rx, tx) = manual_pool();
@@ -117,7 +117,7 @@ fn deferred_envelope_edit_hides_the_probe_and_retries_with_the_preview() {
     assert!(pool.entries[&j.key].preview.is_none());
 }
 
-#[test]
+#[::core::prelude::v1::test]
 fn late_zoom_reply_cannot_replace_the_new_phase_or_drop_its_preview() {
     let (_dir, j, _) = tests::file(1003);
     let (mut pool, rx, tx) = manual_pool();
@@ -145,7 +145,7 @@ fn late_zoom_reply_cannot_replace_the_new_phase_or_drop_its_preview() {
     assert_eq!(e.grid, grid(26));
 }
 
-#[test]
+#[::core::prelude::v1::test]
 fn overview_and_sample_trace_survive_repeated_zoom_on_antiphase_fades() {
     let (_dir, j, samples) = tests::file(2051);
     let shape = Arc::new(projection_test::shape(2048));
@@ -208,7 +208,7 @@ fn overview_and_sample_trace_survive_repeated_zoom_on_antiphase_fades() {
     assert_eq!(pool.overviews.exact, 44);
 }
 
-#[test]
+#[::core::prelude::v1::test]
 fn committing_a_dragged_copy_keeps_both_channels_after_the_source_scrolls_away() {
     let (_dir, mut j, _) = tests::file(1003);
     let (mut pool, rx, tx) = manual_pool();
@@ -299,7 +299,7 @@ fn committing_a_dragged_copy_keeps_both_channels_after_the_source_scrolls_away()
     ));
 }
 
-#[test]
+#[::core::prelude::v1::test]
 fn edits_outside_the_crop_keep_the_trace_but_invalidate_the_wide_view() {
     let (_dir, j, samples) = tests::file(65539);
     let mut shape = projection_test::shape(65536);

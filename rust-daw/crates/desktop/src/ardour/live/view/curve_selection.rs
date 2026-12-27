@@ -242,7 +242,7 @@ impl Live {
 mod tests {
     use super::*;
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn short_ranges_match_native_midpoint_and_leave_neighbours_alone() {
         let a = 51_840_000_000;
         for (width, inside) in [(3, [1, 2]), (4, [2, 3]), (5, [2, 3]), (6, [3, 4])] {
@@ -269,7 +269,7 @@ mod tests {
         }
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn range_rounds_half_samples_and_evaluates_both_edges_before_replacement() {
         let original = [(0, 0.), (512, 1.), (1024, 0.)];
         let mut points = original.to_vec();
@@ -302,7 +302,7 @@ mod tests {
         assert_eq!(step[1], (256, 0.));
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn lift_tracks_the_drawn_lane_height() {
         for h in [fx_lane::H, 190., 768.] {
             let dy = fx_lane::y(0.25, h) - fx_lane::y(0.75, h);
@@ -314,7 +314,7 @@ mod tests {
         assert_eq!(lift_delta(4., fx_lane::H), f64::from(4_f32 / 51.5));
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn overlapping_handles_keep_the_far_edge_at_sample_zoom() {
         let scale = Scale {
             dpi: 2.,
@@ -330,7 +330,7 @@ mod tests {
         assert_eq!(edge(scale, px(94.), (a, b)), None);
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn grab_preserves_subpixel_sample_and_snaps_after_displacement() {
         let scale = Scale {
             dpi: 1.25,

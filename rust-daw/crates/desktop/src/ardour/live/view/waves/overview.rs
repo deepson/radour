@@ -167,7 +167,7 @@ impl Overviews {
     }
 }
 
-#[test]
+#[::core::prelude::v1::test]
 fn eviction_spares_a_recently_reused_overview() {
     let (_dir, mut j, _) = tests::file(103);
     j.grid = Grid::crop(0, 100, 3, 100, 1).unwrap();
