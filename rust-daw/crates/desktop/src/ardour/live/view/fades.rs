@@ -12,12 +12,13 @@ pub(super) fn project(
     clock: u64,
     rate: u32,
 ) {
-    if input {
-        shape.in_on = len > 0;
+    let enabled = if input {
+        &mut shape.in_on
     } else {
-        shape.out_on = len > 0;
-    }
+        &mut shape.out_on
+    };
     if len == 0 {
+        *enabled = false;
         return;
     }
     let edge = usize::from(!input);
@@ -40,6 +41,7 @@ pub(super) fn project(
             *inv = Arc::new(other);
         }
         *curve = Arc::new(next);
+        *enabled = true;
         return;
     }
     let Ok((main, inverse)) = preset(len, kind, input) else {
@@ -54,4 +56,16 @@ pub(super) fn project(
     let other = make(inverse);
     *curve = Arc::new(make(main));
     shape.inverse[edge] = Some(Arc::new(other));
+    *enabled = true;
+}
+
+// Region::trim_to runs AudioRegion::recompute_at_start and
+// recompute_at_end before an optional anchored fade edit. Only the
+// primary curves are shortened here, even when bypassed.
+pub(super) fn trim(shape: &mut clips::Shape, len: i64, clock: u64, rate: u32) {
+    for curve in [&mut shape.fade_in, &mut shape.fade_out] {
+        if curve.len() > len {
+            let _ = resize(Arc::make_mut(curve), len, clock, rate);
+        }
+    }
 }

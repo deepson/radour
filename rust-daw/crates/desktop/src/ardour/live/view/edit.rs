@@ -220,9 +220,15 @@ enum Kind {
     Point(Option<usize>),
     Level(i64, i64),
 }
+// Group lookup is on the paint path for every visible region. Keep
+// playlist order as well: equal layers and copy acceptance depend on it.
+struct Peers {
+    items: Vec<Target>,
+    by_id: HashMap<String, usize>,
+}
 #[derive(Clone)]
 pub(super) struct Target {
-    others: Arc<Vec<Target>>,
+    peers: Option<Arc<Peers>>,
     pub(super) copy: bool,
     fader: bool,
     rate: u32,
@@ -307,6 +313,23 @@ impl Target {
         }
     }
 
+    fn set_peers(&mut self, items: Vec<Target>) {
+        let by_id = items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| (item.id.clone(), i))
+            .collect();
+        self.peers = Some(Arc::new(Peers { items, by_id }));
+    }
+
+    fn peers(&self) -> &[Target] {
+        self.peers.as_ref().map_or(&[], |p| &p.items)
+    }
+
+    fn in_paint_order(&self) -> impl Iterator<Item = &Target> {
+        self.peers().iter().chain(std::iter::once(self))
+    }
+
     fn move_delta(
         &self,
         delta: i64,
@@ -334,6 +357,33 @@ impl Target {
         }
         self.start = at;
         self.copy = copy;
+    }
+
+    fn fade_length(&self, input: bool, t: i64) -> Option<i64> {
+        let other = if input {
+            if self.shape.out_on {
+                self.shape.fade_out.len()
+            } else {
+                0
+            }
+        } else if self.shape.in_on {
+            self.shape.fade_in.len()
+        } else {
+            0
+        };
+        // FadeOutDrag measures from the last sample, not the exclusive end.
+        let n = if input {
+            t - self.start
+        } else {
+            self.end() - 1 - t
+        };
+        // FadeInDrag::finished and FadeOutDrag::finished stop one sample
+        // short of the opposite edge. Zero is an explicit bypass command.
+        let room = self.len - other;
+        if room < 64 {
+            return None;
+        }
+        Some(n.clamp(64, (room - 1).max(64)))
     }
 
     fn physical_width(&self, frames: i64) -> f64 {
@@ -554,6 +604,15 @@ impl Drag {
         let snap = |t| self.magnet.as_ref().map_or(t, |step| step.snap(t, s.scale));
         let t = snap(raw);
         self.command = None;
+        self.note.clear();
+        if raw == first
+            && matches!(
+                self.kind,
+                Kind::Trim(_) | Kind::AnchoredTrim(_) | Kind::Fade(_) | Kind::Slip
+            )
+        {
+            return;
+        }
         if !moved && !matches!(self.kind, Kind::Point(None)) {
             return;
         }
@@ -633,6 +692,9 @@ impl Drag {
                 if let Some((origin, _)) = &mut sh.fader {
                     *origin = a;
                 }
+                if dst.len < s.len {
+                    fades::trim(sh, dst.len, s.clock, s.rate);
+                }
                 if preserve {
                     let len = if left {
                         s.shape.fade_in.len() + s.start - a
@@ -662,21 +724,11 @@ impl Drag {
                 json!({"op":if preserve{"clip.trim_fade"}else{"clip.trim"},"start":a,"end":b})
             }
             Kind::Fade(input) => {
+                let Some(len) = s.fade_length(input, t) else {
+                    self.note = "Недостаточно места для фейда".into();
+                    return;
+                };
                 let sh = Arc::make_mut(&mut dst.shape);
-                let other = if input {
-                    if sh.out_on { sh.fade_out.len() } else { 0 }
-                } else if sh.in_on {
-                    sh.fade_in.len()
-                } else {
-                    0
-                };
-                // FadeOutDrag measures from the last sample, not the exclusive end.
-                let n = if input { t - s.start } else { s.end() - 1 - t };
-                let len = if s.len - other < 64 {
-                    0
-                } else {
-                    n.clamp(64, s.len - other)
-                };
                 let edge = if input { "in" } else { "out" };
                 fades::project(sh, input, len, PRESETS[edit.preset].0, s.clock, s.rate);
                 self.note = format!(
@@ -849,13 +901,13 @@ impl Live {
         };
         if shape.fader
             || !self.edit.selected(&shape.id)
-            || shape.others.len() != self.edit.others.len()
+            || shape.peers().len() != self.edit.others.len()
         {
             return None;
         }
         Some(
             shape
-                .others
+                .peers()
                 .iter()
                 .fold((shape.start, shape.end()), |(a, b), t| {
                     (a.min(t.start), b.max(t.end()))
@@ -901,7 +953,7 @@ impl Live {
                 Some((s.model.start(r) as i64, d.preview.shape.env.clone()));
         }
         Some(Target {
-            others: Arc::default(),
+            peers: None,
             copy: false,
             fader: false,
             rate: s.model.rate,
@@ -1138,7 +1190,7 @@ impl Live {
         // region would shift the trim by up to 1.5 logical pixels.
         let mut anchor = if matches!(
             kind,
-            Kind::Move(_) | Kind::Trim(_) | Kind::AnchoredTrim(_) | Kind::Slip
+            Kind::Move(_) | Kind::Trim(_) | Kind::AnchoredTrim(_) | Kind::Slip | Kind::Fade(_)
         ) {
             sample
         } else {
@@ -1225,6 +1277,16 @@ impl Live {
         if finish && let Some(panel) = d.pending.take() {
             panel.present(self);
             return;
+        }
+        if !d.src.fader
+            && let Some(viewport) = self.last_timeline
+        {
+            // The camera may have panned just before this frame is drawn.
+            // Keep the grab sample fixed while mapping motion in the new view.
+            d.src.scale = Scale {
+                start: self.camera.start,
+                ..viewport
+            };
         }
         d.calculate(&mut self.edit, finish);
         if let Kind::Stretch(fixed_end) = d.kind {
@@ -1348,7 +1410,7 @@ impl Target {
                 return;
             };
             let mut ids = Vec::new();
-            for dst in self.others.iter().chain(std::iter::once(self)) {
+            for dst in self.in_paint_order() {
                 let Some(new) = s.regions.iter().find(|r| {
                     r.track_id == dst.track
                         && r.start == dst.start
@@ -1375,23 +1437,23 @@ impl Target {
         if self.id == id {
             Some(self)
         } else {
-            self.others.iter().find(|r| r.id == id)
+            let peers = self.peers.as_ref()?;
+            Some(&peers.items[*peers.by_id.get(id)?])
         }
     }
     pub(super) fn is_original(&self, id: &str) -> bool {
         self.copy && self.find(id).is_some()
     }
     pub(super) fn project_layer(&self, track: &str, s: &State, visible: &mut Vec<(u32, usize)>) {
-        for item in self.others.iter() {
-            item.project_layer(track, s, visible);
-        }
         if !self.copy {
-            visible.retain(|(_, idx)| s.model.regions[*idx].id != self.id);
+            visible.retain(|(_, idx)| self.find(&s.model.regions[*idx].id).is_none());
         }
-        if self.track == track
-            && let Some(i) = s.region_index.row(&self.id)
-        {
-            visible.push((u32::MAX, i))
+        for item in self.in_paint_order() {
+            if item.track == track
+                && let Some(i) = s.region_index.row(&item.id)
+            {
+                visible.push((u32::MAX, i));
+            }
         }
     }
     pub(super) fn start(&self) -> i64 {
@@ -2854,7 +2916,7 @@ impl Live {
             d.preview.clone()
         } else {
             Target {
-                others: Arc::default(),
+                peers: None,
                 copy: false,
                 fader: true,
                 rate: s.model.rate,
@@ -3072,7 +3134,7 @@ fn overlap(s: &State, track: &str, shape: &clips::Shape, start: i64, len: i64) -
 
 #[cfg(test)]
 mod grip_tests {
-    use super::{Arc, Bounds, Edges, Kind, Mode, Scale, Target, clips, point, px, size};
+    use super::{Arc, Bounds, Edges, Kind, Mode, Scale, Target, clips, fades, point, px, size};
 
     pub(super) fn target(dpi: f32, len: i64, fade: i64) -> Target {
         let curve = |n| {
@@ -3084,7 +3146,7 @@ mod grip_tests {
             })
         };
         Target {
-            others: Arc::default(),
+            peers: None,
             copy: false,
             fader: false,
             rate: 48_000,
@@ -3276,5 +3338,81 @@ mod grip_tests {
         assert_eq!(t.shape.sync, Some(11_007));
         assert!(t.shape.fader.is_none());
         assert_eq!(original.sync, None);
+    }
+
+    #[test]
+    fn peers_keep_layer_order_and_distinguish_copies_from_neighbours() {
+        let mut focus = target(1., 10_000, 64);
+        let mut top = focus.clone();
+        let mut lower = focus.clone();
+        lower.id = "z".into();
+        top.id = "a".into();
+        focus.set_peers(vec![lower, top]);
+        assert_eq!(
+            focus
+                .in_paint_order()
+                .map(|r| r.id.as_str())
+                .collect::<Vec<_>>(),
+            ["z", "a", "region"]
+        );
+        assert_eq!(focus.find("a").unwrap().id, "a");
+        assert!(!focus.is_original("a"));
+        focus.copy = true;
+        assert!(focus.is_original("z"));
+        assert!(focus.is_original("region"));
+        assert!(!focus.is_original("neighbour"));
+        assert!(focus.find("neighbour").is_none());
+    }
+
+    #[test]
+    fn drag_fades_keep_the_last_sample_and_never_switch_off_for_lack_of_space() {
+        let t = target(1., 1000, 100);
+        assert_eq!(t.fade_length(true, t.start + 200), Some(200));
+        assert_eq!(t.fade_length(false, t.end() - 200), Some(199));
+        assert_eq!(t.fade_length(true, t.end()), Some(899));
+        assert_eq!(t.fade_length(false, t.start), Some(899));
+        assert_eq!(target(2., 128, 64).fade_length(true, 10_099), Some(64));
+        let tiny = target(2., 127, 64);
+        assert_eq!(tiny.fade_length(false, 10_033), None);
+        assert_eq!(tiny.fade_length(true, 10_094), None);
+    }
+
+    #[test]
+    fn rejected_inverse_or_preset_keeps_bypassed_fades_unchanged() {
+        let mut t = target(1., 1000, 100);
+        let sh = Arc::make_mut(&mut t.shape);
+        sh.in_on = false;
+        sh.out_on = false;
+        let mut broken = (*sh.fade_in).clone();
+        broken.points.clear();
+        sh.inverse[0] = Some(Arc::new(broken));
+        let before = sh.clone();
+        fades::project(sh, true, 250, "keep", t.clock, t.rate);
+        assert_eq!(*sh, before);
+        fades::project(sh, false, 250, "invalid", t.clock, t.rate);
+        assert_eq!(*sh, before);
+    }
+
+    #[test]
+    fn short_trim_resizes_only_overlong_primary_curves_before_anchoring() {
+        let t = target(2., 2000, 1000);
+        let mut sh = (*t.shape).clone();
+        sh.in_on = false;
+        sh.inverse[0] = Some(sh.fade_in.clone());
+        fades::project(&mut sh, false, 250, "linear", t.clock, t.rate);
+        let exit = sh.fade_out.clone();
+        fades::trim(&mut sh, 400, t.clock, t.rate);
+        assert_eq!(sh.fade_in.len(), 400);
+        assert!(!sh.in_on);
+        assert_eq!(sh.inverse[0].as_ref().unwrap().len(), 1000);
+        assert!(Arc::ptr_eq(&sh.fade_out, &exit));
+        fades::project(&mut sh, true, 127, "keep", t.clock, t.rate);
+        assert!(sh.in_on);
+        assert_eq!(sh.fade_in.len(), 127);
+        assert_eq!(sh.inverse[0].as_ref().unwrap().len(), 127);
+        assert_eq!(t.shape.fade_in.len(), 1000);
+        fades::project(&mut sh, true, 0, "keep", t.clock, t.rate);
+        assert!(!sh.in_on);
+        assert_eq!(sh.fade_in.len(), 127);
     }
 }

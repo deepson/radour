@@ -282,6 +282,9 @@ pub(super) struct Drag {
     height: f32,
     start: i64,
     len: i64,
+    origin: Point<Pixels>,
+    press: i64,
+    stroke_start: Option<(i64, f64)>,
     at: Point<Pixels>,
     hit: Option<usize>,
     axis: rulers::points::Axis,
@@ -372,6 +375,9 @@ impl Live {
             height,
             start,
             len,
+            origin: e.position,
+            press: scale.time(e.position.x),
+            stroke_start: None,
             at: e.position,
             hit,
             axis: rulers::points::Axis::new(e, self.views.current.lock_time),
@@ -418,19 +424,61 @@ impl Line {
     }
 }
 impl Drag {
+    fn point_limits(&self, i: usize) -> Option<(i64, i64)> {
+        let points = &self.src.points;
+        let prior = points[i].0;
+        if prior == 0 || prior == self.len || self.axis == rulers::points::Axis::Level {
+            return None;
+        }
+        let a = i.checked_sub(1).map_or(0, |j| points[j].0 + 1);
+        let b = points.get(i + 1).map_or(self.len, |p| p.0 - 1);
+        (a < b).then_some((a, b))
+    }
+
+    fn point_sample(&self, i: usize, magnet: Option<rulers::Magnet>) -> i64 {
+        let prior = self.src.points[i].0;
+        let Some((a, b)) = self.point_limits(i) else {
+            return prior;
+        };
+        let frame = self
+            .scale
+            .drag_curve_sample(self.start + prior, self.press, self.at.x, magnet);
+        (frame - self.start).clamp(a, b)
+    }
+
+    pub(super) fn edge_pointer(&self) -> Option<Point<Pixels>> {
+        (self.range.is_none()
+            && self.axis != rulers::points::Axis::Level
+            && f32::from(self.at.x - self.origin.x).abs() >= 1.5
+            && self.hit.is_none_or(|i| self.point_limits(i).is_some()))
+        .then_some(self.at)
+    }
+
+    pub(super) fn pan(&mut self, start: i64) {
+        self.scale.start = start;
+    }
+
     pub(super) fn drag(&mut self, v: &mut Live, at: Point<Pixels>, finish: bool) {
         let Some(s) = v.state.as_ref() else { return };
         if s.snap.version.revision != self.revision {
             return;
         }
         let rate = s.model.rate;
-        let dx = f32::from(at.x - self.at.x);
-        let dy = f32::from(at.y - self.at.y);
-        let moved = dx.abs() >= 1.5 || dy.abs() >= 1.5;
-        let snap = |x: Pixels| {
-            (v.snap_pointer(self.scale, x, self.bypass) - self.start).clamp(0, self.len)
+        self.at = at;
+        let dx = f32::from(at.x - self.origin.x);
+        let dy = f32::from(at.y - self.origin.y);
+        let moved =
+            dx.abs() >= 1.5 || dy.abs() >= 1.5 || self.scale.time(self.origin.x) != self.press;
+        let p = if let Some(i) = self.hit {
+            if !moved {
+                self.preview = self.src.clone();
+                return;
+            }
+            self.axis.motion(dx, dy);
+            self.point_sample(i, v.views.current.timing.magnet(s, self.bypass, &v.anchors))
+        } else {
+            (v.snap_pointer(self.scale, at.x, self.bypass) - self.start).clamp(0, self.len)
         };
-        let mut p = snap(at.x);
         let force = |value: f64| {
             if self.src.toggle {
                 value.round()
@@ -443,26 +491,7 @@ impl Drag {
         let mut points = old.clone();
         let change;
         if let Some(i) = self.hit {
-            if !moved {
-                return;
-            }
-            self.axis.motion(dx, dy);
             let (prior, value) = old[i];
-            p = if prior == 0
-                || prior == self.len
-                || dx == 0.
-                || self.axis == rulers::points::Axis::Level
-            {
-                prior
-            } else {
-                let a = i.checked_sub(1).map_or(0, |j| old[j].0 + 1);
-                let b = old.get(i + 1).map_or(self.len, |p| p.0 - 1);
-                let magnet = v.views.current.timing.magnet(s, self.bypass, &v.anchors);
-                let frame =
-                    self.scale
-                        .drag_curve_sample(self.start + prior, self.at.x, at.x, magnet);
-                (frame - self.start).clamp(a, b)
-            };
             u = force(self.axis.level(value, dy, (self.height - 2.).max(1.)));
             points[i] = (p, u);
             change = json!({"op":"clip.fx_curve_point","from":prior,"at":p,"value":u});
@@ -479,12 +508,10 @@ impl Drag {
             );
             change = json!({"op":"clip.fx_curve_range","start":a,"end":b,"value":u,"ramp_ms":ms});
         } else {
-            let from = (moved || self.stroke.len() > 1).then(|| {
-                (
-                    snap(self.at.x),
-                    force(unit(self.height, f32::from(self.at.y) - self.top)),
-                )
-            });
+            // begin_region_line calls drag on mouse-down. Keep that snapped
+            // knot even when scrolling or reversing a straight stroke.
+            let start = *self.stroke_start.get_or_insert((p, u));
+            let from = (moved || self.stroke.len() > 1).then_some(start);
             change = self.src.draw(
                 &mut points,
                 &mut self.stroke,
@@ -580,5 +607,91 @@ mod tests {
             assert_eq!(unit(h, -4.), 1.);
             assert_eq!(unit(h, h + 1.), 0.);
         }
+    }
+
+    #[test]
+    fn pan_keeps_point_offset_and_stroke_start_without_moving_fixed_controls() {
+        use super::{Arc, Drag, Scale, point, px, rulers::points::Axis};
+        let line = Arc::new(Line {
+            region: "r".into(),
+            slot: "s".into(),
+            name: "test".into(),
+            port: 1,
+            play: true,
+            step: false,
+            toggle: false,
+            base: 0.,
+            points: vec![
+                (0, 0.),
+                (1001, 0.5),
+                (1800, 0.),
+                (1801, 0.),
+                (1802, 0.),
+                (2000, 1.),
+            ],
+        });
+        let scale = Scale {
+            dpi: 2.,
+            start: 51_840_000_000,
+            span: 2000,
+            width: 100.,
+            left: 80.,
+        };
+        let origin = point(px(131.), px(20.));
+        let mut drag = Drag {
+            src: line.clone(),
+            preview: line,
+            revision: 1,
+            scale,
+            top: 0.,
+            height: 40.,
+            start: scale.start,
+            len: 2000,
+            origin,
+            press: scale.time(origin.x),
+            stroke_start: Some((1000, 0.75)),
+            at: origin,
+            hit: Some(1),
+            axis: Axis::Both,
+            stroke: stroke::Stroke::new(false),
+            held: false,
+            range: None,
+            bypass: false,
+        };
+        assert!(drag.edge_pointer().is_none());
+        drag.at.y = px(30.);
+        assert!(drag.edge_pointer().is_none());
+        drag.at.x = px(184.);
+        assert_eq!(drag.edge_pointer(), Some(drag.at));
+        drag.axis = Axis::Level;
+        assert!(drag.edge_pointer().is_none());
+        drag.axis = Axis::Both;
+        for i in [0, 3, 5] {
+            drag.hit = Some(i);
+            assert!(drag.edge_pointer().is_none());
+        }
+        drag.hit = None;
+        drag.range = Some((10, 100));
+        assert!(drag.edge_pointer().is_none());
+        drag.range = None;
+        assert_eq!(drag.edge_pointer(), Some(drag.at));
+        drag.pan(scale.start + 41);
+        let start = drag.stroke_start.unwrap();
+        assert_eq!(start, (1000, 0.75));
+        assert!(drag.stroke.push(start, (1041, 0.5)));
+        let mut points = Vec::new();
+        drag.stroke.preview(&mut points, drag.len, 64, |_| 0.);
+        assert!(points.contains(&start));
+        assert!(points.contains(&(1041, 0.5)));
+        drag.hit = Some(1);
+        drag.at = origin;
+        assert_eq!(drag.point_sample(1, None), 1042);
+        drag.pan(scale.start - 12);
+        assert_eq!(drag.point_sample(1, None), 989);
+        drag.pan(scale.start + 1000);
+        assert_eq!(drag.point_sample(1, None), 1799);
+        assert_eq!(drag.point_sample(3, None), 1801);
+        assert_eq!(drag.point_sample(0, None), 0);
+        assert_eq!(drag.point_sample(5, None), 2000);
     }
 }
