@@ -6,6 +6,7 @@ use daw_control::engine::{Clip, MusicNote};
 mod channels;
 mod lanes;
 mod note_list;
+mod sequence;
 mod step_entry;
 mod tools;
 use note_edit::GridPos;
@@ -34,6 +35,7 @@ pub(super) struct Roll {
     tools: tools::Tools,
     pending: Option<tools::Pending>,
     entry: Option<step_entry::Entry>,
+    seq: sequence::Sequence,
     pub(super) enabled: bool,
     clip: usize,
     page: i64,
@@ -53,6 +55,7 @@ impl Default for Roll {
             tools: Default::default(),
             pending: None,
             entry: None,
+            seq: Default::default(),
             enabled: true,
             clip: 0,
             page: 0,
@@ -545,6 +548,7 @@ impl Live {
         }
         top = top
             .child(div().flex_1())
+            .child(self.sequence_button(cx, base))
             .child(self.step_button(cx, c, base, at))
             .child(label("Сетка", MUTED))
             .child(btn(
@@ -579,6 +583,9 @@ impl Live {
                 .child(btn(cx, "higher", "+8va", false, |v, _, _| {
                     v.roll.bottom = (v.roll.bottom + 12).min(103)
                 }));
+        }
+        if self.roll.seq.open {
+            return self.sequence_view(cx, s, c, top, linked);
         }
         let mut ruler = row()
             .h(px(27.))

@@ -72,6 +72,8 @@ impl Surface {
                 json!({"type":"array","minItems":min,"maxItems":1024,"uniqueItems":true,
                 "items":{"type":"array","minItems":6,"maxItems":6,"items":int(0,1000000000)}})
             };
+            let pattern = json!({"type":"array","maxItems":8,
+                "items":{"type":"array","minItems":52,"maxItems":52,"items":int(0,1920)}});
             let zone = json!({"type":"string","enum":["lower","upper"]});
             let quantize = json!({"clip":id,"before":chord(1),"start":{"type":"boolean"},"end":{"type":"boolean"},"start_grid":int(1,1920),"end_grid":int(1,1920),"threshold":int(-1920,1920),"strength":int(0,100),"swing":int(-250,250)});
             let mut mpe_quantize = quantize.clone();
@@ -208,6 +210,16 @@ impl Surface {
                     "music.mpe",
                     "Edit MPE voices as one undoable operation. Like music.notes but include pitch bend, channel pressure, CC74 and matching poly pressure in [start,end). Preserve release, retime points in proportion to length. Lower zone excludes channel 0, upper excludes 15. Use empty before for insert, empty after for remove. No RPN sent. Reject ambiguous voices and existing destination events.",
                     json!({"clip":id,"zone":zone,"mode":{"type":"string","enum":["change","copy","remove","insert"]},"before":chord(0),"after":chord(0)}),
+                ),
+                (
+                    "music.pattern_store",
+                    "Save or clear one session pattern bank (0..7). Supply the exact current music.snapshot.patterns[bank] as before. Each of up to 8 rows is [key,channel,size,step,v0,g0,a0,...,v15,g15,a15]. Key 0..127, channel 0..15, cycle size 1..16, step in ticks (120/240/480/960/1920). Cell velocity 0..127 (0 rest), gate 1..100 percent, accent 0..127 added to velocity. Short cycles retain hidden cells.",
+                    json!({"bank":int(0,7),"before":pattern,"after":pattern}),
+                ),
+                (
+                    "music.sequence",
+                    "Insert saved patterns as one native MIDI edit. Tick is relative to the clip. Each section is [bank 0..7, span in ticks, repeats 1..256]. Rows loop independently, phase resets each repeat. Up to 1024 notes. Reject collisions and partial tails. Linked clips share these notes. Later bank changes do not affect them.",
+                    json!({"clip":id,"tick":int(0,1000000000),"sections":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"array","minItems":3,"maxItems":3,"items":int(0,1000000000)}}}),
                 ),
                 (
                     "music.notes",
@@ -2353,6 +2365,12 @@ mod live_catalog {
             for (field, spec) in tool.fields.as_object().unwrap() {
                 args[field] = match spec["type"].as_str() {
                     Some("array") if spec["items"]["type"] == "string" => json!(["1"]),
+                    Some("array") if spec["items"]["minItems"] == 52 => {
+                        let mut row = vec![36, 9, 16, 480];
+                        row.extend([90, 75, 0].repeat(16));
+                        json!([row])
+                    }
+                    Some("array") if spec["items"]["minItems"] == 3 => json!([[0, 1920, 1]]),
                     Some("array") if spec["items"]["minItems"] == 6 => {
                         json!([[0, 60, 960, 90, 0, 64]])
                     }
@@ -2381,7 +2399,7 @@ mod live_catalog {
     #[test]
     fn no_remote_arming_and_strict_live_values() {
         let tools = Surface::Live.catalog();
-        assert_eq!(tools.len(), 400);
+        assert_eq!(tools.len(), 402);
         let bits = json!({"type":"integer","enum":[16,24,32]});
         assert!(Tool::valid_field(&bits, &json!(24)));
         for invalid in [json!(17), json!("24"), json!(24.5)] {
@@ -2415,6 +2433,29 @@ mod live_catalog {
                 .is_ok()
         );
         assert!(chase.validate(&json!({"route":"42","enabled":1})).is_err());
+        let store = get("music.pattern_store");
+        let mut lane = vec![36, 9, 16, 480];
+        lane.extend([0, 75, 0].repeat(16));
+        assert!(
+            store
+                .validate(&json!({"bank":7,"before":[],"after":[lane]}))
+                .is_ok()
+        );
+        lane.pop();
+        assert!(
+            store
+                .validate(&json!({"bank":7,"before":[],"after":[lane]}))
+                .is_err()
+        );
+        let seq = get("music.sequence");
+        assert!(
+            seq.validate(&json!({"clip":"42","tick":0,"sections":[[0,28800,1],[1,1920,2]]}))
+                .is_ok()
+        );
+        assert!(
+            seq.validate(&json!({"clip":"42","tick":0,"sections":[[0,28800]]}))
+                .is_err()
+        );
         let entry = get("workspace.step_entry");
         let mut settings = json!({"clip":"42","action":"configure","tick":0,
             "denominator":8,"shape":"triplet","chord":false});
