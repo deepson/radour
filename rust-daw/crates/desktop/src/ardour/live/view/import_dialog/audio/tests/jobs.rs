@@ -92,11 +92,11 @@ fn midi_results_follow_a_request_not_just_the_path() {
     }
     assert_eq!(previous.upgrade().unwrap(), first);
     assert!(!Arc::ptr_eq(&previous.upgrade().unwrap(), &first));
-    d.finish_midi(Some((first, "stale".into())));
+    d.finish_midi(Some((first, Err("stale".into()))));
     assert!(d.summary.is_empty());
     drop(permit);
     let latest = d.plan_midi().unwrap().upgrade().unwrap();
-    d.finish_midi(Some((latest, "fresh".into())));
+    d.finish_midi(Some((latest, Err("fresh".into()))));
     assert_eq!(d.summary, "fresh");
     assert!(d.plan_midi().is_none());
     d.replace(paths, false);
@@ -106,4 +106,65 @@ fn midi_results_follow_a_request_not_just_the_path() {
     drop(d);
     assert!(pending.upgrade().is_none());
     assert!(MIDI.claim().is_some());
+}
+
+#[test]
+fn midi_previews_keep_only_marked_files_and_detect_an_identical_replacement() {
+    use crate::ardour::live::import_audio::midi_info;
+    use std::fs;
+    // Format 0, one controller event on channel 3, then end of track.
+    let bytes = b"MThd\0\0\0\x06\0\0\0\x01\x01\xe0MTrk\0\0\0\x08\0\xb2\x07\x40\x7f\xff\x2f\0";
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = (0..18)
+        .map(|i| tmp.path().join(format!("{i:02}.mid")))
+        .collect::<Vec<_>>();
+    for file in &paths {
+        fs::write(file, bytes).unwrap();
+    }
+    let mut d = dialog();
+    d.replace(paths.clone(), false);
+    let mut previous = Weak::new();
+    for i in 0..18 {
+        if i < 16 {
+            d.mark(i);
+        } else {
+            d.cursor = i;
+        }
+        let request = d.plan_midi().unwrap().upgrade().unwrap();
+        let info = midi_info(&request).unwrap();
+        d.finish_midi(Some((request, Ok(info))));
+        assert!(d.summary.contains("Каналы 3"));
+        assert_eq!(d.midi_views.len(), (i + 1).min(17));
+        if i == 16 {
+            previous = Arc::downgrade(d.midi_views.last().unwrap());
+        }
+    }
+    assert!(previous.upgrade().is_none());
+    for i in 0..512 {
+        d.cursor = i % 16;
+        assert!(d.plan_midi().is_none(), "reparsed an already checked file");
+        assert!(d.summary.contains("480 PPQN"));
+    }
+    let selected = d.chosen_midi(&d.selected_paths());
+    assert_eq!(selected.len(), 16);
+    assert!(selected.iter().all(|p| p.check().is_ok()));
+    let other = tmp.path().join("replacement.mid");
+    fs::write(&other, bytes).unwrap();
+    fs::rename(&other, &paths[2]).unwrap();
+    assert_eq!(selected.iter().filter(|p| p.check().is_err()).count(), 1);
+    let old = Arc::downgrade(&selected[2]);
+    drop(selected);
+    d.mark(2);
+    assert!(old.upgrade().is_none());
+    let request = d.plan_midi().unwrap().upgrade().unwrap();
+    d.finish_midi(Some((request, Ok(midi_info(&paths[2]).unwrap()))));
+    d.mark(2);
+    let selected = d.chosen_midi(&d.selected_paths());
+    assert_eq!(selected.len(), 16);
+    assert!(selected.iter().all(|p| p.check().is_ok()));
+    let held = Arc::downgrade(&selected[0]);
+    drop(d);
+    assert!(held.upgrade().is_some());
+    drop(selected);
+    assert!(held.upgrade().is_none());
 }
