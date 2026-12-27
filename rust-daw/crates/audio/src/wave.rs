@@ -10,6 +10,8 @@ use std::io::{self, Read, Seek, SeekFrom};
 
 mod aiff;
 mod caf;
+#[cfg(target_os = "linux")]
+pub mod delivery;
 #[cfg(unix)]
 pub mod flac;
 pub mod resample;
