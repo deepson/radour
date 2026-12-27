@@ -16,6 +16,8 @@ pub mod delivery;
 pub mod flac;
 pub mod resample;
 mod riff;
+#[cfg(target_os = "linux")]
+pub mod streams;
 pub mod writer;
 
 const MAX_CHUNKS: usize = 4096;
