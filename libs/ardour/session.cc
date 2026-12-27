@@ -2362,6 +2362,53 @@ Session::step_back_from_record ()
 }
 
 void
+Session::notify_record_enabled_at_rest ()
+{
+	send_immediate_mmc (MIDI::MachineControlCommand (MIDI::MachineControl::cmdRecordPause));
+	RecordStateChanged (); /* EMIT SIGNAL */
+}
+
+bool
+Session::try_enable_record_with_pending ()
+{
+	return enable_record_with_pending (std::nullopt);
+}
+
+bool
+Session::enable_record_with_pending (std::optional<samplecnt_t> trim)
+{
+	if (_engine.in_process_thread ()) {
+		return false;
+	}
+
+	auto const ready = [this, trim] {
+		return !_suspend_save.load () && !_saving_state.load () && writable () && !cannot_save () &&
+		       !config.get_external_sync () && transport_stopped () && !global_locate_pending () &&
+		       _transport_fsm->transport_speed () == 0 && record_status () == Disabled &&
+		       have_rec_enabled_track () && record_enabling_legal () && !_step_editors &&
+		       (!trim || (!config.get_punch_in () && !config.get_punch_out ())) && !rec_enabled_triggerbox ();
+	};
+
+	// Track arms and sources already exist. Keep session record disabled
+	// throughout the save, including its callbacks. A deferred save (+1)
+	// is not a published checkpoint. Recheck before committing the arm.
+	if (!ready () || save_state ("", true) != 0 || !ready ()) {
+		return false;
+	}
+	RecordState expected = Disabled;
+	if (!_record_status.compare_exchange_strong (expected, Enabled)) {
+		return false;
+	}
+	if (trim) {
+		_preroll_record_trim_len = *trim;
+	}
+	_transport_fsm->request_rearm (true);
+	notify_record_enabled_at_rest ();
+	set_dirty ();
+	return true;
+}
+
+void
 Session::maybe_enable_record (bool rt_context)
 {
 	if (_step_editors > 0) {
@@ -2390,8 +2437,7 @@ Session::maybe_enable_record (bool rt_context)
 			enable_record ();
 		}
 	} else {
-		send_immediate_mmc (MIDI::MachineControlCommand (MIDI::MachineControl::cmdRecordPause));
-		RecordStateChanged (); /* EMIT SIGNAL */
+		notify_record_enabled_at_rest ();
 	}
 
 	set_dirty();

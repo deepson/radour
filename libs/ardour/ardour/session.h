@@ -420,6 +420,10 @@ public:
 
 	bool record_enabling_legal () const;
 	void maybe_enable_record (bool rt_context = false);
+	/** Control thread only, with tracks already armed and transport stopped.
+	 * Require a synchronous pending save before enabling session record.
+	 * On false do not request roll or retry via maybe_enable_record(). */
+	[[nodiscard]] bool try_enable_record_with_pending ();
 	void disable_record (bool rt_context, bool force = false);
 	void step_back_from_record ();
 
@@ -1196,6 +1200,10 @@ public:
 
 	void request_preroll_record_trim (samplepos_t start, samplecnt_t preroll);
 	void request_count_in_record ();
+	/** As try_enable_record_with_pending(), also request transport on success.
+	 * Preroll requires both punch modes off. Transport starts asynchronously. */
+	[[nodiscard]] bool try_preroll_record_trim_with_pending (samplepos_t start, samplecnt_t preroll);
+	[[nodiscard]] bool try_count_in_record_with_pending ();
 
 	samplecnt_t preroll_record_trim_len () const { return _preroll_record_trim_len; }
 
@@ -1792,6 +1800,8 @@ private:
 	int  midi_read (MIDI::Port *);
 
 	void enable_record ();
+	bool enable_record_with_pending (std::optional<samplecnt_t> trim);
+	void notify_record_enabled_at_rest ();
 
 	void increment_transport_position (samplecnt_t val) {
 		if (max_samplepos - val < _transport_sample) {
@@ -2299,6 +2309,8 @@ private:
 	Temporal::Range _object_selection;
 
 	void unset_preroll_record_trim ();
+	void start_preroll_record_trim (samplepos_t rec_in, samplepos_t pos);
+	void start_count_in_record ();
 
 	samplecnt_t _preroll_record_trim_len;
 	bool _count_in_once;

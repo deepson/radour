@@ -1042,6 +1042,26 @@ Session::request_preroll_record_trim (samplepos_t rec_in, samplecnt_t preroll)
 	samplepos_t pos = std::max ((samplepos_t)0, rec_in - preroll);
 	_preroll_record_trim_len = rec_in - pos;
 	maybe_enable_record ();
+	start_preroll_record_trim (rec_in, pos);
+}
+
+bool
+Session::try_preroll_record_trim_with_pending (samplepos_t rec_in, samplecnt_t preroll)
+{
+	if (rec_in < 0 || preroll < 0) {
+		return false;
+	}
+	samplepos_t const pos = std::max ((samplepos_t)0, rec_in - preroll);
+	if (!enable_record_with_pending (rec_in - pos)) {
+		return false;
+	}
+	start_preroll_record_trim (rec_in, pos);
+	return true;
+}
+
+void
+Session::start_preroll_record_trim (samplepos_t rec_in, samplepos_t pos)
+{
 	request_locate (pos, false, MustRoll);
 	set_requested_return_sample (rec_in);
 
@@ -1062,6 +1082,22 @@ Session::request_count_in_record ()
 		return;
 	}
 	maybe_enable_record ();
+	start_count_in_record ();
+}
+
+bool
+Session::try_count_in_record_with_pending ()
+{
+	if (!try_enable_record_with_pending ()) {
+		return false;
+	}
+	start_count_in_record ();
+	return true;
+}
+
+void
+Session::start_count_in_record ()
+{
 	_count_in_once = true;
 	request_transport_speed(_transport_fsm->default_speed());
 	request_roll ();
