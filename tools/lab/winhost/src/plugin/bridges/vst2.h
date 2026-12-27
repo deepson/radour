@@ -136,6 +136,18 @@ class Vst2PluginBridge : PluginBridge<Vst2Sockets<std::jthread>> {
     AEffect plugin_;
     dawlab::ClientHealth health_{config_.group, info_.normalize_wine_prefix().string()};
     dawlab::Budget budget_;
+    // Parameter reads during construction and chunk restoration do not
+    // have a running audio period to protect. Never extend an automation
+    // call from another thread or any call after the first DSP callback.
+    const std::thread::id loader_thread_ = std::this_thread::get_id();
+    std::atomic<bool> loading_{true};
+    int64_t parameter_ns() const noexcept {
+        const auto period = budget_.audio_ns();
+        return loading_.load(std::memory_order_relaxed) &&
+                       std::this_thread::get_id() == loader_thread_
+                   ? std::max<int64_t>(period, 19200000)
+                   : period;
+    }
     int64_t pending_until_ = 0;
     bool pending_ack_ = false; // DSP thread only, no outstanding SHM writes allowed
     std::unique_ptr<std::atomic<float>[]> parameters_;

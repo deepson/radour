@@ -16,3 +16,5 @@ and native Gain. No third-party SDK archive or Wine binary is included.
 Radour 0.3 host work, HOST-05/06/14/15. Native VST2/VST3 clients distinguish
 late playback replies from skipped DSP calls and use the transport recording
 flag to preserve the capture deadline. No wire or Wine scheduler changes.
+The VST2 loader also distinguishes initial parameter and chunk setup from
+real-time automation, only on the creating thread before the first block.
