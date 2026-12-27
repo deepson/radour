@@ -14,6 +14,10 @@ fn sample(i: usize) -> i16 {
 }
 
 fn fixture(block: usize, frames: usize) -> File {
+    fixture_from(block, frames, 0)
+}
+
+fn fixture_from(block: usize, frames: usize, shift: usize) -> File {
     let dir = tempfile::tempdir().unwrap();
     let raw = dir.path().join("signal.raw");
     let path = dir.path().join("signal.flac");
@@ -27,7 +31,7 @@ fn fixture(block: usize, frames: usize) -> File {
             .iter_mut()
             .enumerate()
         {
-            pair.copy_from_slice(&sample(at * 2 + i).to_le_bytes());
+            pair.copy_from_slice(&sample(at * 2 + i + shift).to_le_bytes());
         }
         input.write_all(&buffer[..n * 4]).unwrap();
     }
@@ -180,6 +184,18 @@ fn damaged_packet_does_not_skip_audio_or_deliver_partial_output() {
     let mut out = vec![123.; frames * 2];
     assert!(reader.read_interleaved(0, &mut out).is_err());
     assert!(out.iter().all(|x| *x == 123.));
+    // Find the corrupted block without assuming a particular compression
+    // ratio. Reuse the preceding good packet for a request spanning both.
+    let bad = (0..frames as u64)
+        .step_by(1024)
+        .find(|&at| reader.read_channel(0, at, &mut [0.]).is_err())
+        .expect("lost packet");
+    assert!(bad >= 1024);
+    reader.read_channel(1, bad - 32, &mut [0.; 16]).unwrap();
+    assert!(reader.read_interleaved(bad - 1, &mut out[..4]).is_err());
+    assert_eq!(&out[..4], &[123.; 4]);
+    assert!(reader.read_channel(0, bad + 10, &mut out[..1]).is_err());
+    assert_eq!(out[0], 123.);
     reader.read_channel(1, 0, &mut out[..32]).unwrap();
     for (i, s) in out[..32].iter().enumerate() {
         assert_eq!(*s, expected(i * 2 + 1));
@@ -337,5 +353,43 @@ fn catalog_preview_and_zoom_in_large_final_flac_packets() {
             at = c.range.end;
         }
         assert_eq!(at, range.end);
+    }
+}
+
+#[test]
+fn short_gapped_reads_keep_each_opened_flac_when_the_path_is_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clip.flac");
+    let replacement = dir.path().join("replacement.flac");
+    let frames = 8192 + 37;
+    let block = 256;
+    fs::write(&path, bytes(&fixture(block, frames))).unwrap();
+    let mut old = FlacReader::open(&File::open(&path).unwrap()).unwrap();
+    fs::write(&replacement, bytes(&fixture_from(block, frames, 5))).unwrap();
+    fs::rename(&replacement, &path).unwrap();
+    let mut new = FlacReader::open(&File::open(&path).unwrap()).unwrap();
+
+    let mut interleaved = [0.; 2 * 257];
+    let mut single = [0.; 257];
+    for at in (0..frames)
+        .step_by(97)
+        .chain([frames - 1, 0, 257, 255, 0, 511])
+    {
+        let n = [1, 3, 17, 61, 127, 257][at % 6].min(frames - at);
+        for (reader, shift) in [(&mut old, 0), (&mut new, 5)] {
+            reader
+                .read_interleaved(at as u64, &mut interleaved[..2 * n])
+                .unwrap();
+            let ch = at % 2;
+            reader
+                .read_channel(ch as u16, at as u64, &mut single[..n])
+                .unwrap();
+            for (i, &sample) in interleaved[..2 * n].iter().enumerate() {
+                assert_eq!(sample, expected(2 * at + shift + i));
+            }
+            for (i, &sample) in single[..n].iter().enumerate() {
+                assert_eq!(sample, interleaved[2 * i + ch]);
+            }
+        }
     }
 }

@@ -237,7 +237,7 @@ impl Reader {
         let mut target = at;
         loop {
             self.demux = Self::probe(source.stream())?;
-            if target == 0 {
+            if target == 0 || target < source.min_block() {
                 return Ok(0);
             }
             if let Ok(pos) = Self::seek_to(self.demux.as_mut(), target) {
@@ -284,8 +284,12 @@ impl Reader {
             return Err(ErrorKind::InvalidInput.into());
         }
         if self.cached.as_ref().is_none_or(|span| !span.contains(&at)) {
+            // The final FLAC packet may be short. For every other packet
+            // STREAMINFO guarantees at least min_block frames. A gap shorter
+            // than that cannot skip the packet containing our target.
+            let step = self.source.as_ref().map_or(1, Source::min_block).max(1);
             let mut pos = match self.cached.take() {
-                Some(span) if span.end == at => at,
+                Some(span) if at >= span.end && at - span.end < step => span.end,
                 _ => self.seek(at)?,
             };
             loop {
