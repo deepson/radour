@@ -26,6 +26,8 @@ use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
 
+pub(crate) mod levels;
+
 const PAGE: usize = 4096;
 const MAX_SEGMENTS: usize = 1 << 20;
 const MAX_EVENTS: usize = 1 << 20;
@@ -267,7 +269,7 @@ struct TrackReader {
     end: i64,
 }
 
-fn reader(session: &Session, id: &str) -> Result<TrackReader> {
+fn reader(session: &Session, id: &str, isolate: Option<&str>) -> Result<TrackReader> {
     let track = session
         .tracks
         .iter()
@@ -298,7 +300,12 @@ fn reader(session: &Session, id: &str) -> Result<TrackReader> {
         .ok_or("Нет плейлиста")?;
     let mut nodes = list.children().filter(|n| n.has_tag_name("Region"));
     let regions = &session.regions[track.regions.clone()];
-    let channels = regions.first().ok_or("Пустой плейлист")?.channels.len();
+    let channels = regions
+        .iter()
+        .find(|r| isolate.is_none_or(|id| id == r.id))
+        .ok_or("Плейлист пуст или дубль не найден")?
+        .channels
+        .len();
     let mut files = vec![];
     let mut sources = vec![];
     let mut index = HashMap::new();
@@ -309,16 +316,25 @@ fn reader(session: &Session, id: &str) -> Result<TrackReader> {
     let mut budget = MAX_EVENTS;
     for r in regions {
         let n = nodes.next().ok_or("Пропущен регион")?;
-        if attr(n, "id")? != r.id || r.channels.len() != channels {
+        if attr(n, "id")? != r.id {
+            return Err("Изменённый порядок регионов".into());
+        }
+        if isolate.is_some_and(|id| id != r.id) {
+            continue;
+        }
+        if r.channels.len() != channels {
             return Err("Смешанные каналы или изменённый порядок регионов".into());
         }
-        let (span, p) = prepare(n, r, unit, enabled, &mut budget)
+        let (span, mut p) = prepare(n, r, unit, enabled, &mut budget)
             .map_err(|e| format!("Регион {} · {e}", r.id))?;
         end = end.max(
             span.start
                 .checked_add(span.length)
                 .ok_or("Слишком длинная дорожка")?,
         );
+        if isolate.is_some() {
+            p.audible = true;
+        }
         spans.push(span);
         placements.push(p);
         let mut row = vec![];
@@ -363,6 +379,50 @@ fn reader(session: &Session, id: &str) -> Result<TrackReader> {
     })
 }
 
+impl TrackReader {
+    fn blocks(
+        &mut self,
+        (start, end): (i64, i64),
+        mut sink: impl FnMut(&[f32]) -> Result<()>,
+    ) -> Result<()> {
+        if start < 0 || end <= start || end - start > i64::from(u32::MAX) {
+            return Err("Нужен непустой диапазон до 4294967295 отсчётов".into());
+        }
+        let mut channel = vec![0_f32; PAGE];
+        let mut pcm = vec![0_f32; PAGE * self.channels];
+        let mut at = start;
+        while at < end {
+            let n = (end - at).min(PAGE as i64) as usize;
+            let block = &mut pcm[..n * self.channels];
+            for c in 0..self.channels {
+                self.disk
+                    .read(c, at, &mut channel[..n])
+                    .map_err(|e| format!("Ошибка чтения на позиции {at} · {e:?}"))?;
+                for (&value, frame) in channel[..n]
+                    .iter()
+                    .zip(block.chunks_exact_mut(self.channels))
+                {
+                    if !value.is_finite() {
+                        return Err("Недопустимый отсчёт".into());
+                    }
+                    frame[c] = value;
+                }
+            }
+            sink(block)?;
+            at += n as i64;
+        }
+        Ok(())
+    }
+}
+
+fn session_for_audio(path: &Path) -> Result<Session> {
+    let s = Session::open(path)?;
+    if s.recovery {
+        return Err("Сначала восстановите незавершённый дубль в копии сессии".into());
+    }
+    Ok(s)
+}
+
 pub(crate) fn list(path: &Path) -> Result<()> {
     let s = Session::read_session(path, true)?;
     let tracks: Vec<_> = s
@@ -396,7 +456,7 @@ fn verify_inputs(s: &Session, path: &Path, sources: &[SourceVersion]) -> Result<
     Ok(())
 }
 
-pub(crate) fn render(path: &Path, id: &str, out: &Path, range: Option<(i64, i64)>) -> Result<()> {
+fn destination(out: &Path, frames: u64, channels: usize) -> Result<tempfile::NamedTempFile> {
     if !out
         .extension()
         .is_some_and(|x| x.eq_ignore_ascii_case("wav"))
@@ -404,53 +464,48 @@ pub(crate) fn render(path: &Path, id: &str, out: &Path, range: Option<(i64, i64)
     {
         return Err("Выберите новый файл .wav".into());
     }
-    let s = Session::open(path)?;
-    if s.recovery {
-        return Err("Сначала восстановите незавершённый дубль в копии сессии".into());
-    }
-    let mut playlist = reader(&s, id)?;
-    let (start, end) = range.unwrap_or((0, playlist.end));
-    let channels = playlist.channels;
-    if start < 0
-        || end <= start
-        || (end - start) as u64 > (u32::MAX as u64 - 128) / (channels as u64 * 4)
-    {
+    if frames == 0 || frames > (u32::MAX as u64 - 128) / (channels as u64 * 4) {
         return Err("Нужен непустой диапазон в пределах размера WAV".into());
     }
     let dir = out
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-    let mut wav = hound::WavWriter::new(
-        BufWriter::new(temp.as_file_mut()),
+    Ok(tempfile::NamedTempFile::new_in(dir)?)
+}
+
+fn float_writer(
+    file: &mut File,
+    rate: u32,
+    channels: usize,
+) -> Result<hound::WavWriter<BufWriter<&mut File>>> {
+    Ok(hound::WavWriter::new(
+        BufWriter::new(file),
         hound::WavSpec {
             channels: channels.try_into()?,
-            sample_rate: s.rate,
+            sample_rate: rate,
             bits_per_sample: 32,
             sample_format: hound::SampleFormat::Float,
         },
-    )?;
-    let mut buffers = vec![vec![0_f32; PAGE]; channels];
-    let mut at = start;
-    while at < end {
-        let n = (end - at).min(PAGE as i64) as usize;
-        for (c, b) in buffers.iter_mut().enumerate() {
-            playlist
-                .disk
-                .read(c, at, &mut b[..n])
-                .map_err(|e| format!("Ошибка чтения на позиции {at} · {e:?}"))?;
-        }
-        for j in 0..n {
-            for b in &buffers {
-                if !b[j].is_finite() {
-                    return Err("Недопустимый отсчёт".into());
-                }
-                wav.write_sample(b[j])?;
-            }
-        }
-        at += n as i64;
+    )?)
+}
+
+pub(crate) fn render(path: &Path, id: &str, out: &Path, range: Option<(i64, i64)>) -> Result<()> {
+    let s = session_for_audio(path)?;
+    let mut playlist = reader(&s, id, None)?;
+    let (start, end) = range.unwrap_or((0, playlist.end));
+    let channels = playlist.channels;
+    if start < 0 || end <= start {
+        return Err("Нужен непустой диапазон".into());
     }
+    let mut temp = destination(out, (end - start) as u64, channels)?;
+    let mut wav = float_writer(temp.as_file_mut(), s.rate, channels)?;
+    playlist.blocks((start, end), |pcm| {
+        for &sample in pcm {
+            wav.write_sample(sample)?;
+        }
+        Ok(())
+    })?;
     wav.finalize()?;
     temp.as_file().sync_all()?;
     verify_inputs(&s, path, &playlist.sources)?;

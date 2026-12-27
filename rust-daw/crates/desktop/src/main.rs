@@ -24,6 +24,9 @@ const USAGE: &str = "Radour · Rust / GPUI
   daw-lab --version
   daw-lab --recover-take JOURNAL --out DIR
   daw-lab --list-playlists FILE.ardour
+  daw-lab --list-takes FILE.ardour TRACK_ID
+  daw-lab --analyze-playlist FILE.ardour TRACK_ID [--range START END] [--layout F,F,F,LFE,S,S]
+  daw-lab --compare-takes FILE.ardour REGION_A REGION_B --fps 60/1 [--ceiling -1] [--out AB.wav]
   daw-lab --render-playlist FILE.ardour TRACK_ID --out FILE.wav [--range START END]
 --render-playlist сохраняет аудиорегионы до микшера. Границы в отсчётах, END не включён.
   daw-lab --new NAME [--out DIR] [--mcp | --lua SCRIPT.lua]
@@ -58,6 +61,76 @@ fn run() -> media::Result<()> {
             return Err(USAGE.into());
         }
         return ardour::playlist::list(&path);
+    }
+    if args.peek().is_some_and(|s| s == "--list-takes") {
+        args.next();
+        let path = next(&mut args)?;
+        let track = args
+            .next()
+            .and_then(|s| s.into_string().ok())
+            .ok_or(USAGE)?;
+        if args.next().is_some() {
+            return Err(USAGE.into());
+        }
+        return ardour::playlist::levels::list_takes(&path, &track);
+    }
+    if args.peek().is_some_and(|s| s == "--analyze-playlist") {
+        args.next();
+        let path = next(&mut args)?;
+        let track = args
+            .next()
+            .and_then(|s| s.into_string().ok())
+            .ok_or(USAGE)?;
+        let mut range = None;
+        let mut layout = None;
+        while let Some(flag) = args.next() {
+            if flag == "--range" && range.is_none() {
+                let mut sample = || {
+                    args.next()
+                        .and_then(|s| s.to_str()?.parse::<i64>().ok())
+                        .ok_or(USAGE)
+                };
+                range = Some((sample()?, sample()?));
+            } else if flag == "--layout" && layout.is_none() {
+                layout = Some(
+                    args.next()
+                        .and_then(|s| s.into_string().ok())
+                        .ok_or(USAGE)?,
+                );
+            } else {
+                return Err(USAGE.into());
+            }
+        }
+        return ardour::playlist::levels::analyze(&path, &track, range, layout.as_deref());
+    }
+    if args.peek().is_some_and(|s| s == "--compare-takes") {
+        args.next();
+        let path = next(&mut args)?;
+        let mut word = || args.next().and_then(|s| s.into_string().ok()).ok_or(USAGE);
+        let a = word()?;
+        let b = word()?;
+        if word()? != "--fps" {
+            return Err(USAGE.into());
+        }
+        let fps = word()?;
+        let (num, den) = fps.split_once('/').unwrap_or((&fps, "1"));
+        let fps = [num.parse()?, den.parse()?];
+        let mut ceiling = None;
+        let mut out = None;
+        while let Some(flag) = args.next() {
+            if flag == "--out" && out.is_none() {
+                out = Some(next(&mut args)?);
+            } else if flag == "--ceiling" && ceiling.is_none() {
+                ceiling = Some(
+                    args.next()
+                        .and_then(|s| s.to_str()?.parse::<f64>().ok())
+                        .ok_or(USAGE)?,
+                );
+            } else {
+                return Err(USAGE.into());
+            }
+        }
+        return ardour::playlist::levels::compare(&path, [&a, &b], fps, ceiling, out.as_deref());
     }
     if args.peek().is_some_and(|s| s == "--render-playlist") {
         args.next();

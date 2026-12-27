@@ -89,6 +89,22 @@ def check(kit):
         if session.read_bytes() != before or len(data) - start != 64800 * 4 or not any(data[start:]):
             raise SystemExit("Incorrect offline Studio playlist or changed project")
         print("PASS offline Rust playlist launch, range and WAV")
+        def report(*cmd):
+            return json.loads(subprocess.check_output([launcher, *cmd], cwd=dest, env=env, timeout=60))
+        takes = report("--list-takes", session, track["id"])["regions"]
+        levels = report("--analyze-playlist", session, track["id"], "--range", "108000", "172800")["levels"]
+        if levels["frames"] != 64800 or levels["integrated_lufs"] is None:
+            raise SystemExit("Incorrect playlist analysis")
+        ab = dest / "audition.wav"
+        first, second = takes[:2]
+        pair = report("--compare-takes", session, first["id"], second["id"], "--fps", "60",
+                      "--ceiling", "-1", "--out", ab)
+        if (pair["plan"]["delta_samples"] != second["frames"] - first["frames"]
+                or pair["verification"]["ceiling_met"] is not True
+                or pair["audition"]["frames"] != first["frames"] + 24000 + second["frames"]
+                or not ab.is_file() or session.read_bytes() != before):
+            raise SystemExit("Invalid A/B comparison or changed source snapshot")
+        print("PASS saved playlist loudness, isolated A/B audition and true peak recheck")
         source = base.read_bytes()
         run("engine", kit / "host/dawlab-engine", base, dest)
         if base.read_bytes() != source or len(list(dest.glob("*/Base/Base.ardour"))) != 1:
