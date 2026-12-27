@@ -12,8 +12,6 @@
 #include <numeric>
 #include <vector>
 #include <nlohmann/json.hpp>
-#include "vamp-plugins/EBUr128.h"
-#include "vamp-plugins/TruePeak.h"
 #include "ardour/export_analysis.h"
 
 using Json = nlohmann::json;
@@ -26,44 +24,7 @@ static void require (bool ok, const char* message) {
     if (!ok) throw std::runtime_error (message);
 }
 
-// The unmodified Analyser uses only this small part of the AudioGrapher
-// pipeline. Load the two actual Vamp implementations directly as in
-// libs/audiographer/src/general/loudness_reader.cc, omitting discovery.
-#define AUDIOGRAPHER_LOUDNESS_READER_H
-#define LIBAUDIOGRAPHER_API
-namespace AudioGrapher {
-template<typename T> struct ProcessContext {
-    const T* ptr;
-    samplecnt_t count;
-    unsigned n;
-    const T* data () const { return ptr; }
-    samplecnt_t samples () const { return count; }
-    unsigned channels () const { return n; }
-};
-template<typename T> struct Sink { void process (ProcessContext<T> const&) = delete; };
-template<typename T> struct ListedSource { void output (ProcessContext<T> const&) {} };
-struct LoudnessReader : Sink<float>, ListedSource<float> {
-    std::unique_ptr<VampEBUr128> _ebur_plugin;
-    std::vector<std::unique_ptr<VampTruePeak>> _dbtp_plugins;
-    float _sample_rate;
-    unsigned _channels;
-    samplecnt_t _bufsize;
-    float buffers[2][8192];
-    float* _bufs[2] = {buffers[0], buffers[1]};
-
-    LoudnessReader (float rate, unsigned channels, samplecnt_t size)
-        : _ebur_plugin (new VampEBUr128 (rate)), _sample_rate (rate),
-          _channels (channels), _bufsize (size / channels) {
-        _ebur_plugin->reset ();
-        require (_ebur_plugin->initialise (channels, _bufsize, _bufsize), "r128");
-        for (unsigned c = 0; c < channels; ++c) {
-            _dbtp_plugins.emplace_back (new VampTruePeak (rate));
-            _dbtp_plugins.back ()->reset ();
-            require (_dbtp_plugins.back ()->initialise (1, _bufsize, _bufsize), "dBTP");
-        }
-    }
-};
-}
+#include "reader.h"
 #include "audiographer/src/general/analyser.cc"
 
 namespace PBD { struct ScopedConnection {}; }
