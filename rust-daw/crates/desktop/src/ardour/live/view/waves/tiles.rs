@@ -10,6 +10,8 @@ pub(super) struct Tiles(Rc<RefCell<Bank>>);
 #[derive(Default)]
 struct Bank {
     images: HashMap<Key, Tile>,
+    // Reuse the lookup key on warm paints. A stored key owns its pointers.
+    scratch: Vec<usize>,
     bytes: usize,
     tick: u64,
 }
@@ -55,26 +57,43 @@ impl Tiles {
         bank.bytes = bytes;
     }
 
-    pub(super) fn group(
+    pub(super) fn group<'a>(
         &self,
         data: &Arc<[Column]>,
         range: std::ops::Range<usize>,
-        rest: &[Arc<[Column]>],
-        h: usize,
+        rest: impl Iterator<Item = &'a Arc<[Column]>> + Clone,
+        (w, h): (usize, usize),
         dpi: f32,
         style: Style,
     ) -> Option<Surface> {
         let first = data.get(range)?;
-        let w = first.len() + rest.iter().map(|a| a.len()).sum::<usize>();
         if !(1..=4096).contains(&w) || !(1..=2048).contains(&h) {
             return None;
         }
         let mut bank = self.0.borrow_mut();
         let used = bank.tick;
+        let mut chain = if first.len() < w {
+            std::mem::take(&mut bank.scratch)
+        } else {
+            Vec::new()
+        };
+        chain.clear();
+        chain.reserve(rest.size_hint().0.min(w));
+        let mut width = first.len();
+        for part in rest.clone() {
+            width += part.len();
+            if part.is_empty() || width > w {
+                return None;
+            }
+            chain.push(part.as_ptr() as usize);
+        }
+        if width != w {
+            return None;
+        }
         let key = Key {
             columns: first.as_ptr() as usize,
             len: first.len(),
-            chain: rest.iter().map(|a| a.as_ptr() as usize).collect(),
+            chain,
             height: h,
             dpi: dpi.to_bits(),
             ink: style.ink,
@@ -84,30 +103,23 @@ impl Tiles {
         };
         if let Some(tile) = bank.images.get_mut(&key) {
             tile.used = used;
-            return Some(tile.surface.clone());
+            let surface = tile.surface.clone();
+            if !key.chain.is_empty() {
+                bank.scratch = key.chain;
+            }
+            return Some(surface);
         }
         let bytes = w * h * 4
-            + rest.len() * (std::mem::size_of::<usize>() + std::mem::size_of::<Arc<[Column]>>());
+            + key.chain.capacity() * std::mem::size_of::<usize>()
+            + key.chain.len() * std::mem::size_of::<Arc<[Column]>>();
         if bank.bytes + bytes > BUDGET {
             return None;
         }
         let mut joins = Vec::new();
-        let bitmap = if rest.is_empty() {
-            bitmap(first, h, dpi, style, &mut joins)
-        } else {
-            // Same column/gain transfer as one region. Suppress interpolating
-            // strokes across cuts, even for abutting clips from one source.
-            let mut columns = Vec::with_capacity(w);
-            let mut cuts = Vec::with_capacity(rest.len());
-            columns.extend_from_slice(first);
-            for part in rest {
-                cuts.push(columns.len());
-                columns.extend_from_slice(part);
-            }
-            let image = bitmap(&columns, h, dpi, style, &mut joins);
-            joins.retain(|p| cuts.binary_search(&(p.0 as usize)).is_err());
-            image
-        };
+        // Preserve the individual cuts without flattening the columns into
+        // another buffer or creating strokes that must be removed afterwards.
+        let parts = std::iter::once(first).chain(rest.clone().map(|p| &p[..]));
+        let bitmap = bitmap(parts, w, h, dpi, style, &mut joins);
         let image = Arc::new(RenderImage::new([::image::Frame::new(bitmap)]));
         let surface = Surface {
             image,
@@ -117,7 +129,7 @@ impl Tiles {
             key,
             Tile {
                 _source: data.clone(),
-                _rest: rest.to_vec(),
+                _rest: rest.cloned().collect(),
                 surface: surface.clone(),
                 used,
                 bytes,
@@ -131,14 +143,14 @@ impl Tiles {
 // Same signed extrema, terminal, RMS and clipping rules as WaveView. GPUI
 // consumes BGRA. Use transparent pixels outside the waveform so the gradient,
 // selection, automation and underlying non-opaque layers remain visible.
-fn bitmap(
-    data: &[Column],
+fn bitmap<'a>(
+    parts: impl Iterator<Item = &'a [Column]>,
+    w: usize,
     h: usize,
     dpi: f32,
     s: Style,
     joins: &mut Vec<(f32, f32, f32)>,
 ) -> ::image::RgbaImage {
-    let w = data.len();
     let mut pixels = vec![0u8; w * h * 4];
     let mid = (h - 1) / 2;
     let y = |v: f32| {
@@ -153,7 +165,8 @@ fn bitmap(
     let clip = ((h as f32 * 0.055).clamp(2., 5. * dpi).round() as usize).min(h);
     let inner = tint(s.ink, 0xfff9ea, 60);
     let mut previous = None;
-    for (x, col) in data.iter().enumerate() {
+    let columns = parts.flat_map(|part| part.iter().enumerate());
+    for (x, (within, col)) in columns.enumerate() {
         let mut fill = |a: usize, b: usize, c: u32| {
             let color = (c | 0xff000000).to_le_bytes();
             for row in a..=b {
@@ -169,7 +182,9 @@ fn bitmap(
         } else {
             (y(hi), y(lo))
         };
-        if let Some((prev_top, prev_bottom)) = previous {
+        if within != 0
+            && let Some((prev_top, prev_bottom)) = previous
+        {
             if prev_bottom + 1 < top {
                 joins.push((x as f32, prev_bottom as f32, top as f32))
             } else if bottom + 1 < prev_top {
@@ -204,4 +219,120 @@ fn bitmap(
         }
     }
     ::image::RgbaImage::from_raw(w as u32, h as u32, pixels).unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Arc, Column, Scale, Style, Tiles, bitmap};
+
+    fn style(flags: u8) -> Style {
+        Style {
+            dragging: false,
+            copy: false,
+            scale: Scale {
+                start: 0,
+                span: 16384,
+                width: 4096.,
+                left: 0.,
+                dpi: 1.,
+            },
+            ink: 0x9dab37,
+            gain: if flags & 1 == 0 { 1. } else { -1. },
+            magnify: 1,
+            log: flags & 2 != 0,
+            rms: true,
+            rectified: flags & 4 != 0,
+            zero: flags & 8 != 0,
+        }
+    }
+
+    #[test]
+    fn grouped_micropeaks_match_every_bgra_byte_without_strokes_across_cuts() {
+        let w = 4096;
+        let columns: Vec<_> = (0..w)
+            .map(|x| {
+                let v = match x % 256 {
+                    0 => 1.25,
+                    255 => -1.25,
+                    _ if x % 2 == 0 => 0.3,
+                    _ => -0.75,
+                };
+                Column {
+                    lo: v,
+                    hi: v,
+                    rms: v.abs(),
+                }
+            })
+            .collect();
+        let tiles = Tiles::default();
+        let mut bytes = 0;
+        for chunk in [512, 7, 1] {
+            let parts: Vec<Arc<[Column]>> = columns.chunks(chunk).map(Arc::from).collect();
+            for (flags, h, dpi) in [(0, 37, 1.), (11, 64, 1.5), (15, 17, 2.)] {
+                let s = style(flags);
+                let mut joins = Vec::new();
+                // Reference the previous flat bitmap and remove strokes at cuts.
+                let flat = bitmap(
+                    std::iter::once(columns.as_slice()),
+                    w,
+                    h,
+                    dpi,
+                    s,
+                    &mut joins,
+                );
+                joins.retain(|&(x, _, _)| !(x as usize).is_multiple_of(chunk));
+                let draw = || {
+                    tiles
+                        .group(&parts[0], 0..chunk, parts[1..].iter(), (w, h), dpi, s)
+                        .unwrap()
+                };
+                let actual = draw();
+                let pixels = actual.image.as_bytes(0).unwrap();
+                assert!(pixels == flat.as_raw().as_slice());
+                assert_eq!(&*actual.joins, joins.as_slice());
+                if flags == 0 {
+                    let red = 0xffff4846u32.to_le_bytes();
+                    for x in (0..w).step_by(256) {
+                        assert_eq!(&pixels[4 * x..4 * x + 4], &red);
+                        let last = (h - 1) * w + x + 255;
+                        assert_eq!(&pixels[4 * last..4 * last + 4], &red);
+                    }
+                }
+                bytes += pixels.len();
+                assert!(Arc::ptr_eq(&actual.image, &draw().image));
+                let scratch = tiles.0.borrow().scratch.as_ptr();
+                assert!(Arc::ptr_eq(&actual.image, &draw().image));
+                assert_eq!(tiles.0.borrow().scratch.as_ptr(), scratch);
+            }
+        }
+        eprintln!("grouped BGRA bytes checked={bytes}");
+    }
+
+    #[test]
+    fn cached_crop_identity_includes_both_edges_and_rejects_bad_group_width() {
+        let tiles = Tiles::default();
+        let data: Arc<[Column]> = vec![
+            Column {
+                lo: -1.,
+                hi: 0.2,
+                rms: 0.5
+            };
+            12
+        ]
+        .into();
+        let get = |a, b, w| tiles.group(&data, a..b, std::iter::empty(), (w, 16), 1.5, style(0));
+        let full = get(0, 12, 12).unwrap().image;
+        let left = get(0, 11, 11).unwrap().image;
+        let right = get(1, 12, 11).unwrap().image;
+        assert!(!Arc::ptr_eq(&left, &right));
+        assert!(!Arc::ptr_eq(&left, &full));
+        assert!(Arc::ptr_eq(&left, &get(0, 11, 11).unwrap().image));
+        assert!(get(0, 11, 12).is_none());
+        assert!(get(0, 13, 13).is_none());
+        assert!(
+            tiles
+                .group(&data, 0..12, std::iter::once(&data), (23, 16), 1., style(0))
+                .is_none()
+        );
+    }
 }

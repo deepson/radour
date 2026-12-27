@@ -990,7 +990,14 @@ fn paint_plot(
     }
     if !grid.trace()
         && let Some(bank) = tiles
-        && let Some(bitmap) = bank.group(&data, visible.clone(), &[], height as usize, dpi, style)
+        && let Some(bitmap) = bank.group(
+            &data,
+            visible.clone(),
+            std::iter::empty(),
+            (columns.len(), height as usize),
+            dpi,
+            style,
+        )
     {
         let area = Bounds::new(
             at(shift, 0.),
@@ -1165,11 +1172,11 @@ impl MiniWave {
         let h = height / n;
         let mut images = Vec::with_capacity(n);
         for (i, c) in self.columns.iter().enumerate() {
-            let rest: Vec<_> = others.clone().map(|wave| wave.columns[i].clone()).collect();
-            if c.len() + rest.iter().map(|a| a.len()).sum::<usize>() != width {
-                return false;
-            }
-            let Some(tile) = self.tiles.group(c, 0..c.len(), &rest, h, dpi, self.style) else {
+            let rest = others.clone().map(|wave| &wave.columns[i]);
+            let Some(tile) = self
+                .tiles
+                .group(c, 0..c.len(), rest, (width, h), dpi, self.style)
+            else {
                 return false;
             };
             images.push(tile);
