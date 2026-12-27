@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! VIDEO-04. One master sequence in FilmCraft ticks. A montage is a permutation
 //! of half-open spans. Picture, linked sound and every caption use the same map.
+mod timebase;
 use super::*;
 use filmcraft_project::{Caption, CaptionTrack, ClipId, Project, Sequence, TrackId, TrackKind};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
+use timebase::Timebase;
 
 const HISTORY: usize = 64;
 // V1 maps one day of picture onto a single stereo playlist (film.inc).
@@ -84,17 +86,23 @@ fn sample(t: Tick, rate: u64) -> i64 {
 }
 /// Recover a frame edge represented by its nearest audio sample (e.g. 29.97 fps).
 /// The preceding sample must still resolve to the previous picture.
-pub(super) fn clock(q: &Sequence, p: &Value) -> Result<Tick> {
+pub(super) fn frame_request(q: &Sequence, p: &Value) -> Result<(Tick, i64)> {
     let t = ticks(p)?;
-    q.settings.validate()?;
+    let units = Timebase::new(q)?;
     let nearest = q.settings.frame_rate.snap_nearest(t);
     let rate = p["rate"].as_u64().ok_or("rate")?;
-    if nearest <= Tick::MAX && rate <= 768000 && Some(sample(nearest, rate)) == p["frame"].as_i64()
+    let at = if nearest <= Tick::MAX
+        && rate <= 768000
+        && Some(units.sample(nearest, rate)?) == p["frame"].as_i64()
     {
-        Ok(nearest)
+        nearest
     } else {
-        Ok(t)
-    }
+        t
+    };
+    Ok((at, units.ticks(at)?))
+}
+fn clock(q: &Sequence, p: &Value) -> Result<Tick> {
+    frame_request(q, p).map(|(at, _)| at)
 }
 // Keep paths and platform metadata private to the video process. Use the same
 // size + quick identity + stamp as FilmCraft. A missing or changed original
@@ -131,12 +139,15 @@ fn revision(project: &Project, item: filmcraft_project::ItemId) -> Option<String
 /// Validate the same sequence before publishing the linked map or exporting
 /// its picture. Only the map has a host sample rate. An estimated media end
 /// can fall within the last program frame, so keep the edit's own duration.
-pub(super) fn linked_end(session: &Session, rate: Option<u64>) -> Result<Tick> {
+fn linked_end(session: &Session, rate: Option<u64>) -> Result<(Tick, Timebase)> {
     let q = sequence(session)?;
     let end = check(q)?;
+    let units = Timebase::new(q)?;
     for track in q.all_tracks() {
         for c in &track.items {
-            if rate.is_some_and(|r| sample(c.start, r) >= sample(c.end(), r)) {
+            if let Some(r) = rate
+                && units.sample(c.start, r)? >= units.sample(c.end(), r)?
+            {
                 return Err("Длительность фрагмента меньше одного отсчёта".into());
             }
             let (_, media, _) = session
@@ -181,17 +192,32 @@ pub(super) fn linked_end(session: &Session, rate: Option<u64>) -> Result<Tick> {
             }
         }
     }
-    Ok(end)
+    Ok((end, units))
+}
+pub(super) fn picture_end(session: &Session) -> Result<(i64, i64)> {
+    let (end, units) = linked_end(session, None)?;
+    Ok((end.0, units.ticks(end)?))
 }
 fn summary(session: &Session, rate: u64) -> Result<Value> {
     let q = sequence(session)?;
-    let end = linked_end(session, Some(rate))?;
-    let records = |tracks: &[filmcraft_project::Track]| {
-        tracks.iter().enumerate().flat_map(|(lane,t)|t.items.iter().map(move |c|
-        json!({"lane":lane,"id":c.id.0,"source":c.item.0,"name":c.name,"start":sample(c.start,rate),"end":sample(c.end(),rate),
-               "offset":sample(c.source_in,rate),"ticks":c.start.0,"duration_ticks":c.duration.0,"in_ticks":c.source_in.0}))).collect::<Vec<_>>()
+    let (end, units) = linked_end(session, Some(rate))?;
+    let records = |tracks: &[filmcraft_project::Track]| -> Result<Vec<Value>> {
+        let mut rows = Vec::new();
+        for (lane, track) in tracks.iter().enumerate() {
+            for c in &track.items {
+                let start = units.ticks(c.start)?;
+                rows.push(json!({
+                    "lane":lane, "id":c.id.0, "source":c.item.0, "name":c.name,
+                    "start":units.sample(c.start, rate)?, "end":units.sample(c.end(), rate)?,
+                    "offset":units.sample(c.source_in, rate)?, "ticks":start,
+                    "duration_ticks":units.ticks(c.end())? - start,
+                    "in_ticks":units.ticks(c.source_in)?
+                }));
+            }
+        }
+        Ok(rows)
     };
-    let mut video = records(&q.video_tracks);
+    let mut video = records(&q.video_tracks)?;
     let mut revisions = BTreeMap::new();
     let mut originals = BTreeMap::new();
     let track = &q.video_tracks[0]; // checked above, the single V1 video lane
@@ -247,8 +273,8 @@ fn summary(session: &Session, rate: u64) -> Result<Value> {
     }
     let rows: Vec<_>=captions.iter().map(|c|json!({"start_ms":sample(c.start,1000),"end_ms":sample(c.end(),1000),"actor":c.speaker.as_deref().unwrap_or_default(),"text":c.text})).collect();
     Ok(
-        json!({"rate":rate,"fps":q.settings.frame_rate.as_f64(),"end":sample(end,rate),"ticks_per_second":TICKS_PER_SECOND,"frame_ticks":q.settings.frame_rate.frame_duration().0,
-              "video":video,"audio":records(&q.audio_tracks),"captions":rows}),
+        json!({"rate":rate,"fps":q.settings.frame_rate.as_f64(),"end":units.sample(end,rate)?,"ticks_per_second":units.scale,"frame_ticks":units.period,
+              "video":video,"audio":records(&q.audio_tracks)?,"captions":rows}),
     )
 }
 type Span = (Tick, Tick);
@@ -318,7 +344,7 @@ fn spans(q: &Sequence, p: &Value, end: Tick) -> Result<Vec<Span>> {
     Ok(parts)
 }
 fn conform(s: &mut Session, p: &Value, rate: u64) -> Result<()> {
-    let end = linked_end(s, Some(rate))?;
+    let (end, units) = linked_end(s, Some(rate))?;
     let parts = spans(sequence(s)?, p, end)?;
     let id = s.state.active_sequence.ok_or("Нет секвенции")?;
     let project = Arc::make_mut(&mut s.project);
@@ -332,9 +358,9 @@ fn conform(s: &mut Session, p: &Value, rate: u64) -> Result<()> {
             for c in old[from(a)..].iter().take_while(|c| c.start < b) {
                 let lo = c.start.max(a);
                 let mut piece = c.clone();
-                piece.start = dest + (lo - a);
-                piece.source_in = c.source_in + (lo - c.start);
-                piece.duration = c.end().min(b) - lo;
+                piece.start = units.rebase(lo, a, dest);
+                piece.source_in = units.rebase(lo, c.start, c.source_in);
+                piece.duration = units.rebase(c.end().min(b), a, dest) - piece.start;
                 if lo != c.start {
                     piece.id = ClipId(project.alloc_id());
                     // The host slices PCM at rounded absolute sample edges.
@@ -342,9 +368,9 @@ fn conform(s: &mut Session, p: &Value, rate: u64) -> Result<()> {
                     // sample at a cut. Persist the exact offset in the audio
                     // item so reopening or trimming it again uses the same PCM.
                     if tr.kind == TrackKind::Audio {
-                        let offset =
-                            sample(c.source_in, rate) + sample(lo, rate) - sample(c.start, rate);
-                        if sample(piece.source_in, rate) != offset {
+                        let offset = units.sample(c.source_in, rate)? + units.sample(lo, rate)?
+                            - units.sample(c.start, rate)?;
+                        if units.sample(piece.source_in, rate)? != offset {
                             piece.source_in = Tick::from_units(offset, rate as i64);
                         }
                     }
@@ -354,7 +380,7 @@ fn conform(s: &mut Session, p: &Value, rate: u64) -> Result<()> {
                 }
                 tr.items.push(piece);
             }
-            dest += b - a;
+            dest = units.rebase(b, a, dest);
         }
     }
     for tr in &mut q.caption_tracks {
@@ -365,14 +391,14 @@ fn conform(s: &mut Session, p: &Value, rate: u64) -> Result<()> {
             for c in old[from(a)..].iter().take_while(|c| c.start < b) {
                 let lo = c.start.max(a);
                 let mut piece = c.clone();
-                piece.start = dest + (lo - a);
-                piece.duration = c.end().min(b) - lo;
+                piece.start = units.rebase(lo, a, dest);
+                piece.duration = units.rebase(c.end().min(b), a, dest) - piece.start;
                 if lo != c.start {
                     piece.id = ClipId(project.alloc_id())
                 }
                 tr.captions.push(piece);
             }
-            dest += b - a;
+            dest = units.rebase(b, a, dest);
         }
     }
     // Cuts::edit validates the result in summary before publishing.
@@ -458,7 +484,7 @@ pub(super) fn include_last_frame(s: &mut Session, item: u64) -> Result<()> {
     let Some(media) = s.project.item(clip.item).and_then(|i| i.as_media()) else {
         return Ok(());
     };
-    if media.mark_out.is_some() || media.duration() <= clip.duration {
+    if media.mark_out.is_some() || media.duration() <= Tick::ZERO {
         return Ok(());
     }
     let rate = q.settings.frame_rate;
@@ -471,6 +497,11 @@ pub(super) fn include_last_frame(s: &mut Session, item: u64) -> Result<()> {
     let end = rate.tick_of(rate.frame_at(clip.start) + frames);
     if end > Tick::MAX {
         return Err("Длительность видео вне диапазона".into());
+    }
+    // Placement can also overshoot by one tick when adding the source
+    // duration to a rounded start. That tick would repeat the last frame.
+    if end == clip.end() || clip.end() > end + Tick(1) {
+        return Ok(());
     }
     let start = clip.start;
     let id = s.state.active_sequence.ok_or("Нет секвенции")?;
@@ -580,6 +611,7 @@ impl Cuts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod grid;
     mod lookup;
     mod validation;
     fn example() -> Session {

@@ -137,7 +137,7 @@ fn call(s: &mut Session, p: &Value, local: bool) -> Result<(Value, Vec<u8>)> {
         "info" => info(s)?,
         "frame" => {
             let q = s.active_sequence().ok_or("Нет секвенции")?;
-            let t = conform::clock(q, p)?;
+            let (t, stamp) = conform::frame_request(q, p)?;
             let mw = p["width"].as_u64().unwrap_or(640).clamp(32, 1920) as f32;
             let scale = (mw / q.settings.width as f32)
                 .min(1080. / q.settings.height as f32)
@@ -150,7 +150,7 @@ fn call(s: &mut Session, p: &Value, local: bool) -> Result<(Value, Vec<u8>)> {
                 px.swap(0, 2)
             }
             return Ok((
-                json!({"width":frame.w,"height":frame.h,"ticks":t.0,"bytes":raw.len()}),
+                json!({"width":frame.w,"height":frame.h,"ticks":stamp,"bytes":raw.len()}),
                 raw,
             ));
         }
@@ -178,7 +178,7 @@ fn call(s: &mut Session, p: &Value, local: bool) -> Result<(Value, Vec<u8>)> {
         "mix" => mixed_export(s, p)?,
         "picture" => {
             let path = destination(p)?;
-            let end = conform::linked_end(s, None)?.0;
+            let (end, stamp) = conform::picture_end(s)?;
             let v = exec(
                 s,
                 "file.exportMedia",
@@ -190,7 +190,7 @@ fn call(s: &mut Session, p: &Value, local: bool) -> Result<(Value, Vec<u8>)> {
             {
                 return Err(format!("Ошибка вывода видео: {v}"));
             }
-            json!({"ticks":end})
+            json!({"ticks":stamp})
         }
         "mp4" | "wav" => {
             let path = destination(p)?;
