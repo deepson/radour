@@ -10,7 +10,7 @@
 //! plus the region-local position. The destination contains lower layers.
 //! No filesystem, allocation, locks or reference counting in the read path.
 
-use crate::automation::{Curve, PreparedCurve};
+use crate::automation::{Curve, PreparedCurve, SampleClock};
 
 pub mod disk;
 pub mod playlist;
@@ -37,11 +37,37 @@ pub struct RegionControls<'a> {
     pub fade_out: Option<Fade<'a>>,
 }
 
+/// Timing is explicit. Never reinterpret an existing Ardour playlist
+/// merely because a different buffer size is requested.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Timing {
+    /// Match the native vector, including the right endpoint.
+    Ardour,
+    /// Sample at integer positions with the waveform worker's local curves.
+    SampleClock,
+}
+enum Projected {
+    Ardour(PreparedCurve),
+    SampleClock(SampleClock),
+}
+impl Projected {
+    fn fill(&self, start: i64, ticks: i64, output: &mut [f32]) -> Result<(), &'static str> {
+        match self {
+            Self::Ardour(curve) => {
+                curve.fill(start * ticks, (start + output.len() as i64) * ticks, output)
+            }
+            Self::SampleClock(curve) => {
+                curve.fill(start, output);
+                Ok(())
+            }
+        }
+    }
+}
 struct Edge {
     start: i64,
     end: i64,
-    forward: PreparedCurve,
-    inverse: Option<PreparedCurve>,
+    forward: Projected,
+    inverse: Option<Projected>,
 }
 
 pub struct PreparedRegion {
@@ -49,13 +75,19 @@ pub struct PreparedRegion {
     ticks: i64,
     scale: f32,
     opaque: bool,
-    envelope: Option<PreparedCurve>,
+    envelope: Option<Projected>,
     edges: [Option<Edge>; 2],
 }
 
 impl PreparedRegion {
     /// Build and validate an immutable snapshot on the control thread.
     pub fn new(c: RegionControls<'_>) -> Result<Self, &'static str> {
+        Self::with_timing(c, Timing::Ardour)
+    }
+
+    /// The sample-clock option is intended for new autonomous Rust plans.
+    /// Both modes validate the exact same superclock coordinates.
+    pub fn with_timing(c: RegionControls<'_>, timing: Timing) -> Result<Self, &'static str> {
         if c.length <= 0
             || c.ticks_per_sample <= 0
             || !c.scale.is_finite()
@@ -65,7 +97,13 @@ impl PreparedRegion {
         {
             return Err("invalid region descriptor");
         }
-        let prepare = |curve: &Curve| PreparedCurve::new(curve, c.ticks_per_sample, 1.);
+        let prepare = |curve: &Curve| -> Result<Projected, &'static str> {
+            let native = PreparedCurve::new(curve, c.ticks_per_sample, 1.)?;
+            Ok(match timing {
+                Timing::Ardour => Projected::Ardour(native),
+                Timing::SampleClock => Projected::SampleClock(SampleClock::new(curve)),
+            })
+        };
         let edge = |fade: Fade<'_>, outgoing: bool| -> Result<Edge, &'static str> {
             let len = fade.forward.len();
             if len <= 0 || len > c.length {
@@ -95,7 +133,7 @@ impl PreparedRegion {
     /// Mix exactly one region intersection. Positions are in samples.
     /// The caller lends a mutable block of source samples and a gain buffer
     /// at least as large. On invalid bounds all buffers remain untouched.
-    /// The exact block size affects Evoral interpolation at both endpoints.
+    /// In Ardour timing the exact block size affects interpolation.
     pub fn mix(
         &self,
         offset: i64,
@@ -116,7 +154,7 @@ impl PreparedRegion {
         let end = offset + n as i64;
         let gain = &mut scratch[..n];
         if let Some(curve) = &self.envelope {
-            curve.fill(offset * self.ticks, end * self.ticks, gain)?;
+            curve.fill(offset, self.ticks, gain)?;
             // Match the optimized Waf reference. Applying the two gains
             // as a single precomputed factor changes the final f32 bit.
             for (s, g) in source.iter_mut().zip(gain.iter()) {
@@ -147,15 +185,14 @@ impl PreparedRegion {
             }
             let out = &mut below[a..b];
             let g = &mut gain[..b - a];
-            let start_tick = (lo - edge.start) * self.ticks;
-            let end_tick = (hi - edge.start) * self.ticks;
+            let start = lo - edge.start;
             if let Some(inverse) = edge.inverse.as_ref().filter(|_| self.opaque) {
-                inverse.fill(start_tick, end_tick, g)?;
+                inverse.fill(start, self.ticks, g)?;
                 for (d, &v) in out.iter_mut().zip(g.iter()) {
                     *d *= v;
                 }
             }
-            edge.forward.fill(start_tick, end_tick, g)?;
+            edge.forward.fill(start, self.ticks, g)?;
             if self.opaque && edge.inverse.is_none() {
                 for (d, &v) in out.iter_mut().zip(g.iter()) {
                     *d *= 1. - v;

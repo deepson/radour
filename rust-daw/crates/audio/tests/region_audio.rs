@@ -182,6 +182,11 @@ fn compare_native_read_at() {
 #[test]
 #[ignore = "uses the Waf test prefix and a disposable libardour session"]
 fn compare_playlist() {
+    compare_plan(Timing::Ardour);
+    compare_plan(Timing::SampleClock);
+}
+use daw_lab_audio::region::Timing;
+fn compare_plan(timing: Timing) {
     use daw_lab_audio::region::playlist::{Placement, PreparedPlaylist};
     let dir = PathBuf::from(std::env::var_os("RADOUR_REGIONS").unwrap());
     let mut pcm = BufReader::new(std::fs::File::open(dir.join("playlist.f32")).unwrap());
@@ -223,21 +228,24 @@ fn compare_playlist() {
                     let fades = [number(&mut tokens), number(&mut tokens)];
                     let [env, left, left_inv, right, right_inv] =
                         std::array::from_fn(|_| curve(&mut tokens, ticks));
-                    let region = PreparedRegion::new(RegionControls {
-                        length,
-                        ticks_per_sample: ticks,
-                        scale,
-                        opaque,
-                        envelope: env.as_ref(),
-                        fade_in: left.as_ref().map(|forward| Fade {
-                            forward,
-                            inverse: left_inv.as_ref(),
-                        }),
-                        fade_out: right.as_ref().map(|forward| Fade {
-                            forward,
-                            inverse: right_inv.as_ref(),
-                        }),
-                    })
+                    let region = PreparedRegion::with_timing(
+                        RegionControls {
+                            length,
+                            ticks_per_sample: ticks,
+                            scale,
+                            opaque,
+                            envelope: env.as_ref(),
+                            fade_in: left.as_ref().map(|forward| Fade {
+                                forward,
+                                inverse: left_inv.as_ref(),
+                            }),
+                            fade_out: right.as_ref().map(|forward| Fade {
+                                forward,
+                                inverse: right_inv.as_ref(),
+                            }),
+                        },
+                        timing,
+                    )
                     .unwrap();
                     entries.push(Placement {
                         start,
@@ -314,6 +322,20 @@ fn compare_playlist() {
                         }
                     }
                 }
+                if timing == Timing::SampleClock {
+                    assert_eq!(output.len(), rendered[ch].len());
+                    for (i, (x, y)) in output.iter().zip(&rendered[ch]).enumerate() {
+                        assert!(x.is_finite() && y.is_finite());
+                        assert_eq!(
+                            x.to_bits(),
+                            y.to_bits(),
+                            "clock vs buffered, pass {profiles} ch {ch} at {at}+{i} n={n}"
+                        );
+                    }
+                    frames += n;
+                    reads += 1;
+                    continue;
+                }
                 assert_eq!(at, fixed_at);
                 assert_eq!(rendered[ch].len(), n);
                 assert!(fixed[ch].len() >= n);
@@ -347,6 +369,13 @@ fn compare_playlist() {
         }
     }
     assert_eq!(pcm.read(&mut [0]).unwrap(), 0);
+    if timing == Timing::SampleClock {
+        assert_eq!((profiles, reads, frames), (16, 7360, 15_029_856));
+        println!(
+            "Sample clock direct vs buffered: {frames} bit-identical samples, {pages} stereo pages"
+        );
+        return;
+    }
     assert_eq!(frames, transfer);
     println!(
         "Queue vs native pages: {transfer} bit-identical samples. Native single read vs native pages: {changed} differences, maximum {maximum:.9}"
