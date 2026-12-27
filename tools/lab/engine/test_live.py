@@ -305,12 +305,14 @@ def run():
     ap.add_argument("--ace",action="store_true")
     ap.add_argument("--long",action="store_true")
     ap.add_argument("--series",action="store_true",help="24 short takes at one position with varying arm times")
-    ap.add_argument("--commit", choices=("rearm", "seekroll", "fail", "fail-only", "fail-pending", "series"),
+    ap.add_argument("--commit", choices=("rearm", "seekroll", "fail", "fail-only", "fail-pending", "fail-restore", "fail-orphans", "series"),
                     help="exact punch boundaries, failed writes or recording workload in a private graph")
     ap.add_argument("--takes", type=int, default=100)
     ap.add_argument("--regions", type=int, default=10000)
     ap.add_argument("--csv", type=Path, help="new timings file for --commit series")
     a=ap.parse_args()
+    if a.commit == "fail-orphans" and a.takes < 2:
+        ap.error("fail-orphans requires both clean and dirty cases, use --takes 2 or more")
     if a.commit and (a.stress or a.ace or a.long or a.series or not 1 <= a.takes <= 250
                      or not 1 <= a.regions <= 15000 or a.quantum not in (128, 256, 512, 1024)):
         ap.error("use an isolated capture scenario with 1..250 takes and 1..15000 regions")
@@ -355,16 +357,23 @@ def run():
             args += ["--ro-bind", Path(__file__).resolve().with_name("capture_commit.py"), "/capture_commit.py"]
             if a.commit.startswith("fail"):
                 fault = work/"write-fault.so"
-                fixture = "test_pending_failure.cc" if a.commit == "fail-pending" else "test_capture_failure.cc"
-                sp.run(["g++", "-std=c++17", "-shared", "-fPIC",
-                        Path(__file__).resolve().with_name(fixture), "-o", fault, "-ldl"], check=True)
+                if a.commit == "fail-orphans":
+                    import runpy
+                    script = Path(__file__).resolve().parents[1] / "experiments/orphan_tracks.py"
+                    compile_shim = runpy.run_path(str(script))["compile_shim"]
+                    compile_shim(a.tree.resolve(), Path(__file__).resolve().with_name("test_pending_failure.cc"), fault)
+                    args += ["--ro-bind", script, "/orphan_tracks.py"]
+                else:
+                    fixture = "test_pending_failure.cc" if a.commit in ("fail-pending", "fail-restore") else "test_capture_failure.cc"
+                    sp.run(["g++", "-std=c++17", "-shared", "-fPIC",
+                            Path(__file__).resolve().with_name(fixture), "-o", fault, "-ldl"], check=True)
                 args += ["--ro-bind", fault, "/write-fault.so"]
         sp.run(args+["--dev","/dev","--proc","/proc","--tmpfs","/tmp","--tmpfs","/run",
                      "--bind",stage,"/test","--ro-bind",a.host.resolve().parent,"/host",
                      "--ro-bind",Path(__file__).resolve(),"/live.py","--setenv","XDG_RUNTIME_DIR","/test/runtime",
                      "--setenv","HOME","/test/home","--setenv","PATH","/usr/bin:/bin","--setenv","LANG","C.UTF-8",
                      "--setenv","LAB_TEST",json.dumps(settings),"--chdir","/test",
-                     "dbus-run-session","--","python3","-IB","/live.py","--private"],check=True,timeout=90+settings[4]+(a.takes*15 if a.commit == "series" else 0))
+                     "dbus-run-session","--","python3","-IB","/live.py","--private"],check=True,timeout=90+settings[4]+(a.takes*15 if a.commit == "series" else a.takes if a.commit == "fail-orphans" else 0))
         if a.commit:
             if a.csv:
                 with a.csv.open("xb") as dest:
