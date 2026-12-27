@@ -1,15 +1,17 @@
-# Работа над Radour
+# Working on Radour
 
-Radour — независимый форк Ardour, полноценная DAW. В рабочем режиме клиент Rust/GPUI управляет отдельным процессом libardour. В дереве также есть клиент GTK и изолированные эксперименты. Технические имена `daw-lab`, `DAWLab`, `dawlab-*` встречаются в путях, профилях, портах и ABI. Переименование требует проверки совместимости.
+**English** · [Русский](AGENTS.ru.md) <!-- languages -->
 
-## Как начать в новом клоне
+Radour is a general-purpose DAW and an independent fork of Ardour. The Rust/GPUI client controls libardour in a separate process during live sessions. The tree also includes the GTK client and isolated experiments. The names `daw-lab`, `DAWLab` and `dawlab-*` occur in paths, profiles, ports and the ABI. Check compatibility before renaming them.
 
-1. Прочитайте [README](README.md), [план](ROADMAP.md) и ближайшие вложенные AGENTS.md. Команды в этих инструкциях выполняются из корня Git, если явно не указан другой каталог.
-2. Запишите `git rev-parse HEAD`, проверьте `git status --short --branch`. В параллельной работе используйте отдельную ветку и дерево на направление. Разделяйте каталоги Waf, Cargo target, профили, тестовые сессии и порты. Согласуйте владельца общих схем, интеграции и итоговой сборки.
-3. Установите зависимости по [инструкции Linux](doc/lab/build-linux.md). На новом ПК заново создайте сборку. Старый кэш Waf, индексы плагинов, симлинки библиотек и пользовательские префиксы Wine могут ссылаться на другую машину.
-4. Воспроизведите проблему с синтетическим материалом. Укажите ID из [реестра](rust-daw/docs/backlog.csv) для работ по паритету. Сравнивайте с [Ardour 9.8](https://github.com/Ardour/ardour/tree/22ed8656c2533e325322ff11831448e5123e0d4b) при одинаковых настройках и данных. Зафиксируйте новые расхождения. Исключения из объёма паритета согласуются отдельно.
+## Start in a new clone
 
-Для первой сборки на Linux x86-64 выполните следующие команды. Установщик сам создаст `local/GPUI`.
+1. Read the [README](README.md), [roadmap](ROADMAP.md) and nearest nested AGENTS.md. Run commands from the Git root unless a different directory is specified.
+2. Record `git rev-parse HEAD` and inspect `git status --short --branch`. For parallel development, use a separate branch and worktree per area. Keep Waf builds, Cargo targets, profiles, test sessions and ports separate. Agree on who owns shared schemas, integration and the final build.
+3. Follow the [Linux installation guide](doc/lab/build-linux.md). Rebuild on a different computer. Old Waf caches, plug-in indexes, library symlinks and Wine prefixes may point to the original machine.
+4. Reproduce issues with synthetic material. For parity work, include an ID from the [backlog](rust-daw/docs/backlog.en.csv). Compare against [Ardour 9.8](https://github.com/Ardour/ardour/tree/22ed8656c2533e325322ff11831448e5123e0d4b) with the same settings and data. Record new discrepancies. Agree on any exclusions from parity separately.
+
+For the first Linux x86-64 build the installer creates `local/GPUI`.
 
 ```sh
 bash tools/release/build-linux.sh --check
@@ -17,30 +19,30 @@ JOBS=2 bash tools/release/build-linux.sh
 bash tools/release/build-linux.sh --smoke
 ```
 
-Для повторной сборки укажите отдельный новый каталог через `--output` и передайте его также при проверке. Для запуска окон на стандартной установке используйте `./run.sh --gpui --cinema` с тестовым аудиосервером.
+For a rebuild, pass a fresh directory via `--output` and use the same path for verification. Launch the default installation with `./run.sh --gpui --cinema` and a test audio server.
 
-## Границы изменений
+## Where to start
 
-| Если меняется | С чего начать |
+| Change | Guide |
 |---|---|
-| Rust, модель времени, MIDI, обработка, GPUI, Lua и MCP | [rust-daw](rust-daw/AGENTS.md) |
-| Аудиограф, захват, транспорт и хранение сессии | [libardour](libs/ardour/AGENTS.md) |
-| Нативный редактор и его сочетания клавиш | [GTK](gtk2_ardour/AGENTS.md) |
-| IPC с клиентом, плагины, мост, стенды и замеры | [tools/lab](tools/lab/AGENTS.md) |
-| Отчёты и планы | [doc/lab](doc/lab/AGENTS.md) |
-| Скрипты публичной поставки и CI | [tools/release](tools/release/AGENTS.md) |
+| Rust, time model, MIDI, processing, GPUI, Lua and MCP | [rust-daw](rust-daw/AGENTS.md) |
+| Audio graph, capture, transport and session persistence | [libardour](libs/ardour/AGENTS.md) |
+| Native editor and shortcuts | [GTK](gtk2_ardour/AGENTS.md) |
+| Client IPC, plug-ins, bridge, test rigs and measurements | [tools/lab](tools/lab/AGENTS.md) |
+| Reports and plans | [doc/lab](doc/lab/AGENTS.md) |
+| Public packaging scripts and CI | [tools/release](tools/release/AGENTS.md) |
 
-## Общие инварианты
+## Invariants
 
-- Тестируйте сохранение на новых рабочих копиях в отдельном профиле. Сохраняйте оригиналы, снимки, историю, идентификаторы источников и неизвестные поля. Проверяйте повторное открытие, Undo/Redo и отмену при ошибке. Любая скрытая потеря звука блокирует выпуск.
-- В аудиопотоке избегайте ожиданий, блокировок, выделения и освобождения памяти, файловых операций и обращений к UI. Готовьте ресурсы заранее. Показывайте отказ пользователю. Офлайн-работа сохраняет точность независимо от опциональных сетевых модулей.
-- Для действий документируйте область, единицы, значения по умолчанию, ограничения, влияние на состояние и доступность в UI, Lua и MCP. Сохраняйте локальное подтверждение чувствительных действий.
-- При прямом переносе сохраните авторство и уведомления. Укажите репозиторий, ревизию, путь, изменения и эквивалентный тест. Проверьте [CREDITS](CREDITS.md). Не включайте в Git личные проекты, профили, ключи, коммерческие плагины, их состояние или чужие установщики.
+- Test saving on fresh working copies in an isolated profile. Preserve originals, snapshots, history, source IDs and unknown fields. Verify reopening, Undo/Redo and rollback on failure. Silent audio loss blocks release.
+- Keep waits, locks, memory allocation and deallocation, file operations and UI calls out of audio callbacks. Prepare resources ahead of time. Surface errors to users. Offline accuracy must be independent of optional network modules.
+- For actions, document scope, units, defaults, limits, state changes and availability in the UI, Lua and MCP. Retain local confirmation for sensitive actions.
+- Preserve authorship and notices for direct ports. Record the repository, revision, path, changes and an equivalent test. Check [credits](CREDITS.md). Keep private sessions, profiles, keys, commercial plug-ins, plug-in state and third-party installers out of Git.
 
-## Параллельная работа
+## Parallel work
 
-При работе нескольких участников следуйте [плану разделения модулей и правилам общей очереди](doc/lab/team.md). Согласуйте владельцев общих файлов, тестовый бюджет и порядок приёмки. Рабочие статусы храните локально.
+Follow the [module ownership plan and shared queue rules](doc/lab/team.md). Agree on owners for shared files, the test budget and acceptance order. Keep working status local.
 
-## Перед передачей
+## Before handoff
 
-Выполните `git diff --check`, `git diff --cached --check`, `bash tools/release/check.sh` и профильные тесты изменённых модулей. Для изменений нативного пути пересоберите соответствующие библиотеки и хост. В отчёте приведите SHA, команды, условия, наблюдаемый результат и пропуски. Разделяйте модульные проверки, синтетическую интеграцию и испытания на аппаратуре.
+Run `git diff --check`, `git diff --cached --check`, `bash tools/release/check.sh` and tests for each changed module. Rebuild affected libraries and the host for changes to native code. Report the SHA, commands, conditions, observed results and skipped checks. Distinguish unit tests, synthetic integration and physical hardware tests.

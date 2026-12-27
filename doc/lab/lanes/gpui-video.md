@@ -1,25 +1,27 @@
-# Видеомонтаж в живой сессии GPUI · V1
+# Video editing in a live GPUI session · V1
 
-## Быстрая проба
+**English** · [Русский](gpui-video.ru.md) <!-- languages -->
 
-Нужны Linux x86-64, JACK или PipeWire с JACK на 48 кГц, FFmpeg в PATH и комплектные `daw-lab`, `daw-video` и `dawlab-engine` одной сборки.
+## Quick start
+
+You need Linux x86-64, JACK or PipeWire with JACK support at 48 kHz, FFmpeg on your PATH and the bundled `daw-lab`, `daw-video` and `dawlab-engine` executables from the same build.
 
 ```sh
-# Из корня репозитория Radour
+# Run from the root of the Radour repository
 ./run.sh --gpui --cut
 ```
 
-Откроется **копия Studio**. Сначала идёт ролик с шестью репликами, затем короткая сетка с тремя титрами. Звук первого эпизода уже в сессии. У второго ролика есть собственная фонограмма на стереодорожке **FilmCraft**. Её фейдер, Mute и маршрут в мастер работают как у остальных дорожек.
+This opens a **copy of Studio**. The first clip has six dialogue cues. A short grid clip with three captions follows. The session already contains the audio for the first clip. The second clip has its own soundtrack on the **FilmCraft** stereo track. Its fader, Mute control and routing to the master work just as they do on other tracks.
 
-![Учебный проект Studio с двумя роликами](../../../rust-daw/docs/screens/v1-cut.png)
+![Studio tutorial project with two video clips](../../../rust-daw/docs/screens/v1-cut.png)
 
-Попробуйте перейти к началу второго ролика кнопкой ▶ под монитором. Сделайте несколько шагов по кадрам и нажмите **Разрез**. Поставьте курсор во вторую половину, нажмите **←** в нижнем ряду и проверьте границы соответствующих фрагментов на звуковой дорожке. Кнопкой **↶** можно вернуть исходный порядок.
+Click ▶ below the monitor to jump to the start of the second clip. Step forward a few frames and click **Разрез** (Split). Place the playhead in the second half, click **←** in the bottom row and check the boundaries of the corresponding regions on the audio track. Click **↶** to restore the original order.
 
-**Важная граница монтажа.** Вместе перемещаются картинка, её собственный звук и реплики. Записанные дубли, музыка, MIDI, маркеры и автоматизация других дорожек сохраняют позиции в сессии. Если озвучка уже готова, после изменения видеоряда проверьте её синхронизацию. При экспорте конец фильма обрезает и мастер.
+**Check sync after a picture edit.** The picture, its own soundtrack and its cues move together. Recorded takes, music, MIDI, markers and automation on other tracks keep their positions in the session. If you have already recorded the dialogue, check that it still lines up with the picture after each edit. Export also trims the master at the end of the film.
 
-## Свой материал
+## Using your own footage
 
-Сначала закройте исходную сессию. Для одного ролика достаточно `--video` и `--montage`. Каждая пара `--append-video` и необязательного `--append-subs` добавляет ещё один ролик при создании монтажа. Для первого файла `--subs` имеет приоритет над встроенным списком DAW Lab. Все исходные ролики остаются по своим путям.
+Close the original session first. For a single clip, use `--video` and `--montage`. Each `--append-video` option adds another clip when you create the sequence. You can supply `--append-subs` for that clip. For the first file, `--subs` takes precedence over the embedded DAW Lab cue list. All source clips stay at their original paths.
 
 ```sh
 ./run.sh --gpui --ardour "/путь/Серия/Серия.ardour" --live --montage \
@@ -28,28 +30,28 @@
   --lead-ms 1500
 ```
 
-`--video` без монтажа в обычной сессии открывает только видеореференс. Это удобно, если звук уже импортирован. При первом создании монтажа декодирование фонограммы в PCM требует места на диске и времени до открытия рабочей копии. При последующих разрезах используются те же источники.
+In a regular session without a montage, `--video` opens the video for reference only. This is useful if you have already imported the audio. When you first create a montage, decoding the soundtrack to PCM takes time and disk space before the working copy opens. Subsequent cuts reuse the same sources.
 
-| Задача | Управление |
+| Task | Controls |
 |---|---|
-| Открыть редактор, показать монитор, отделить окно | F3, F7, F11 |
-| Поставить курсор | Щёлкните на видеолинейке. Золотом отмечен фрагмент под красным курсором |
-| Перейти на один кадр | Shift + ← или →, кнопки −1 и +1. Для монтажа остановите транспорт пробелом |
-| Перейти на начало текущего или предыдущего фрагмента, на следующий | Верхние кнопки ◀ и ▶ под картинкой |
-| Разделить по ближайшей границе видеокадра | Alt + Shift + S или **Разрез** |
-| Удалить часть клипа до курсора или после него | Alt + Shift + I или O, **Срез слева** или **Срез справа**. Последующие фрагменты сдвинутся к склейке |
-| Поменять местами с соседом | Alt + Shift + ← или →, нижние кнопки ← и → |
-| Удалить фрагмент | Alt + Shift + Delete или **Убрать**. Должен остаться хотя бы один клип |
-| Отменить или повторить видеоправку | Alt + Shift + Z или Y, кнопки ↶ и ↷. Отдельная история до 64 правок за запуск |
-| Выбрать исполнителя и перейти по репликам | F10, кнопка области, Alt + ← или →. Отступ регулируется, «Автовоспр.» управляет пуском |
+| Open the editor, show the monitor or detach the video window | F3, F7, F11, respectively |
+| Position the playhead | Click the video ruler. The clip under the red playhead is highlighted in gold |
+| Step one frame backward or forward | Shift + ← or →, or the −1 and +1 buttons. Press Space to stop the transport before editing |
+| Jump to the start of the current or previous clip, or to the next clip | Use ◀ and ▶ in the upper row below the picture |
+| Split at the nearest video frame boundary | Alt + Shift + S or **Разрез** (Split) |
+| Trim the part of the clip before or after the playhead | Alt + Shift + I or O, **Срез слева** (Trim left) or **Срез справа** (Trim right). Later clips shift to close the gap |
+| Swap a clip with its neighbor | Alt + Shift + ← or →, or the ← and → buttons in the lower row |
+| Remove a clip | Alt + Shift + Delete or **Убрать** (Remove). At least one clip must remain |
+| Undo or redo a video edit | Alt + Shift + Z or Y, or the ↶ and ↷ buttons. Video has a separate history of up to 64 edits per run |
+| Select a speaker and navigate between cues | Press F10, use the scope button, then press Alt + ← or →. You can adjust the lead time. «Автовоспр.» (Auto-play) controls whether playback starts after a jump |
 
-После перестановки курсор остаётся на прежней отметке. На самой склейке выбран правый клип. В системах, где Alt + Shift меняет раскладку, доступны те же команды мышью. По фильтру `--speaker '^Анна$'` остаются нужные реплики. Фильтр просмотра не удаляет реплики из фильма.
+After a swap, the playhead stays at the same time. At a cut, the clip on the right is selected. If your system uses Alt + Shift to switch keyboard layouts, you can use the mouse for the same commands. The filter `--speaker '^Анна$'` shows only cues for the specified speaker. Filtering the view leaves all cues in the film.
 
-## Видеолинейка при прокрутке
+## Scrolling the video ruler
 
-Миниатюры [привязаны к времени сессии](../../../rust-daw/crates/desktop/src/video/strip.rs). При прокрутке с Shift и колесом уже загруженные кадры сдвигаются вместе с дорожками. В живой сессии отдельный декодер подготавливает соседние кадры по обе стороны экрана. Кэш ограничен 96 миниатюрами. Пока точная миниатюра загружается, допускается соседняя в пределах одной ячейки того же клипа. При далёком прыжке в ещё не загруженную часть фильма возможна пауза до появления первых кадров. Для монитора и экспорта такая подстановка не используется.
+Thumbnails are [anchored to session time](../../../rust-daw/crates/desktop/src/video/strip.rs). Hold Shift and scroll the mouse wheel to move the loaded frames along with the tracks. In a live session, a separate decoder prepares nearby frames on both sides of the visible area. The cache holds up to 96 thumbnails. While the exact thumbnail loads, the ruler may show a nearby frame from the same clip within one thumbnail cell of the requested position. After a long jump into an uncached part of the film, the first frames may take a moment to appear. Neither the monitor nor the exporter uses this substitution.
 
-Регрессионный тест использует цветные полосы Studio в Xvfb при масштабе 1×. Он посылает Shift и колесо в обе стороны на двух скоростях, проверяет перемещение шкалы и берёт строку пикселей с экрана во время движения. Цветные пиксели должны занимать не менее 95 % измеряемой строки. Отдельно проверяется, что изображение меняется.
+The regression test uses the Studio color bars in Xvfb at 1× scale. It simulates Shift and mouse wheel input in both directions at two speeds, verifies that the ruler moves and samples a row of screen pixels during scrolling. Colored pixels must cover at least 95% of the sampled row. A separate check verifies that the image changes.
 
 ```sh
 app="$PWD/local/GPUI"
@@ -58,9 +60,9 @@ python3 -B tools/lab/engine/test_live_ui.py --tree "$PWD" --fixture "$app/exampl
   --launcher --workspace --filmstrip --report "$(mktemp -d)/report"
 ```
 
-## Открытие и экспорт
+## Reopening and exporting a session
 
-**Каждая успешная видеоправка сохраняет рабочую копию целиком**, включая текущие изменения микшера. Внизу справа нажмите **Путь копии**. Тот же путь к файлу `.ardour` есть в терминале после слов «Рабочая копия». Закройте окно и дождитесь сообщения о проверке. Подставьте этот путь вместо примера.
+**Every successful video edit saves the entire working copy**, including current mixer changes. Click **Путь копии** (Copy session path) at the bottom right. The terminal prints the same `.ardour` path after «Рабочая копия» (Working copy). Close the window and wait for the verification message. Replace the example path below with that path.
 
 ```sh
 project="$HOME/projects/DAWLab/local/GPUI/exports/dawlab-XXXXXX/Studio/Studio.ardour"
@@ -68,17 +70,17 @@ project="$HOME/projects/DAWLab/local/GPUI/exports/dawlab-XXXXXX/Studio/Studio.ar
 ./run.sh --gpui --ardour "$project" --live
 ```
 
-Открытие создаёт следующую рабочую копию. Сохраните весь каталог сессии, в том числе `interchange` и `DAWLab-Video-*.fcproj`. Внешние видео тоже нужны. Для уже связанной копии передавать исходные ролики и субтитры повторно не требуется. Повторный запуск `--cut` всегда создаёт новую демонстрацию.
+Reopening the session creates another working copy. Keep the entire session folder, including `interchange` and `DAWLab-Video-*.fcproj`. You also need the external video files. Once the copy is linked, you can reopen it without passing the source clips and subtitles again. Running `--cut` again always creates a fresh demo.
 
-Экспорт запускается из терминала для закрытой копии. Укажите новое имя вне каталога сессии. В MP4 попадут картинка H.264, стереомастер Ardour в AAC и отключаемая текстовая дорожка mov_text при наличии реплик. Звуковая дорожка контейнера отдельно поверх мастера не добавляется. В звуковом проекте остаются оригинальные PCM и параметры микшера. Для несжатого мастера всей сессии используйте `./run.sh --music-wav "$project" "$HOME/Серия.wav"`.
+Run the export from the terminal with the working copy closed. Choose a new filename outside the session folder. The MP4 contains H.264 video, the Ardour stereo master encoded as AAC and, if there are cues, a switchable mov_text subtitle track. The export does not add the source container’s soundtrack a second time over the master. The audio project retains the original PCM and mixer settings. For an uncompressed master of the entire session, use `./run.sh --music-wav "$project" "$HOME/Серия.wav"`.
 
-## Устройство и проверка
+## Implementation and verification
 
-[Связанный монтаж](../../../rust-daw/crates/film/src/conform.rs) использует [модель секвенции FilmCraft](https://github.com/storytold/filmcraft/blob/290cbd5a9b9369947cff1d260be6a20613bfca13/crates/project/src/sequence.rs#L142-L177) и [дорожки титров](https://github.com/storytold/filmcraft/blob/290cbd5a9b9369947cff1d260be6a20613bfca13/crates/project/src/caption.rs#L119-L175) закреплённой ревизии. Границы интервалов в целых тиках переводятся в абсолютные позиции отсчётов. Соседние регионы используют общую границу. Пересекающиеся реплики размещаются на отдельных дорожках.
+[Linked editing](../../../rust-daw/crates/film/src/conform.rs) uses the [FilmCraft sequence model](https://github.com/storytold/filmcraft/blob/290cbd5a9b9369947cff1d260be6a20613bfca13/crates/project/src/sequence.rs#L142-L177) and [caption tracks](https://github.com/storytold/filmcraft/blob/290cbd5a9b9369947cff1d260be6a20613bfca13/crates/project/src/caption.rs#L119-L175) from the pinned revision. The editor converts interval boundaries from integer ticks to absolute sample positions. Adjacent regions share a boundary. Overlapping cues go on separate tracks.
 
-[Клиент](../../../rust-daw/crates/desktop/src/ardour/live/film.rs) подготавливает новую версию секвенции, открывает её для сверки и передаёт ограниченную карту монтажа в [хост libardour](../../../tools/lab/engine/film.inc). Хост проверяет состояние транспорта и идентификаторы регионов управляемой дорожки. В Extra/DAWLabFilm сохраняются ключ документа, SHA-256 и связи с аудиоисточниками. Только после сохранения снимка подтверждается новая история FilmCraft. Старые версии документов остаются рядом для предыдущих снимков. Не правьте управляемую дорожку вручную во внешнем редакторе.
+The [client](../../../rust-daw/crates/desktop/src/ardour/live/film.rs) prepares a new version of the sequence, opens it for verification and sends a bounded edit map to the [libardour host](../../../tools/lab/engine/film.inc). The host checks the transport state and the region IDs on the managed track. It stores the document key, SHA-256 digest and links to audio sources in Extra/DAWLabFilm. The new FilmCraft history is committed only after the snapshot is saved. Older document versions remain alongside it for earlier snapshots. Do not edit the managed track manually in an external editor.
 
-[Проверка GPUI](../../../tools/lab/engine/test_live_ui.py) запускает настоящий клиент на закрытом виртуальном стенде. [Проверка экспорта](../../../tools/lab/engine/video_test.py) использует два сгенерированных ролика, четыре цвета и четыре частоты. В окружении должны быть доступны Xvfb, bwrap, виртуальные PipeWire и JACK, программный Vulkan, ImageMagick, Python и FFmpeg. Вызов из корня установленной сборки с доступным системным Vulkan выглядит так.
+The [GPUI test](../../../tools/lab/engine/test_live_ui.py) runs the actual client in an isolated virtual environment. The [export test](../../../tools/lab/engine/video_test.py) uses two generated clips, four colors and four audio frequencies. The environment must provide Xvfb, bwrap, virtual PipeWire and JACK, software Vulkan, ImageMagick, Python and FFmpeg. With system Vulkan available, run the following command from the root of the installed build.
 
 ```sh
 app="$PWD/local/GPUI"
@@ -87,14 +89,14 @@ python3 -B tools/lab/engine/test_live_ui.py --tree "$PWD" --fixture "$app/exampl
   --launcher --workspace --montage --dpi 2 --dual --report "$(mktemp -d)/report"
 ```
 
-При использовании отдельной сборки Mesa укажите `--lavapipe` и каталог с её `usr/lib` и `usr/share/vulkan/icd.d/lvp_icd.json`. Результат в тесте V1 на Linux совпал для всех 80 кадров. Контрольные окна предпросмотра и декодированного мастера в кадрах 0, 24, 25, 39, 40, 64, 65 и 79 охватывают начало, обе стороны трёх склеек и конец. Все четыре реплики прошли повторное открытие и экспорт.
+If you use a separate Mesa build, pass `--lavapipe` followed by the directory containing its `usr/lib` and `usr/share/vulkan/icd.d/lvp_icd.json`. In the V1 test on Linux, all 80 frames matched the expected result. The test compared sample windows from the preview and the decoded master at frames 0, 24, 25, 39, 40, 64, 65 and 79, covering the start, both sides of all three cuts and the end. All four cues survived reopening and export.
 
-![Проверка четырёх фрагментов и общего звука](../../../rust-daw/docs/screens/v1-montage.png)
+![Verification of four clips and their combined audio](../../../rust-daw/docs/screens/v1-montage.png)
 
-### Границы V1
+### V1 limitations
 
-- Одна последовательная видеодорожка, до 32 исходников при создании и 4096 фрагментов. Сетка кадров задаётся первым роликом. Нужна поддержка формата FilmCraft. Достоверность произвольных VFR, смещённых стартовых PTS и разных частот в одной секвенции требует дополнительной проверки.
-- Поддерживается сессия с началом в нуле. Для фонограммы нужен стереомастер. Используется первый звуковой поток с приведением к стерео на частоте сессии. Родные многоканальные дорожки сессии не преобразуются.
-- ASS и SRT используются как реплики с временем, текстом и ролью. Стили, караоке и позиционирование ASS в MP4 не переносятся. Роли сохраняются в FilmCraft. Привязка монтажа читается клиентом GPUI, в старом окне GTK исходная разметка может остаться прежней.
-- Отдельные истории микшера, вида и видео. Монтаж выполняется при остановленном транспорте. Верхняя граница сессии может остаться за концом фильма, чтобы не обрезать другие дорожки.
-- Программная проверка не охватывает аппаратное воспроизведение, физические устройства ввода, другие платформы, длинные проекты под нагрузкой или полноценные переходы и многослойный композитинг.
+- One sequential video track supports up to 32 sources at creation and 4096 clips. The first clip sets the frame grid. FilmCraft must support the source format. Further testing is needed to verify accuracy with arbitrary variable-frame-rate (VFR) footage, nonzero starting presentation timestamps (PTS) and mixed frame rates in one sequence.
+- The session must start at zero. The soundtrack requires a stereo master. The first audio stream is converted to stereo at the session sample rate. Existing multichannel tracks in the session are left unchanged.
+- ASS and SRT provide cues with timing, text and speaker roles. MP4 export omits ASS styles, karaoke and positioning. FilmCraft retains speaker roles. The GPUI client reads the montage link. The older GTK window may still show the original cue layout.
+- The mixer, view and video each have a separate undo history. Stop the transport before editing video. The session end may extend beyond the end of the film to avoid cutting off other tracks.
+- Software tests do not cover hardware playback, physical input devices, other platforms, long projects under load, full transitions or multilayer compositing.

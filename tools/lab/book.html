@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="ru"><head>
+<html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="dark">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' file:; base-uri 'none'">
-<title>Radour · Руководство</title>
+<title>Radour · Handbook</title>
 <style>
 *{box-sizing:border-box}
 :root{color-scheme:dark;--base:#171a1d;--bar:#101316;--ink:#edf0ec;--sub:#a5afb4;--line:#363d42;--cue:#97e2b4;--amber:#f3c673;font:16px/1.63 system-ui,"Noto Sans",sans-serif}
@@ -25,18 +25,35 @@ img{display:block;width:100%;height:auto;border-radius:6px;border:1px solid #424
 .filter{display:flex;gap:9px;flex-wrap:wrap;margin:23px auto 13px}.filter input{flex:1;min-width:145px}.status{color:var(--sub);font-size:14px;margin:12px 0 22px}.row{border-top:1px solid var(--line);padding:15px 0}
 summary{display:flex;align-items:baseline;gap:12px;cursor:pointer;list-style:none}summary::after{content:'+';color:var(--cue);margin-left:auto}details[open] summary::after{content:'−'}summary strong{font-weight:550;line-height:1.4}details .status{margin:7px 0 0 94px}details[open] .status{margin-bottom:16px}.id{min-width:82px;flex-shrink:0;text-align:center;font-size:13px}details p{font-size:15px!important;margin:10px 0}details b{color:#b0d1bf}.result{display:block;text-decoration:none}.result small{display:block;color:var(--sub);font-size:14px}.result:hover{background:#1c2523}#menu{display:none}#more{margin-top:20px}
 @media(max-width:850px){aside{display:none;width:min(290px,86vw);z-index:7;top:64px;box-shadow:4px 10px 60px #000b}aside.open{display:block}main{margin-left:0}#menu{display:block}header .overline{display:none}header input{flex:1}article{padding-top:28px}.filter input{flex-basis:100%}.filter select{flex-grow:1}details .status{margin-left:0}summary{flex-wrap:wrap;gap:7px}summary strong{flex:1;min-width:135px}p:first-of-type{font-size:16px}}
+#language{font-size:14px;white-space:nowrap}header input{min-width:0}nav[hidden]{display:none}[id^="s-"]{scroll-margin-block-start:5rem}
 @media print{aside,header,.filter,button{display:none}main,article{margin:0;padding:0}*{background:white!important;color:black!important}.scroll{overflow:visible}table{min-width:0}}
 </style></head>
-<body><aside id="side"><a class="brand" href="#start"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="8" fill="#263e33"/><path d="M5 18h3m3-6v12m5-18v24m5-20v16m5-10v4m4-2h1" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>Radour</a><nav>%%NAV%%</nav></aside>
-<main><header><button id="menu" aria-label="Содержание" aria-expanded="false">☰</button><span class="overline">Форк Ardour 9.8 · Linux</span><input id="search" type="search" aria-label="Поиск по руководству" placeholder="Поиск по руководству"></header>
+<body><aside id="side"><a class="brand" href="#start"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="8" fill="#263e33"/><path d="M5 18h3m3-6v12m5-18v24m5-20v16m5-10v4m4-2h1" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>Radour</a>%%NAV%%</aside>
+<main><header><button id="menu" aria-label="Contents" aria-expanded="false">☰</button><span class="overline">Ardour 9.8 · Linux</span><input id="search" type="search" aria-label="Search handbook" placeholder="Search handbook"><a id="language" lang="ru" hreflang="ru" href="#ru/start">Русский</a></header>
 <article id="view"></article></main>
 <dialog id="zoom"><img id="image" alt=""></dialog>
 %%PAGES%%
 <script>
 const data=%%DATA%%;
 const el=id=>document.getElementById(id), view=el("view"), search=el("search"), side=el("side");
-const nav=[...document.querySelectorAll("nav a")], lower=x=>x.toLocaleLowerCase("ru").replace(/ё/g,"е");
-const documents=nav.map(a=>[a.hash,a.textContent,el("p-"+a.hash.slice(1))?.content.textContent.replace(/\s+/g," ")||""]);
+const lower=x=>x.toLocaleLowerCase("ru").replace(/ё/g,"е");
+const documents=[...document.querySelectorAll("nav a:not([hreflang])")].map(a=>[
+ a.hash,a.textContent,el("p-"+a.hash.slice(1))?.content.textContent.replace(/\s+/g," ")||""
+]);
+let russian=false;
+function localize(slug){
+ const lang=russian?"ru":"en", other=russian?"en":"ru";
+ document.documentElement.lang=lang;
+ for(const n of document.querySelectorAll("nav")) n.hidden=n.lang!==lang;
+ el("menu").setAttribute("aria-label",russian?"Содержание":"Contents");
+ search.placeholder=russian?"Поиск по руководству":"Search handbook";
+ search.setAttribute("aria-label", search.placeholder);
+ document.querySelector(".brand").href=russian?"#ru/start":"#start";
+ const link=el("language");
+ link.lang=link.hreflang=other;
+ link.href=russian?"#"+(data.archive.includes(slug)?"guide":slug):"#ru/"+slug;
+ link.textContent=russian?"English":"Русский";
+}
 function make(parent,tag,txt,cls){const node=document.createElement(tag);if(txt!=null)node.textContent=txt;if(cls)node.className=cls;parent.append(node);return node}
 function panel(on){side.classList.toggle("open",on);el("menu").setAttribute("aria-expanded",String(on))}
 el("menu").onclick=()=>panel(!side.classList.contains("open"));
@@ -44,29 +61,62 @@ side.onclick=ev=>{if(ev.target.closest("a")){panel(false);if(ev.target.closest("
 view.onclick=ev=>{panel(false);if(ev.target.tagName==="IMG"){el("image").src=ev.target.src;el("image").alt=ev.target.alt;el("zoom").showModal()}};
 el("zoom").onclick=()=>el("zoom").close();
 function list(id){
- const jobs=id==="jobs",rows=data[id], cols=jobs?[1,2,11]:[2,6];
- make(view,"h1",jobs?"Задачи команды":"Матрица функций");
- make(view,"p",jobs?"План переноса на Rust и GPUI. Раскройте задачу, чтобы посмотреть сценарий, критерий и зависимости.":"Исходная оценка клиента Rust. В нативном редакторе действуют унаследованные возможности Ardour.");
- const note=make(view,"p");make(note,"a","Текущий план").href="#steps";note.append(" · ");make(note,"a","Результаты проверок").href="#checked";note.append(" · ");make(note,"a","Открыть CSV").href="rust-daw/docs/"+(jobs?"backlog":"parity")+".csv";
- const form=make(view,"div",null,"filter"), q=make(form,"input");q.placeholder="ID или текст";q.type="search";q.setAttribute('aria-label',q.placeholder);
- const filters=cols.map((col,i)=>{const s=make(form,"select"),title=(jobs?["Все этапы","Все агенты","Любой риск"]:["Все разделы","Любой статус"])[i];s.setAttribute("aria-label",title);s.add(new Option(title,""));[...new Set(rows.map(r=>r[col]))].sort().forEach(x=>s.add(new Option(x,x)));return s});
- const info=make(view,"div",null,"status"),out=make(view,"div"),more=make(view,'button','Показать ещё');more.id="more";info.setAttribute("aria-live","polite");
+ const t=(en,ru)=>russian?ru:en;
+ const jobs=id==="jobs",rows=data[document.documentElement.lang][id],cols=jobs?[1,2,11]:[2,6];
+ make(view,"h1",jobs?t("Team backlog","Задачи команды"):t("Feature matrix","Матрица функций"));
+ make(view,"p",russian?(jobs?"План переноса на Rust и GPUI. Раскройте задачу, чтобы посмотреть сценарий, критерий и зависимости.":"Исходная оценка клиента Rust. В нативном редакторе действуют унаследованные возможности Ardour."):(jobs?"Expand a task to see its scenario, acceptance criteria and dependencies. Estimates are in days.":"Original Rust client assessment for version 0.1. The native editor retains the features inherited from Ardour."));
+ const note=make(view,"p");make(note,"a",t("Roadmap","Текущий план")).href=t("#roadmap","#ru/roadmap");note.append(" · ");make(note,"a",t("Checks","Результаты проверок")).href=t("#tests","#ru/checked");note.append(" · ");make(note,"a",t("Open CSV","Открыть CSV")).href="rust-daw/docs/"+(jobs?"backlog":"parity")+t(".en.csv",".csv");
+ const form=make(view,"div",null,"filter"), q=make(form,"input");q.placeholder=t("ID or text","ID или текст");q.type="search";q.setAttribute('aria-label',q.placeholder);
+ const filters=cols.map((col,i)=>{const s=make(form,"select"),title=(jobs?t(["All stages","All agents","Any risk"],["Все этапы","Все агенты","Любой риск"]):t(["All sections","Any status"],["Все разделы","Любой статус"]))[i];s.setAttribute("aria-label",title);s.add(new Option(title,""));[...new Set(rows.map(r=>r[col]))].sort().forEach(x=>s.add(new Option(x,x)));return s});
+ const info=make(view,"div",null,"status"),out=make(view,"div"),more=make(view,'button',t('Show more','Показать ещё'));more.id="more";info.setAttribute("aria-live","polite");
  let count=30;
  function render(){out.replaceChildren();let terms=lower(q.value).trim().split(/\s+/);let hits=rows.filter(r=>filters.every((s,i)=>!s.value||s.value===r[cols[i]])&&terms.every(w=>lower(r.join(" ")).includes(w)));
- info.textContent="Найдено "+hits.length+" из "+rows.length;more.hidden=hits.length<=count;
- for(const r of hits.slice(0,count)){let d=make(out,"details",null,"row"),s=make(d,"summary");make(s,"span",r[0],"id");make(s,"strong",r[jobs?5:3]);make(d,"div",jobs?[r[1],r[2],r[11]+" риск",r[9]+"–"+r[10]+" дн."].join(" · "):[r[2],r[4],r[6]].join(" · "),"status");for(const [title,txt] of [["Сценарий",r[jobs?6:7]],["Приёмка",r[jobs?7:8]],["Зависимости",jobs?r[8]:null]]){if(!txt)continue;const p=make(d,"p");make(p,"b",title+" · ");p.append(txt)}
- if(!jobs)for(const url of r[9].split(" | ")){if(url.startsWith("https://")){d.append(" ");make(d,"a","Источник "+(d.querySelectorAll("a").length+1)).href=url}}}
+ info.textContent=t("Found ","Найдено ")+hits.length+t(" of "," из ")+rows.length;more.hidden=hits.length<=count;
+ for(const r of hits.slice(0,count)){let d=make(out,"details",null,"row"),s=make(d,"summary");make(s,"span",r[0],"id");make(s,"strong",r[jobs?5:3]);make(d,"div",jobs?[r[1],r[2],r[11]+t(" risk"," риск"),r[9]+"–"+r[10]+t(" days"," дн.")].join(" · "):[r[2],r[4],r[6]].join(" · "),"status");for(const [title,txt] of [[t("Scenario","Сценарий"),r[jobs?6:7]],[t("Acceptance","Приёмка"),r[jobs?7:8]],[t("Dependencies","Зависимости"),jobs?r[8]:null]]){if(!txt)continue;const p=make(d,"p");make(p,"b",title+" · ");p.append(txt)}
+ if(!jobs)for(const url of r[9].split(" | ")){if(url.startsWith("https://")){d.append(" ");make(d,"a",t("Source ","Источник ")+(d.querySelectorAll("a").length+1)).href=url}}}
  }
  form.oninput=()=>{count=30;render()};more.onclick=()=>{count+=40;render()};render()
 }
 function display(){
- search.value="";const id=location.hash.slice(1)||"start";view.replaceChildren();window.scrollTo(0,0);
- for(const a of nav){if(a.hash==="#"+id){a.setAttribute("aria-current","page");document.title=a.textContent+" · Radour";a.scrollIntoView({block:"nearest"})}else a.removeAttribute("aria-current")}
- if(id==="matrix"||id==="jobs")list(id);else view.append((el("p-"+id)||el("p-start")).content.cloneNode(true));
+ search.value="";view.replaceChildren();window.scrollTo(0,0);
+ const key=location.hash.slice(1)||"start";
+ const [name,anchor]=key.replace(/^ru\//,"").split("/",2);
+ let slug=name;
+ russian=key.startsWith("ru/")||data.archive.includes(slug);
+ const prefix=russian?"ru/":"";
+ if(!el("p-"+prefix+slug)&&!["jobs","matrix"].includes(slug))slug="start";
+ localize(slug);
+ const id=prefix+slug;
+ for(const a of document.querySelectorAll("nav:not([hidden]) a")){
+  if(a.hash==="#"+id){
+   a.setAttribute("aria-current","page");
+   document.title=a.textContent+" · Radour";
+   a.scrollIntoView({block:"nearest"});
+  }else a.removeAttribute("aria-current");
+ }
+ if(slug==="matrix"||slug==="jobs")list(slug);
+ else view.append(el("p-"+id).content.cloneNode(true));
+ if(anchor){
+  let target;
+  try{target=el("s-"+decodeURIComponent(anchor))}catch{return}
+  target?.scrollIntoView();
+ }
 }
-search.oninput=()=>{const word=lower(search.value.trim());if(!word)return display();view.replaceChildren();window.scrollTo(0,0);make(view,"h1","Поиск по руководству");let found=0;
- for(const [hash,label,body] of documents){const at=lower(body).indexOf(word);if(at<0&&!lower(label).includes(word))continue;
- const a=make(view,"a",label,"row result");a.href=hash;make(a,"small",body.slice(Math.max(at-65,0),Math.max(at,0)+135)+"…");a.onclick=()=>{if(hash===location.hash)display()};found++}
- if(!found)make(view,"p","Нет совпадений. В задачах и матрице функций есть собственный поиск.")}
+search.oninput=()=>{
+ const word=lower(search.value.trim());
+ if(!word)return display();
+ view.replaceChildren();window.scrollTo(0,0);
+ make(view,"h1",russian?"Поиск по руководству":"Search handbook");
+ let found=0;
+ for(const [hash,label,body] of documents){
+  if(hash.startsWith("#ru/")!==russian)continue;
+  const at=lower(body).indexOf(word);
+  if(at<0&&!lower(label).includes(word))continue;
+  const a=make(view,"a",label,"row result");a.href=hash;
+  make(a,"small",body.slice(Math.max(at-65,0),Math.max(at,0)+135)+"…");
+  a.onclick=()=>{if(hash===location.hash)display()};found++;
+ }
+ if(!found)make(view,"p",russian?"Нет совпадений. В задачах и матрице функций есть собственный поиск.":"No matches. Try a shorter search term.");
+}
 window.onhashchange=display;display()
 </script></body></html>

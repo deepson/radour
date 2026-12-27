@@ -1,46 +1,51 @@
-# Дубли из петли и восстановление группы дорожек
+# Loop takes and track group recovery
 
-Если Rust-рекордер Radour сохранил несколько проходов петли в одном BWF,
-можно посмотреть границы каждого дубля и извлечь их в отдельные WAV.
-Программа проверит аудио и служебную таблицу `rdtk`. Для этого не нужны
-открытый проект, графическое окно, аудиосервер или устройство.
+**English** · [Русский](passes.ru.md) <!-- languages -->
 
-Если одновременно записывались несколько дорожек и осталась скрытая
-папка `.radour-group-*`, перейдите к разделу
-[Восстановить группу](#восстановить-группу). Обе операции выполняются локально.
+If Radour's Rust recorder saved several loop passes in a single BWF file,
+you can inspect the boundaries of each take and extract the takes as
+separate WAV files. Radour checks the audio and the `rdtk` table. You
+can do this without opening a project or a graphical window, starting
+an audio server, or connecting an audio device.
 
-## Посмотреть и разделить
+If you were recording several tracks at once and found a hidden
+`.radour-group-*` directory, see [Recover a track group](#recover-a-track-group).
+Both operations run locally.
 
-Из каталога установки с `run.sh` укажите путь к готовой записи. Для
-`--out` выберите новое имя в существующем каталоге.
+## Inspect and split a recording
+
+From the installation directory containing `run.sh`, specify the path to
+the finished recording. For `--out`, choose a new name in an existing
+directory.
 
 ```sh
 ./run.sh --gpui --list-passes "Вокал.wav"
 ./run.sh --gpui --split-passes "Вокал.wav" --out "Дубли вокала"
 ```
 
-В каталоге комплекта GPUI команды начинаются с `./start.sh`. В дереве
-исходников используйте `rust-daw/dev.sh run --locked -p daw-lab --bin daw-lab --`
-с теми же аргументами после `--gpui`.
+From the GPUI bundle directory, start the commands with `./start.sh`.
+From the source tree, use `rust-daw/dev.sh run --locked -p daw-lab --bin daw-lab --`
+followed by the same arguments that come after `--gpui` above.
 
-Просмотр читает файл целиком и возвращает JSON. По полю `split_bytes`
-можно заранее оценить размер результата. В новом каталоге появятся
-`pass-0001.wav`, `pass-0002.wav` и следующие дубли в порядке записи.
-Все файлы сохраняют частоту, порядок каналов и значения Float32 без
-пересчёта и нормализации. Формат вывода — BWF, при необходимости RF64.
-Последний неполный дубль записывается до фактической остановки без
-добавления тишины.
+Listing passes reads the entire file and returns JSON. Use `split_bytes`
+to estimate how much space the output will need. The new directory will
+contain `pass-0001.wav`, `pass-0002.wav`, and subsequent takes in recording
+order. Each file retains the sample rate, channel order, and Float32
+sample values without resampling or normalization. The output format is
+BWF, using RF64 when necessary. If the last take is incomplete, it ends
+where recording stopped, with no added silence.
 
-Чтобы сопоставить дубли на разных дорожках, используйте при импорте метку
-времени BWF. Начало каждого прохода совпадает с началом первой врезки.
-Паузы между окнами и затакт в файлы не входят. Сохраните исходный BWF,
-если нужны развёрнутые позиции потока и таблица проходов. В отдельных
-файлах таблицы нет.
+To line up takes across tracks, use the BWF timestamp on import. Every
+pass starts at the first punch-in position. The extracted files exclude
+the pre-roll and the gaps between punch windows. Keep the original BWF
+if you need the positions in the continuous input stream and the pass
+table. The individual files do not contain the table.
 
-## После прерывания
+## After an interruption
 
-Если остался скрытый файл `.radour-*.partial`, дождитесь закрытия писателя
-и выберите **один** остаток записи. В примере замените имя на фактическое.
+If you find a hidden `.radour-*.partial` file, wait for the writer to
+close it and select **one** incomplete recording. Replace the filename
+in the example with the actual name.
 
 ```sh
 ./run.sh --gpui --recover-passes ".radour-ABC123.partial" --out "Возвращённые.wav"
@@ -48,134 +53,139 @@
 ./run.sh --gpui --split-passes "Возвращённые.wav" --out "Возвращённые дубли"
 ```
 
-Суффикс `.partial` зарезервирован для восстановления. Даже если после
-сбоя у файла есть корректный заголовок, перед просмотром или разделением
-сначала восстановите его под новым именем без этого суффикса.
+The `.partial` suffix is reserved for recovery. Even if the file has a
+valid header after a crash, recover it under a new name without that
+suffix before listing or splitting passes.
 
-Команда сохраняет отдельный BWF со всеми целыми кадрами до последней
-проверенной контрольной точки. Если она повреждена, используется предыдущая
-исправная. Без целой контрольной точки команда откажет. Хвост после
-подтверждённой границы остаётся только в исходнике. Проверьте длительность
-и последний дубль перед дальнейшей работой. Для журналов сессии Ardour
-предназначена отдельная команда `--recover-take`.
+The command writes a separate BWF containing all complete frames up to
+the last verified checkpoint. If the latest checkpoint is corrupt, the
+command falls back to the previous valid one. Recovery fails if there
+is no valid checkpoint. Audio beyond the verified boundary remains
+only in the original file. Check the duration and the last take before
+continuing. For Ardour session journals, use the separate
+`--recover-take` command.
 
-## Восстановить группу
+## Recover a track group
 
-Если запись группы прервалась, дождитесь остановки писателя. Рядом с
-местом назначения найдите скрытую папку `.radour-group-*`. Для этой
-операции исходником служит **вся папка**, включая `plan.json` версии 2
-и один файл со звуком. Можно работать с отдельной копией этой папки.
-Сохраните имена файлов внутри неё.
+If a group recording was interrupted, wait for the writer to stop.
+Look for a hidden `.radour-group-*` directory next to the intended
+destination. Recovery requires the **entire directory**, including
+version 2 of `plan.json` and one audio file. You can work on a separate
+copy of the directory. Keep the filenames inside it unchanged.
 
-Сначала проверьте содержимое. Подставьте имя своей папки.
+Inspect the contents first. Substitute your directory name below.
 
 ```sh
 ./run.sh --gpui --list-group ".radour-group-Xy1234"
 ```
 
-Команда вернёт JSON. Поле `state` подскажет, какое действие доступно.
+The command returns JSON. Check `state` to decide what to do next.
 
-| `state` | Что найдено | Что делать |
+| `state` | What Radour found | Next step |
 | --- | --- | --- |
-| `pending` | Доступна общая часть дорожек до последней целой контрольной точки из `.partial` | Проверьте `frames` и `end`. При восстановлении возможна потеря хвоста |
-| `ready` | Полный `capture.wav` остался после сбоя публикации | Можно повторить сохранение дорожек в новую папку |
-| `published` | Проверенный набор с `manifest.json` и отдельными BWF | Готов для просмотра и импорта. Повторное восстановление из этого набора не требуется |
+| `pending` | All tracks are available up to the last valid checkpoint in the `.partial` file | Check `frames` and `end`. Recovery may omit the end of the recording |
+| `ready` | A complete `capture.wav` remains after a failed attempt to publish the output directory | Retry saving the tracks to a new directory |
+| `published` | A verified set of individual BWF files with a `manifest.json` | Inspect or import the files. No further recovery is needed for this set |
 
-Для `pending` или `ready` выберите новое имя **вне исходной папки**.
-Затем проверьте результат той же командой просмотра.
+For `pending` or `ready`, choose a new name **outside the source directory**.
+Then check the result with the same listing command.
 
 ```sh
 ./run.sh --gpui --recover-group ".radour-group-Xy1234" --out "Спасённая запись"
 ./run.sh --gpui --list-group "Спасённая запись"
 ```
 
-Каждая взведённая дорожка получает отдельный BWF со своим порядком
-каналов. Нумерация сохраняет места выключенных и защищённых дорожек,
-поэтому после `track-0001.wav` может идти `track-0003.wav`. Отсчёты
-синхронны. Восстановление не добавляет тишину и не меняет сессию.
-Новая папка появляется только после проверки всех дорожек. Если новая
-папка уже занята или не удалось сохранить хотя бы одну дорожку, исходник
-остаётся доступен для повтора. При ошибке проверьте свободное место и
-выберите другое новое имя. Папки `.radour-tracks-*` с промежуточными
-файлами использовать для восстановления нельзя.
+Each armed track gets a separate BWF file with its own channel order.
+The numbering reserves positions for unarmed and record-safe tracks,
+so `track-0003.wav` may follow `track-0001.wav`. The tracks stay
+sample-aligned. Recovery adds no silence and leaves the session unchanged.
+The new directory appears only after every track passes verification.
+If the destination already exists or any track fails to save, the source
+remains available for another attempt. Check the free space and choose
+a different unused name before retrying. You cannot recover a recording
+from the intermediate files in `.radour-tracks-*` directories.
 
-| Поле группы | Значение |
+| Group field | Meaning |
 | --- | --- |
-| `status`, `input`, `output` | `listed` или `recovered`, путь источника и путь результата. При просмотре результат равен `null` |
-| `recovered`, `partial` | Папка получена восстановлением и использовался ли только подтверждённый префикс. Признаки сохраняются в манифесте результата |
-| `time_reference`, `end`, `frames`, `rate` | Первый кадр, исключительная правая граница, число кадров и частота в Гц |
-| `requested_end` | Планировавшийся конец по журналу восстановления. `null` при ручном Stop или отсутствии такого журнала |
-| `ignored_bytes` | Физические байты после проверенного префикса, оставшиеся только в исходнике. Ноль не исключает потерь данных, не дошедших до диска |
-| `inputs`, `channels` | Число физических входов и суммарное число записанных каналов с учётом повторного использования |
-| `tracks`, `files` | Все дорожки с ID, входами с нуля, флагами `armed` и `record_safe`. Имена файлов соответствуют только взведённым дорожкам в этом порядке |
-| `output_bytes` | Суммарная длина выходных BWF с заголовками без манифеста и расходов файловой системы |
+| `status`, `input`, `output` | `listed` or `recovered`, the source path, and the output path. When listing a group, `output` is `null` |
+| `recovered`, `partial` | Whether the directory was recovered and whether recovery used only the verified portion of the recording. The output manifest retains both flags |
+| `time_reference`, `end`, `frames`, `rate` | First frame, exclusive end position, frame count, and sample rate in Hz |
+| `requested_end` | Planned end position from the recovery journal. This is `null` for a manual stop or when there is no such journal |
+| `ignored_bytes` | Bytes on disk beyond the verified portion that remain only in the source. A zero value cannot rule out the loss of data that never reached disk |
+| `inputs`, `channels` | Number of physical inputs and total number of recorded channels, counting reused inputs each time |
+| `tracks`, `files` | All tracks with their IDs, zero-based input numbers, and `armed` and `record_safe` flags. Filenames cover only armed tracks, in the same order |
+| `output_bytes` | Combined size of the output BWF files, including headers and excluding the manifest and filesystem overhead |
 
-Команды откажут при активной записи, повреждённой проверочной сумме,
-подмене плана или наличии нескольких исходников в одной папке.
-На старых экспериментальных записях с планом версии 1 отсутствует
-связь плана с аудио. В таком случае доступен общий файл `capture.wav`
-либо явное восстановление многоканального `.partial` через
-`--recover-passes`. Принадлежность каналов придётся сверять отдельно.
-Привязка маршрутов и суммы предназначены для обнаружения повреждений.
-Используйте доверенные локальные папки.
+The commands fail if recording is active, a checksum is invalid, the plan
+has been replaced, or the directory contains multiple source files.
+Older experimental recordings with a version 1 plan lack a link between
+the plan and the audio. In that case, use the combined `capture.wav` or
+explicitly recover the multichannel `.partial` file with `--recover-passes`.
+You will need to verify the channel assignments separately. The link between
+the routing plan and the audio, along with the checksums, helps detect
+corruption.
+Use trusted local directories.
 
-Для групп действует лимит 64 ГиБ суммарно на входные аудиофайлы
-и отдельно 64 ГиБ на выходные. Метаданные ограничены 256 КиБ на файл.
-При подготовке результата создаётся частная папка `.radour-tracks-*`.
-Публикация требует атомарного переименования без замены в той же файловой
-системе. Звук и план исходной записи сохраняются и после успеха.
+Groups have separate limits of 64 GiB for all input audio files combined
+and 64 GiB for all output audio files combined. Metadata is limited to
+256 KiB per file. Radour prepares the results in a private
+`.radour-tracks-*` directory. Publishing the results requires an atomic
+rename within the same filesystem, with a guarantee that the operation
+will never replace an existing destination.
+Radour keeps the original audio and plan even after successful recovery.
 
-## Поля JSON для проходов петли
+## JSON fields for loop passes
 
-Успех возвращает одну строку JSON в стандартном выводе. При ошибке
-проверьте код завершения и сообщение в стандартном потоке ошибок. Если
-вывод отчёта был прерван, проверьте наличие результата перед повтором.
+On success, the command writes one line of JSON to standard output.
+On failure, check the exit code and the message on standard error.
+If report output was interrupted, check whether the result already
+exists before retrying.
 
-| Поле | Значение |
+| Field | Meaning |
 | --- | --- |
-| `status` | `listed` для просмотра, `split` для извлечённого каталога или `recovered` для восстановленного BWF |
-| `input`, `output` | Пути в том виде, как переданы команде. При просмотре `output` равен `null` |
-| `rate`, `channels` | Частота в Гц и число физических каналов |
-| `frames`, `pass_count` | Число кадров в записи и число непустых проходов |
-| `time_reference` | Метка BWF в кадрах, с учётом старшего 32-битного слова |
-| `split_bytes` | Суммарная длина отдельных файлов со всеми заголовками, без накладных расходов файловой системы |
-| `punch` | Позиции `start`, `end` и период `repeat_every`. Неуказанные значения имеют вид `null` |
-| `passes` | Массив проходов от первого к последнему |
+| `status` | `listed` for inspection, `split` for an extracted directory, or `recovered` for a recovered BWF |
+| `input`, `output` | Paths exactly as supplied to the command. When listing passes, `output` is `null` |
+| `rate`, `channels` | Sample rate in Hz and number of physical channels |
+| `frames`, `pass_count` | Number of frames in the recording and number of nonempty passes |
+| `time_reference` | BWF timestamp in frames, including the high 32-bit word |
+| `split_bytes` | Combined size of the individual files, including all headers and excluding filesystem overhead |
+| `punch` | The `start` and `end` positions and the `repeat_every` interval. Unspecified values are `null` |
+| `passes` | Array of passes from first to last |
 
-У каждого прохода есть номер `index` от нуля, имя для извлечения `file`,
-длина `frames`, метка BWF `time_reference` и признак неполного окна
-`partial`. Только команда разделения создаёт эти файлы. Каждый из трёх
-интервалов задаётся объектом с полями `start` и `end`. Левая граница
-включена, правая исключена. Все позиции указываются в кадрах на исходной
-частоте. Для длинных записей используйте разбор целых чисел с точностью
-не менее 64 бит.
+Each pass has a zero-based `index`, an extraction filename `file`, a length
+in `frames`, a BWF timestamp `time_reference`, and a `partial` flag for
+an incomplete punch window. Only the split command creates these files.
+Each of the three ranges is an object with an inclusive `start` and an
+exclusive `end`. All positions are in frames at the original sample rate.
+For long recordings, parse integers with at least 64 bits of precision.
 
-- `source` — диапазон внутри единого BWF от нулевого кадра файла.
-- `input` — абсолютные позиции входа с учётом всех предыдущих витков и пауз.
-- `timeline` — позиции в сессии после возврата к началу петли.
+- `source` gives the range within the combined BWF, measured from frame zero of the file.
+- `input` gives absolute input positions, including all preceding loop iterations and gaps.
+- `timeline` gives session positions after the transport returns to the loop start.
 
-Пути обычно представлены строками. Если байты пути не образуют UTF-8,
-в JSON вместо строки передаётся объект с исходными байтами
-Unix, например `{"bytes":[97,255]}`. Для относительного пути, начинающегося с двух дефисов,
-добавьте перед именем `./`.
+Paths are usually strings. If the path bytes are invalid UTF-8, the JSON
+contains an object with the original Unix bytes, such as
+`{"bytes":[97,255]}`. Prefix a relative path that starts with two hyphens
+with `./`.
 
-## Условия и ограничения для проходов петли
+## Requirements and limits for loop passes
 
-- Допускаются до 1 024 проходов и до 64 ГиБ входных данных. При сохранении
-  суммарная длина выходных файлов также ограничена 64 ГиБ. Проходы не
-  обрезаются для соблюдения лимита.
-- Нужен обычный локальный файл с таблицей Radour. По произвольному WAV границы
-  проходов определить нельзя. Входной файл и родительские каталоги должны
-  оставаться неизменными во время работы. На месте файла или результата
-  символьные ссылки запрещены.
-- Существующие выходные файлы и каталоги не заменяются. Извлечение проверяет
-  все файлы во временной папке `.radour-passes-*` рядом с выходным путём и
-  открывает готовый каталог одним переименованием. При отсутствии поддержки
-  атомарного переименования без замещения операция завершится ошибкой.
-  Восстановление готовит отдельный временный файл `.radour-*.partial`.
-- Исходник и плейлист сессии сохраняются без изменений. Чтобы отменить
-  извлечение, удалите только созданные копии после проверки, что проект
-  их не использует. Команды доступны локально через CLI на Unix с
-  64-битными атомарными операциями. Проверки выполнены на Linux.
-- Описание формата, пример с синтетическим сигналом и условия испытаний
-  приведены в [журнале записи](../../doc/lab/lanes/takes-03.md).
+- The limits are 1,024 passes and 64 GiB of input data. The combined size
+  of all output files is also limited to 64 GiB. Radour never truncates
+  passes to meet the limit.
+- You need a regular local file with a Radour pass table. An arbitrary WAV
+  file does not identify pass boundaries. Keep the input file and parent
+  directories unchanged during the operation. Neither the input file nor
+  the destination may be a symbolic link.
+- Radour never replaces existing output files or directories. It verifies
+  all extracted files in a temporary `.radour-passes-*` directory next to
+  the destination, then publishes the finished directory in a single
+  rename. If the filesystem cannot rename atomically without replacing
+  an existing destination, the operation fails. Recovery uses a separate
+  temporary `.radour-*.partial` file.
+- The source and session playlist remain unchanged. To undo extraction,
+  verify that the project does not use the copies, then delete only those
+  copies. The commands run locally from the CLI on Unix systems with
+  64-bit atomic operations. Testing was performed on Linux.
+- The [recording notes](../../doc/lab/lanes/takes-03.md) describe the
+  format, a synthetic signal example, and the test conditions.

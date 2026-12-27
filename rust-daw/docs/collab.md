@@ -1,51 +1,129 @@
-# Совместный проект
+# Collaborative projects
 
-[Условия начала сетевого этапа и требования к открытому серверу](self-hosting.md) относятся к будущей реализации. Сейчас доступны локальные проверки модели.
+**English** · [Русский](collab.ru.md) <!-- languages -->
 
-**Состояние на 17 декабря 2026 года.** В [daw-collab](../crates/collab/src/lib.rs) реализована модель двух или более локальных копий проекта. Тесты передают изменения между двумя участниками в памяти. Сервер, приглашения, показ чужих курсоров в редакторе и передача звука по сети пока не реализованы. Открыть общую сессию из меню DAW ещё нельзя.
+The [prerequisites for networking and requirements for an open server](self-hosting.md)
+describe future work. You can currently test the model locally.
 
-Обычный запуск остаётся автономным. Ни движок Ardour, ни десктопный прототип не зависят от этой библиотеки. Она не входит в default-members рабочего пространства. Нет фоновых потоков, запросов к сети или расходов на ведение журнала в автономном приложении. Библиотека использует только Rust core и alloc. В будущем её можно подключать к сетевому клиенту отдельной возможностью сборки.
+**Status as of December 17, 2026.** [daw-collab](../crates/collab/src/lib.rs)
+models two or more local copies of a project. The tests exchange edits
+between two participants in memory. There is no server, invitation system,
+display of other participants' cursors in the editor, or network audio
+transfer yet. You cannot open a shared session from the DAW menu.
 
-## Как совмещаются правки
+The application still runs offline by default. Neither the Ardour engine
+nor the desktop prototype depends on this library. The workspace excludes
+it from `default-members`. The library adds no background threads, network
+requests, or logging overhead to the standalone application. It uses only
+Rust's `core` and `alloc`. A future network client could enable it through
+a separate build feature.
 
-Представим, что один участник двигает дубль на другую дорожку, а второй в это время уменьшает усиление на 3 дБ. В итоговом проекте дубль стоит на новой дорожке и звучит тише. Если оба перемещают один дубль, сохраняется целиком один вариант перемещения. Дорожка из первого варианта и позиция из второго никогда не смешиваются.
+## How edits merge
 
-1. Обе копии работают с одинаковыми ProjectId и частотой проекта. Для позиции используется номер аудиокадра в этой частоте. Каждый пишущий клиент получает свой ActorId. Даже два устройства одного музыканта должны использовать разные идентификаторы.
-2. Replica::create назначает объекту постоянный ObjectId из метки его создания. Перемещение и переименование сохраняют этот ID. Для импорта существующего проекта каждому объекту нужно назначить ID однократно и передать ту же таблицу всем участникам.
-3. Replica::edit задаёт абсолютное значение одного поля. Поля включают подпись, положение на дорожке, ссылку на оригинал, усиление и признак удаления. Если правка пришла раньше создания, она хранится в журнале. Replica::visible не показывает объект до получения записи о создании.
-4. Replica::apply сравнивает логические метки внутри пары «объект, поле». Побеждает больший счётчик Лэмпорта, при равенстве — больший ActorId. На следующем локальном действии счётчик превышает все увиденные значения. Скорость сети и системное время компьютера в сравнении не участвуют.
-5. Точный повтор ничего не меняет. Повтор метки с другим содержимым считается ошибкой протокола. Оба варианта корректных конкурирующих правок остаются в Replica::history. Выбранный вариант доступен через Replica::get. Чтобы вернуть другой вариант, клиент может отправить новую правку. Случайное запоздалое переименование удалённого объекта его не восстанавливает. Для восстановления предусмотрено отдельное значение Removed(false).
+Suppose one participant moves a take to another track while a second
+participant lowers its gain by 3 dB. The merged project plays the take
+on the new track at the lower gain. If both participants move the same
+take, one move wins in full. The model never combines the track from
+one move with the position from the other.
 
-Гарантия сходимости действует для одинакового набора корректных операций с уникальными метками. Перед повторным использованием ActorId нужно воспроизвести полный журнал или продолжить сохранённый счётчик с прежним состоянием. Сейчас журнал целиком хранится в памяти. Для длительных проектов ещё нужны контрольные снимки, ограничение очередей и правила очистки истории после подтверждений от участников.
+1. Both copies use the same `ProjectId` and project sample rate. Positions
+   are audio frame numbers at that rate. Each client that writes edits
+   gets its own `ActorId`. Even two devices used by the same musician
+   must have distinct IDs.
+2. `Replica::create` assigns a permanent `ObjectId` based on the object's
+   logical creation timestamp. Moving or renaming the object preserves its ID.
+   When importing an existing project, assign each object an ID once
+   and share the same mapping with all participants.
+3. `Replica::edit` sets the absolute value of a single field. Fields
+   include the label, track placement, reference to the original audio,
+   gain, and removal flag. An edit that arrives before the creation
+   operation stays in the log. `Replica::visible` hides the object until
+   the creation operation arrives.
+4. `Replica::apply` compares logical timestamps for each field of each
+   object. The higher Lamport counter wins. If the counters are equal, the
+   higher `ActorId` wins. The next local operation uses a counter greater
+   than every value seen so far. Neither network speed nor the computer's
+   system clock affects the comparison.
+5. An exact duplicate has no effect. Reusing a timestamp with different
+   content is a protocol error. `Replica::history` retains both valid
+   concurrent edits. `Replica::get` returns the winning value. To restore
+   the other value, a client can submit a new edit. A delayed rename
+   cannot bring a deleted object back. Restoration requires a separate
+   `Removed(false)` change.
 
-## Личное управление и звук
+Replicas converge when they receive the same set of valid operations
+with unique timestamps. Before reusing an `ActorId`, replay the complete
+log or resume the saved counter with its previous state. The model currently keeps
+the entire log in memory. Long-running projects still need checkpoints,
+bounded queues, and rules for pruning history once participants have
+acknowledged the changes.
 
-[Presence](../crates/collab/src/presence.rs) хранит временные снимки участников отдельно от проекта. Каждый публикует позицию курсора и состояние воспроизведения. Перемещение курсора не перематывает чужой транспорт. Снимки имеют собственный порядковый номер. Повторные и более старые сообщения отбрасываются, в том числе после отключения. При повторном подключении нужно продолжить счётчик либо выдать новый ActorId.
+## Local transport controls and audio
 
-| Локальное действие | Результат |
+[Presence](../crates/collab/src/presence.rs) keeps temporary participant
+snapshots separate from the project. Each participant publishes a cursor
+position and playback state. Moving your cursor does not move anyone
+else's playhead. Snapshots have their own sequence numbers. The model
+discards duplicate and older messages, even after a disconnect. When
+reconnecting, continue the sequence or issue a new `ActorId`.
+
+| Local action | Result |
 | --- | --- |
-| Выбрать участника через follow(Some(id)) | Клиент получает его текущую позицию воспроизведения и признак запуска. Дальнейшие изменения поступают как предложения местному транспорту. |
-| Отключить следование через follow(None) | Позиция чужого курсора по-прежнему видна в данных. Новых команд перемещения нет. |
-| Начать местную запись через set_recording(true) | Следование снимается, включить его во время записи нельзя. После остановки требуется новый выбор. Формат Playback не содержит команд записи, включения дорожки на запись или автоматической врезки. |
-| Предложить микрофон | Участник публикует идентификатор MonitorStream. Вход остаётся выключенным, пока слушатель сам не вызовет select_mic(Some(id)). |
-| Выбрать другой поток, отозвать предложение или отключиться | Выбор старого входа сбрасывается. После возврата потока нужно выбрать его снова. Локально отключить вход можно через select_mic(None). |
+| Follow a participant with `follow(Some(id))` | The client receives that participant's current playback position and whether playback is running. Subsequent changes are suggestions for the local transport. |
+| Stop following with `follow(None)` | The other participant's cursor position remains available in the data. No new seek commands arrive. |
+| Start local recording with `set_recording(true)` | Following stops and cannot resume during recording. After recording stops, choose whom to follow again. The `Playback` format has no commands to record, arm a track, or punch in automatically. |
+| Offer a microphone | The participant publishes a `MonitorStream` ID. The input stays off until the listener explicitly calls `select_mic(Some(id))`. |
+| Switch streams, withdraw an offer, or disconnect | The previous input selection is cleared. If the stream returns, the listener must select it again. Call `select_mic(None)` to turn the input off locally. |
 
-Сейчас MicInput описывает будущий источник мониторинга. Доступ к устройству, передача сигнала, компенсация задержки и подключение к маршрутам микшера требуют отдельной реализации. Исходный дубль записывается локально в предполагаемой схеме. После завершения записи клиент отдельно передаёт оригинал и проверяет его хеш, формат, длительность и число каналов. В проект попадает только ссылка OriginalPcm. Идентификатор потока прослушивания нельзя передать в Change::Source вместо оригинала. Если оригинал недоступен, клиент должен явно показывать недостающий материал и исключать случайный экспорт прослушивания.
+For now, `MicInput` describes a future monitoring source. Device access,
+audio transfer, latency compensation, and mixer routing still need to be
+implemented. In the proposed workflow, the client records the original
+take locally. Once recording stops, the client transfers the original
+separately and verifies its hash, format, duration, and channel count.
+Only an `OriginalPcm` reference goes into the project. `Change::Source`
+cannot accept a monitoring stream ID in place of the original. If the
+original is unavailable, the client must clearly identify the missing
+media and prevent accidental export of the monitor stream.
 
-## Связь с DAW
+## DAW integration
 
-В [существующем ядре](../crates/core/src/lib.rs) Frame также задан как u64, а pcm_id вычисляет BLAKE3 по отсчётам f32 в порядке little-endian. Для моно адаптер может декодировать 64 шестнадцатеричные цифры pcm_id в 32 байта OriginalPcm.blake3. Для многоканального обмена ещё нужно согласовать порядок каналов и тестовые эталоны. Частота источника передаётся отдельно от частоты проекта. Ограничения подписи и усиления согласованы с Edit::valid для Gain.
+The [existing core](../crates/core/src/lib.rs) also defines `Frame` as
+`u64`. Its `pcm_id` function computes a BLAKE3 hash of little-endian
+`f32` samples. For mono audio, an adapter can decode the 64 hexadecimal
+digits of `pcm_id` into the 32 bytes of `OriginalPcm.blake3`. Multichannel
+exchange still requires agreement on channel order and reference test
+vectors. The source and project sample rates are transmitted separately.
+Label and gain limits match the checks in `Edit::valid` for `Gain`.
 
-Формат Project версии 1 из daw-lab-core не хранит устойчивые ID для отдельных сегментов. До подключения нужны миграция, таблица соответствия ID с объектами libardour, проверка геометрии и связей между объектами, возврат ошибок в UI и общая проверка на копии сессии. Новый журнал не заменяет локальный History. Отмену в общем проекте следует реализовать отдельной компенсирующей правкой с проверкой текущего победителя, чтобы не откатывать чужие изменения целым снимком.
+Version 1 of the `Project` format in `daw-lab-core` does not store stable
+IDs for individual segments. Integration requires a migration, a mapping
+between IDs and libardour objects, checks on object geometry and
+relationships, error reporting in the UI, and an end-to-end test on a
+copy of a session. The new log leaves the local `History` in place.
+Undo in a shared project should check the current winning edit and submit
+a separate compensating edit. Restoring an entire snapshot could undo
+other participants' changes.
 
-Будущий клиент должен проверять авторство, права, размер сообщений и допустимость меток до вызова apply. Адаптер транспорта обязан повторно проверять локальную запись непосредственно перед применением отложенного действия. Обход коллекций, разбор входящих данных и ожидание медиа выполняются вне аудиоцикла. Сборка библиотеки для WebAssembly сама по себе не даёт браузерный редактор или доступ к микрофону.
+A future client must verify authorship, permissions, message sizes, and
+timestamp validity before calling `apply`. The transport adapter must
+recheck whether local recording is active immediately before applying a
+deferred action. Iterate over collections, parse incoming data, and wait
+for media outside the audio callback. Compiling the library for WebAssembly
+alone provides neither a browser editor nor microphone access.
 
-## Как проверить
+## How to run the checks
 
-Из каталога rust-daw с подготовленным кэшем Cargo выполните следующие команды. Для последней требуется установленная цель wasm32-unknown-unknown.
+Run the following commands from `rust-daw` with the Cargo cache already
+populated. The final command requires the `wasm32-unknown-unknown` target
+to be installed.
 
     cargo test --locked --offline -p daw-collab
     cargo clippy --locked --offline -p daw-collab --all-targets -- -D warnings
     cargo build --locked --offline -p daw-collab --target wasm32-unknown-unknown
 
-[Шесть тестов](../crates/collab/tests/two_people.rs) проверяют независимые правки, два конкурирующих перемещения одного региона, удаление и восстановление, ошибки идентичности проекта, личные курсоры со следованием и отдельный выбор микрофона. Для конфликта перемещений перебираются все 120 порядков доставки пяти операций. Каждая операция отправляется повторно. Проверяются итоговое положение, обе истории и следующий локальный счётчик.
+[Six tests](../crates/collab/tests/two_people.rs) cover independent edits,
+two competing moves of the same region, deletion and restoration, project
+identity errors, individual cursors with following, and independent
+microphone selection. The conflicting moves test exercises all 120 delivery
+orders of five operations. Each operation is sent twice. The test checks
+the final placement, both histories, and the next local counter value.

@@ -1,36 +1,38 @@
-# Первая сессия в Radour 0.4
+# Your first session in Radour 0.4
 
-[Сборка](../doc/lab/build-linux.md) · [Редактор](../doc/lab/lanes/gpui-workspaces.md) · [Восстановление записей](../doc/lab/lanes/gpui-live.md) · [Сигнал, посылы и детекторы](ROUTING.md)
+**English** · [Русский](START.ru.md) <!-- languages -->
 
-## Проверка без звуковой карты
+[Build instructions](../doc/lab/build-linux.md) · [Editor](../doc/lab/lanes/gpui-workspaces.md) · [Recording recovery](../doc/lab/lanes/gpui-live.md) · [Signal flow, sends and detectors](ROUTING.md)
 
-После установки выполните из корня репозитория следующие команды.
+## Check the installation without an audio interface
+
+After installation, run these commands from the repository root.
 
 ```bash
 ./run.sh --gpui --version
 tools/release/build-linux.sh --output "${RADOUR_GPUI:-$PWD/local/GPUI}" --smoke
 ```
 
-Ожидается `Radour 0.4` и отчёт PASS. Проверка открывает копию Base с тестовым бэкендом, проверяет шаблоны, WAV и видеопроцесс. Она не включает запись с физического микрофона.
+You should see `Radour 0.4` and a PASS report. The smoke test opens a copy of Base with a test backend and checks the templates, WAV files and video process. It does not record from a physical microphone.
 
-## Пробный дубль
+## Record a test take
 
-1. Запустите JACK или PipeWire с поддержкой JACK на 48 кГц. Откройте `./run.sh --gpui --cinema`. Перед записью подключите наушники.
-2. Через коммутацию в верхней строке выберите выход мастера и источник записи. Проверьте уровни. При открытии копии внешние порты могут потребовать повторного назначения.
-3. Нажмите пробел для прослушивания. Перемещайтесь по репликам с **Alt+←** и **Alt+→**. Проверьте отступ перед фразой. За старт после перехода отвечает «Автовоспр.», за мониторинг входа — «Автовход».
-4. Выберите монофоническую дорожку, включите готовность **●** и нажмите **Shift+Пробел** или кнопку записи на транспорте. Завершите дубль пробелом. Проверьте начало и хвост, прежде чем сразу писать следующий. Для важных записей сначала проверьте весь цикл на своей системе.
-5. Перетащите край региона, измените фейд, сравните волну до и после **Ctrl+Z**. Под дорожками переключите «Цепочка» и «Микшер». Правый щелчок по шестерёнке открывает оформление.
-6. Нажмите **Ctrl+S** и скопируйте путь из меню сессии. Закройте окно, дождитесь проверки и откройте последнюю копию. Проверьте, что регион, фейды и вставки сохранились.
+1. Start JACK or PipeWire with JACK support at 48 kHz. Run `./run.sh --gpui --cinema`. Connect headphones before recording.
+2. Use the routing controls in the top bar to select the master output and recording source. Check the levels. When you open a copy, you may need to reassign external ports.
+3. Press **Space** to listen. Use **Alt+←** and **Alt+→** to move between cues. Check how much lead-in you hear before each line. **Автовоспр.** (Auto-play) controls whether playback starts after a jump. **Автовход** (Auto-input) controls input monitoring.
+4. Select a mono track, arm it with **●** and press **Shift+Space** or click the Record button on the transport. Press **Space** to end the take. Check the beginning and end before recording the next one. Before an important recording, test the entire workflow on your system.
+5. Drag the edge of a region, adjust a fade and compare the waveform before and after **Ctrl+Z**. Below the tracks, switch between **Цепочка** (Chain) and **Микшер** (Mixer). Right-click the gear icon to open the appearance settings.
+6. Press **Ctrl+S** and copy the path from the session menu. Close the window, wait for the check to finish and open the latest copy. Verify that the region, fades and inserts are still there.
 
-### Переход к реплике во время сохранения
+### Jump to a cue while a take is saving
 
-Нажмите **Пробел**, затем сразу **Alt+→**. Пока предыдущий дубль сохраняется, Radour запоминает один переход. Можно изменить направление сочетанием **Alt+←**, вернуться к текущей реплике через **Alt+R** или отменить ожидающий переход клавишей **Esc**. После успешного сохранения сработает последний выбор. Отступ и «Автовоспр.» применяются как при обычном переходе. Следующий дубль начнётся только после отдельного нажатия записи.
+Press **Space**, then immediately press **Alt+→**. While the previous take is saving, Radour queues one jump. You can change direction with **Alt+←**, return to the current cue with **Alt+R** or cancel the pending jump with **Esc**. Once the save succeeds, Radour carries out your last choice. The lead-in and **Автовоспр.** (Auto-play) settings apply as usual. To start the next take, press Record again.
 
-При XRUN во время записи или ошибке сохранения переход снимается. Сначала проверьте предупреждение и конец дубля.
+An XRUN during recording or a failed save cancels the jump. Check the warning and the end of the take before you continue.
 
-## Своя сессия
+## Open your own session
 
-Работайте с доверенными самодостаточными сессиями Ardour 9.8 формата 7003, стереомастером и без отдельной шины монитора. Закройте исходную сессию в других редакторах, отключите punch и готовность записи. Сверьте частоту с сервером. Замените пути в примере.
+Use trusted, self-contained Ardour 9.8 sessions in format 7003 with a stereo master and no separate monitor bus. Close the original session in other editors, turn off punch recording and disarm the tracks. Check that the sample rate matches the server. Replace the paths in this example.
 
 ```bash
 ./run.sh --gpui --ardour "/path/Project.ardour" --live \
@@ -38,50 +40,50 @@ tools/release/build-linux.sh --output "${RADOUR_GPUI:-$PWD/local/GPUI}" --smoke
   --speaker '^(Анна|Маша)$' --lead-ms 350
 ```
 
-Кнопка **CC** на дорожке управляет фильтром и подсветкой. ASS может содержать имена ролей. В SRT они часто отсутствуют, тогда опустите фильтр. Исходные материалы храните отдельно. При ошибке сохраните всю папку рабочей копии, включая скрытые файлы восстановления.
+The **CC** button on the track controls filtering and highlighting. ASS files can include character names. SRT files often omit them, in which case you can leave out the filter. Keep the original media separate. If something goes wrong, keep the entire working copy folder, including hidden recovery files.
 
-## Если что-то пошло не так
+## Troubleshooting
 
-| Симптом | Что проверить |
+| Symptom | What to check |
 | --- | --- |
-| После клонирования требуется GPUI | Выполните полную сборку Linux. Каталог Cargo target сам по себе не содержит хоста. |
-| Окно открылось, звука нет | Состояние JACK, частоту и выходы мастера. Для PipeWire при необходимости используйте `pw-jack ./run.sh --gpui --cinema`. |
-| Не видны прежние эффекты | В базовой установке доступны штатные эффекты. Старые наборы плагинов и префиксы Wine не переносятся через Git. |
-| Не открывается сессия | Повторите на Base, проверьте формат, плагины и наличие медиа. Для диагностики сохраните текст ошибки без личных путей. |
-| Каталог установки уже существует | Не удаляйте `exports`. Соберите в новом клоне или укажите новый каталог через `--output` и запустите его `start.sh`. |
+| Radour asks for GPUI after you clone the repository | Run the full Linux build. The Cargo target directory alone does not include the host. |
+| The window opens but there is no sound | Check JACK, the sample rate and the master outputs. With PipeWire, try `pw-jack ./run.sh --gpui --cinema` if needed. |
+| Your previous effects are missing | The base installation includes the built-in effects. Git does not transfer your existing plugin collections or Wine prefixes. |
+| A session will not open | Try Base, then check the session format, plugins and media files. Save the error message for diagnostics and remove any personal paths. |
+| The installation directory already exists | Keep `exports` intact. Build in a fresh clone or specify a new directory with `--output` and run its `start.sh`. |
 
-Для отчёта приложите версию, дистрибутив, графическую сессию, аудиобэкенд, частоту, буфер и короткий способ воспроизведения на примере Studio. Не прикладывайте частные записи, лицензии и ключи.
+When reporting a problem, include the version, Linux distribution, graphical session type, audio backend, sample rate, buffer size and brief steps to reproduce it in Studio. Leave out private recordings, licenses and keys.
 
-## Что делать при XRUN
+## What to do after an XRUN
 
-После остановки прочитайте строку состояния. Если в заголовке региона есть `XRUN`, щёлкните правой кнопкой и выберите «Положение» → «К следующему XRUN». Нажмите ещё раз для перехода к следующей отметке. После последней маркер вернётся к первой. Сообщение о пропусках в дубле означает, что часть входных данных могла не попасть в файл. Сохраните дубль, прослушайте границы проблемного места и при необходимости перезапишите фразу. Проверьте запас процессора и размер блока JACK или PipeWire. Целый по длительности WAV сам по себе не доказывает непрерывность звука.
+Read the status bar after you stop recording. If the region header shows `XRUN`, right-click it and choose **Положение** (Position) → **К следующему XRUN** (Go to next XRUN). Choose it again to jump to the next marker. After the last marker, navigation wraps back to the first. A dropout warning means some input data may be missing from the file. Save the take, listen around both ends of the affected section and record the line again if necessary. Check CPU headroom and the JACK or PipeWire block size. Even a WAV file of the expected length can contain gaps in the audio.
 
-## Windows VST в сборке с Wine
+## Use Windows VST plugins in a build with Wine
 
-1. Откройте **Поиск плагинов и установка Windows VST**. Для нового префикса выберите **Radour**. Чтобы использовать уже установленные плагины, сделайте копию префикса и укажите её через **Другая папка…**. Для стандартного расположения есть кнопка **~/.wine**.
-2. Если установка ещё нужна, нажмите **Выбрать EXE…**, проверьте путь и нажмите **Запустить этот EXE**. При работе с существующими плагинами этот шаг пропускается.
-3. Нажмите **Найти всё**. Для проверенных плагинов нажмите **Активировать профиль**. Активация выполняет код модулей и может изменить префикс. Префикс Wine не ограничивает доступ к вашим файлам Linux.
-4. Выберите канал, добавьте эффект через список Windows и дважды щёлкните по вставке. Для нескольких редакторов в цепочке используйте встроенный экран Windows. Если меняли тип экрана, заново откройте сессию. Проверьте, кому передаётся пробел, через переключатель клавиатуры в редакторе.
-5. Сохраните рабочую копию, откройте её снова с тем же профилем и проверьте параметры. При отказе плагина сохраните запись и проверьте результат после повторного открытия. Перед экспортом убедитесь, что все нужные вставки отвечают.
+1. Open **Поиск плагинов и установка Windows VST** (Find plugins and install Windows VSTs). For a new prefix, choose **Radour**. To use plugins already installed, make a copy of the prefix and select that copy with **Другая папка…** (Other folder…). The **~/.wine** button selects the default location.
+2. If you still need to install a plugin, click **Выбрать EXE…** (Choose EXE…), check the path and click **Запустить этот EXE** (Run this EXE). Skip this step for existing plugins.
+3. Click **Найти всё** (Find all). For plugins you have verified, click **Активировать профиль** (Activate profile). Activation runs plugin code and may modify the prefix. A Wine prefix does not restrict access to your Linux files.
+4. Select a channel, add an effect from the Windows list and double-click the insert. To use multiple editors in a chain, use the embedded Windows display. If you change the display type, reopen the session. Use the keyboard switch in the editor to check which application receives the **Space** key.
+5. Save the working copy, reopen it with the same profile and check the parameters. If a plugin fails, save the recording and check the result after reopening the session. Before exporting, make sure all required inserts respond.
 
-## Если диск не принял часть дубля
+## If part of a take could not be written to disk
 
-После сообщения об ошибке записи проверьте свободное место и права на папку рабочей копии. Закройте сессию и сделайте копию каталога целиком, включая скрытые файлы. Успешно записанные дорожки из того же прохода могут уже находиться в плейлисте. Стереорегион с недостающим каналом в плейлист не добавляется.
+After a recording error, check the free disk space and permissions on the working copy folder. Close the session and copy the entire directory, including hidden files. Tracks recorded successfully during the same pass may already be in the playlist. Radour leaves a stereo region out of the playlist if one channel is missing.
 
-В папке сессии откройте `failed-take-*/capture.json`. Поле `paths` содержит пути к исходным каналам относительно сессии, в порядке входов. При групповой записи ищите `paths` в каждой строке `captures`. Проверьте длительность и содержимое каждого WAV. Поле `start` задаёт исходную позицию в сэмплах, `residual` обозначает дополнительную поправку задержки. Перед повторным импортом сравните эти данные с таймлайном. Пустой файл не содержит сигнала.
+Open `failed-take-*/capture.json` in the session folder. The `paths` field lists the source channel paths relative to the session, in input order. For a group recording, look for `paths` in each entry in `captures`. Check the duration and contents of each WAV file. The `start` field gives the original position in samples, and `residual` specifies an additional latency correction. Compare these values with the timeline before importing the files again. An empty file contains no signal.
 
-Если сохранить снимок или переместить журнал не удалось, не удаляйте `.dawlab-recording.json`, `*.pending`, `*.reclog` и файлы из `interchange`. Восстановление возможно только для данных, которые уже попали на диск.
+If Radour could not save the snapshot or move the journal, keep `.dawlab-recording.json`, `*.pending`, `*.reclog` and the files in `interchange`. You can recover only data that reached the disk.
 
-### Извлечение каналов из копии
+### Extract channels from a backup copy
 
-В GPUI откройте другую сессию, например учебную Studio, и нажмите **Ctrl+O**. Перетащите в окно файл одного журнала из закрытой копии или выберите его через «Обзор файлов». Можно выбрать каталог назначения кнопкой **Куда…**. По умолчанию результат попадёт в папку рабочих копий. Нажмите **Извлечь каналы** или **Enter**. После завершения посмотрите число сохранённых каналов и нажмите **Показать отчёт**. Вместо перехода в новую сессию программа оставит текущую открытой.
+In GPUI, open another session, such as the Studio tutorial, and press **Ctrl+O**. Drag a single journal file from the closed working copy into the window or select it through **Обзор файлов** (Browse files). Use **Куда…** (Destination…) to choose an output folder. By default, Radour saves the results in the working copies folder. Click **Извлечь каналы** (Extract channels) or press **Enter**. When extraction finishes, check the number of channels saved and click **Показать отчёт** (Show report). Radour keeps the current session open without switching to a new one.
 
-Для работы из терминала закройте приложение и укажите один журнал в резервной копии. Выберите существующую папку на диске со свободным местом вне каталога сессии. Путь ниже приведён для примера.
+To recover from the terminal, close the application and specify one journal in the backup copy. Choose an existing output folder outside the session directory on a disk with enough free space. The paths below are examples.
 
 ```bash
 ./run.sh --gpui --recover-take "/mnt/backup/Studio/failed-take-abcdef/capture.json" --out "/mnt/rescue"
 ```
 
-При аварийном завершении вместо `failed-take-abcdef/capture.json` можно указать `.dawlab-recording.json`. Команда работает без окна и аудиосервера. В папке назначения появится новый каталог `recovered-…` с отчётом `report.json`. В нём `lane` и `channel` нумеруются с единицы, `track` обозначает идентификатор дорожки, `output` содержит относительное имя файла. В случае ошибки в строке канала есть поле `error`. Если часть каналов недоступна, команда возвращает ненулевой код и оставляет исправные файлы в папке результата.
+After a crash, you can specify `.dawlab-recording.json` in place of `failed-take-abcdef/capture.json`. The command runs without a window or an audio server. It creates a new `recovered-…` directory in the output folder with a `report.json` report. In the report, `lane` and `channel` start at 1, `track` identifies the track and `output` gives the relative filename. If a channel fails, its entry includes an `error` field. If some channels are unavailable, the command returns a nonzero exit code and leaves the successfully recovered files in the output folder.
 
-При восстановлении каждый канал аудио сохраняется отдельно в моно BWF Float32. Время начала берётся из `start`, начальная поправка `residual` уже вырезана. Сверьте число отсчётов `frames` между каналами и прослушайте границы. Один исправный канал стереопары можно использовать как моно. При циклической записи на диск могло попасть несколько проходов подряд. Границы проходов проверяйте отдельно. MIDI сохраняется только при успешном чтении файла с музыкальными событиями. Журнал и сессия остаются на месте. Повторный запуск создаёт новую папку. Команда не разблокирует автоматически открытие сессии с активным журналом.
+Recovery writes each audio channel to a separate mono Float32 BWF file. The start time comes from `start`. The initial `residual` correction has already been trimmed from the audio. Compare the sample counts (`frames`) across channels and listen to the start and end of each file. You can use one intact channel of a stereo pair as mono. Loop recording may have written several passes in succession. Check the boundaries of each pass separately. Radour saves MIDI only if it can read the file containing the musical events. The journal and session stay in place. Each run creates a new folder. If an active journal prevents a session from opening, this command does not automatically lift that restriction.

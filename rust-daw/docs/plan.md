@@ -1,181 +1,183 @@
-# План переноса Ardour 9.8 на Rust и GPUI
+# Plan to port Ardour 9.8 to Rust and GPUI
 
-Редакция 1.1 от 18 декабря 2026 года. План относится к полноценной многодорожечной DAW для записи, сочинения, живого исполнения, сведения, мастеринга и работы с видео. Эталон поведения и источник переносимого кода — [Ardour 9.8](https://github.com/Ardour/ardour/tree/22ed8656c2533e325322ff11831448e5123e0d4b). Сохраняем привычный порядок работы, расположение основных команд и свободную коммутацию. Внешний вид проверяем на прототипах до изменения всех окон.
+**English** · [Русский](plan.ru.md) <!-- languages -->
 
-**Состояние на 18 декабря.** В Linux программная проверка [записи M1 и музыкального сценария M2](../../doc/lab/plan.md) пройдена. Аппаратные тесты отложены. Задачи переноса всех функций и проверки остальных платформ остаются в реестре.
+Revision 1.1, 18 December 2026. This plan covers a full multitrack DAW for recording, composition, live performance, mixing, mastering and video work. [Ardour 9.8](https://github.com/Ardour/ardour/tree/22ed8656c2533e325322ff11831448e5123e0d4b) is both the reference for behavior and the source of the code being ported. We will preserve familiar workflows, the placement of key commands and flexible routing. We will test the visual design with prototypes before changing every window.
 
-[Спецификация](spec.md) · [Реестр паритета](parity.md) · [План задач CSV](backlog.csv) · [Сборки и история Git](fork.md) · [Схема пинов](pins.md) · [API всей среды](automation-api.md) · [Уже доступные команды](control.md)
+**Status as of 18 December.** [The M1 recording and M2 music workflows](../../doc/lab/plan.md) have passed software checks on Linux. Hardware tests have been deferred. The full feature port and verification on other platforms remain on the backlog.
 
-## 1. Исходная точка и условия выпуска
+[Specification](spec.md) · [Parity tracker](parity.md) · [Task plan (CSV)](backlog.en.csv) · [Builds and Git history](fork.md) · [Pin mapping](pins.md) · [Application-wide API](automation-api.md) · [Available commands](control.md)
 
-Полный редактор на C++ и GTK собирается Waf. Клиент Rust и GPUI собирается Cargo. В режиме [записи](../../doc/lab/lanes/gpui-live.md) и [музыки](../../doc/lab/lanes/gpui-music.md) клиент управляет отдельным процессом libardour через протокол 1.6. Движок работает с копией сессии и ведёт живой граф JACK. Его результат сверяется с установленной исходной 9.8. Упрощённый демонстрационный проект по-прежнему запускается отдельно.
+## 1. Starting point and release criteria
 
-[Матрица 1.0.0](parity.csv) фиксирует входную оценку 0.1. В начале [подробной версии](parity.md) описан отдельный срез 0.2. **Обязательны все 272 сценария в 30 разделах**, включая 240 проверок паритета и 32 расширения. Дополнительно запланированы 50 пакетов по интеграции и 9 проверок перехода. В [backlog.csv](backlog.csv) всего 331 строка работ без заголовка. Задания с ID матрицы имеют исходный сценарий и условие приёмки дословно. Технические строки не увеличивают число пользовательских возможностей.
+Waf builds the full C++ and GTK editor. Cargo builds the Rust and GPUI client. In [recording](../../doc/lab/lanes/gpui-live.md) and [music](../../doc/lab/lanes/gpui-music.md) modes, the client controls a separate libardour process over protocol 1.6. The engine works on a session copy and runs a live JACK graph. Its output is checked against an installed copy of the original 9.8 release. The simplified demo project still runs separately.
 
-### Как читать таблицу
+[Matrix 1.0.0](parity.en.csv) records the initial 0.1 assessment. The introduction to the [detailed tracker](parity.md) describes a separate 0.2 snapshot. **All 272 scenarios across 30 sections are mandatory**, including 240 parity checks and 32 extensions. The plan also includes 50 integration work packages and 9 stage gates. [backlog.csv](backlog.en.csv) contains 331 work items, excluding the header. Items with matrix IDs reproduce the original scenario and acceptance criteria verbatim. Technical tasks do not increase the count of user-facing features.
 
-* **ID** совпадает с матрицей либо имеет форму P1-A03 для отдельной работы и G1 для проверки этапа. В поле зависимостей ID разделены пробелом. Все перечисленные зависимости обязательны. Пустое поле допускает немедленный старт.
-* **Агент** — ведущий исполнитель. Его обязанности включают реализацию, документацию и тест. Независимый проверяющий отвечает за воспроизводимость по материалам задачи. A10 сводит результаты. Собственную работу A10 передаёт на проверку профильному владельцу.
-* **Статус работы** отражает план. «Открыто» сохраняется, пока не выполнено всё условие сценария. Унаследованный механизм, демонстрация или запущенный тест не закрывают строку. К каждой работе при реализации добавляются ссылки на ревизию, артефакты и результат независимой проверки.
-* **Группа риска** назначена по верхней оценке. До 23 дней — обычный, 24–49 — высокий, от 50 — критический. Замена ядра всегда критична. Это индикатор размера неопределённости для планирования. Потеря данных или нарушение синхрона блокируют выпуск независимо от размера задачи.
+### How to read the table
 
-## 2. Десять параллельных агентов
+* **ID** matches the matrix or follows a pattern such as P1-A03 for a separate task or G1 for a stage gate. The dependency field lists IDs separated by spaces. All listed dependencies are mandatory. An empty field means work can start immediately.
+* **Agent** identifies the lead contributor responsible for implementation, documentation and testing. An independent reviewer verifies that the task materials are sufficient to reproduce the result. A10 consolidates the results and asks the relevant feature owner to review A10’s own work.
+* **Work status** tracks progress against the plan. An item stays open until it meets all the scenario’s criteria. An inherited mechanism, a demo or a test run alone cannot close an item. As work progresses, add links to the revision, artifacts and independent review result.
+* **Risk category** uses the upper estimate. Up to 23 days is normal, 24–49 days is high and 50 days or more is critical. Core replacements are always critical. These categories indicate the scale of uncertainty for planning. Data loss or loss of synchronization blocks release regardless of task size.
 
-| Агент | Область | Единоличная зона изменения | Согласование стыков | Инженерные дни |
+## 2. Ten agents working in parallel
+
+| Agent | Area | Exclusive responsibility for changes | Coordinate interfaces with | Engineering days |
 |---|---|---|---|---:|
-| A01 | Домен, команды и процесс libardour | Жизненный цикл сессии, ID, ревизии, история команд, формат IPC. Общие типы меняются через согласованную схему. | A03 и A09 | 354–909 |
-| A02 | Реальное время и устройства | Транспорт, аудиопоток, бэкенды, время драйвера, компенсация задержки и профилирование. | A03 и A06 | 603–1 533 |
-| A03 | Запись и сохранность проекта | Писатель, восстановление, плейлисты, источники, сериализация и миграции. | A01 и A02 | 553–1 426 |
-| A04 | GPUI и монтаж | Окна, команды редактора, координаты, таймлайн, жесты и общие представления. | A01 и A05 | 539–1 367 |
-| A05 | MIDI и исполнение | События, piano roll, пошаговый ввод, паттерны, клипы, сцены и музыкальные шкалы. | A04 и A07 | 494–1 260 |
-| A06 | Граф и микшер | Топология, внешние порты, шины, матрица пинов, фейдеры, автоматика и внешние панели микшера. | A02 и A07 | 625–1 636 |
-| A07 | Хост, инструменты и DSP | Адаптеры форматов, процессы плагинов, редакторы, инструменты и пригодность кэша. | A05 и A06 | 550–1 421 |
-| A08 | Медиа, экспорт и видео | Декодеры, библиотека, анализ, экспорт, временные метки видео и FilmCraft. | A02 и A03 | 509–1 319 |
-| A09 | Автоматизация приложения | Общий каталог API, Lua, MCP, OSC, внешние команды и обратная связь. | A01 и A10 | 411–1 058 |
-| A10 | Качество, оборудование и поставка | Эталонные прогоны, платформы, стенды поверхностей, документация, происхождение, упаковка и блокировка релиза. | Владелец проверяемой функции | 295–805 |
+| A01 | Domain model, commands and libardour process | Session lifecycle, IDs, revisions, command history and IPC format. Changes to shared types follow an agreed schema. | A03 and A09 | 354–909 |
+| A02 | Real-time processing and devices | Transport, audio thread, backends, driver timing, latency compensation and profiling. | A03 and A06 | 603–1,533 |
+| A03 | Recording and project integrity | Recording writer, recovery, playlists, sources, serialization and migrations. | A01 and A02 | 553–1,426 |
+| A04 | GPUI and editing | Windows, editor commands, coordinates, timeline, gestures and shared views. | A01 and A05 | 539–1,367 |
+| A05 | MIDI and performance | Events, piano roll, step entry, patterns, clips, scenes and musical scales. | A04 and A07 | 494–1,260 |
+| A06 | Graph and mixer | Topology, external ports, buses, pin matrix, faders, automation and external mixer panels. | A02 and A07 | 625–1,636 |
+| A07 | Hosting, instruments and DSP | Format adapters, plugin processes, editors, instruments and cache validity. | A05 and A06 | 550–1,421 |
+| A08 | Media, export and video | Decoders, library, analysis, export, video timestamps and FilmCraft. | A02 and A03 | 509–1,319 |
+| A09 | Application automation | Shared API catalog, Lua, MCP, OSC, external commands and feedback. | A01 and A10 | 411–1,058 |
+| A10 | Quality, hardware and delivery | Reference runs, platforms, control surface test rigs, documentation, provenance, packaging and release blocking. | Owner of the feature under review | 295–805 |
 
-Каждый владелец публикует интерфейс и управляемую тестовую замену своего компонента. Например, A04 может вести окно по записи событий, пока A01 реализует соединение. A07 проверяет плагин в тестовом хосте, пока A06 строит граф. Ведущий задачи из CSV собирает результат через эти интерфейсы. Изменения в чужой зоне проходят через её владельца. Сначала в основную ветку попадают совместимые контракты и тесты, затем реализации и только после них переключение по умолчанию. Изменения корневой сборки координирует A10.
+Each owner publishes an interface and a controllable test double for their component. For example, A04 can drive a window from recorded events while A01 implements the connection. A07 can test a plugin in a test host while A06 builds the graph. The task lead named in the CSV integrates the work through these interfaces. Changes to another owner’s area go through that owner. Compatible contracts and tests land on the main branch first, followed by implementations. Switching the default comes last. A10 coordinates changes to the top-level build.
 
-### Первый параллельный запуск
+### First round of parallel work
 
-| Агент | P0, можно начать сразу | P1, после G0 |
+| Agent | P0, ready to start | P1, after G0 |
 |---|---|---|
-| A01 | Зафиксировать ABI и типы команд. Опубликованы схемы идентификаторов, ошибок, времени и открытия, проверены две версии клиента. | Запустить выделенный процесс libardour. Handshake, открытие копии, поток ревизий, закрытие и повторный запуск проходят без второго владельца проекта. |
-| A02 | Получить эталон аудиоцикла. Замерены импульс, длительность callback и xrun на Dummy и JACK с тремя периодами. | Привязать часы процесса к устройству. Транспорт проходит старт, seek, цикл и Stop на Dummy и JACK без синхронного запроса к GPUI. |
-| A03 | Подготовить корпус проектов. Копии многоверсионных сессий с пропусками, длинной записью и 10 000 регионов имеют проверяемые контрольные суммы. | Провести первую запись и восстановление. Запись с выбранного входа заканчивается точным числом кадров. После перезапуска доступен сохранённый дубль. |
-| A04 | Инвентаризировать исходный интерфейс. Сняты рабочие пространства, горячие клавиши и координаты действий на двух DPI. | Вести GPUI от снимка реальной сессии. Выбор трека, курсор и форма волны отражают опубликованную ревизию, переживают разрыв связи. |
-| A05 | Зафиксировать музыкальные события. Опорный SMF с картой темпа, аккордами и CC воспроизводится до тика на эталоне. | Передать MIDI и музыкальное время. Внести ноту на долю через команду и прочитать её после смены темпа и повторного открытия. |
-| A06 | Снять топологию тестового микшера. Сохранены карты каналов, импульсные ответы и граф с двумя параллельными вставками. | Собрать микшер через команды. Два трека, шина и посыл меняются из GPUI, повторный снимок подтверждает связи и уровни. |
-| A07 | Подготовить контрольные плагины. Доступны тестовые экземпляры с точной задержкой, хвостом, аварией и своим UI. | Подключить первую вставку LV2. Создание, чтение состояния и удаление тестового эффекта подтверждены в реальной сессии. |
-| A08 | Собрать медиаэталоны. Проверены права и хеши WAV, BWF, многоканального файла, VFR, ASS и импульса. | Согласовать независимый просмотр видео. Адаптер FilmCraft следует позиции libardour без второго аудиовыхода и не задерживает seek. |
-| A09 | Заморозить инвентарь API. Сопоставлены схемы MCP, Lua и команды с точной версией исходников и флагами сборки. | Связать Lua и MCP с той же сессией. Одна и та же правка через GPUI, Lua и MCP даёт совпадающий снимок, устаревшая ревизия отклоняется. |
-| A10 | Воспроизвести две сборки. Git-дерево 9.8 и Rust-пакет проверены независимо, опубликованы версии инструментов и результаты запуска. | Автоматизировать отказ процесса. Проверены несовместимая версия, оборванный канал, закрытие UI и потеря процесса при записи. |
+| A01 | Freeze the ABI and command types. Publish schemas for identifiers, errors, time and session opening. Check two client versions. | Start a dedicated libardour process. Verify the handshake, opening a copy, streaming revisions, closing and restarting with only one owner of the project. |
+| A02 | Establish an audio processing baseline. Measure impulse response, callback duration and xruns on Dummy and JACK with three periods. | Synchronize the process clock with the device. Verify start, seek, loop and Stop on Dummy and JACK without synchronous calls to GPUI. |
+| A03 | Prepare a project corpus. Provide checksums for copies of sessions spanning multiple versions, with missing material, a long recording and 10,000 regions. | Record and recover the first take. Verify the exact frame count from the selected input and access to the saved take after restarting. |
+| A04 | Inventory the original interface. Capture workspaces, shortcuts and action coordinates at two DPI settings. | Drive GPUI from a real session snapshot. Track selection, cursor and waveform must reflect the published revision and survive disconnection. |
+| A05 | Establish reference musical events. Verify tick-accurate playback of a reference SMF with a tempo map, chords and CC events on the original system. | Transfer MIDI and musical time. Insert a note on a beat via a command and read it back after changing tempo and reopening the session. |
+| A06 | Capture the test mixer topology. Save channel maps, impulse responses and a graph with two parallel inserts. | Build the mixer through commands. Change two tracks, a bus and a send from GPUI. Confirm connections and levels in a fresh snapshot. |
+| A07 | Prepare reference plugins. Provide test instances with known latency, tails, controlled crashes and custom UIs. | Connect the first LV2 insert. Verify creation, state retrieval and removal of the test effect in a real session. |
+| A08 | Collect reference media. Verify permissions and hashes for WAV, BWF, a multichannel file, VFR video, ASS subtitles and an impulse. | Coordinate independent video preview. The FilmCraft adapter must follow the libardour position without a second audio output or any delay to seeking. |
+| A09 | Freeze the API inventory. Map MCP schemas, Lua and commands to an exact source revision and build flags. | Connect Lua and MCP to the same session. The same edit through GPUI, Lua and MCP must yield matching snapshots. Reject stale revisions. |
+| A10 | Reproduce both builds. Independently check the 9.8 Git tree and the Rust package. Publish tool versions and run results. | Automate process failure tests. Cover incompatible versions, a broken connection, UI closure and loss of the process during recording. |
 
-На P0 нужны три группы пользовательских проектов. Музыкальный проект содержит запись группы, инструменты, карту темпа, аккорды и запуск сцен. Студийный проект проверяет многоканальный ввод, внешний прибор, автоматизацию, VCA и выпуск стемов. Постпродакшен проверяет длинное видео, реплики, частый поиск и тысячи дублей. Вместе с ними хранить короткие синтетические файлы с известными отсчётами. Для CI использовать разрешённые тестовые материалы.
+P0 needs three groups of user projects. A music project includes a band recording, instruments, a tempo map, chords and scene launching. A studio project exercises multichannel input, an external hardware unit, automation, VCA control and stem delivery. A post-production project covers long video, dialogue lines, frequent seeks and thousands of takes. Keep short synthetic files with known sample values alongside these projects. Use authorized test material for CI.
 
-## 3. Архитектура первого рабочего соединения
+## 3. Architecture of the first working connection
 
-1. **Отдельный локальный процесс.** A01 собирает рядом с веткой 9.8 небольшой исполняемый модуль на C++, который инициализирует libardour, движок, сессию и нужный цикл событий без основного окна GTK. В качестве отправной точки проверить [утилиты сессий](https://github.com/Ardour/ardour/tree/22ed8656c2533e325322ff11831448e5123e0d4b/session_utils) и [luasession](https://github.com/Ardour/ardour/tree/22ed8656c2533e325322ff11831448e5123e0d4b/luasession). Проверить операции, зависящие от GUI-контекста, прежде чем считать их доступными без окон. Изменения движка держать в производной ветке. Исходный тег остаётся воспроизводимым.
-2. **Версия и владение.** В первом сообщении согласуются старшая и младшая версии протокола, набор операций, формат времени, идентификатор процесса и сборки. Несовместимая старшая версия останавливает открытие. В гибридном режиме единственный процесс libardour владеет сессией, историей и устройством. Демонстрационный вывод CPAL отключается для этой сессии. Эталон и кандидат работают с разными копиями файлов.
-3. **Узкая граница.** Версия 1 обслуживает открытие и закрытие, снимок, изменения по ревизии, транспорт, дорожки, одну вставку, соединения, запись и сохранение. У команды есть ID проекта и операции, ожидаемая ревизия и аргументы в явных единицах. Ответ содержит подтверждённую ревизию или типизированную ошибку. Повтор после обрыва проверяет ID операции. Потеря номера события требует нового снимка. Указатели и классы C++ остаются внутри процесса.
-4. **Разделение потоков.** Управление через локальный сокет или именованный канал. Показания и позиция передаются отдельным ограниченным потоком с заменой устаревших значений. Данные волны запрашиваются диапазонами. Звуковые буферы в GPUI не пересылаются. Аудиоцикл не ждёт IPC, диска, освобождения памяти, окон и сетевого клиента. Внешний процесс плагина с отдельным протоколом звуковых блоков описан в [спецификации хоста](plugin-host-cache.md).
-5. **Авария.** После пропажи окна закрыть доступ новым командам, завершить текущую запись по проверяемой политике процесса и сохранить журнал подтверждённых блоков. После пропажи движка интерфейс показывает разрыв, запрещает повтор записи вслепую и предлагает восстановление с последнего подтверждённого состояния. Неподтверждённые операции сверяются по журналу. Первые испытания выполняются на расходных копиях.
+1. **Separate local process.** A01 builds a small C++ executable alongside the 9.8 branch. It initializes libardour, the engine, the session and the required event loop without the main GTK window. Start by examining the [session utilities](https://github.com/Ardour/ardour/tree/22ed8656c2533e325322ff11831448e5123e0d4b/session_utils) and [luasession](https://github.com/Ardour/ardour/tree/22ed8656c2533e325322ff11831448e5123e0d4b/luasession). Test operations that depend on a GUI context before treating them as available headlessly. Keep engine changes on a derived branch so the original tag remains reproducible.
+2. **Versioning and ownership.** The first message negotiates the major and minor protocol versions, available operations, time format, process ID and build ID. An incompatible major version stops the session from opening. In hybrid mode, a single libardour process owns the session, history and device. Disable the demo’s CPAL output for that session. Run the reference and candidate on separate copies of the files.
+3. **Narrow interface.** Version 1 covers opening and closing, snapshots, revision-based changes, transport, tracks, one insert, connections, recording and saving. A command carries project and operation IDs, the expected revision and arguments with explicit units. The response gives the confirmed revision or a typed error. When retrying after a disconnect, check the operation ID. A gap in event sequence numbers requires a new snapshot. Pointers and C++ classes remain inside the process.
+4. **Separate threads.** Send control messages over a local socket or named pipe. Use a separate bounded stream for meter readings and position, replacing stale values. Request waveform data by range. Keep audio buffers out of GPUI. The audio callback must never wait for IPC, disk, memory deallocation, windows or a network client. The [host specification](plugin-host-cache.md) describes the external plugin process and its separate audio block protocol.
+5. **Failure handling.** If the window disappears, stop accepting new commands, finish the current recording according to a verifiable process policy and preserve the log of confirmed blocks. If the engine disappears, the UI must show the disconnection, prevent blind recording retries and offer recovery from the last confirmed state. Reconcile unconfirmed operations against the log. Run the first tests on disposable copies.
 
-## 4. Этапы, объём и условия перехода
+## 4. Stages, scope and exit criteria
 
-| Этап | Задачи с учётом проверки | Дни усилий | Дни команды по модели | Группы с задачами этого этапа |
+| Stage | Tasks including the gate | Days of effort | Team days in the model | Groups with tasks in this stage |
 |---|---:|---:|---:|---|
-| P0 · Эталон и контракты | 11 | 42–95 | 6–14 | A01…A10 |
-| P1 · Живая сессия через libardour | 11 | 122–335 | 14–38 | A01…A10 |
-| P2 · Основа многодорожечной записи | 63 | 552–1 439 | 124–315 | SES UX TIME REC IO BACK MEDIA |
-| P3 · Монтаж, MIDI и полный тракт микшера | 69 | 577–1 556 | 185–501 | EDIT REG AUTO MIDI PIN MIX HOST |
-| P4 · Композиция, исполнение и выпуск музыки | 76 | 723–1 947 | 153–415 | SYNC REG ROLL STEP CUE LIB PIN MIX INST BACK EXP METER LUA |
-| P5 · Интеграции и сквозной паритет | 68 | 871–2 467 | 166–463 | UX HOST BAKE MEDIA VIDEO SURF LUA MCP OPS FLOW QA |
-| P6 · Приёмка гибридной DAW | 11 | 142–355 | 16–40 | A01…A10 |
-| P7 · Последовательная замена ядра на Rust | 11 | 1 782–4 215 | 262–625 | A01…A10 |
-| P8 · Независимая поставка Rust и GPUI | 11 | 122–325 | 14–37 | A01…A10 |
-| **Итого** | **331** | **4 933–12 734** | **940–2 448** | 30 групп |
+| P0 · Reference and contracts | 11 | 42–95 | 6–14 | A01…A10 |
+| P1 · Live session through libardour | 11 | 122–335 | 14–38 | A01…A10 |
+| P2 · Multitrack recording foundations | 63 | 552–1,439 | 124–315 | SES UX TIME REC IO BACK MEDIA |
+| P3 · Editing, MIDI and the full mixer signal path | 69 | 577–1,556 | 185–501 | EDIT REG AUTO MIDI PIN MIX HOST |
+| P4 · Composition, performance and music delivery | 76 | 723–1,947 | 153–415 | SYNC REG ROLL STEP CUE LIB PIN MIX INST BACK EXP METER LUA |
+| P5 · Integrations and end-to-end parity | 68 | 871–2,467 | 166–463 | UX HOST BAKE MEDIA VIDEO SURF LUA MCP OPS FLOW QA |
+| P6 · Hybrid DAW acceptance | 11 | 142–355 | 16–40 | A01…A10 |
+| P7 · Incremental replacement of the core in Rust | 11 | 1,782–4,215 | 262–625 | A01…A10 |
+| P8 · Standalone Rust and GPUI distribution | 11 | 122–325 | 14–37 | A01…A10 |
+| **Total** | **331** | **4,933–12,734** | **940–2,448** | 30 groups |
 
-### P0 и P1. Стабильный эталон и живое ядро
+### P0 and P1. Stable reference and live engine
 
-G0 требует двух независимых воспроизводимых сборок, схемы протокола и исходных измерений. Для G1 выполнить полный цикл от запуска процесса и открытия копии через запись и монтаж одного дубля до закрытия, повторного открытия в 9.8 и проверки экспортированного импульса. Перезапустить клиент, движок и неподдерживаемую версию по отдельности. При неподтверждённой сохранности остановить внедрение прямой записи. Продолжить независимые работы на тестовых проектах.
+G0 requires two independently reproducible builds, a protocol schema and baseline measurements. For G1, complete the full cycle from launching the process and opening a copy through recording and editing one take, closing the session, reopening it in 9.8 and checking the exported impulse. Test restarting the client, the engine and an unsupported version separately. If data integrity remains unverified, pause the rollout of direct recording. Continue independent work on test projects.
 
-### P2. Основа многодорожечной записи
+### P2. Multitrack recording foundations
 
-Подключить устройства, редактор и глобальную матрицу. Сохранить выбор плейлиста, версии проекта и историю. G2 требует часового теста с короткими дублями, восстановлением после сбоя, аппаратной петлёй и реальным подключением внешней программы. Поиск и запись проверять на одном источнике времени. Внешние клиенты используют общие ID команд.
+Connect the devices, editor and global routing matrix. Preserve playlist selection, project versions and history. G2 requires an hour-long test with short takes, crash recovery, a hardware loopback and an actual connection to an external application. Test seeking and recording against a single clock. External clients use shared command IDs.
 
-### P3. Монтаж и музыкальный тракт
+### P3. Editing and the musical signal path
 
-Соединить классы регионов, музыкальное время, фейды, автоматизацию, граф и первые форматы эффектов. Обязателен проход со стереовходом, несколькими копиями моноэффекта внутри одной вставки, отдельным ключом сайдчейна, сквозными каналами и последующим изменением числа выходов. Проверить [пины](pins.md) импульсами и появление встроенного графика LSP в полосе. G3 сохраняет и заново открывает проект с идентичной картой портов и кривых. Перенос региона должен переносить привязанную огибающую.
+Integrate region types, musical time, fades, automation, the graph and the first effect formats. One required test starts with stereo input, multiple instances of a mono effect in a single insert, a separate sidechain key and pass-through channels, then changes the number of outputs. Check [pin mappings](pins.md) with impulses and verify that the inline LSP graph appears in the channel strip. G3 requires saving and reopening a project with an identical port map and curves. Moving a region must also move its attached envelope.
 
-### P4. Композиция, живое исполнение и выпуск
+### P4. Composition, live performance and delivery
 
-Пройти полный путь от MIDI-клавиатуры и пошаговой записи через piano roll, инструмент, библиотеку семплов, паттерны, Cues и записанную аранжировку до альбома и стемов. Добавить синхронизацию, платформенные драйверы и исполнение скриптов Lua. G4 требует проверить сопоставимость нот, смен сцен, обратной связи, SMF и итоговых файлов на применимых ОС. В матрице ещё остаются обязательные задачи совместимости.
+Exercise the complete workflow from a MIDI keyboard and step recording through the piano roll, instrument, sample library, patterns, Cues and a recorded arrangement to an album and stems. Add synchronization, platform drivers and Lua script execution. G4 requires checking that notes, scene changes, feedback, SMF and final files agree across the applicable operating systems. Mandatory compatibility tasks still remain in the matrix.
 
-### P5 и P6. Полный гибридный вариант
+### P5 and P6. Complete hybrid DAW
 
-Закрыть оставшиеся адаптеры, поверхности, видео, кэш, совместимость проектов и каталог действий. G5 требует доказательства по каждой строке матрицы. В P6 провести повторную независимую проверку целых проектов и контрольных сборок, не меняя эталон. G6 разрешает замену рабочих подсистем только после подтверждения полного гибридного пути. Изолированные эксперименты Rust можно начинать раньше, сохраняя проверяемость работающего движка.
+Finish the remaining adapters, control surfaces, video, caching, project compatibility and action catalog. G5 requires evidence for every matrix row. In P6, independently retest complete projects and control builds with the reference held fixed. G6 permits replacement of production subsystems only once the entire hybrid workflow has passed verification. Isolated Rust experiments may begin earlier as long as the working engine remains testable.
 
-### P7. Поочерёдная замена ядра
+### P7. Replace the core in stages
 
-Каждый пакет P7 — отдельная программа работ. Делить её на проверяемые изменения по 5–15 инженерных дней с собственным переключателем реализации. Не объединять замену модели состояния и звукового выхода в одном переключении.
+Each P7 work package is a project in its own right. Break it into verifiable changes of 5–15 engineering days, each with its own implementation switch. Switch the state model and the audio output over in separate steps.
 
-| Порядок включения | Подсистемы | Проверка перед включением |
+| Activation order | Subsystems | Checks before activation |
 |---|---|---|
-| 7.1 | Значения времени, математические функции, расчёт огибающих, индексация медиа | Сравнить массивы, крайние значения и округление. [Фейдер](port.md) даёт первый образец происхождения и теста. |
-| 7.2 | Модель сессии, регионы, MIDI, плейлисты, история и команды | Проиграть журнал в двух моделях, сверить дерево и повторное открытие. Только активная сторона сохраняет проект. |
-| 7.3 | Вставки, автоматизация, кэш, экспорт и план графа | Сравнить два автономных рендера. Внешний прибор заменён записанной контрольной петлёй, затем проверен отдельно. |
-| 7.4 | Буферы диска, запись, драйверы, транспорт, аппаратное время | На записанном входе сверить границы блоков и журнал, затем поочерёдно открыть одно устройство в каждом движке. |
-| 7.5 | Окна, API, внешние программы и поставка | Убрать зависимость от процесса libardour в кандидатной сборке. Пройти всю матрицу в автономном режиме с чистым профилем. |
+| 7.1 | Time values, math functions, envelope evaluation, media indexing | Compare arrays, boundary values and rounding. The [fader](port.md) is the first example of documenting provenance and testing the port. |
+| 7.2 | Session model, regions, MIDI, playlists, history and commands | Replay the log in both models, compare the trees and verify reopening. Only the active implementation may save the project. |
+| 7.3 | Inserts, automation, cache, export and graph execution plan | Compare two offline renders. Substitute a recorded reference loopback for the external hardware unit, then test the unit separately. |
+| 7.4 | Disk buffers, recording, drivers, transport, hardware timing | Compare block boundaries and logs using recorded input, then open the same device in each engine in turn. |
+| 7.5 | Windows, API, external applications and distribution | Remove the candidate build’s dependency on the libardour process. Run the entire matrix in standalone mode with a clean profile. |
 
-Каждую реализацию сначала сравнивать вне реального времени. Затем проводить параллельную сверку на пассивной копии данных без права писать файл, отправлять MIDI, воздействовать на аппаратуру и выдавать звук. У включённого модуля должна быть процедура возврата к предыдущему плану на безопасной границе. Не повторять сторонние действия и запись. При несовпадении оставить проверенный вариант активным, сохранить вход, обе трассы и первую точку расхождения.
+Compare each implementation offline first. Then run it in parallel against a passive data copy without permission to write files, send MIDI, control hardware or output audio. Every active module needs a procedure for reverting to the previous execution plan at a safe boundary. Do not repeat external actions or recording. If results diverge, keep the verified implementation active and save the input, both traces and the first point of divergence.
 
-### P8. Самостоятельная DAW
+### P8. Standalone DAW
 
-Собственное приложение, модель, движок и окна работают на Rust и GPUI. Для SDK плагинов, драйверов, кодеков и Lua провести отдельный аудит оставшихся нативных зависимостей. На чистых компьютерах без установленной Ardour проверить запуск, динамические библиотеки, проекты и полные прогоны, включая суточный тест. G8 требует повторно принять все 272 строки уже на независимой сборке. Эталон остаётся доступен для воспроизведения дефектов и миграций.
+The application, model, engine and windows run on Rust and GPUI. Audit remaining native dependencies for plugin SDKs, drivers, codecs and Lua separately. On clean machines without Ardour installed, test startup, dynamic libraries, projects and full runs, including a full-day test. G8 requires all 272 rows to pass acceptance again on the standalone build. Keep the reference available for reproducing defects and testing migrations.
 
-## 5. Оценки и риски
+## 5. Estimates and risks
 
-**Суммарные трудозатраты — 4 933–12 734 инженерных дней, или 22,4–57,9 инженерных лет** при 220 продуктивных днях в год. Это предварительная декомпозиция, без исторической скорости команды. Минимум предполагает пригодность существующего механизма для переноса и доступные стенды. Максимум закладывает переработку интерфейсов, повторную отладку и переносимость. Обе оценки включают работу над проверками. Время внешних согласований, закупок и ожидания устройств добавляется отдельно.
+**Total effort is estimated at 4,933–12,734 engineering days, or 22.4–57.9 engineering years**, assuming 220 productive days per year. This preliminary breakdown has no historical team throughput data behind it. The lower estimate assumes existing mechanisms can be ported and test rigs are available. The upper estimate allows for interface redesign, repeated debugging and portability work. Both estimates include verification. Add time for external approvals, procurement and equipment lead times separately.
 
-Календарный ориентир до G6 — **3,0–8,1 года**, до G8 — **4,3–11,1 года** с момента старта при условии десяти параллельных инженерных направлений с полной занятостью. При переводе в календарное время использованы 220 продуктивных дней на направление в год. Это расчёт мощности команды людей. Десять программных агентов могут готовить изменения параллельно, но скорость их проверки, аппаратных испытаний и слияния пока неизвестна. Переносить эти сроки на автономных агентов без замеров нельзя.
+The estimated time from the start to G6 is **3.0–8.1 years** and to G8 is **4.3–11.1 years**, assuming ten full-time engineering workstreams running in parallel. The conversion to calendar time assumes 220 productive days per workstream per year. This model describes the capacity of a human team. Ten software agents could prepare changes concurrently, but the throughput of review, hardware testing and integration is still unknown. Applying these timelines to autonomous agents requires actual measurements.
 
-Модель строит два расписания по нижней и верхней оценке [CSV](backlog.csv). Для каждой задачи от конца графа считается самый длинный оставшийся путь с учётом её длительности. Из задач с назначенными зависимостями первой ставится работа с минимальным возможным стартом с учётом освобождения владельца. При равенстве выше приоритет более длинного оставшегося пути, затем меньшего ID. Один исполнитель ведёт одну задачу одновременно. Проверки G0…G8 разделяют этапы. Это выполнимое расписание при данных допущениях, без оптимизации загрузки. У P7 отдельно есть порядок включения уже параллельно разработанных частей. Сложности на стыках способны увеличить срок.
+The model builds two schedules using the lower and upper estimates from the [CSV](backlog.en.csv). Working backward through the graph, it calculates each task’s longest remaining path, including the task’s own duration. Among tasks whose dependencies have already been scheduled, the model chooses the earliest possible start after accounting for the owner’s availability. Ties favor the longer remaining path, then the lower ID. Each contributor handles one task at a time. Gates G0…G8 separate the stages. The resulting schedule is feasible under these assumptions and does not optimize utilization. P7 also specifies the order for activating components developed in parallel. Integration issues may extend the schedule.
 
-| Риск | Что измерять | Решение при выходе за диапазон |
+| Risk | What to measure | Response if outside the estimated range |
 |---|---|---|
-| Безоконная работа libardour | Сколько операций требуют события GTK, как долго живёт закрываемая сессия | Оставить минимальный совместимый цикл внутри процесса, выделить зависимые вызовы в отдельный адаптер. |
-| Запись и обмен состоянием | Потерянные кадры, p95 и максимум Stop, время до следующего дубля | Убрать сериализацию и обновление представления из критического пути, воспроизвести на той же нагрузке. |
-| Хост и оборудование | Количество ОС, SDK, реальных устройств и недоступных версий | Параллельно готовить тестовые замены и искать доступный стенд. Недоступный стенд сохраняет открытый статус. |
-| Миграция чужих проектов | Число неподдержанных узлов, изменившихся маршрутов и невосстановленных ресурсов | Хранить оригинал и отчёт, оставить совместимую сторону до прохождения повторного открытия. |
-| Кэш и несколько реализаций DSP | Первый различающийся отсчёт и ошибочное повторное использование | Принудительно пересчитать участок, затем всю группу. Отключить ошибочное ускорение до исправления. |
-| Объём новых требований | Новые действия, варианты сборок и время повторных проверок | Добавить ID и обновить обе оценки. Не сокращать другой раздел для сохранения даты. |
+| Headless libardour | Number of operations that require GTK events and time for a closing session to terminate | Keep a minimal compatible event loop in the process and isolate dependent calls in a separate adapter. |
+| Recording and state exchange | Lost frames, p95 and maximum Stop latency, time until the next take is ready | Move serialization and view updates off the critical path and repeat the test under the same load. |
+| Hosting and hardware | Counts of operating systems, SDKs, physical devices and unavailable versions | Prepare test doubles while looking for an available rig. Keep the item open while the rig is unavailable. |
+| Migrating external projects | Number of unsupported nodes, changed routes and resources that could not be restored | Keep the original and the report. Retain the compatible implementation until the project passes the reopen test. |
+| Cache and multiple DSP implementations | First differing sample and incorrect cache reuse | Force recomputation of the affected section, then the entire group. Disable the faulty optimization until it is fixed. |
+| Scope of new requirements | New actions, build variants and retest time | Assign an ID and update both estimates. Preserve the scope of other sections even if the date has to change. |
 
-После G1 и далее раз в четыре недели сравнивать фактические дни и задержку ревью с оценками по каждому владельцу. Длинные задачи дробить на проверяемые операции, пересчитывать загрузку после каждого изменения зависимостей.
+After G1 and every four weeks thereafter, compare actual effort and review delays with each owner’s estimates. Break long tasks into verifiable operations and recalculate workload after each dependency change.
 
-## 6. CI и доказательства
+## 6. CI and evidence
 
-* **На каждое изменение.** Проверять происхождение кода, сборку затронутой стороны, совместимость схем, тесты Rust с зафиксированными зависимостями, затронутые C++-тесты, загрузку проекта и один рендер на Dummy. Сверять 272 уникальных ID в обеих таблицах, условия и обязательность. Проверять, что все зависимости разрешимы и в графе нет цикла.
-* **Каждую ночь.** На Linux, macOS и Windows сохранять отчёты обеих систем сборки. Сравнивать структуры, события, рендеры и аппаратно независимые сценарии. Проверять разрыв IPC, зависание плагина, повреждение кэша, нехватку диска и восстановление. Сравнение аудио проводить до случайного дизеринга, результат кодирования проверять отдельно.
-* **На стенде перед переходом.** Проверить jackd, JACK поверх PipeWire, прямой PipeWire, ALSA, PulseAudio, CoreAudio, CoreMIDI и доступные Windows API, внешние программы и реальные поверхности по матрице. Зафиксировать модель машины, драйвер, частоту, период, версии и нагрузку. Начальные цели на стенде с 10 000 регионов — p95 отклика после Stop менее 50 мс, до готовности следующего дубля менее 150 мс, ноль потерянных подтверждённых блоков. Это проектные пороги, их достижение предстоит измерить. Время записи на диск отображать отдельно.
-* **Для P6 и P8.** Повторить все варианты строки, включая редкие форматы и ОС, через применимые GUI, Lua и MCP. Сохранить хеши входа и сборки, результат, журнал, отклонение и артефакт проверки. Для необратимого действия повторять на отдельной копии. Проверить поставку исходного кода, лицензий и уведомлений [по журналу происхождения](heritage.md).
+* **On every change.** Check code provenance, build the affected component, verify schema compatibility, run Rust tests with locked dependencies and the affected C++ tests, load a project and render once on Dummy. Cross-check all 272 unique IDs, acceptance criteria and mandatory status in both tables. Verify that every dependency resolves and that the graph has no cycles.
+* **Nightly.** Save reports from both build systems on Linux, macOS and Windows. Compare structures, events, renders and hardware-independent scenarios. Test IPC disconnects, plugin hangs, cache corruption, disk exhaustion and recovery. Compare audio before random dither and verify the encoded result separately.
+* **On a test rig before advancing.** Test jackd, JACK over PipeWire, direct PipeWire, ALSA, PulseAudio, CoreAudio, CoreMIDI, available Windows APIs, external applications and physical control surfaces as specified in the matrix. Record the machine model, driver, sample rate, period, versions and load. Initial targets on a rig with 10,000 regions are a p95 response time below 50 ms after Stop, less than 150 ms until the next take is ready and zero lost confirmed blocks. These are design targets. Measurements must establish whether the system meets them. Report disk write time separately.
+* **For P6 and P8.** Repeat every variant of each row, including uncommon formats and operating systems, through the applicable GUI, Lua and MCP interfaces. Save the input and build hashes, result, log, deviation and verification artifact. Use a separate copy for each repetition of an irreversible action. Verify delivery of source code, licenses and notices against the [provenance log](heritage.md).
 
-Если функция оказывается несоразмерно дорогой, владелец прикладывает к её ID измеренную стоимость, варианты сохранения, последствия для существующих сессий и оценку поддержки. Только отдельное решение пользователя позволяет изменить обязательность. В журнале сохраняются текст решения, дата и версия матрицы. До этого блокируется соответствующий переход, остальные независимые исследования продолжаются. Исключение из будущей поставки и подтверждённая реализация всегда имеют разные статусы.
+If a feature proves disproportionately expensive, its owner records the measured cost, options for retaining it, impact on existing sessions and estimated maintenance effort under its ID. Only a separate user decision can change whether the feature is mandatory. Record the decision text, date and matrix version in the log. Until then, the corresponding gate stays closed while independent investigations continue. Exclusion from a future release and verified implementation always have distinct statuses.
 
-## 7. Все разделы матрицы
+## 7. All matrix sections
 
-Этапы в таблице показывают первую реализацию и проверку каждого сценария в гибридной версии. В P6–P8 каждый раздел повторно проверяется после замены соответствующей части движка. Затраты повторных проверок включены в отдельные интеграционные работы.
+The stages below indicate when each scenario is first implemented and tested in the hybrid version. In P6–P8, each section is retested after the corresponding part of the engine is replaced. Retesting effort is included in separate integration work packages.
 
-| Группа | Раздел | Сценариев | Этапы | Ответственные | Инженерные дни |
+| Group | Section | Scenarios | Stages | Owners | Engineering days |
 |---|---|---:|---|---|---:|
-| [SES](parity.md#section-ses) | Сессии, версии и сохранность | 11 | P2 | A01, A03 | 90–230 |
-| [UX](parity.md#section-ux) | Привычный интерфейс и рабочие пространства | 11 | P2, P5 | A04, A09, A10 | 102–265 |
-| [TIME](parity.md#section-time) | Временные шкалы, темп и транспорт | 10 | P2 | A02, A04, A05 | 80–210 |
-| [SYNC](parity.md#section-sync) | Синхронизация и внешнее время | 6 | P4 | A02 | 60–156 |
-| [REC](parity.md#section-rec) | Студийная запись, дубли и мониторинг | 11 | P2 | A02, A03, A04, A10 | 128–320 |
-| [EDIT](parity.md#section-edit) | Монтаж дорожек и таймлайн | 14 | P3 | A03, A04, A08 | 98–266 |
-| [REG](parity.md#section-reg) | Регион, усиление и привязанные кривые | 9 | P3, P4 | A03, A04 | 73–206 |
-| [AUTO](parity.md#section-auto) | Автоматизация микшера, плагинов и управления | 7 | P3 | A04, A06 | 63–161 |
-| [MIDI](parity.md#section-midi) | MIDI-тракт, события и файлы | 11 | P3 | A03, A04, A05, A09 | 88–231 |
-| [ROLL](parity.md#section-roll) | Piano roll и редактирование нот | 10 | P4 | A04, A05 | 90–250 |
-| [STEP](parity.md#section-step) | Пошаговый ввод и паттерн-секвенсор | 4 | P4 | A05 | 46–122 |
-| [CUE](parity.md#section-cue) | Триггеры, сцены и сценарии исполнения | 11 | P4 | A03, A04, A05, A08, A09 | 99–253 |
-| [LIB](parity.md#section-lib) | Библиотека семплов, лупов и прослушивание | 6 | P4 | A08 | 48–126 |
-| [IO](parity.md#section-io) | Свободная маршрутизация и внешние порты | 10 | P2 | A02, A06 | 80–210 |
-| [PIN](parity.md#section-pin) | Разводка выводов плагинов и сайдчейн | 10 | P3, P4 | A06 | 96–278 |
-| [MIX](parity.md#section-mix) | Микшер, группы и мониторная секция | 10 | P3, P4 | A02, A06 | 100–265 |
-| [HOST](parity.md#section-host) | Хост эффектов, форматы и окна | 16 | P3, P5 | A04, A07 | 222–618 |
-| [INST](parity.md#section-inst) | Инструменты и встроенный комплект | 7 | P4 | A06, A07, A09 | 56–154 |
-| [BAKE](parity.md#section-bake) | Кэш тяжёлых цепочек | 5 | P5 | A01, A02, A03, A07 | 65–175 |
-| [BACK](parity.md#section-back) | Драйверы и движок реального времени | 11 | P2, P4 | A02, A10 | 137–378 |
-| [MEDIA](parity.md#section-media) | Импорт, обмен сессиями и совместимость | 10 | P2, P5 | A03, A08 | 140–418 |
-| [EXP](parity.md#section-exp) | Экспорт, мастеринг и отчёты | 10 | P4 | A04, A06, A08, A09 | 90–230 |
-| [METER](parity.md#section-meter) | Измерители и анализ | 4 | P4 | A02, A06, A08 | 28–76 |
-| [VIDEO](parity.md#section-video) | Видео, монтаж и реплики | 5 | P5 | A08 | 112–303 |
-| [SURF](parity.md#section-surf) | Контроллеры и поверхности управления | 12 | P5 | A05, A06, A09, A10 | 108–324 |
-| [LUA](parity.md#section-lua) | Полноценная среда Lua | 10 | P4, P5 | A01, A07, A09 | 132–370 |
-| [MCP](parity.md#section-mcp) | Model Context Protocol и полное управление | 12 | P5 | A01, A09 | 126–346 |
-| [OPS](parity.md#section-ops) | Перенос, эксплуатация и контроль поставки | 5 | P5 | A01, A10 | 35–100 |
-| [FLOW](parity.md#section-flow) | Сквозные операции редактора и микшера | 10 | P5 | A03, A04, A05, A08 | 60–150 |
-| [QA](parity.md#section-qa) | Полнота переноса и проверка расхождений | 4 | P5 | A10 | 63–198 |
-| **Итого** | **30 разделов** | **272** | P2–P5 | A01–A10 | **2 715–7 389** |
+| [SES](parity.md#section-ses) | Sessions, versions and data integrity | 11 | P2 | A01, A03 | 90–230 |
+| [UX](parity.md#section-ux) | Familiar interface and workspaces | 11 | P2, P5 | A04, A09, A10 | 102–265 |
+| [TIME](parity.md#section-time) | Time scales, tempo and transport | 10 | P2 | A02, A04, A05 | 80–210 |
+| [SYNC](parity.md#section-sync) | Synchronization and external timing | 6 | P4 | A02 | 60–156 |
+| [REC](parity.md#section-rec) | Studio recording, takes and monitoring | 11 | P2 | A02, A03, A04, A10 | 128–320 |
+| [EDIT](parity.md#section-edit) | Track editing and timeline | 14 | P3 | A03, A04, A08 | 98–266 |
+| [REG](parity.md#section-reg) | Regions, gain and attached curves | 9 | P3, P4 | A03, A04 | 73–206 |
+| [AUTO](parity.md#section-auto) | Mixer, plugin and control automation | 7 | P3 | A04, A06 | 63–161 |
+| [MIDI](parity.md#section-midi) | MIDI signal path, events and files | 11 | P3 | A03, A04, A05, A09 | 88–231 |
+| [ROLL](parity.md#section-roll) | Piano roll and note editing | 10 | P4 | A04, A05 | 90–250 |
+| [STEP](parity.md#section-step) | Step entry and pattern sequencer | 4 | P4 | A05 | 46–122 |
+| [CUE](parity.md#section-cue) | Triggers, scenes and performance workflows | 11 | P4 | A03, A04, A05, A08, A09 | 99–253 |
+| [LIB](parity.md#section-lib) | Sample and loop library, auditioning | 6 | P4 | A08 | 48–126 |
+| [IO](parity.md#section-io) | Flexible routing and external ports | 10 | P2 | A02, A06 | 80–210 |
+| [PIN](parity.md#section-pin) | Plugin pin mapping and sidechains | 10 | P3, P4 | A06 | 96–278 |
+| [MIX](parity.md#section-mix) | Mixer, groups and monitor section | 10 | P3, P4 | A02, A06 | 100–265 |
+| [HOST](parity.md#section-host) | Effect hosting, formats and windows | 16 | P3, P5 | A04, A07 | 222–618 |
+| [INST](parity.md#section-inst) | Instruments and bundled tools | 7 | P4 | A06, A07, A09 | 56–154 |
+| [BAKE](parity.md#section-bake) | Caching CPU-intensive processing chains | 5 | P5 | A01, A02, A03, A07 | 65–175 |
+| [BACK](parity.md#section-back) | Drivers and real-time engine | 11 | P2, P4 | A02, A10 | 137–378 |
+| [MEDIA](parity.md#section-media) | Import, session interchange and compatibility | 10 | P2, P5 | A03, A08 | 140–418 |
+| [EXP](parity.md#section-exp) | Export, mastering and reports | 10 | P4 | A04, A06, A08, A09 | 90–230 |
+| [METER](parity.md#section-meter) | Metering and analysis | 4 | P4 | A02, A06, A08 | 28–76 |
+| [VIDEO](parity.md#section-video) | Video, editing and dialogue | 5 | P5 | A08 | 112–303 |
+| [SURF](parity.md#section-surf) | Controllers and control surfaces | 12 | P5 | A05, A06, A09, A10 | 108–324 |
+| [LUA](parity.md#section-lua) | Complete Lua environment | 10 | P4, P5 | A01, A07, A09 | 132–370 |
+| [MCP](parity.md#section-mcp) | Model Context Protocol and full application control | 12 | P5 | A01, A09 | 126–346 |
+| [OPS](parity.md#section-ops) | Porting, operations and release checks | 5 | P5 | A01, A10 | 35–100 |
+| [FLOW](parity.md#section-flow) | End-to-end editor and mixer workflows | 10 | P5 | A03, A04, A05, A08 | 60–150 |
+| [QA](parity.md#section-qa) | Port coverage and discrepancy checks | 4 | P5 | A10 | 63–198 |
+| **Total** | **30 sections** | **272** | P2–P5 | A01–A10 | **2,715–7,389** |

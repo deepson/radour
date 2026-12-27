@@ -1,32 +1,34 @@
-# Устройство Radour 0.2
+# Radour 0.2 architecture
 
-В рабочем режиме окно GPUI и звуковой движок живут в разных процессах. Это позволяет проверять поведение на реальных сессиях Ardour, пока функции постепенно переносятся в Rust.
+**English** · [Русский](ARCHITECTURE.ru.md) <!-- languages -->
+
+In live mode, the GPUI window and the audio engine run in separate processes. This lets us test Radour on real Ardour sessions as we port features to Rust.
 
 ```text
 GPUI  ─┐
 Lua   ─┼─► daw-lab (Rust) ──► dawlab-engine (C++) ──► libardour ──► JACK
 MCP   ─┘         │                   │                              PipeWire JACK
-                 └─► daw-video       ├─► сессия, запись, MIDI, граф, экспорт
-                     FilmCraft       └─► плагины и процессы редакторов
+                 └─► daw-video       ├─► session, recording, MIDI, graph, export
+                     FilmCraft       └─► plugins and editor processes
 ```
 
-| Область | Точки входа и ответственность |
+| Component | Entry points and responsibilities |
 | --- | --- |
-| Запуск | [run.sh](../run.sh), [CLI](../rust-daw/crates/desktop/src/main.rs). Выбирают режим, набор примеров и рабочую копию. |
-| Клиент GPUI | [live](../rust-daw/crates/desktop/src/ardour/live/), [сборка окна](../rust-daw/crates/desktop/src/ardour/live/view/shell.rs). Фокус, жесты, временная раскладка, темы и отображение снимков движка. |
-| Управление | [daw-control](../rust-daw/crates/control/src/lib.rs). Каталоги и проверки Lua и MCP. Демонстрационный проект и живой хост имеют разный набор команд. |
-| Хост | [engine.cc](../tools/lab/engine/engine.cc) и [модули](../tools/lab/engine/AGENTS.md). Согласование протокола, рабочая копия, проверка состояния и обращение к libardour. |
-| Аудио | [libardour](../libs/ardour/AGENTS.md) управляет реальным графом и диском. [Аудиокрейт](../rust-daw/crates/audio/) поддерживает отдельный режим Rust, обработку медиа и опытные реализации. |
-| Субтитры и видео | [daw-cues](../rust-daw/crates/cues/), [daw-video](../rust-daw/crates/film/) и [описание видео](../rust-daw/docs/video.md). Отсчёты и время кадра сопоставляются на границе клиента и видеопроцесса. |
-| Плагины | [Octet](../rust-daw/crates/octet/), [Windows-хост](../tools/lab/winhost/) и [его происхождение](../tools/lab/winhost/ORIGIN). Окно редактора и место выполнения DSP проверяются раздельно. |
-| Клиент GTK | [gtk2_ardour](../gtk2_ardour/). Оригинальный интерфейс с изменениями форка и отдельным путём сборки. |
-| Исследования | [collab](../rust-daw/crates/collab/) и [browser](../rust-daw/crates/browser/). Прототипы для дальнейшей работы. |
+| Startup | [run.sh](../run.sh) and the [CLI](../rust-daw/crates/desktop/src/main.rs) select the mode, example set and working copy. |
+| GPUI client | [Live editor](../rust-daw/crates/desktop/src/ardour/live/) and [window layout](../rust-daw/crates/desktop/src/ardour/live/view/shell.rs). The client handles focus, gestures, timeline layout and themes, and displays snapshots of engine state. |
+| Control | [daw-control](../rust-daw/crates/control/src/lib.rs) provides command catalogs and validation for Lua and MCP. The demo project and the live host support different sets of commands. |
+| Host | [engine.cc](../tools/lab/engine/engine.cc) and its [modules](../tools/lab/engine/AGENTS.md) negotiate the protocol, manage the working copy, check state and call libardour. |
+| Audio | [libardour](../libs/ardour/AGENTS.md) manages the live processing graph and disk I/O. The [audio crate](../rust-daw/crates/audio/) supports standalone Rust mode, media processing and experimental implementations. |
+| Subtitles and video | [daw-cues](../rust-daw/crates/cues/), [daw-video](../rust-daw/crates/film/) and the [video documentation](../rust-daw/docs/video.md). The interface between the client and the video process maps audio sample positions to frame times. |
+| Plugins | [Octet](../rust-daw/crates/octet/), the [Windows host](../tools/lab/winhost/) and [its origins](../tools/lab/winhost/ORIGIN). We check the editor window and the DSP execution environment separately. |
+| GTK client | [gtk2_ardour](../gtk2_ardour/) contains the original interface with changes from this fork. It has a separate build process. |
+| Research | [collab](../rust-daw/crates/collab/) and [browser](../rust-daw/crates/browser/) are prototypes for future work. |
 
-## От команды к проверке
+## Tracing and testing a command
 
-1. Найдите действие в [реестре](../rust-daw/crates/control/src/lib.rs) и обработчик в GPUI или хосте. Например, `workspace.dialog` меняет видимое окно и не подтверждает ввод. Состояние доступно в `workspace.status`.
-2. В живом режиме сохраняйте проверку версии, идентификаторов и прав. Правки сессии должны быть отражены в истории движка. Обновляйте редактор после подтверждения. Не записывайте файлы и не ждите ответа UI в аудиопотоке.
-3. Покройте отказ на неподдержанной операции, Undo, повторное открытие и повторную команду. Если изменение влияет на звук, сравните PCM и время события с базой.
-4. Для сравнения реализации GTK и GPUI используйте разные копии одной и той же учебной сессии. Параметры устройств, версии эффектов и режим рендера должны совпадать.
+1. Find the action in the [registry](../rust-daw/crates/control/src/lib.rs) and its handler in GPUI or the host. For example, `workspace.dialog` changes which window is visible without confirming any input. Check the state with `workspace.status`.
+2. In live mode, keep the version, ID and permission checks in place. Record session edits in the engine’s undo history. Update the editor once the engine confirms the change. Never write files or wait for a UI response on the audio thread.
+3. Test rejection of unsupported operations, Undo, reopening the session and issuing the same command again. If a change affects the sound, compare the PCM data and event timing against the baseline.
+4. To compare GTK and GPUI, use separate copies of the same tutorial session. Match the device settings, effect versions and rendering mode.
 
-Первоначальный [архитектурный аудит](../rust-daw/docs/architecture-audit.md) и [журнал портирования](../rust-daw/docs/port.md) отражают историю проекта. Текущие цели приведены в [дорожной карте](../ROADMAP.md).
+The initial [architecture audit](../rust-daw/docs/architecture-audit.md) and [porting log](../rust-daw/docs/port.md) document the project’s history. See the [roadmap](../ROADMAP.md) for current goals.

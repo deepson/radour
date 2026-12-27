@@ -1,33 +1,32 @@
 # Radour 0.4
 
-Свободная цифровая звуковая рабочая станция для Linux. Независимый форк [Ardour 9.8](https://ardour.org/) с интерфейсом **Rust + GPUI**, движком **libardour** и инструментами для озвучки, музыкального производства и работы с видео.
+**English** · [Русский](README.ru.md) <!-- languages -->
 
-[Выпуски](https://github.com/deepson/radour/releases) · [Первая сессия](docs/START.md) · [Сборка Linux](doc/lab/build-linux.md) · [Коммутация](docs/ROUTING.md) · [Дорожная карта](ROADMAP.md) · [Разработка](AGENTS.md) · [Авторы](CREDITS.md)
+Radour is a free digital audio workstation for Linux. It pairs a **Rust and GPUI** editor with the **libardour** audio engine in an independent fork of [Ardour 9.8](https://ardour.org/). Record a band, edit dialogue against picture, or build a mix with MIDI instruments, buses and sidechains.
 
-![Radour 0.1 в Wayland. Учебная сессия Studio с видеолинейкой, репликами и цепочкой канала](docs/release/radour-0.1.png)
+[Documentation](docs/README.md) · [First session](docs/START.md) · [Linux build](doc/lab/build-linux.md) · [Routing](docs/ROUTING.md) · [Roadmap](ROADMAP.md) · [Releases](https://github.com/deepson/radour/releases)
 
-**[Изменения 0.4](docs/release/0.4.md) · предварительный выпуск исходников для Linux x86-64.** Начните с учебной сессии. Для собственных материалов сохраните резервную копию. Поддержка форматов сессий, внешнего оборудования и сторонних плагинов пока ограничена. Готового универсального установщика в этом выпуске нет.
+![Radour 0.1 on Wayland showing the Studio example with video thumbnails, dialogue cues and a channel strip](docs/release/radour-0.1.png)
 
-## Что можно попробовать
+**[0.4 is a source preview for Linux x86-64](docs/release/0.4.md).** Start with an example and back up your own sessions before trying them. Session compatibility, hardware coverage and third-party plug-in support are still limited. This release has no universal installer.
 
-- Открыть рабочую копию совместимой сессии Ardour, подключить входы и выходы, записать дубль, править регионы, фейды, усиление и автоматизацию на волне.
-- Добавить ASS или SRT, исправить текст в копии, назначить роли дорожкам и переходить к репликам с настраиваемым запасом.
-- Оставить [замечание к дублю, реплике или кадру](rust-daw/docs/review.md) через **Alt+J**. Перенести отметку на кадре в другую версию монтажа.
-- Разложить запись по микрофонам и сохранить расстояния между файлами от точки сброса через **Shift+B** в окне BWF, выбрать звуковой поток видео в [окне импорта](rust-daw/docs/media-import.md) через **Ctrl+I**.
-- [Измерить громкость и выгрузить звук](rust-daw/docs/playlist-render.md) с дорожки через `--analyze-strip` и `--render-strip` или с шины и мастера через `--analyze-mix` и `--render-mix`. Поддержаны трим, полярность, фейдер, Mute и панорама с чтением автоматизации уровня и панорамы. Для цепочек с плагинами используйте экспорт в редакторе.
-- [Выгрузить WAV до микшера на Rust](rust-daw/docs/playlist-render.md) из сохранённого плейлиста с регионами, слоями и фейдами без запуска аудиосервера и плагинов.
-- Открыть микшер рядом с редактором, настроить посылы, шины и пины плагинов. Сравнить встроенные ACE, инструмент Octet, MIDI, piano roll и сцены.
-- Переключать четыре палитры и раскладки. Работать через Lua или MCP по stdio. Посмотреть монтажный пример с FilmCraft.
+## What you can do
 
-Код GTK входит в форк и сохраняет возможности исходного редактора. Интерфейс GPUI развивается по [матрице паритета](rust-daw/docs/parity.md). Перенос движка на Rust продолжается. Хост Windows VST2/VST3 [собирается отдельно](doc/lab/build-linux.md#хост-windows-vst) из кода форка и проверяемых архивов зависимостей. Бинарные пакеты Wine, Proton, коммерческие плагины и старые комплекты DAW Lab в исходный выпуск не входят.
+- Open a working copy of a compatible Ardour session. Connect inputs and outputs, record takes, and edit regions, fades, gain and automation on the waveform.
+- Import ASS or SRT subtitles, correct text in the working copy, map roles to tracks and jump between cues with adjustable preroll. Press **Alt+J** to [attach a review note](rust-daw/docs/review.md) to a take, cue or frame and move a frame note to another cut.
+- Use **Ctrl+I** to [select](rust-daw/docs/media-import.md) a video's audio stream. In the BWF dialog, **Shift+B** places microphone recordings relative to the drop point while preserving their timing.
+- Open the mixer alongside the editor, route sends and buses, change plug-in pins, and try the built-in ACE processors, Octet instrument, piano roll and scenes. Switch between four palettes and save layouts.
+- Use [Lua scripts or MCP](rust-daw/docs/control.md) over stdio, or try the FilmCraft editing example. See [studio workflows](docs/WORKFLOWS.md) for practical steps.
+- [Export a saved playlist](rust-daw/docs/playlist-render.md) to WAV in Rust without starting the audio server or running plug-ins. Use `--analyze-strip` and `--render-strip` for a track, or `--analyze-mix` and `--render-mix` for a bus or master. The supported signal path includes trim, polarity, fader, mute, pan, and gain and pan automation. Use the editor to export sessions with plug-in processing.
 
-## Сборка и установка
+The classic GTK editor is still available. The [GPUI client](rust-daw/README.md) and the [Rust engine](ROADMAP.md) are in development. The [optional Windows VST2/VST3 host](doc/lab/build-linux.md#windows-vst-host) builds separately from this fork and verified dependency archives. The source distribution excludes Wine and Proton binaries, proprietary plug-ins and earlier DAW Lab bundles.
 
-На новом компьютере понадобятся Git с поддержкой SHA-256, Bash, C++17, Python 3.10+, [rustup](https://rustup.rs/) и доступ к сети при первой сборке. Пример для Ubuntu 24.04 с Universe. Для других систем см. [зависимости и назначение каталогов](doc/lab/build-linux.md).
+## Build and install
+
+You need Git with SHA-256 repository support, Bash, C++17, Python 3.10+, [rustup](https://rustup.rs/) and internet access for the first build. These commands target Ubuntu 24.04 with Universe enabled. See the [Linux guide](doc/lab/build-linux.md) for other distributions, install paths and rebuilds.
 
 ```bash
-# В распакованном архиве откройте radour-0.4 и пропустите следующие две команды.
-# Клонирование без указания тега даёт текущую основную ветку проекта.
+# From an unpacked source archive, start inside radour-0.4 and skip the next two lines.
 git clone https://github.com/deepson/radour.git
 cd radour
 sudo apt-get update
@@ -39,26 +38,28 @@ JOBS=2 tools/release/build-linux.sh
 tools/release/build-linux.sh --smoke
 ```
 
-Архив исходников можно распаковать и начать с установки пакетов из корня распакованного каталога. Сценарий собирает и устанавливает оба клиента локально под `local/`. Права администратора нужны только для системных пакетов. Для GPUI копируйте папку `local/GPUI` целиком. В установленном хосте 0.4 библиотеки Ardour и данные лежат рядом с программой. Для Windows VST перенесите также подготовленный каталог Wine рядом с GPUI. Клиент GTK и CLI зависят от префикса установки. По умолчанию существующий `local/GPUI` защищён от перезаписи.
+The clone tracks the current main branch. The build installs both clients under `local/`. Only system package installation needs administrator privileges. The script protects an existing `local/GPUI` by default. To move the GPUI installation, copy that entire directory, including the bundled Ardour libraries and data. For Windows VST, also move the prepared Wine directory alongside it. GTK and the command-line tools depend on their installation prefix.
 
-Для живой сессии нужен Wayland или X11, графический драйвер GPUI и активный JACK либо PipeWire с совместимостью JACK. Учебные сессии используют 48 кГц.
+## Start a session
+
+Use Wayland or X11, a GPUI-compatible graphics driver and an active JACK server or PipeWire with JACK support. Set the sample rate to 48 kHz for the examples.
 
 ```bash
 ./run.sh --gpui --cinema
 ```
 
-| Команда | Что откроется |
+| Command | Opens |
 | --- | --- |
-| `./run.sh --gpui --workspace` | Редактор Studio с обычным профилем |
-| `./run.sh --gpui --music` | Учебный проект с инструментами и MIDI |
-| `./run.sh --gpui --cut` | Пример работы с двумя видеоклипами |
-| `./run.sh --gpui --new "Demo"` | Новая сессия |
-| `./run.sh --gpui --ardour "/path/Project.ardour" --live` | Рабочая копия совместимой сессии |
-| `./run.sh` | Классический клиент GTK из локальной установки |
+| `./run.sh --gpui --workspace` | Studio editor with your usual profile |
+| `./run.sh --gpui --music` | Instruments and MIDI example |
+| `./run.sh --gpui --cut` | Two-clip video example |
+| `./run.sh --gpui --new "Demo"` | A new session |
+| `./run.sh --gpui --ardour "/path/Project.ardour" --live` | Working copy of a compatible session |
+| `./run.sh` | Classic GTK client from the local installation |
 
-Сохраняйте целиком папку сессии вместе с `interchange/`. Рабочие копии помещаются в `local/GPUI/exports/` и **не попадают в Git**. Скопируйте нужные сессии отдельно до очистки, переноса или удаления установки. Имена программ `daw-lab`, `daw-control` и `daw-video` оставлены для совместимости.
+**Back up the entire session folder**, including `interchange/`. Git ignores working copies in `local/GPUI/exports/`. Save them elsewhere before cleaning, moving or removing your installation. The executables retain the names `daw-lab`, `daw-control` and `daw-video` for compatibility.
 
-## Проверки
+## Test and contribute
 
 ```bash
 tools/release/check.sh --quick
@@ -66,23 +67,18 @@ tools/release/check.sh
 tools/release/build-linux.sh --smoke
 ```
 
-Полная проверка требует утилит `flac`, `ffmpeg` и `ffprobe`. Быстрая проверка охватывает версию, граф задач, форматирование, тесты C++ для реплик и проверки состава пакетов. Полный сценарий дополнительно выполняет тесты Cargo, Clippy, сборку, проверку каталога команд, рендер PCM, монтаж и экспорт MP4. Последняя команда проверяет установленный хост через Dummy без звуковой карты. Для ручной проверки есть [сценарий с репликами и микшером](docs/START.md).
+The quick check covers versions, task dependencies, formatting, C++ cue tests and packaging. The full check also runs Cargo tests, Clippy, builds, command catalog checks, PCM rendering, editing and MP4 export. It requires `flac`, `ffmpeg` and `ffprobe`. The smoke test exercises the installed host using the Dummy backend without audio hardware. The [first session guide](docs/START.md) includes manual checks for cues and the mixer.
 
-Для работы только над Rust достаточно зависимостей [минимальной проверки Linux](tools/release/linux/ci-ubuntu.txt) и указанного выше Rust. Команда `rust-daw/dev.sh build --workspace --locked` создаёт исполняемые файлы Rust. Для живой сессии требуется также собранный хост libardour.
+For Rust-only work, install the [minimal Linux dependencies](tools/release/linux/ci-ubuntu.txt) and the toolchain above, then run `rust-daw/dev.sh build --workspace --locked`. A live session also needs the libardour host.
 
-[CI](.github/workflows/ci.yml) проверяет изменения в main и pull requests. [Полная сборка Linux](.github/workflows/linux.yml) запускается вручную. [Процедура выпуска](docs/RELEASING.md) описывает тег, архив и проверку контрольных сумм.
+- [Architecture](docs/ARCHITECTURE.md) · [Contribution rules](AGENTS.md) · [Roadmap](ROADMAP.md)
+- [CI for main and pull requests](.github/workflows/ci.yml) · [Manual Linux build](.github/workflows/linux.yml) · [Release procedure](docs/RELEASING.md)
+- Open [index.html](index.html) locally for the searchable offline manual. Historical reports and detailed engineering references are in Russian and may use earlier names or test environments.
 
-## Где продолжить работу
+## Credits and license
 
-- [ROADMAP.md](ROADMAP.md) и [параллельный план](doc/lab/next-three.md) определяют ближайшие задачи и приёмку.
-- [AGENTS.md](AGENTS.md) содержит правила проекта и ссылки на инструкции модулей. [Устройство программы](docs/ARCHITECTURE.md) описывает путь команды от редактора до движка.
-- [Редактор и микшер](doc/lab/lanes/gpui-workspaces.md) · [запись](doc/lab/lanes/gpui-live.md) · [музыка](doc/lab/lanes/gpui-music.md) · [видео](doc/lab/lanes/gpui-video.md) · [Lua и MCP](rust-daw/docs/control.md).
-- [Справочник](index.html) открывается локально в браузере. В [архивном руководстве](HANDBOOK.md) и старых отчётах встречаются прежние имена, локальные стенды и номера экспериментов. Состав текущей версии указан в [заметках о выпуске](docs/release/0.4.md).
+We thank **Paul Davis, Robin Gareus, David Robillard and the Ardour community** for the engine, editor, DSP and session architecture. Radour uses **GPUI** by Zed Industries, **FilmCraft and craft-libs** by ArtCraft, modified **yabridge** code by Robbert van der Helm and **VST3** interfaces by Steinberg. [Credits](CREDITS.md) list revisions, Rust ports, fonts and other contributors.
 
-## Происхождение и лицензия
+Radour contributors modified the [Ardour 9.8 source tree](https://github.com/Ardour/ardour/tree/22ed8656c2533e325322ff11831448e5123e0d4b) in December 2026. The combined program is distributed under [GNU GPL version 3](LICENSE), without warranty. Individual components retain their own terms. See [licensing notes](LICENSES/README.md), [upstream COPYING](COPYING) and the [dependency inventory](LICENSES/cargo-linux-x86_64.tsv).
 
-Благодарим **Paul Davis, Robin Gareus, David Robillard и сообщество Ardour** за движок, редактор, DSP и архитектуру сессий. Использованы **GPUI** команды Zed Industries, **FilmCraft и craft-libs** команды ArtCraft, изменённый код **yabridge** Робберта ван дер Хелма и интерфейсы **VST3** Steinberg. Точные ревизии, порты в Rust, шрифты и остальные авторы перечислены в [CREDITS.md](CREDITS.md).
-
-В период 17–27 декабря 2026 года разработчики Radour изменили [дерево Ardour 9.8](https://github.com/Ardour/ardour/tree/22ed8656c2533e325322ff11831448e5123e0d4b). Объединённая программа распространяется по [GNU GPL версии 3](LICENSE), без гарантий. Самостоятельные компоненты сохраняют свои условия. См. [разбор лицензий и обязательств](LICENSES/README.md), [оригинальный COPYING](COPYING) и [список зависимостей](LICENSES/cargo-linux-x86_64.tsv).
-
-Radour — самостоятельный проект. По вопросам этой сборки обращайтесь в [трекер Radour](https://github.com/deepson/radour/issues).
+Please report problems with this independent fork to the [Radour issue tracker](https://github.com/deepson/radour/issues).

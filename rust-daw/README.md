@@ -1,44 +1,46 @@
-# Radour · клиент GPUI
+# Radour · GPUI client
 
-[Основная программа](../README.md) · [Текущий план и критерии приёмки](../doc/lab/plan.md)
+**English** · [Русский](README.ru.md) <!-- languages -->
 
-Независимая свободная переработка Ardour 9.8 на Rust и GPUI. Рабочее название. Спасибо разработчикам Ardour за исходники, архитектуру и интерфейс. Эта сборка выпускается отдельно от проекта Ardour.
+[Main application](../README.md) · [Current plan and acceptance criteria](../doc/lab/plan.md)
 
-**Radour 0.4.** [Сборка из исходников](../doc/lab/build-linux.md) и [дорожная карта](../ROADMAP.md). [Палитры и диалоги](../doc/lab/lanes/gpui-workspaces.md) и [следующий план](../doc/lab/next-three.md). В установленном проекте из корня Git используйте `./run.sh --gpui --cinema`. Названия пакетов Cargo и путей к старым профилям сохранены.
+Radour is the working name of an independent, free, open-source reimplementation of Ardour 9.8 in Rust and GPUI. We thank the Ardour developers for the source code, architecture and interface. This build is released independently of the Ardour project.
 
-**Описание прототипа на 18 декабря 2026 года.** В папке есть работающий экспериментальный редактор для Linux x86-64, исходники Rust и код новых модулей форка Ardour 9.8. Сейчас это две раздельные сборки. В редактор уже перенесена математика фейдера. Порт карт пинов пока проверяется в ядре отдельно. Режим [монтажа .ardour](../doc/lab/lanes/gpui-timeline.md) открывает реальные аудиорегионы и сохраняет изменения в отдельный проект. Из корня форка с локальной сборкой запустите `./run.sh --gpui --example`. Доступно сухое моно. [Отдельный клиент libardour](../doc/lab/lanes/gpui-native.md) проверяет транспорт и фейдеры. Для записи с фонограммой запустите `./run.sh --gpui --example --overdub` в Linux с PipeWire. Для записи без сопровождения используйте `./run.sh --gpui --example --mic`. Включение входа требует нажатия кнопки в окне. Проверен виртуальный источник PipeWire. Физическое устройство не проверено.
+**Radour 0.4** · [Build from source](../doc/lab/build-linux.md) · [Roadmap](../ROADMAP.md) · [Palettes and dialogs](../doc/lab/lanes/gpui-workspaces.md) · [Next steps](../doc/lab/next-three.md). Once the project is installed, run `./run.sh --gpui --cinema` from the root of the Git repository. Cargo package names and paths to older profiles are unchanged.
 
-В [живом редакторе](../doc/lab/lanes/gpui-workspaces.md#чтение-волны) появилось раздельное отображение каналов вплоть до отдельных отсчётов. Масштаб времени меняется через Ctrl + колесо, высота дорожки меняется за нижнюю кромку заголовка. В Linux для чтения PCM нужна libsndfile.
+**Prototype as of December 18, 2026.** This directory contains a working experimental editor for Linux x86-64, Rust sources and code for new modules in the Ardour 9.8 fork. The editor and the fork currently build separately. We’ve ported the fader calculations to the editor and are still testing the pin mapping code separately in the core. The [.ardour editing mode](../doc/lab/lanes/gpui-timeline.md) opens real audio regions and saves changes to a separate project. With a local build, run `./run.sh --gpui --example` from the root of the fork. Dry mono audio is available. A [separate libardour client](../doc/lab/lanes/gpui-native.md) tests transport and faders. On Linux with PipeWire, run `./run.sh --gpui --example --overdub` to record over a backing track or `./run.sh --gpui --example --mic` to record without accompaniment. Click the button in the window to enable input. We’ve tested a virtual PipeWire source. Physical devices remain untested.
 
-В [видеомонтаже V1](../doc/lab/lanes/gpui-video.md) клиент связывает секвенцию FilmCraft с рабочей копией Ardour. Из корня форка запустите `./run.sh --gpui --cut`. Для новой секвенции в своей сессии добавьте к `--live --video ФАЙЛ` флаг `--montage`.
+The [live editor](../doc/lab/lanes/gpui-workspaces.md#чтение-волны) now displays channels separately down to individual samples. Hold Ctrl and scroll to zoom the timeline. Drag the bottom edge of a track header to change the track height. Reading PCM on Linux requires libsndfile.
 
-В [рабочих пространствах M3](../doc/lab/lanes/gpui-workspaces.md) можно открыть микшер под таймлайном, перемещать вставки, смотреть картинку и записывать дубли. Из корня форка запустите `./run.sh --gpui --workspace`. Для своего совместимого проекта укажите `--gpui --ardour файл.ardour --live`. Внешнее видео подключается через `--video файл.mkv`.
+In [video editing mode V1](../doc/lab/lanes/gpui-video.md), the client links a FilmCraft sequence to an Ardour working copy. Run `./run.sh --gpui --cut` from the root of the fork. To create a sequence in your own session, use `--live --video ФАЙЛ` with `--montage`. Replace ФАЙЛ with the path to your video.
 
-В [музыкальном режиме](../doc/lab/lanes/gpui-music.md) выполните `./run.sh --gpui --music` из корня форка. Клиент редактирует MIDI-регионы, ноты и CC в libardour, управляет темпом, размером, шинами и сценами. Сэмплер Octet с DSP на Rust работает как инструмент LV2 с восемью стереовыходами. Через `--blank` можно начать с пустого проекта, через `--midi файл.mid` импортировать свои партии.
+In [M3 workspaces](../doc/lab/lanes/gpui-workspaces.md), you can open the mixer below the timeline, move inserts, watch video and record takes. Run `./run.sh --gpui --workspace` from the root of the fork. For your own compatible project, use `--gpui --ardour файл.ardour --live`. Attach an external video with `--video файл.mkv`.
 
-В режиме [записи с JACK](../doc/lab/lanes/gpui-live.md) клиент GPUI использует настоящий граф libardour. Из корня форка запустите `./run.sh --gpui --example --live`. Одна рабочая копия служит для всей серии дублей. Есть стереовыход, монофоническая запись, до 33 эффектов LV2 (7 ACE и при наличии комплекта ещё 26 LSP, Calf и EQ10Q), чтение ASS/SRT, переходы по репликам, фейдеры, заглушение, сохранение и повторная проверка в libardour. Для остальных плагинов используйте основной редактор.
+To try [music mode](../doc/lab/lanes/gpui-music.md), run `./run.sh --gpui --music` from the root of the fork. The client edits MIDI regions, notes and CC events in libardour and controls tempo, time signatures, buses and scenes. The Octet sampler runs as an LV2 instrument with Rust DSP and eight stereo outputs. Use `--blank` to start with an empty project or `--midi файл.mid` to import your own parts.
 
-[Спецификация](docs/spec.md) · [План](docs/plan.md) · [Все сценарии](docs/parity.md) · [Таблица для команды](docs/backlog.csv) · [Форк](docs/fork.md) · [Имя и лицензии](docs/heritage.md)
+In [JACK recording mode](../doc/lab/lanes/gpui-live.md), the GPUI client uses the actual libardour processing graph. Run `./run.sh --gpui --example --live` from the root of the fork. All takes share one working copy. This mode supports stereo output, mono recording and up to 33 LV2 effects (7 ACE effects plus 26 from LSP, Calf and EQ10Q if the bundle is available). You can also read ASS/SRT subtitles, jump between dialogue cues, adjust faders, mute tracks, save and recheck the session in libardour. Use the main editor for other plugins.
 
-![Редактор, микшер, видео и эффекты учебной сессии M3](docs/screens/m3-split.png)
+[Specification](docs/spec.md) · [Plan](docs/plan.md) · [All scenarios](docs/parity.md) · [Team backlog](docs/backlog.en.csv) · [Fork](docs/fork.md) · [Name and licenses](docs/heritage.md)
 
-## Начать за минуту
+![Editor, mixer, video and effects in the M3 tutorial session](docs/screens/m3-split.png)
 
-Ниже приведён отдельный пример Rust без libardour. Из каталога `rust-daw` после установки зависимостей выполните следующую команду.
+## Get started in a minute
+
+This standalone Rust example runs without libardour. After installing the dependencies, run the following command from the `rust-daw` directory.
 
 ```sh
 ./dev.sh run --locked -p daw-lab --
 ```
 
-1. **Пробел** запускает этюд из восьми тактов. Щелчок по дорожке меняет позицию. Потяните по форме волны и нажмите **+3 дБ**. На дорожке и мастере видно разный результат. **Петля** повторяет выделение. **Следить · 8 с** включает плавное слежение.
-2. **Piano Roll** открывает такт MIDI. Щелчок добавляет или удаляет ноту. Кнопки −8 и +8 переключают октавы. В **Секвенсоре** меняются четыре ударных и часть мелодических нот того же паттерна. Ударные 36, 38, 42, 46 используют канал 10 при экспорте. **Экспорт MIDI** записывает один такт SMF 0 при 480 PPQ.
-3. Откройте **Микшер**. Щёлкните в шкале фейдера, нажмите **Соло** или **Молча**, поменяйте уровень на 1 дБ кнопками. Встроенные Gain и Drive относятся к аудио. Выходной фейдер управляет суммой аудио и MIDI. Мини-график показывает передаточную характеристику обработки выбранного интервала. В нуле обе кривые линейны. Это не анализатор спектра.
-4. Выберите вставку, нажмите **F2**, введите имя и нажмите Enter. **1** выбирает усиление, **2** — насыщение. **Обход** отключает обе обработки. **Z** и **Shift+Z** отменяют и возвращают правки аудиопроекта. **/** открывает поиск областей, стрелки перемещаются между ними. Esc сбрасывает временный выбор.
-5. Нажмите **Сохранить аудиопроект** и **Экспорт WAV**. Получатся новые JSON и моно WAV 24 бит. JSON хранит изменения, метки и хеш PCM. Сам исходник остаётся отдельно. При закрытии прототип пока не предупреждает о несохранённых изменениях.
+1. Press **Space** (Пробел) to play the eight-bar study. Click a track to move the playhead. Drag across the waveform and click **+3 дБ** (+3 dB). Compare the results on the track and the master. **Петля** (Loop) repeats the selection. **Следить · 8 с** (Follow · 8 s) enables smooth scrolling.
+2. **Piano Roll** opens one bar of MIDI. Click to add or remove a note. Use −8 and +8 to switch octaves. In **Секвенсор** (Sequencer), you can edit four drum sounds and some of the melody notes in the same pattern. Drums 36, 38, 42 and 46 use channel 10 on export. **Экспорт MIDI** (Export MIDI) writes one bar in SMF format 0 at 480 PPQ.
+3. Open **Микшер** (Mixer). Click the fader scale, try **Соло** (Solo) or **Молча** (Mute), and use the buttons to adjust the level in 1 dB steps. The built-in Gain and Drive processors affect audio. The output fader controls the combined audio and MIDI mix. The small graph shows the transfer curves for the selected range. Both curves are linear at zero. It does not perform spectrum analysis.
+4. Select an insert, press **F2**, type a name and press Enter. Press **1** to select gain or **2** to select saturation. **Обход** (Bypass) disables both processors. Use **Z** and **Shift+Z** to undo and redo audio project edits. Press **/** to search ranges and use the arrow keys to move between them. Esc clears the temporary selection.
+5. Click **Сохранить аудиопроект** (Save audio project) and **Экспорт WAV** (Export WAV). This creates a new JSON file and a 24-bit mono WAV file. The JSON file stores edits, markers and a PCM hash. The original source stays separate. The prototype does not yet warn you about unsaved changes when you close it.
 
-Темп в прототипе меняет повторение MIDI и музыкальную шкалу. Аудио остаётся на месте. Названия тактов демо соответствуют исходному темпу 120 BPM. Встроенный синтезатор используется только для проверки MIDI-тракта.
+In the prototype, tempo changes affect MIDI looping and the musical ruler. Audio stays in place. The demo’s bar labels reflect its original tempo of 120 BPM. The built-in synthesizer serves only to test the MIDI signal path.
 
-## Открыть свои материалы
+## Open your own media
 
 ```sh
 ./dev.sh run --locked -p daw-lab -- --video examples/grid.mp4 --srt examples/grid.srt
@@ -48,26 +50,26 @@
 ./dev.sh run --locked -p daw-lab -- --render preview.wav
 ```
 
-- При запуске без источников открывается демонстрация. Список **Сэмплы** содержит WAV из указанного каталога или из examples рядом с локальной сборкой. Выбор открывает отдельное окно проекта. Проигрывание в браузере, теги и перетаскивание в проект ещё в плане.
-- Для восстановления передайте тот же исходный материал и `--state "DAW Lab-….json"`. Для встроенного этюда передайте только состояние. `--state` и `--srt` взаимоисключающие. Для создания аудиофайлов в выбранном каталоге добавьте `--out DIR`. Папка должна существовать. Интерфейс не перезаписывает существующие выходные файлы по имени.
-- `--render FILE.wav` запускает экспорт без открытия окна и звукового устройства. Указанный путь задаётся отдельно от `--out`. Для WAV допускаются 1–2 канала, 8–96 кГц, до 180 секунд. Стерео суммируется с коэффициентом ½. Показатель клиппинга после экспорта нужно проверить перед использованием.
-- Вывод в Linux выбирается через `--backend pipewire|jack|alsa|default|silent`. По умолчанию выбран PipeWire. Ошибка открытия устройства переводит окно в беззвучный режим. В нём позиция движется от часов интерфейса. Звук воспроизводится только по команде.
-- [Видео](docs/video.md) открывается через FilmCraft. Для больших видео без отдельного WAV аудиочасы демо ограничены первыми 180 секундами без звука. Монтаж .fcproj и аудиопроект JSON сохраняются раздельно. Прослушивание берётся при открытии и автоматически не обновляется после монтажа. Для финальной проверки откройте результат MP4 заново.
-- Видеоряд можно разрезать, подрезать и экспортировать с исходным звуком или с миксом DAW от нуля. Для замены звука нужен микс достаточной длины и диск с жёсткими ссылками. Внешний SRT виден под изображением и в журнале. Полноценные ASS, встроенные потоки, прокси и отдельное окно PiP в плане.
-- Микшер демонстрационный, два моноисточника и мастер. Запись, MIDI-ввод с устройств, произвольные дорожки, шины и внешние порты, настоящий pinout и сторонние эффекты или инструменты нужно реализовать. Области этого прототипа — интервалы исходного PCM. Перетаскивание самих регионов с локальными кривыми ещё в плане. Собственные кнопки окна реализованы на главном окне. На реальных macOS, Windows и Wayland эта сборка не проверялась.
+- Launching without source files opens the demo. The **Сэмплы** (Samples) list shows WAV files from the directory you specify or from the examples directory next to the local build. Selecting a file opens a separate project window. Previewing audio in the browser, tagging samples and dragging them into a project are still planned.
+- To restore a project, supply the same source media and `--state "DAW Lab-….json"`. For the built-in study, supply only the state file. You cannot combine `--state` and `--srt`. To create audio files in a specific directory, add `--out DIR`. The directory must already exist. The UI will not overwrite an existing output file with the same name.
+- `--render FILE.wav` exports without opening a window or an audio device. Specify the path independently of `--out`. WAV files can have 1–2 channels, a sample rate of 8–96 kHz and a duration of up to 180 seconds. Stereo channels are summed and scaled by ½. Check the clipping indicator after export before using the file.
+- On Linux, select the output with `--backend pipewire|jack|alsa|default|silent`. PipeWire is the default. If the device fails to open, the window switches to silent mode and the UI clock drives the playhead. Audio plays only on request.
+- [Video](docs/video.md) opens through FilmCraft. For long videos without a separate WAV file, the demo’s audio clock runs silently for the first 180 seconds only. The .fcproj video edit and the JSON audio project are saved separately. The preview audio is loaded when you open the project and does not refresh automatically after video edits. Reopen the resulting MP4 for a final check.
+- You can split and trim video, then export it with the original sound or a DAW mix starting at time zero. Replacing the soundtrack requires a mix long enough to cover the video and a filesystem that supports hard links. External SRT subtitles appear below the picture and in the log. Full ASS support, embedded streams, proxies and a separate picture-in-picture window are planned.
+- The demo mixer has two mono sources and a master. Recording, MIDI input from devices, arbitrary tracks, buses and external ports, full pin routing, and third-party effects or instruments still need to be implemented. In this prototype, ranges refer to intervals in the source PCM. Moving regions together with their local curves is still planned. Custom window controls are available on the main window. This build has yet to be tested on actual macOS, Windows or Wayland systems.
 
-## Управлять через Lua и MCP
+## Control the application with Lua and MCP
 
 ```sh
 ./dev.sh run --locked -p daw-control
 DAW_MCP_READ_ONLY=1 ./dev.sh run --locked -p daw-lab -- --mcp --backend silent
 ```
 
-Первая команда печатает каталог. Вторую указывают клиенту MCP в качестве запуска сервера через stdio. Клиенту нужны абсолютный путь и отдельные аргументы. Переменную передают в окружении. Для редактирования можно запустить без неё. В этом режиме команды могут менять проект и запускать звук. Сервер открывает собственное окно. Ваш запущенный Ardour этим сервером не управляется.
+The first command prints the command catalog. Configure your MCP client to use the second command to launch the server over stdio. Give the client an absolute path, pass the arguments separately and set the variable in the environment. Omit the variable to enable editing. In that mode, commands can modify the project and start audio playback. The server opens its own window and cannot control an existing Ardour instance.
 
-В отдельном раннем прототипе доступны 16 команд, три из них читают состояние. Есть [пример Lua](examples/pattern.lua), [примеры JSON и конфигурация MCP](docs/control.md) и [спецификация управления всей средой](docs/automation-api.md). Существующие Lua-скрипты Ardour требуют адаптации. HTTP и произвольный запуск кода по MCP выключены. Обрабатывайте только доверенные проекты и сценарии.
+The separate early prototype provides 16 commands, three of which read state. See the [Lua example](examples/pattern.lua), [JSON examples and MCP configuration](docs/control.md) and [control specification for the full environment](docs/automation-api.md). Existing Ardour Lua scripts need adaptation. HTTP and arbitrary code execution over MCP are disabled. Use only trusted projects and scripts.
 
-## Собрать или развернуть
+## Build or deploy
 
 ```sh
 ./dev.sh build --workspace --locked
@@ -76,14 +78,14 @@ DAW_MCP_READ_ONLY=1 ./dev.sh run --locked -p daw-lab -- --mcp --backend silent
 ./dev.sh run -p daw-lab -- --backend silent --samples examples
 ```
 
-Для запуска видео сначала собираются оба файла daw-lab и daw-video в одном каталоге. По умолчанию dev.sh использует системный Cargo. Для разработки можно подготовить локальный кэш в local/rust-dev. Обычная сборка находится в target/debug. При чистой сборке нужен доступ к crates.io, GitHub и системные заголовки для Linux, в частности pkg-config, clang/libclang, C/C++, ALSA, JACK, PipeWire, Wayland и X11. Зафиксирован Cargo.lock. Проверенный компилятор Rust 1.100.1, GPUI 0.3.0, CPAL 0.18.2. Настройки звукового сервера не меняются.
+To use video, first build both daw-lab and daw-video in the same directory. By default, dev.sh uses the system Cargo installation. For development, you can prepare a local cache in local/rust-dev. A standard build goes into target/debug. A clean build requires access to crates.io and GitHub, plus Linux build tools and development headers, including pkg-config, clang/libclang, C/C++, ALSA, JACK, PipeWire, Wayland and X11. Cargo.lock pins the dependencies. Tested versions are Rust 1.100.1, GPUI 0.3.0 and CPAL 0.18.2. The build leaves audio server settings unchanged.
 
-Эта папка входит в репозиторий полного форка, исходники Ardour доступны на уровень выше. [История развёртывания из пакета 0.2](docs/fork.md).
+This directory is part of the full fork repository. The Ardour sources are one level up. See the [deployment history for the 0.2 package](docs/fork.md).
 
-## Дальнейшая работа
+## Next steps
 
-Первая проверка интеграции — открыть копию настоящей сессии через процесс libardour, сохранить маршруты и время, записать ещё один дубль и снова открыть результат в Ardour 9.8. Переносить остальные части по мере подтверждения их поведения на одних и тех же данных.
+For the first integration test, open a copy of a real session through the libardour process, preserve its routing and timing, record another take and reopen the result in Ardour 9.8. Port the remaining components as you verify their behavior on the same data.
 
-- [Результаты испытаний](docs/verification.md) и [наблюдения в установленном Ardour](docs/ardour-today.md).
-- [Аудит архитектуры](docs/architecture-audit.md), [первый порт](docs/port.md), [карты пинов](docs/pins.md), [хост и кэш](docs/plugin-host-cache.md).
-- Для нового кода выбран [GPL-3.0-or-later](COPYING). Заимствованные файлы сохраняют собственные условия и авторство. Сведения о [названии](docs/heritage.md), [FilmCraft](upstream/filmcraft/NOTICE) и [craft-libs](upstream/craft-libs/NOTICE). Это локальная сборка для разработки. Перед публичной поставкой требуется полная проверка зависимостей.
+- [Test results](docs/verification.md) and [observations from an installed copy of Ardour](docs/ardour-today.md).
+- [Architecture audit](docs/architecture-audit.md), [first port](docs/port.md), [pin maps](docs/pins.md), [plugin host and cache](docs/plugin-host-cache.md).
+- New code uses [GPL-3.0-or-later](COPYING). Files from other projects retain their original terms and attribution. See the notes on the [project name](docs/heritage.md), [FilmCraft](upstream/filmcraft/NOTICE) and [craft-libs](upstream/craft-libs/NOTICE). This is a local development build. Public distribution requires a full dependency review.

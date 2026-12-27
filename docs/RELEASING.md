@@ -1,17 +1,19 @@
-# Выпуск из исходников
+# Releasing Radour from source
 
-Для переноса на новый компьютер клонируйте [основной репозиторий](https://github.com/deepson/radour) и выполните [сборку Linux](../doc/lab/build-linux.md). Нужен современный Git с поддержкой формата SHA-256. Внутренние идентификаторы старых отчётов о тестах относятся к архивной ветке разработки. Оригинальная база Ardour 9.8 обозначена её upstream SHA-1 `22ed8656c2533e325322ff11831448e5123e0d4b`. Публичная история начинается со снимка исходников Ardour и изменений форка. В Git не поставляются кэши, старый профиль, префиксы Wine и рабочие сессии.
+**English** · [Русский](RELEASING.ru.md) <!-- languages -->
 
-## Подготовка
+To move to a new computer, clone the [main repository](https://github.com/deepson/radour) and follow the [Linux build guide](../doc/lab/build-linux.md). You need a recent version of Git that supports the SHA-256 repository format. Internal revision IDs in older test reports refer to the archived development branch. The original Ardour 9.8 base is identified by its upstream SHA-1 `22ed8656c2533e325322ff11831448e5123e0d4b`. Public history starts with a snapshot of the Ardour sources and the changes made for this fork. Caches, the old profile, Wine prefixes, and working sessions are excluded from Git.
 
-1. Сверьте [план](../ROADMAP.md), [авторов](../CREDITS.md) и [условия распространения](../LICENSES/README.md). Зафиксируйте вид поставки, проверенные платформы, ограничения и дату изменений.
-2. Обновите `VERSION`, `rust-daw/Cargo.toml`, `Cargo.lock`, README, названия версий в справке, проверки и `docs/release/<версия>.md`. У версии 0.4 тег `v0.4`, версия крейтов `0.4.0`, ABI движка 9.8. Не перенумеровывайте формат сессий.
-3. Пересоберите локальный справочник командой `python3 -B tools/lab/book.py` с установленным cmark-gfm. Сравните ведомость Cargo по [инструкции](../LICENSES/README.md). Проверьте конфигурации действий через actionlint.
-4. В чистом клоне выполните `tools/release/check.sh`, сборку и `--smoke`. Протокол с повторным использованием старого Waf помечайте отдельно. Ручной workflow [Full Linux source build](../.github/workflows/linux.yml) проверяет полный цикл на Ubuntu 24.04. При изменении UI повторите [изоляционные проверки](../tools/lab/engine/AGENTS.md). Открытые проверки явно укажите в заметках.
+## Preparation
 
-## Проверка кандидата
+1. Review the [roadmap](../ROADMAP.md), [credits](../CREDITS.md), and [distribution terms](../LICENSES/README.md). Record the type of distribution, tested platforms, limitations, and date of the changes.
+2. Update `VERSION`, `rust-daw/Cargo.toml`, `Cargo.lock`, the README, version references in the help text, the checks, and `docs/release/<версия>.md` (replace the placeholder with the release version). For release 0.4, use tag `v0.4`, crate version `0.4.0`, and engine ABI 9.8. Keep the session format version unchanged.
+3. With cmark-gfm installed, rebuild the local manual using `python3 -B tools/lab/book.py`. Compare the Cargo dependency inventory as described in the [instructions](../LICENSES/README.md). Check the GitHub Actions workflows with actionlint.
+4. In a clean clone, run `tools/release/check.sh`, build the application, and run `--smoke`. Document any run that reuses a previous Waf build separately. The manually triggered [Full Linux source build](../.github/workflows/linux.yml) workflow checks the full build cycle on Ubuntu 24.04. For UI changes, repeat the [isolated tests](../tools/lab/engine/AGENTS.md). List outstanding checks explicitly in the release notes.
 
-Следующие команды упаковывают ровно HEAD. Незакоммиченные правки не попадут в архив. Контрольная сумма позволяет проверить переданный файл. Подлинность тега проверяется отдельно.
+## Verifying the release candidate
+
+The following commands package the exact contents of HEAD. The archive excludes uncommitted changes. Use the checksum to verify the transferred file. Verify the authenticity of the tag separately.
 
 ```bash
 git status --short --branch
@@ -24,11 +26,11 @@ tar -xzf "dist/radour-$version-source.tar.gz" -C "$dest"
 (cd "$dest/radour-$version" && tools/release/check.sh --quick && tools/release/build-linux.sh --check)
 ```
 
-[Проверка состава](../tools/release/audit-source.py) сверяет список файлов с деревом и выявляет некоторые опасные вложения. Вручную просмотрите новые медиа, пути, примеры, историю коммитов и права на ресурсы. Для бинарных выпусков потребуется отдельная ведомость и доступ к соответствующим исходникам.
+The [source archive audit](../tools/release/audit-source.py) compares the file list against the source tree and detects some potentially unsafe files. Manually review new media, paths, examples, commit history, and rights to the assets. Binary releases require a separate inventory and access to the corresponding source code.
 
-## Публикация сопровождающим
+## Publishing as a maintainer
 
-После проверки выбранного коммита в main создайте аннотированный тег. Публикуйте только нужный тег. Опубликованные теги не перемещайте.
+After verifying the selected commit on main, create an annotated tag. Push only the intended tag. Never move a published tag.
 
 ```bash
 version=$(cat VERSION)
@@ -36,7 +38,7 @@ git tag -a "v$version" -m "Radour $version"
 git push origin "refs/tags/v$version"
 ```
 
-[Radour source release](../.github/workflows/release.yml) проверяет тег, краткую серию тестов и состав архива, создаёт предварительный GitHub Release и добавляет исходники с SHA-256. Если автоматизация недоступна, проверьте наличие релиза и загруженных файлов вручную. После успешной локальной проверки в доверенном клоне соответствующего тега можно создать отсутствующий выпуск с помощью GitHub CLI.
+The [Radour source release](../.github/workflows/release.yml) workflow verifies the tag, runs a short test suite, checks the archive contents, creates a GitHub prerelease, and attaches the source archive and its SHA-256 checksum. If automation is unavailable, check manually whether the release and its assets are present. If the release is missing, you can create it with GitHub CLI after the local checks pass in a trusted clone with the corresponding tag checked out.
 
 ```bash
 version=$(cat VERSION)
@@ -47,4 +49,4 @@ gh release create "v$version" --verify-tag --prerelease --title "Radour $version
   "dist/radour-$version-source.tar.gz" "dist/radour-$version-source.tar.gz.sha256"
 ```
 
-Проверьте публичную страницу тега и релиза, скачайте приложенный архив и повторите проверку контрольной суммы. Резервный перенос без сети возможен через `git bundle create radour.bundle main "v$version"` и `git clone -b main radour.bundle radour`. Для установки зависимостей без сети потребуется заранее подготовленный кэш.
+Check the public tag and release pages, download the attached archive, and verify the checksum again. For an offline transfer, use `git bundle create radour.bundle main "v$version"` and `git clone -b main radour.bundle radour`. To install dependencies offline, prepare a cache in advance.

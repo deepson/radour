@@ -1,25 +1,27 @@
-# Распиновка плагинов. Прямой перенос из Ardour 9.8
+# Plugin pin mapping in Rust, ported directly from Ardour 9.8
 
-**Статус на 17 декабря 2026 года.** В [модуле Rust](../crates/core/src/pins.rs) работает модель соответствия между пинами плагина и буферами хоста. Она умеет разводить входы нескольких экземпляров одного эффекта, включая общий сайдчейн. Подключение к звуковому графу и графическому редактору остаётся отдельной задачей. Этот код сам по себе не запускает плагины и не меняет звучание проекта.
+**English** · [Русский](pins.ru.md) <!-- languages -->
 
-## Один голос управляет двумя стереопарами
+**Status as of December 17, 2026.** The [Rust module](../crates/core/src/pins.rs) models how plugin pins map to host buffers. It can assign inputs for multiple instances of the same effect, including a shared sidechain. Integration with the audio graph and graphical editor is still pending. On its own, this code does not run plugins or change how a project sounds.
 
-Представим четырёхканальную шину с двумя стереопарами, например музыкой и атмосферой. На каждую пару нужен свой экземпляр стереокомпрессора. Оба детектора должны получать один моносигнал речи. Пять входных буферов хоста пронумерованы с нуля.
+## Using one voice signal to control two stereo pairs
 
-| Буфер | Сигнал | Куда поступает |
+Consider a four-channel bus carrying two stereo pairs, one for music and one for ambience. Each pair needs its own instance of a stereo compressor. Both detectors should receive the same mono dialogue signal. The host has five input buffers, numbered from zero.
+
+| Buffer | Signal | Destination |
 |---|---|---|
-| 0 и 1 | Музыка L/R | Основные входы первого экземпляра |
-| 2 и 3 | Атмосфера L/R | Основные входы второго экземпляра |
-| 4 | Голос с шины диалогов | Оба детектора |
+| 0 and 1 | Music L/R | Main inputs of the first instance |
+| 2 and 3 | Ambience L/R | Main inputs of the second instance |
+| 4 | Voice from the dialogue bus | Both detectors |
 
-Условный плагин объявляет входы в порядке L, детектор, R. Если принять последний разъём за сайдчейн, в детектор попадёт правый канал. Поэтому код получает явную роль каждого входа из описания плагина.
+Suppose the plugin declares its inputs in the order L, detector, R. Assuming the last pin is the sidechain would feed the right channel to the detector. The code therefore takes each input’s explicit role from the plugin description.
 
-| Экземпляр | Локальные пины | Общие номера | Читаемые буферы | Выходные буферы |
+| Instance | Local pins | Global pin numbers | Buffers read | Output buffers |
 |---|---|---|---|---|
-| Первый | 0, 1, 2 | 0, 1, 2 | 0, 4, 1 | 0, 1 |
-| Второй | 0, 1, 2 | 3, 4, 5 | 2, 4, 3 | 2, 3 |
+| First | 0, 1, 2 | 0, 1, 2 | 0, 4, 1 | 0, 1 |
+| Second | 0, 1, 2 | 3, 4, 5 | 2, 4, 3 | 2, 3 |
 
-Сигнал голоса читается дважды. Он не добавляется к стереовыходам. В будущем хост должен отдельно организовать посыл голоса в буфер 4, выбрать в компрессорах внешний детектор и сохранить прямой путь голоса к мастеру. Пример описывает только распределение готовых буферов и предполагает, что плагин действительно поддерживает такой порядок входов.
+Both instances read the voice signal without mixing it into their stereo outputs. The host will still need to send the voice to buffer 4, select the external sidechain on both compressors and keep the voice routed directly to the master bus. This example only assigns existing buffers and assumes the plugin supports the input order shown.
 
 ```rust
 use daw_lab_core::pins::{
@@ -42,25 +44,25 @@ assert_eq!(all_out.n_total(), 4);
 assert_eq!(all_out.lookup_src(Audio, 4), None);
 ```
 
-Карты описывают соединения. Связывание параметров компрессии между экземплярами решает хост отдельно. Если в сессии уже есть раздельные стереошины, тот же сигнал речи можно подавать на два разных инсерта. Номера буферов тогда локальны для каждого инсерта.
+The maps describe connections. Linking compressor settings across instances is a separate task for the host. If the session already has separate stereo buses, the same dialogue signal can feed two different inserts. In that case, each insert has its own buffer numbering.
 
-## Какие правила перенесены
+## Mapping rules inherited from Ardour
 
-Версия исходников — [Ardour 9.8, коммит 22ed8656](https://github.com/Ardour/ardour/tree/22ed8656c2533e325322ff11831448e5123e0d4b). За основу взяты конкретные методы из трёх файлов с условиями GPL-2.0-or-later. Исходные уведомления об авторстве, дата и описание адаптации сохранены в Rust. Копии без изменений лежат в [chan_mapping.h](../upstream/ardour-source/libs/ardour/ardour/chan_mapping.h), [chan_mapping.cc](../upstream/ardour-source/libs/ardour/chan_mapping.cc) и [plugin_insert.cc](../upstream/ardour-source/libs/ardour/plugin_insert.cc).
+The port uses specific methods from three GPL-2.0-or-later files in [Ardour 9.8, commit 22ed8656](https://github.com/Ardour/ardour/tree/22ed8656c2533e325322ff11831448e5123e0d4b). The Rust source retains the original copyright notices and records the date and details of the adaptation. The project includes unmodified copies of [chan_mapping.h](../upstream/ardour-source/libs/ardour/ardour/chan_mapping.h), [chan_mapping.cc](../upstream/ardour-source/libs/ardour/chan_mapping.cc) and [plugin_insert.cc](../upstream/ardour-source/libs/ardour/plugin_insert.cc).
 
-1. **Ключ содержит тип данных и номер пина.** [Публичный интерфейс ChanMapping](https://github.com/Ardour/ardour/blob/22ed8656c2533e325322ff11831448e5123e0d4b/libs/ardour/ardour/chan_mapping.h#L35-L104) сопоставляет одному ключу одно значение. В картах входов и выходов плагина ключ — пин, значение — номер буфера. Входы и выходы хранятся отдельно, как и [карты каждого экземпляра](https://github.com/Ardour/ardour/blob/22ed8656c2533e325322ff11831448e5123e0d4b/libs/ardour/ardour/plugin_insert.h#L96-L120). Аудиопин 0 и MIDI-пин 0 могут указывать на разные буферы. Тип NIL исключён конструкцией Rust.
-2. **Первое присваивание сохраняется.** [Метод set](https://github.com/Ardour/ardour/blob/22ed8656c2533e325322ff11831448e5123e0d4b/libs/ardour/chan_mapping.cc#L123-L143) в C++ использует вставку в упорядоченную карту. Если ключ уже занят, повторная вставка ничего не меняет. В редакторе при переназначении нужны `unset`, затем `set` в рамках одной операции отмены. Если два входа читают один буфер, их ключи различны.
-3. **Поиск в обе стороны.** [get и get_src](https://github.com/Ardour/ardour/blob/22ed8656c2533e325322ff11831448e5123e0d4b/libs/ardour/chan_mapping.cc#L86-L119) при отсутствии возвращают беззнаковое −1, то есть `INVALID = u32::MAX`. Исходному признаку `valid` в Rust соответствуют `lookup` и `lookup_src` с результатом `Option<u32>`. Фактически записанный `Some(u32::MAX)` отличается от `None`. Обратный поиск берёт наименьший подходящий пин, даже если его добавили позже. Для показа всех ветвей добавлен итератор `sources`.
-4. **Смещения и количество.** [offset_from и offset_to](https://github.com/Ardour/ardour/blob/22ed8656c2533e325322ff11831448e5123e0d4b/libs/ardour/chan_mapping.cc#L145-L169) меняют только выбранный тип данных. Нижний уровень сохраняет арифметику беззнаковых 32-битных чисел с переходом через границу. Перед доступом к буферу нужна отдельная проверка диапазона. [count и n_total](https://github.com/Ardour/ardour/blob/22ed8656c2533e325322ff11831448e5123e0d4b/libs/ardour/chan_mapping.cc#L237-L258) считают назначения, включая несколько чтений одного буфера.
-5. **Проверки структуры.** В [is_subset, is_identity и is_monotonic](https://github.com/Ardour/ardour/blob/22ed8656c2533e325322ff11831448e5123e0d4b/libs/ardour/chan_mapping.cc#L188-L235) сохранены условия оригинала. Пустая карта и карта с пропусками могут пройти проверку идентичности. В 9.8 проверка монотонности отклоняет пару с номером буфера выше номера пина и соседние одинаковые значения. Например, для пинов 2, 3, 4 буферы 1, 0, 1 проходят. Для разрешения записи поверх входа этого недостаточно. В [PluginInsert есть дополнительные проверки](https://github.com/Ardour/ardour/blob/22ed8656c2533e325322ff11831448e5123e0d4b/libs/ardour/plugin_insert.cc#L1742-L1775).
-6. **Входы и детекторы.** Из [PluginInsert::reset_map](https://github.com/Ardour/ardour/blob/22ed8656c2533e325322ff11831448e5123e0d4b/libs/ardour/plugin_insert.cc#L1883-L1932) перенесена обычная ветка без Split. `assign_inputs` заменяет карту выбранного типа у переданных экземпляров. При наличии нескольких внешних буферов детекторы подключаются к ним по кругу через границы экземпляров. При нуле внешних буферов соответствующие пины остаются свободными.
-7. **Общая карта.** Из [input_map и output_map](https://github.com/Ardour/ardour/blob/22ed8656c2533e325322ff11831448e5123e0d4b/libs/ardour/plugin_insert.cc#L1595-L1655) взята формула `локальный пин + номер экземпляра × число пинов данного типа у одного экземпляра`. В ширину входят и свободные пины. Для отсутствующего пина оставляется разрыв. В Rust добавлены проверки переполнения и пина за границами экземпляра. Буферные индексы по-прежнему проверяет вызывающая сторона.
+1. **Each key combines a data type and a pin number.** The [public ChanMapping interface](https://github.com/Ardour/ardour/blob/22ed8656c2533e325322ff11831448e5123e0d4b/libs/ardour/ardour/chan_mapping.h#L35-L104) associates one value with each key. In plugin input and output maps, the key identifies a pin and the value is a buffer number. Inputs and outputs have separate maps, and [each instance has its own maps](https://github.com/Ardour/ardour/blob/22ed8656c2533e325322ff11831448e5123e0d4b/libs/ardour/ardour/plugin_insert.h#L96-L120). Audio pin 0 and MIDI pin 0 can point to different buffers. The Rust type excludes NIL by construction.
+2. **The first assignment wins.** The C++ [set method](https://github.com/Ardour/ardour/blob/22ed8656c2533e325322ff11831448e5123e0d4b/libs/ardour/chan_mapping.cc#L123-L143) inserts into an ordered map. Inserting a key that already exists leaves the mapping unchanged. To reassign a pin in an editor, group `unset` followed by `set` into one undoable operation. Two inputs reading the same buffer have different keys.
+3. **Lookups work in both directions.** When no entry matches, [get and get_src](https://github.com/Ardour/ardour/blob/22ed8656c2533e325322ff11831448e5123e0d4b/libs/ardour/chan_mapping.cc#L86-L119) return −1 as an unsigned integer, or `INVALID = u32::MAX`. To convey the information in the original `valid` flag, Rust’s `lookup` and `lookup_src` return `Option<u32>`. An explicitly stored `Some(u32::MAX)` is distinct from `None`. Reverse lookup returns the lowest matching pin number, even if that pin was added later. The Rust port adds a `sources` iterator to expose every matching pin.
+4. **Offsets and counts.** [offset_from and offset_to](https://github.com/Ardour/ardour/blob/22ed8656c2533e325322ff11831448e5123e0d4b/libs/ardour/chan_mapping.cc#L145-L169) affect only the selected data type. The low-level implementation preserves wrapping unsigned 32-bit arithmetic. Check each buffer index separately before use. [count and n_total](https://github.com/Ardour/ardour/blob/22ed8656c2533e325322ff11831448e5123e0d4b/libs/ardour/chan_mapping.cc#L237-L258) count assignments, including multiple reads from the same buffer.
+5. **Structural checks.** [is_subset, is_identity and is_monotonic](https://github.com/Ardour/ardour/blob/22ed8656c2533e325322ff11831448e5123e0d4b/libs/ardour/chan_mapping.cc#L188-L235) preserve the original conditions. An empty map or one with gaps can pass the identity check. In Ardour 9.8, the monotonicity check rejects entries whose buffer number exceeds the pin number and adjacent entries with equal values. For example, mapping pins 2, 3, 4 to buffers 1, 0, 1 passes. This check alone cannot establish that it is safe to overwrite an input buffer. [PluginInsert performs additional checks](https://github.com/Ardour/ardour/blob/22ed8656c2533e325322ff11831448e5123e0d4b/libs/ardour/plugin_insert.cc#L1742-L1775).
+6. **Inputs and detectors.** The port implements the standard branch of [PluginInsert::reset_map](https://github.com/Ardour/ardour/blob/22ed8656c2533e325322ff11831448e5123e0d4b/libs/ardour/plugin_insert.cc#L1883-L1932) without Split. For each supplied instance, `assign_inputs` replaces the map for the selected data type. When several external buffers are available, the function assigns detectors to them in round-robin order, continuing across instance boundaries. With no external buffers, the corresponding pins remain unconnected.
+7. **Combined map.** The formula from [input_map and output_map](https://github.com/Ardour/ardour/blob/22ed8656c2533e325322ff11831448e5123e0d4b/libs/ardour/plugin_insert.cc#L1595-L1655) is `local pin + instance index × number of pins of this type per instance`. The count includes unconnected pins. A missing pin leaves a gap in the combined numbering. The Rust port checks for overflow and for pins outside the instance’s range. The caller still has to validate buffer indices.
 
-## Границы и проверка
+## Limits and verification
 
-Внутри применён `BTreeMap`, изменения могут выделять память. Модель предназначена для управляющего потока. Для обработки аудио потребуется подготовить неизменяемые массивы индексов, проверить существование буферов, одновременную запись в один выход и обратные связи, согласовать задержки и передавать готовую схему движку на границе блока. [Проверка и очистка карт Ardour](https://github.com/Ardour/ardour/blob/22ed8656c2533e325322ff11831448e5123e0d4b/libs/ardour/plugin_insert.cc#L1778-L1869), автоподбор числа экземпляров, Split, MIDI bypass, сквозной маршрут, чтение XML и пользовательский интерфейс не перенесены.
+The model uses a `BTreeMap` internally, so updates may allocate memory. It is intended for the control thread. Before processing audio, the host will need to prepare immutable index arrays, verify that buffers exist, check for simultaneous writes to the same output and feedback loops, compensate for latency and pass the completed routing plan to the engine at a block boundary. The port does not yet include [Ardour’s map validation and cleanup](https://github.com/Ardour/ardour/blob/22ed8656c2533e325322ff11831448e5123e0d4b/libs/ardour/plugin_insert.cc#L1778-L1869), automatic selection of the instance count, Split, MIDI bypass, pass-through routing, XML parsing or the user interface.
 
-Для повтора восьми встроенных тестов из корня DAW Lab достаточно Rust с редакцией 2024.
+To run the eight built-in tests from the DAW Lab root directory, use a Rust compiler that supports the 2024 edition.
 
 ```sh
 test_dir="$(mktemp -d)"
@@ -68,4 +70,4 @@ rustc --edition 2024 --test crates/core/src/pins.rs -o "$test_dir/pins"
 "$test_dir/pins"
 ```
 
-Восемь тестов прошли. Дополнительно выполнена разовая сверка с C++ на Linux. Отдельно скомпилированы оригинальные методы `chan_mapping.cc` из строк 30–52, 71–170 и 188–262 с настоящим заголовком Ardour. Для каждого из пяти аудиопинов перебраны шесть состояний — пропуск, буфер 0, 1, 2, 3 и `u32::MAX`. Для занятых пинов делалась повторная вставка другого значения. MIDI-пин 0 оставался связан с буфером 9. У каждой из 7776 карт проверена и копия после удаления аудиопина 3, смещения ключей на −1 и значений на +1. Сравнивались прямой и обратный поиск с признаком наличия, счётчики, принадлежность подмножеству, идентичность и монотонность. Все 15 552 строки результатов C++ и Rust совпали побайтно. Логика экземпляров и детекторов проверялась тестами Rust. Полный PluginInsert для этой сверки не собирался.
+All eight tests passed. We also ran a one-time comparison against C++ on Linux. We compiled the original methods from lines 30–52, 71–170 and 188–262 of `chan_mapping.cc` separately with the actual Ardour header. For each of five audio pins, we tried six states — unmapped, buffer 0, 1, 2, 3 or `u32::MAX`. For each mapped pin, we tried inserting a different value under the same key. MIDI pin 0 stayed mapped to buffer 9. For each of the 7,776 maps, we also tested a copy after removing audio pin 3, offsetting the keys by −1 and the values by +1. We compared forward and reverse lookups, including whether a match existed, as well as counts, subset membership, identity and monotonicity. All 15,552 rows of C++ and Rust output matched byte for byte. Rust tests covered the instance and detector logic. We did not build the full PluginInsert for this comparison.

@@ -1,350 +1,352 @@
-# Коммутация в Radour
+# Routing in Radour
 
-Откройте микшер клавишей **F4**. В примере Studio удобно проверить путь голоса через шину и посыл. Для восьми раздельных пар барабанов откройте Music и найдите полосу Octet.
+**English** · [Русский](ROUTING.ru.md) <!-- languages -->
 
-## Перенести пару и сохранить ответвление
+Press **F4** to open the mixer. Use the Studio example to follow a voice through a bus and a send. For eight separate stereo drum pairs, open Music and find the Octet strip.
 
-1. Откройте звуковую матрицу **Alt+Shift+A**. Сверху выберите источники «Дорожки», назначения «Шины». Строка соответствует выходу, столбец — входу. Зелёная точка означает действующую связь.
-2. Найдите первый канал пары. **Ctrl + щелчок** соединяет оба канала по порядку. Повторный щелчок с Ctrl снимает полную пару. Если была соединена только половина, первый щелчок с Ctrl добавит недостающий канал.
-3. Для переноса одной из двух параллельных пар удерживайте **Ctrl+Alt** и щёлкните по первой зелёной точке старой пары. Проверьте имя и ширину внизу матрицы. В той же строке нажмите **Alt** и щёлкните по первому входу новой пары. Остальные назначения сохранятся. **Esc** до второго щелчка закроет окно без изменений.
-4. Нажмите **Ctrl+Z** для отмены всего переноса. **Ctrl+Shift+Z** вернёт его. Вместо мыши можно пользоваться стрелками и **Enter** с теми же модификаторами.
+## Move a stereo pair and keep a parallel connection
 
-Для одного канала отпустите Ctrl. Если прежнее назначение одно, можно сразу нажать **Alt** и выбрать новое. Это работает и в быстром меню входа или выхода на полосе. Правая кнопка мыши на этом же месте открывает матрицу одной полосы. Для более широких групп в общей матрице нажимайте «Каналов × 1» до нужной ширины. Группа не переходит на соседнюю полосу.
+1. Press **Alt+Shift+A** to open the audio matrix. At the top, select tracks (**Дорожки**) as sources and buses (**Шины**) as destinations. Each row represents an output and each column an input. A green dot marks an active connection.
+2. Find the first channel of the pair. **Ctrl+click** connects both channels in order. **Ctrl+click** again to disconnect a complete pair. If only one channel is connected, the first **Ctrl+click** adds the missing channel.
+3. To move one of two parallel pairs, hold **Ctrl+Alt** and click the first green dot of the old pair. Check the name and channel count at the bottom of the matrix. In the same row, hold **Alt** and click the first input of the new pair. Other destinations stay connected. Press **Esc** before the second click to close the window without making changes.
+4. Press **Ctrl+Z** to undo the entire move or **Ctrl+Shift+Z** to redo it. You can also use the arrow keys and **Enter** with the same modifiers.
 
-Действующие аудиосвязи можно поменять и отменить во время воспроизведения. Перестройка плагина, сброс и правка MIDI-пинов требуют остановки. Во время записи и экспорта правка графа заблокирована. Если путь через шины или посылы вернётся в исходную полосу, движок отклонит соединение.
+For a single channel, release **Ctrl**. If the channel has just one destination, you can **Alt+click** the new one directly. This also works in the strip’s input or output quick menu. Right-click the same control to open the matrix for that strip. For wider groups in the full matrix, click **Каналов × 1** (channel count) until you reach the width you need. A group cannot span multiple strips.
 
-## Переставить выходы Octet
+You can change and undo active audio connections during playback. Stop the transport before reconfiguring a plugin, resetting its connections or editing MIDI pins. Routing is locked during recording and export. The engine rejects connections that would feed a signal back to its source strip through buses or sends.
 
-1. В микшере нажмите правой кнопкой на вставке Octet и откройте «Порты». На вкладке аудио у инструмента восемь пар выходов. Внизу показаны каналы, которые идут дальше по полосе.
-2. Удерживая **Shift**, щёлкните по двум нижним выходам. В первой паре это поменяет левый и правый каналы местами. Верните исходную схему через **Ctrl+Z**.
-3. На вкладке MIDI проверьте связь входа полосы со входом инструмента. Повторный выбор обоих концов связи отключает её. После этого ноты перестанут запускать барабаны. Отмените действие. Сквозной MIDI для следующей вставки движок сохраняет отдельно.
-4. Для проверки разделения откройте звуковую матрицу. У Octet в Music выходы 1 и 2 ведут в Kick, 3 и 4 — в Snare. Остальные пары распределены между Closed, Open, Low, Mid, Clap и Crash.
+## Swap Octet outputs
 
-## Обработать только одну из восьми пар
+1. In the mixer, right-click the Octet insert and open **Порты** (Ports). The audio tab shows the instrument’s eight output pairs. The channels that feed the rest of the strip appear at the bottom.
+2. Hold **Shift** and click the two bottom outputs of the first pair to swap left and right. Press **Ctrl+Z** to restore the original mapping.
+3. On the MIDI tab, check the connection from the strip input to the instrument input. Selecting both ends of the connection again disconnects them. Notes will stop triggering the drums. Undo the change. The engine keeps a separate MIDI thru path to the next insert.
+4. Open the audio matrix to check the split. In Music, Octet outputs 1 and 2 feed Kick, and 3 and 4 feed Snare. The remaining pairs feed Closed, Open, Low, Mid, Clap and Crash.
 
-Вставьте после Octet моноэффект ACE Compressor. В его «Портах» включите «Настройка вручную». Оставьте две копии. Соедините вход 7 с основным входом первой копии, а вход 8 — со второй. Направьте их выходы в каналы 7 и 8. Для остальных каналов соедините верхний вход с соответствующим нижним выходом напрямую. На выходе может быть только один источник. Новое соединение заменит прежнее.
+## Process just one of the eight pairs
 
-В широкой схеме прокручивайте окно стрелками **←** и **→** или клавишами **Page Up** и **Page Down**. **Home** и **End** переходят к краям. Первый выбранный пин остаётся выделенным при прокрутке. Например, выберите вход последней копии и нажмите **Home**, чтобы соединить его с источником в начале схемы. Связь можно отменить через **Ctrl+Z** и вернуть через **Ctrl+Shift+Z**, не закрывая окно.
+Insert the mono ACE Compressor after Octet. Open **Порты** (Ports) and enable **Настройка вручную** (Manual configuration). Keep two instances. Connect input 7 to the main input of the first instance and input 8 to the second. Route their outputs to channels 7 and 8 respectively. For every other channel, connect the top input directly to the matching output at the bottom. Each output accepts a single source. A new connection replaces the previous one.
 
-Рядом со словом «Копии» показаны текущее число и верхняя граница. Редактор допускает до 64 экземпляров и в сумме до 512 пинов аудио и MIDI на вставку. Сам плагин может поддерживать меньше копий. Синие входы детекторов идут сверху вниз, по восемь в столбце.
+In a wide layout, scroll with **←** and **→** or **Page Up** and **Page Down**. **Home** and **End** take you to either edge. The first pin you select stays highlighted as you scroll. For example, select the input of the last instance and press **Home** to connect it to a source at the start of the layout. Use **Ctrl+Z** to undo a connection and **Ctrl+Shift+Z** to redo it without closing the window.
 
-«Сбросить связи» возвращает стандартную карту для текущих экземпляров. Чтобы снова поручить выбор числа копий Ardour, выключите «Настройка вручную».
+**Копии** (Instances) shows the current count and the maximum. The editor supports up to 64 instances and a combined total of 512 audio and MIDI pins per insert. A plugin may support fewer instances. Blue detector inputs run from top to bottom, eight per column.
 
-## Голос, реверберация и приглушение фона
+**Сбросить связи** (Reset connections) restores the default mapping for the current instances. Turn off **Настройка вручную** (Manual configuration) to let Ardour choose the number of instances again.
 
-1. В Studio добавьте две стереошины Voice и Room с выходом на мастер. На Room поставьте ACE Reverb. Для отдельного возврата оставьте на Room только обработанный сигнал.
-2. В матрице перенесите стереопару дорожки «Ника» на Voice. Проверьте, что у «Ники» нет второй прямой связи с мастером, иначе голос придёт туда дважды.
-3. На Voice нажмите «＋ Плагин», выберите «После фейдера», затем «Посыл…» и Room. Теперь фейдер Voice влияет и на уровень посыла. Количество реверберации меняйте уровнем посыла.
-4. На «Этюд» поставьте ACE Compressor. В его «Портах» включите «Боковая цепь», нажмите «Вход 1» и выберите Voice в разделе «Посыл до фейдера». Убедитесь, что синий вход соединён со входом детектора. В самом компрессоре включите Sidechain.
-5. Для проверки на примере Studio поставьте порог −43 дБ, отношение 8:1, атаку 3 мс и отпускание 70 мс. До реплики уровень фона должен оставаться прежним. Во время реплики компрессор его уменьшит. Подберите значения на слух для своего материала.
+## Route a voice, add reverb and duck the background
 
-В меню входа детектора можно добавить ещё один посыл с другой полосы. Каждый имеет свой уровень и положение в цепочке. Щелчок по отмеченному источнику убирает его посыл. Чтобы брать сигнал с конкретного выходного канала, выберите строку «Напрямую с выхода» на свободном входе.
+1. In Studio, add two stereo buses named Voice and Room, both feeding the master. Insert ACE Reverb on Room. For a dedicated reverb return, set the reverb on Room to fully wet.
+2. In the matrix, move the stereo pair from the Nika track (**Ника**) to Voice. Make sure Nika has no direct connection to the master, or the voice will reach it twice.
+3. On Voice, click **＋ Плагин** (Add plugin), select **После фейдера** (Post-fader), then **Посыл…** (Send) and Room. The Voice fader now also affects the send level. Adjust the send level to set the amount of reverb.
+4. Insert ACE Compressor on the Étude track (**Этюд**). Open **Порты** (Ports), enable **Боковая цепь** (Sidechain), click **Вход 1** (Input 1) and choose Voice under **Посыл до фейдера** (Pre-fader send). Check that the blue input connects to the detector input. Enable **Sidechain** in the compressor itself.
+5. For the Studio example, try a threshold of −43 dB, a ratio of 8:1, an attack of 3 ms and a release of 70 ms. The background level should stay steady until the voice comes in, then drop during the spoken line. Adjust by ear for your material.
 
-## Найти исчезнувший порт
+In the detector input menu, you can add another send from a different strip. Each send has its own level and position in the signal chain. Click a checked source to remove its send. To take the signal from a specific output channel, choose **Напрямую с выхода** (Direct from output) on a free input.
 
-В матрице звука используйте **Alt+Shift+A**, для MIDI — **Alt+Shift+M**. Выберите «Устройства» или «Приложения». Нажмите **F5** после запуска внешнего клиента. Для подключения детектора откройте его вход в «Портах» и выберите **JACK**. Убедитесь, что выбран нужный источник, прежде чем соединять его.
+## Find a missing port
 
-Если после **F5** выбранная строка или колонка сместилась, выбор остаётся на прежнем порте. Если порт исчез, **Enter** и **Пробел** временно заблокированы. Выберите ячейку мышью или стрелками. Если при открытии проекта список был пуст и после обновления нашлось ровно одно сохранённое назначение для выбранного канала, матрица выделит его. Для подключения нажмите **Enter**.
+Press **Alt+Shift+A** for the audio matrix or **Alt+Shift+M** for MIDI. Select **Устройства** (Devices) or **Приложения** (Applications). After starting an external client, press **F5**. To connect a detector, open its input in **Порты** (Ports) and choose **JACK**. Check the selected source before connecting it.
 
-Пустой кружок означает сохранённое имя. После повторного открытия Radour не соединяет дорожку с микрофоном или внешним приложением автоматически. Верните порт с прежним именем, обновите список и явно выберите его. Чтобы убрать подсказку, отключите работающую связь и сохраните проект. Если устройство недоступно, откройте матрицу полосы правой кнопкой на входе или выходе. Удерживая **Shift**, нажмите «Забыть» у нужного имени. В меню детектора эта кнопка доступна на вкладке JACK. Перед отключением боковой цепи уберите дополнительные входы, отсоедините источники и очистите метки пропавших портов. Внешние подключения меняются локально и в историю команд не входят.
+If the selected row or column moves after **F5**, the selection follows the port. If the port disappears, **Enter** and **Space** are temporarily disabled. Select a cell with the mouse or arrow keys. If the list was empty when the project opened and a refresh finds exactly one saved destination for the selected channel, the matrix highlights it. Press **Enter** to connect.
 
-## Вернуть схему после сброса
+A hollow circle marks a saved name. When you reopen a project, Radour leaves microphones and external applications disconnected. Bring the port back under its original name, refresh the list and explicitly select it. To clear the reminder while the port is available, disconnect it and save the project. If the device is unavailable, right-click the input or output to open the strip matrix. Hold **Shift** and click **Забыть** (Forget) next to the name. In the detector menu, this button is on the JACK tab. Before disabling the sidechain, remove extra inputs, disconnect sources and clear missing port labels. External connection changes are local and stay out of the undo history.
 
-Внизу окна «Порты» у каждой вставки есть три ячейки **A**, **B**, **C**. Остановите транспорт, выберите пустую ячейку и нажмите **Сохранить**. Снимок включает карты аудио и MIDI, сквозные каналы, число копий и режим настройки. Посылы, параметры компрессора и физические подключения остаются отдельными.
+## Restore a mapping after a reset
 
-После «Сбросить связи» выберите нужную ячейку и нажмите **Вернуть**. Галочка означает, что текущая схема совпадает со снимком. Точка отмечает другую сохранённую схему. Для замены или очистки удерживайте **Shift** при нажатии соответствующей кнопки. Эти действия можно отменить.
+Each insert has three slots, **A**, **B** and **C**, at the bottom of **Порты** (Ports). Stop the transport, select an empty slot and click **Сохранить** (Save). A snapshot stores the audio and MIDI maps, thru channels, instance count and configuration mode. Sends, compressor settings and physical connections are separate.
 
-При восклицательном знаке проверьте число каналов перед вставкой и количество входов боковой цепи. Например, если инструмент раньше отдавал 16 каналов, а сейчас два, сначала верните прежнюю ширину. Редактор сохранит несовместимый снимок и отклонит восстановление до устранения расхождения.
+After **Сбросить связи** (Reset connections), select the desired slot and click **Вернуть** (Restore). A check mark means the current mapping matches the snapshot. A dot marks a different saved mapping. To replace or clear a snapshot, hold **Shift** and click the corresponding button. You can undo these actions.
 
-## Разделить детекторы стереопары
+If you see an exclamation mark, check the channel count before the insert and the number of sidechain inputs. For example, if the instrument previously supplied 16 channels and now supplies two, restore the original width first. The editor keeps the incompatible snapshot and blocks restoration until the counts match.
 
-1. На стереошине вставьте моноэффект ACE Compressor. В «Портах» проверьте, что Ardour создал две копии. Включите «Боковая цепь», затем нажмите **+ Вход** для второго детектора.
-2. Основные входы оставьте на своих каналах. Соедините первый синий вход с пином детектора первой копии, второй — со второй. В самом компрессоре включите Sidechain.
-3. Подайте голос на первый вход, например напрямую с первого выхода шины Voice. Во время реплики сжатие должно затронуть только левый канал. При перестановке связей двух детекторов сжатие перейдёт вправо.
-4. Подключите другой источник ко второму входу. Для проверки сохраните проект и откройте его заново. Перед удалением дополнительного входа отсоедините его источники. Кнопка «− Вход» убирает последний свободный порт.
+## Use separate detectors for a stereo pair
 
-## Запомнить порядок входов или выходов
+1. Insert the mono ACE Compressor on a stereo bus. In **Порты** (Ports), check that Ardour created two instances. Enable **Боковая цепь** (Sidechain), then click **+ Вход** (Add input) for a second detector.
+2. Leave the main inputs on their respective channels. Connect the first blue input to the detector pin of the first instance and the second to the detector pin of the second instance. Enable **Sidechain** in the compressor itself.
+3. Feed the voice to the first input, for example directly from the first output of the Voice bus. While the voice is speaking, only the left channel should compress. Swap the detector connections to move compression to the right.
+4. Connect a different source to the second input. Save and reopen the project to check the setup. Disconnect the sources from an extra input before removing it. **− Вход** (Remove input) removes the last free port.
 
-1. Откройте **Alt+Shift+A**. Для входов поставьте «Устройства» или «Приложения» слева, «Дорожки» справа. Для выходов выберите обратное направление. В MIDI-матрице работает тот же способ.
-2. Стрелками выберите ячейку с первым каналом нужной полосы. Нажмите **G**. В быстром меню полосы нажмите «Группы…».
-3. Введите имя и выберите порты по порядку. Например, для восьми входов выберите все восемь и стрелкой ↑ переместите второй выше первого. Справа проверьте номера каналов полосы. Крестик рядом с портом убирает его из списка.
-4. Нажмите **Enter** для сохранения. Группа останется в локальном профиле и появится в других проектах. Чтобы заменить группу с тем же именем, удерживайте **Shift**. Сохранение и выбор группы оставляют подключения без изменений.
-5. Нажмите **Подключить группу**. Уже подключённые каналы сохранятся. **Отключить группу** снимет только перечисленные связи. Если не хватает места на полосе или один порт недоступен, проверьте первый канал и обновите список через **F5**.
+## Save the order of inputs or outputs
 
-Для входов и выходов доступны отдельные списки групп. Их можно называть одинаково. Удаление группы затрагивает только список в профиле.
+1. Press **Alt+Shift+A**. For inputs, select **Устройства** (Devices) or **Приложения** (Applications) on the left and **Дорожки** (Tracks) on the right. For outputs, reverse the direction. The same procedure works in the MIDI matrix.
+2. Use the arrow keys to select a cell for the first channel of the desired strip. Press **G**. Alternatively, choose **Группы…** (Groups) from the strip’s quick menu.
+3. Enter a name and select ports in order. For example, for eight inputs, select all eight and use **↑** to move the second above the first. Check the strip channel numbers on the right. The cross next to a port removes it from the list.
+4. Press **Enter** to save. The group stays in your local profile and appears in other projects. Hold **Shift** when saving to replace a group with the same name. Saving or selecting a group leaves connections unchanged.
+5. Click **Подключить группу** (Connect group). Existing connections stay in place. **Отключить группу** (Disconnect group) removes only the listed connections. If the strip lacks space or a port is unavailable, check the starting channel and press **F5** to refresh.
 
-## Переключить все входы одной дорожки
+Inputs and outputs have separate group lists. You can use the same name in both. Deleting a group removes only its entry in your profile.
 
-Для двух–восьми входов откройте быстрое меню входа и выберите последовательные каналы одного устройства. Строка **Заменить на** меняет уже назначенные внешние входы. Щелчок по отмеченной группе отключает её. Если нужно сохранить несколько источников на одном входе, пользуйтесь матрицей или именованной группой.
+## Switch all inputs on one track
 
-Если во время выбора другой клиент изменил подключение, Radour обновит список и оставит текущую схему. Откройте меню заново и проверьте каналы. Сигнал с другой полосы и сумму нескольких источников быстрый выбор не заменяет.
+For two to eight inputs, open the input quick menu and select consecutive channels on one device. **Заменить на** (Replace with) changes the external inputs already assigned. Click a checked group to disconnect it. To keep several sources on one input, use the matrix or a named group.
 
-## Записать возврат внешнего приложения
+If another client changes a connection while you are choosing, Radour refreshes the list and keeps the current routing. Reopen the menu and check the channels. The quick menu preserves connections from other strips and inputs that mix several sources.
 
-Создайте стереошину Return с выходом на мастер и стереодорожку Print без выхода на мастер. В матрице «Дорожки» → «Приложения» направьте исходный сигнал на вход внешней программы. Если нужен только обработанный звук, снимите прямое назначение источника на мастер.
+## Record the return from an external application
 
-Выберите «Приложения» → «Шины» и направьте левый и правый выходы программы на Return. Затем выберите «Приложения» → «Дорожки» и подключите ту же пару к Print. Вооружите Print и запустите запись **Shift+Пробел**. Остановите её пробелом. Для прослушивания дубля отдельно отключите живой возврат и направьте Print на мастер. Не направляйте Print обратно во вход внешней программы.
+Create a stereo bus named Return that feeds the master and a stereo track named Print with no connection to the master. In the matrix, select **Дорожки → Приложения** (Tracks → Applications) and route the source signal to the external application’s input. To hear only the processed audio, disconnect the source’s direct route to the master.
 
-## Переключить Strict I/O
+Select **Приложения → Шины** (Applications → Buses) and route the application’s left and right outputs to Return. Then select **Приложения → Дорожки** (Applications → Tracks) and connect the same pair to Print. Arm Print and press **Shift+Space** to start recording. Press **Space** to stop. To hear the take on its own, disconnect the live return and route Print to the master. Do not route Print back to the external application’s input.
 
-Остановите транспорт. В «Портах» вставки нажмите **Гибкий ввод/вывод**. Надпись сменится на **Строгий ввод/вывод**. Переключатель действует на всю сигнальную цепочку полосы.
+## Switch Strict I/O on or off
 
-Для проверки на монодорожке используйте ACE Reverb. В гибком режиме оба входа эффекта получают моносигнал, а дальше идут два канала. Строгий режим оставляет один вход и один выход эффекта. Полоса по-прежнему выводит звук на стереомастер. На стереодорожке моноэффект ACE Compressor получает две копии.
+Stop the transport. In the insert’s **Порты** (Ports) window, click **Гибкий ввод/вывод** (Flexible I/O). The label changes to **Строгий ввод/вывод** (Strict I/O). The switch affects the entire signal chain on the strip.
 
-Для переключения нужны обычная моно- или стереополоса со стереовыходом, стереомастер и автоматические эффекты. Прежде чем менять ручную схему, сохраните её в ячейке. Не переключайте режим на полосах с инструментами или боковыми цепями.
+Try ACE Reverb on a mono track. In flexible mode, both effect inputs get the mono signal and two channels continue down the strip. Strict mode leaves the effect with one input and one output. The strip still feeds the stereo master. On a stereo track, Ardour creates two instances of the mono ACE Compressor.
 
-## Изменить число выходов
+Switching requires a standard mono or stereo strip with a stereo output, a stereo master and automatically configured effects. Save a manual mapping to a slot before changing it. Do not switch modes on strips with instruments or sidechains.
 
-Нажмите правой кнопкой на выходе звуковой полосы. На остановке в гибком режиме используйте **+** или **−** рядом с числом выходов. Новый выход свободен. Уменьшение ширины затрагивает только последний канал. Если Ardour требует его для обработки или у канала ещё есть назначение, ширина останется прежней.
+## Change the number of outputs
 
-## Развести два посыла по сторонам
+Right-click the output of an audio strip. With the transport stopped and flexible mode enabled, use **+** or **−** next to the output count. A new output starts unconnected. Reducing the width affects only the last channel. If Ardour needs that channel for processing or it still has a destination, the width stays the same.
 
-1. Создайте две стереошины. На одной монодорожке добавьте посыл на первую шину до фейдера и на вторую после него. Поднимите оба уровня от начальной тишины.
-2. Остановите транспорт. В меню каждого посыла снимите отметку **Следовать панораме полосы**. Рядом с уровнем появится собственная ручка панорамы. Для посылов на детектор эта настройка не нужна.
-3. Потяните первую ручку влево, вторую вправо. Для точной настройки удерживайте **Shift**. Двойной щелчок ставит панораму по центру. В меню есть и готовые позиции.
-4. Запустите воспроизведение и убавьте основной фейдер. Первая шина сохранит уровень, вторая станет тише. Панорама исходной полосы останется прежней.
+## Pan two sends to opposite sides
 
-## Послать отдельный микс во внешнюю программу
+1. Create two stereo buses. On a single mono track, add a pre-fader send to the first bus and a post-fader send to the second. Both sends start silent. Raise both levels.
+2. Stop the transport. In each send’s menu, clear **Следовать панораме полосы** (Follow strip pan). A separate pan knob appears next to the level. Detector sends do not need this setting.
+3. Drag the first knob left and the second right. Hold **Shift** for fine adjustment. Double-click to center the pan. The menu also offers preset positions.
+4. Start playback and lower the main track fader. The first bus should hold its level while the second gets quieter. The source strip’s pan stays unchanged.
 
-1. Запустите программу с двумя доступными аудиовходами JACK. В микшере остановите транспорт. На моно- или стереополосе выберите «＋ Плагин» → «Посыл…» → **Внешний JACK** до или после фейдера.
-2. У нового посыла нулевой сигнал. Нажмите на него правой кнопкой и обновите список кнопкой **↻**. Выберите строку JACK с нужными левым и правым входами приёмника. Перед поднятием уровня проверьте, что приёмник не возвращает сигнал на исходную полосу.
-3. Поднимите уровень посыла. Чтобы направить звук только влево или вправо, снимите «Следовать панораме полосы» и поверните ручку посыла. На этой же дорожке можно сохранить два независимых посыла на внутренние шины.
-4. После повторного открытия проекта явно выберите знакомую пару с кружком. Чтобы удалить посыл, сначала щёлкните ещё раз по каждой подключённой паре. Пока есть действующая связь, удаление и отмена создания заблокированы.
+## Send a separate mix to an external application
 
-## Вставить внешний процессор между эффектами
+1. Start an application with two available JACK audio inputs. In the mixer, stop the transport. On a mono or stereo strip, choose **＋ Плагин → Посыл… → Внешний JACK** (Add plugin → Send → External JACK) before or after the fader.
+2. The new send starts silent. Right-click it and refresh the list with **↻**. Select the JACK entry with the receiver’s left and right inputs. Before raising the level, make sure the receiver does not feed the signal back to the source strip.
+3. Raise the send level. To send audio only to the left or right, clear **Следовать панораме полосы** (Follow strip pan) and turn the send’s pan knob. You can keep two independent sends to internal buses on the same track.
+4. When you reopen the project, explicitly select the saved pair marked with a circle. To remove the send, first click each connected pair again. As long as a connection is active, you cannot remove the send or undo its creation.
 
-1. Остановите транспорт и снимите готовность дорожек к записи. На моно- или стереополосе выберите «＋ Плагин» → «Посыл…» → **Вставка JACK** до или после фейдера. Появится выключенная вставка. Перетащите её перед нужным эффектом той же ширины.
-2. Правой кнопкой откройте вставку. Нажмите **↻ JACK**. Выберите **Посыл** на вход процессора. Снова откройте меню и выберите **Возврат** с его выхода. Стрелка ↑ показывает число каналов посыла, ↓ — возврата. Для калибровки каждому каналу нужно ровно одно назначение.
-3. Оставьте вставку выключенной. Отключите прослушивание тестового сигнала. Внешнее устройство или приложение должно пропускать сигнал с первого входа на первый выход без инверсии. Нажмите **Измерить**. На первый выход вставки поступит тестовый сигнал. Снова откройте меню и проверьте задержку в сэмплах. При тишине или неустойчивом возврате сохранится прежнее значение.
-4. Нажмите **Включить вставку** и запустите транспорт. Вставка заменяет звук полосы сигналом с возврата. Для прослушивания без внешнего процессора выключите вставку. Для ускоренного экспорта сначала запишите обработанный сигнал на отдельную дорожку и выключите внешнюю вставку.
-5. Если клиент исчез, обновите список. При надписи **! Возврат** выключите вставку и проверьте обе стороны. После повторного открытия проекта соедините их вручную. После смены устройства, маршрута или размера блока повторите измерение. Перед удалением выключите вставку и снимите подключения с обеих сторон.
+## Insert an external processor between effects
 
-## Записать MIDI после внешней обработки
+1. Stop the transport and disarm the tracks. On a mono or stereo strip, choose **＋ Плагин → Посыл… → Вставка JACK** (Add plugin → Send → JACK insert) before or after the fader. The insert starts disabled. Drag it into place before the desired effect. Both must have the same channel count.
+2. Right-click the insert. Click **↻ JACK**. Connect **Посыл** (Send) to the processor input. Reopen the menu and connect **Возврат** (Return) to its output. The ↑ arrow shows the send channel count and ↓ shows the return count. Calibration requires exactly one connection per channel.
+3. Leave the insert disabled. Turn off monitoring of the test signal. The external device or application must pass the signal from its first input to its first output without inverting polarity. Click **Измерить** (Measure). The insert sends a test signal through its first output. Reopen the menu and check the latency in samples. If the return is silent or unstable, the previous value stays in place.
+4. Click **Включить вставку** (Enable insert) and start the transport. The return signal replaces the strip’s audio at the insert. Disable the insert to listen without the external processor. For faster-than-real-time export, first record the processed signal onto a separate track and disable the external insert.
+5. If the client disappears, refresh the list. If you see **! Возврат** (Return warning), disable the insert and check both sides. Reconnect both sides manually after reopening the project. Repeat the measurement after changing the device, routing or block size. Before removing the insert, disable it and disconnect both sides.
 
-1. В Studio оставьте исходную партию на Keys и добавьте дорожку Piano с инструментом. Запустите внешнюю программу с отдельными входом и выходом JACK MIDI. Для проверки настройте транспонирование на пять полутонов вверх и отправку на канал 6.
-2. Откройте **Alt+Shift+M**, нажмите **F5**. В направлении «Дорожки» → «Приложения» соедините Keys со входом программы. В обратном направлении соедините её выход с Piano. Используйте стрелки и **Enter** или щёлкните в нужных ячейках.
-3. Проверьте, что нет прямой связи Keys → Piano и возврата программы на Keys. Поставьте курсор перед исходной партией. Вооружите Piano. Запустите запись **Shift+Пробел**, затем остановите пробелом.
-4. Снимите готовность к записи и отключите обе связи через ту же матрицу. Прослушайте Piano отдельно. В записанном клипе проверьте высоту и длительность нот, канал и сообщения контроллеров. Например, при преобразовании CC1 в CC74 новое событие должно остаться у той же ноты.
+## Record MIDI after external processing
 
-## Переписать середину MIDI-партии
+1. In Studio, keep the original part on Keys and add a track named Piano with an instrument. Start an external application with separate JACK MIDI input and output ports. For this test, set it to transpose up five semitones and send on channel 6.
+2. Press **Alt+Shift+M**, then **F5**. Under **Дорожки → Приложения** (Tracks → Applications), connect Keys to the application’s input. Reverse the direction and connect its output to Piano. Use the arrow keys and **Enter** or click the corresponding cells.
+3. Check that Keys has no direct connection to Piano and the application has no return to Keys. Place the playhead before the original part. Arm Piano. Press **Shift+Space** to record and **Space** to stop.
+4. Disarm the track and disconnect both routes in the same matrix. Listen to Piano on its own. In the recorded clip, check note pitches and durations, the channel and the controller messages. For example, if you converted CC1 to CC74, the new event should still line up with the same note.
 
-1. Остановите транспорт. В Studio выберите для записи **Keys** и отключите петлю. В меню режима записи выберите **Замена · одна MIDI-дорожка без петли**. Режим сохраняется вместе с сессией.
-2. Задайте начало и конец врезки, включите обе границы и поставьте курсор перед началом. Нажмите **Shift+Пробел**, сыграйте новую партию между границами и остановите транспорт пробелом.
-3. Проверьте два оставшихся фрагмента старой партии и новый клип между ними. Событие на начале врезки входит в замену, событие в точке выхода остаётся в правом фрагменте. Другие повторы того же источника сохраняются. **Отменить** возвращает исходные клипы, **Повторить** снова ставит дубль.
-4. Чтобы отказаться от записи во время игры, нажмите **Ctrl+Пробел**. Пустой проход тоже сохраняет старую партию. Если в границах есть заблокированный клип, передвиньте границы или снимите блокировку до записи.
+## Replace the middle of a MIDI part
 
-Для двух одновременно звучащих проходов выберите **Звук на звук**, включите петлю и нажмите **Alt+Shift+R**. Перед записью аудио или нескольких дорожек верните **С наслоением**.
+1. Stop the transport. In Studio, arm **Keys** and turn off looping. In the recording mode menu, choose **Замена · одна MIDI-дорожка без петли** (Replace · one MIDI track, no loop). The session stores this mode.
+2. Set the punch-in and punch-out points, enable both and place the playhead before punch-in. Press **Shift+Space**, play the new part between the punch points and press **Space** to stop.
+3. Check the two remaining sections of the old part and the new clip between them. An event exactly at punch-in is replaced. An event at punch-out stays in the right-hand section. Other repeats of the same source remain intact. **Отменить** (Undo) restores the original clips. **Повторить** (Redo) puts the take back.
+4. To discard a recording as you play, press **Ctrl+Space**. An empty pass also leaves the old part intact. If the punch range contains a locked clip, move the punch points or unlock the clip before recording.
 
-## Ограничить каналы до записи или перед инструментом
+To hear two passes together, choose **Звук на звук** (Sound on Sound), enable looping and press **Alt+Shift+R**. Switch back to **С наслоением** (Layered) before recording audio or multiple tracks.
 
-Остановите транспорт, снимите готовность к записи и отпустите клавиши. В микшере нажмите правой кнопкой на инструмент и выберите **Каналы**. На дорожке без инструмента откройте быстрое меню MIDI-входа или выхода.
+## Filter channels before recording or before the instrument
 
-1. На вкладке **Вход до записи** нажмите **Все**, затем **6**. Если приложение присылает ноты и контроллеры одновременно на каналах 6 и 9, запишутся только события канала 6. В режиме **Пропускать** следующий щелчок по номеру добавляет канал или убирает его. **Shift** и номер оставляют один канал.
-2. На вкладке **Воспроизведение** выберите **Перевести на**, затем **16**. Теперь события клипов передаются инструменту и сквозному MIDI-выходу на канале 16. Номера каналов в самих клипах сохраняются.
-3. Для прослушивания клипов без переназначения нажмите **Все** на вкладке воспроизведения. Это не меняет настройку входа. Для отмены каждого изменения используйте **Ctrl+Z**.
+Stop the transport, disarm the track and release the keys. In the mixer, right-click the instrument and choose **Каналы** (Channels). On a track without an instrument, open the MIDI input or output quick menu.
 
-Режим **Пропускать** без выделенных номеров блокирует ноты и канальные контроллеры. Если звука нет, проверьте обе вкладки и линию MIDI во вкладке **Порты** инструмента. При замене синтезатора обе настройки каналов остаются на дорожке.
+1. On the **Вход до записи** (Input before recording) tab, click **Все** (All), then **6**. If an application sends notes and controllers on channels 6 and 9 at the same time, only channel 6 events will be recorded. In **Пропускать** (Pass) mode, clicking a number adds or removes that channel. **Shift+click** a number to keep just that channel.
+2. On the **Воспроизведение** (Playback) tab, select **Перевести на** (Remap to), then **16**. Clip events now reach the instrument and the MIDI thru output on channel 16. The clips retain their original channel numbers.
+3. To hear clips on their original channels, click **Все** (All) on the playback tab. This leaves the input setting unchanged. Use **Ctrl+Z** to undo each change.
 
-### Начать в середине ноты
+In **Пропускать** (Pass) mode, leaving all numbers unselected blocks notes and channel controllers. If you hear nothing, check both tabs and the MIDI connection in the instrument’s **Порты** (Ports) tab. Both channel settings stay with the track when you replace the synth.
 
-1. На вкладке **Воспроизведение** включите **Подхват нот с середины**. Если под кнопкой видно «Подхват выключен в движке», флаг дорожки сохранится, но глобальная настройка Ardour пока блокирует подхват.
-2. Переведите курсор в середину длинной ноты и нажмите пробел. Движок заново отправит Note On с исходной скоростью. Если нужны только следующие атаки, выключите подхват и снова переместите курсор. Изменение можно отменить через **Ctrl+Z**.
-3. При остановке Ardour отпускает педаль и ноты. Для зависшего звука нажмите **!** слева от метронома, пока инструмент подключён. Команда сбрасывает педаль, ноты и контроллеры на всех 16 каналах MIDI-дорожек. Воспроизведение продолжается, следующие ноты прозвучат.
+### Start playback in the middle of a note
 
-Подхват относится к нотам. Для точного вступления с заданным положением педали или бендера поставьте соответствующие события в точке старта. Если начать позже этих событий, получатель может остаться с прежними значениями.
+1. On the **Воспроизведение** (Playback) tab, enable **Подхват нот с середины** (Chase notes). If **Подхват выключен в движке** (Chase disabled in the engine) appears below the button, the track retains its setting, but Ardour’s global setting still blocks note chase.
+2. Place the playhead in the middle of a long note and press **Space**. The engine sends a new Note On with the original velocity. To hear only subsequent attacks, disable chase and move the playhead again. Press **Ctrl+Z** to undo the change.
+3. When you stop, Ardour releases the sustain pedal and notes. If a note sticks, keep the instrument connected and press **!** to the left of the metronome. This resets the pedal, notes and controllers on all 16 channels of the MIDI tracks. Playback continues and subsequent notes will sound.
 
-### Переключить банк и программу по метке
+Chase applies to notes. To start with a specific pedal or pitch bend setting, place those events at the start point. If you start later, the receiver may retain its previous values.
 
-1. Остановите воспроизведение. В окне **Позиции** (**Alt+L**) вставьте обычную метку в нужной точке. Нажмите **Сцена MIDI…** в её строке.
-2. Введите три числа через пробел и нажмите **Enter**. Например, `13 259 11` означает канал 13, банк 259 и программу 11. Как в GTK, нумерация начинается с единицы. В MIDI-порт уйдут CC0 со значением 2, CC32 со значением 2 и Program Change 10. Для смены только программы введите `13 0 11`. Чтобы убрать привязку и сохранить метку, введите `13 0 0`.
-3. Откройте **MIDI-соединения** (**Alt+Shift+M**). Соедините источник **Приложения → Сцены MIDI · Scene out** со входом нужной дорожки. Включите прослушивание входа на дорожке. Для одновременного воспроизведения клипов выберите вход и диск.
-4. Создайте вторую сцену на том же канале. Запустите воспроизведение до первой метки. Перейдите за вторую, затем вернитесь между метками. Проверьте смену программы в журнале MIDI на входе дорожки. Изменения привязки и соединения отменяются отдельно.
+### Change bank and program at a marker
 
-При переходе Ardour использует последнюю сцену на линии времени. Задайте банк и программу вместе, если при переходе важно восстановить и то и другое. Во время записи движок не посылает сцены при проходе через метки.
+1. Stop playback. In **Позиции** (Locations, **Alt+L**), add a standard marker at the desired position. Click **Сцена MIDI…** (MIDI scene) in its row.
+2. Enter three numbers separated by spaces and press **Enter**. For example, `13 259 11` specifies channel 13, bank 259 and program 11. As in GTK, numbering starts at one. The MIDI port receives CC0 with value 2, CC32 with value 2 and Program Change 10. To change just the program, enter `13 0 11`. To remove the assignment and keep the marker, enter `13 0 0`.
+3. Open **MIDI-соединения** (MIDI connections, **Alt+Shift+M**). Connect the source **Приложения → Сцены MIDI · Scene out** (Applications → MIDI scenes · Scene out) to the desired track input. Enable input monitoring on the track. To play clips at the same time, monitor both input and disk.
+4. Create a second scene on the same channel. Start playback before the first marker. Jump past the second, then back between the markers. Check the program change in the MIDI log for the track input. You can undo the assignment and the connection separately.
 
-### Проверить SysEx и сообщения канала
+When you relocate the playhead, Ardour uses the most recent scene on the timeline. Set both bank and program if you need both restored after a jump. During recording, the engine skips scene messages when passing markers.
 
-1. Откройте **Окна → Журнал MIDI-событий**. В поле **Порт** выберите MIDI-вход нужной дорожки. После выбора другого порта список начнётся заново.
-2. Установите тип **SysEx**. Левая кнопка мыши перебирает варианты вперёд, правая назад. Системные сообщения не имеют MIDI-канала. Для проверки только нот выберите **Ноты**, затем канал соседней кнопкой. Чтобы вновь видеть весь поток, верните **Все события** и **Все каналы**.
-3. Проверьте длину рядом с SysEx и байты под ней. Слева от каждой строки указан номер первого байта с нуля. В шестнадцатеричном режиме полное сообщение начинается с `f0` и заканчивается `f7`. Журнал показывает до 256 байт одного сообщения и отмечает, если это только начало. Для просмотра начала длинной посылки прокрутите журнал вверх.
-4. На время записи журнал приостанавливается. Остановите запись, выберите MIDI-выход дорожки и воспроизведите дубль. Для проверки используйте виртуальный приёмник. SysEx может менять настройки подключённого инструмента.
+### Check SysEx and channel messages
 
-Фильтры журнала меняют только видимые строки. Ноты, контроллеры и SysEx продолжают поступать в дорожку. **Очистить** удаляет строки журнала и сохраняет дубль.
+1. Open **Окна → Журнал MIDI-событий** (Windows → MIDI event log). In **Порт** (Port), choose the MIDI input of the desired track. Selecting another port starts a fresh list.
+2. Set the event type to **SysEx**. Left-click to cycle forward and right-click to go back. System messages have no MIDI channel. To check notes alone, select **Ноты** (Notes), then choose the channel with the adjacent button. To see the full stream again, select **Все события** (All events) and **Все каналы** (All channels).
+3. Check the length next to SysEx and the bytes below it. The number to the left of each row is the zero-based index of its first byte. In hexadecimal, a complete message starts with `f0` and ends with `f7`. The log shows up to 256 bytes per message and marks truncated messages. Scroll up to see the beginning of a long transmission.
+4. The log pauses during recording. Stop recording, select the track’s MIDI output and play the take. Use a virtual receiver for this check. SysEx can change the settings of a connected instrument.
 
-### Записать два контроллера на одну дорожку
+Log filters affect only the visible rows. Notes, controllers and SysEx still reach the track. **Очистить** (Clear) removes the log entries and keeps the take.
 
-1. В матрице MIDI выберите источники **Приложения** и назначения **Дорожки**. Найдите MIDI-вход нужной дорожки. Включите в его столбце оба выхода приложений.
-2. Если клавиатура передаёт на канале 2, а пэды на канале 3, на вкладке **Вход до записи** оставьте только **2** и **3**. Сообщения остальных каналов не попадут в дубль. Два источника на одном канале после записи различить по порту уже нельзя.
-3. Запишите дубль, остановите транспорт и снимите готовность к записи. В редакторе откройте **События** и сравните на каждом канале CC74, бендер и давление. Оставьте **Все** на вкладке **Воспроизведение**, чтобы у каждой партии сохранились свои сообщения.
-4. Если приёмник слушает только канал 16, выберите **Перевести на → 16**. Обе партии передадут бендер и канальное давление на один канал. Теперь они могут менять высоту и давление друг у друга. Для раздельной игры верните **Все**.
+### Record two controllers onto one track
 
-В старом движке 0.2 бендер с каналов 2–16 мог проходить на выход даже при пустой маске воспроизведения. Исправление действует при чтении клипа и не требует перезаписи дубля.
+1. In the MIDI matrix, choose **Приложения** (Applications) as sources and **Дорожки** (Tracks) as destinations. Find the track’s MIDI input. Connect both application outputs in its column.
+2. If the keyboard transmits on channel 2 and the pads on channel 3, keep only **2** and **3** on the **Вход до записи** (Input before recording) tab. Other channels will be excluded from the take. If two sources share a channel, you can no longer tell them apart by port after recording.
+3. Record a take, stop the transport and disarm the track. In the editor, open **События** (Events) and compare CC74, pitch bend and pressure on each channel. Keep **Все** (All) on the **Воспроизведение** (Playback) tab so each part retains its own messages.
+4. If the receiver listens only on channel 16, select **Перевести на → 16** (Remap to → 16). Both parts will send pitch bend and channel pressure on the same channel. Each can now affect the other’s pitch and pressure. Restore **Все** (All) to play them independently.
 
-## Собрать партию из паттернов
+In engine version 0.2, pitch bend on channels 2–16 could reach the output even with an empty playback filter. The fix applies when reading the clip. You can keep the original take.
 
-1. Создайте пустой MIDI-регион или выберите свободное место внутри существующего. В **F8** нажмите **Паттерн**. Банки **A**–**H** сохраняются в сессии. Точка у буквы означает, что в банке уже есть ряды.
-2. Нажмите **+ Ряд**. Переключите шаг щелчком. **Shift + щелчок** меняет акцент, правая кнопка только выбирает ячейку. Кнопки под сеткой меняют ноту, канал, длину цикла и длительность шага для ряда. Сила, длина в процентах и добавка акцента относятся к выбранной ячейке. Итоговая сила ограничена 127.
-3. Для проверки оставьте одну ноту на первом шаге двух рядов в **A**. Задайте обоим шаг **1/64**, первому цикл **16**, второму **15**. Укороченный ряд пропускает серые ячейки справа и помнит их настройки. Оба ряда снова начнутся вместе через 240 шагов, то есть 28 800 тиков. Выберите раздел в 30 720 тиков, чтобы услышать это совпадение.
-4. Для отдельного раздела нажмите **Вставить паттерн**. Чтобы собрать цепочку, сначала выберите **B**, 1920 тиков, один повтор и **+ Раздел**. Добавьте **A** на 30 720 тиков и **C** на 1920 тиков с двумя повторами. Во всех трёх банках нужны звучащие шаги. Проверьте начало и общую длину, нажмите **Вставить цепочку** и вернитесь к нотам клавишей **Esc**.
-5. Измените силу ноты только во втором повторе **C**. Первый повтор и банк останутся прежними. Каждая вставка создаёт обычные MIDI-ноты. Если у самого региона есть связанные копии, они по-прежнему используют общий источник.
+## Build a part from patterns
 
-Список разделов живёт в окне редактора. После сохранения в проекте остаются банки и вставленные ноты. Каждый раздел и каждый повтор начинают циклы с первого шага. Если край обрезает ноту, есть пересечение на той же высоте и канале или получается больше 1024 нот, вставка целиком отменяется.
+1. Create an empty MIDI region or find an unused section of an existing one. In **F8**, click **Паттерн** (Pattern). The session stores banks **A**–**H**. A dot next to a letter means the bank already contains rows.
+2. Click **+ Ряд** (Add row). Click a step to toggle it. **Shift+click** to change the accent or right-click to select a cell without changing it. The controls below the grid set the note, channel, cycle length and step duration for the row. Velocity, length as a percentage and accent boost apply to the selected cell. The final velocity is capped at 127.
+3. To test the timing, leave one note on the first step of each of two rows in **A**. Set both rows to **1/64** steps. Set the first cycle to **16** steps and the second to **15**. The shorter row skips the gray cells on the right and remembers their settings. The rows will start together again after 240 steps, or 28,800 ticks. Choose a section of 30,720 ticks to hear them line up.
+4. For a single section, click **Вставить паттерн** (Insert pattern). To build a chain, first select **B**, 1920 ticks, one repeat and **+ Раздел** (Add section). Add **A** for 30,720 ticks and **C** for 1920 ticks with two repeats. All three banks need active steps. Check the start and total length, click **Вставить цепочку** (Insert chain) and press **Esc** to return to the notes.
+5. Change the velocity of a note in the second repeat of **C** only. The first repeat and the bank stay unchanged. Each insertion creates ordinary MIDI notes. If the region itself has linked copies, they still share the same source.
 
-## Переключить ударный вид и прослушать клавиши
+The editor keeps the section list only while the window is open. Saving the project preserves the banks and inserted notes. Every section and repeat starts its cycles on the first step. Radour cancels the entire insertion if a boundary would cut a note short, if notes of the same pitch and channel would overlap or if the result would exceed 1024 notes.
 
-1. В **F8** выберите MIDI-регион. Нажмите **Ударные**. У всех регионов этой дорожки вместо длинных прямоугольников останутся короткие отметки атак. Повторное нажатие вернёт исходные длительности. Режим сохраняется с дорожкой, его можно отменить.
-2. Для обычной раскладки клавиатуры нажмите **По нотам**. Редактор покажет диапазон от нижней до верхней используемой высоты с учётом видимых каналов. Нажмите ещё раз, чтобы вернуться к привычному масштабу.
-3. Остановите транспорт и снимите готовность к записи. Щёлкните по подписи клавиши слева от сетки. Дорожка примет короткую ноту с текущими каналом и силой, с учётом фильтра воспроизведения. Передача на другой канал применяется и к отпусканию. При пустой маске фильтра нота не уйдёт. Прослушивание не добавляет событий в регион и не занимает шаг отмены.
+## Switch to drum view and audition keys
 
-## Создать связанный или самостоятельный повтор
+1. In **F8**, select a MIDI region and click **Ударные** (Drums). All regions on this track now show short onset marks in place of long rectangles. Click again to see the original durations. The track stores the setting and you can undo it.
+2. In the regular piano layout, click **По нотам** (Fit to notes). The editor fits the view to the lowest and highest pitches used on visible channels. Click again to return to the previous zoom level.
+3. Stop the transport and disarm the track. Click a key label to the left of the grid. The track sends a short note on the current channel at the current velocity, subject to the playback filter. Channel remapping also applies to the note release. With no channels enabled in the filter, no note is sent. Auditioning leaves the region and undo history unchanged.
 
-В окне дорожек выделите MIDI-регион без выделения диапазона. Убедитесь, что после него есть место для повтора. **Ctrl+Shift+D** создаёт связанный повтор. **Ctrl+D** создаёт самостоятельную копию. В первом случае изменение ноты в **F8** отражается во всех регионах того же источника, во втором — только в копии.
+## Create a linked repeat or an independent copy
 
-Обрезанные части тоже переходят в самостоятельную копию. Откройте её в **F8 → Источник**, верните границы и сравните с оригиналом. Положение нот в исходнике, точки контроллеров и сила отпускания сохраняются.
+In the track view, select a MIDI region with no time range selected. Make sure there is room after it for the repeat. **Ctrl+Shift+D** creates a linked repeat. **Ctrl+D** creates an independent copy. In the first case, editing a note in **F8** changes every region that shares the source. In the second, it changes only the copy.
 
-## Увидеть скрытые ноты и сдвинуть края MIDI-региона
+An independent copy also includes trimmed material. Open it in **F8 → Источник** (Source), restore the boundaries and compare it with the original. Note positions within the source, controller points and release velocities are preserved.
 
-1. Остановите транспорт, снимите готовность к записи и выберите нужный повтор в **F8**. Откройте **Источник**. Слева от нуля исходника материала нет. Справа и слева от активного участка серым показаны сохранённые части нот. Отдельно видны CC, бендер, давление, смены программ и SysEx.
-2. Выберите **Начало** и щёлкните в сетке. Правой кнопкой поставьте конец. Например, для второй и третьей четверти в такте 4/4 задайте **1920–5760**. Нота на тике 1920 входит в регион. Атака на 5760 остаётся за краем.
-3. **Tab** переключает края, **← →** двигают выбранный край на шаг, с **Shift** — на один тик. **Page Up / Page Down** листают, **Home / End** ведут к первой и последней странице. Кнопка **Сетка** меняет шаг. **Сбросить** возвращает исходные границы черновика.
-4. Нажмите **Enter** или **Применить**. Оба края меняются одним шагом с возможностью отмены. Соседние повторы и MIDI-события сохраняются. Если другой клиент успел изменить сессию, проверьте границы через **Обновить**.
-5. Чтобы снова открыть скрытую часть, нажмите **Источник → Раскрыть → Применить**. Раскрытие ограничено длиной источника и границами сессии. Для изменения самих нот вернитесь к обычному редактору. Такая правка уже влияет на связанные повторы.
+## Reveal hidden notes and adjust MIDI region boundaries
 
-## Выбрать гамму и сверить строй Scala
+1. Stop the transport, disarm the track and select the repeat in **F8**. Open **Источник** (Source). No material precedes source position zero. Gray portions of notes on either side of the active section show what is still available. You can also see CC, pitch bend, pressure, program changes and SysEx separately.
+2. Select **Начало** (Start) and click in the grid. Right-click to set the end. For example, to include beats two and three of a 4/4 bar, set **1920–5760**. The region includes a note starting at tick 1920 and excludes an attack at tick 5760.
+3. **Tab** switches between edges. **←** and **→** move the selected edge by one step, or by one tick with **Shift**. Use **Page Up** and **Page Down** to turn pages, and **Home** and **End** to go to the first and last pages. **Сетка** (Grid) changes the step size. **Сбросить** (Reset) restores the draft’s original boundaries.
+4. Press **Enter** or click **Применить** (Apply). Both edges change in one undoable step. Adjacent repeats and MIDI events stay intact. If another client changed the session in the meantime, click **Обновить** (Refresh) and check the boundaries.
+5. To reveal hidden material again, choose **Источник → Раскрыть → Применить** (Source → Expand → Apply). Expansion stops at the source length and the session boundaries. To edit the notes themselves, return to the regular editor. Note edits affect linked repeats.
 
-1. Остановите транспорт. В **Alt+O → Гамма и строй** выберите тонику стрелками ← → и лад стрелками ↑ ↓. Нажмите **Enter**. В **F8 → Строй** видны частоты 128 клавиш. Перелистывайте таблицу стрелками ← →. Зелёный цвет отмечает тонику. В широком окне справа видно отклонение в центах от равномерного строя с A4 = 440 Гц.
-2. Нажмите **+ Файл…** и добавьте файл SCL. Тем же способом добавьте KBM, если в нём задана раскладка. Выберите шкалу слева и раскладку справа либо **Без карты**. До нажатия **Применить** таблица показывает действующий строй. Файлы из `Import` можно перечитать кнопкой **Обновить**.
-3. Проверьте опорную клавишу и соседнюю октаву. Без KBM шкала начинается от C4, эталон A4 = 440 Гц. При активной карте знак × означает клавишу без назначения. Нажмите **Esc**. Номера ступеней и пропуски видны слева в клавирном редакторе. Таблица служит для сверки и подсветки. Звук синтезатора и передаваемые MIDI-события сохраняются, включая ноты со знаком ×.
-4. Нажмите **Ctrl+S**. Проект сохраняет числовые данные и открывается без исходных SCL и KBM. Чтобы снова видеть выбранную ранее тональность, нажмите **Строй → Вернуть гамму проекта**. Изменения поддерживают отмену и повтор.
+## Choose a scale and check a Scala tuning
 
-Если во время выбора таблицу изменили, нажмите **Сбросить выбор**, проверьте действующую таблицу и выберите файлы заново. Исходные файлы и уже применённый строй при этом остаются на месте.
+1. Stop the transport. In **Alt+O → Гамма и строй** (Scale and tuning), use **←** and **→** to choose the tonic and **↑** and **↓** to choose the mode. Press **Enter**. In **F8 → Строй** (Tuning), you can see frequencies for all 128 keys. Page through the table with **←** and **→**. Green marks the tonic. In a wide window, the right side shows the deviation in cents from equal temperament with A4 = 440 Hz.
+2. Click **+ Файл…** (Add file) and add an SCL file. Add a KBM file the same way if it defines your keyboard mapping. Choose a scale on the left and a mapping on the right, or **Без карты** (No mapping). Until you click **Применить** (Apply), the table shows the active tuning. Click **Обновить** (Refresh) to reread files from `Import`.
+3. Check the reference key and the adjacent octave. Without a KBM file, the scale starts at C4 and the reference is A4 = 440 Hz. With a mapping active, × marks an unmapped key. Press **Esc**. Scale degrees and gaps appear on the left of the piano roll. The table provides a reference and highlights the keys. Synth sound and outgoing MIDI events stay unchanged, even for notes marked ×.
+4. Press **Ctrl+S**. The project saves the numeric data and can reopen without the original SCL and KBM files. To see the previously selected key again, choose **Строй → Вернуть гамму проекта** (Tuning → Restore project scale). You can undo and redo these changes.
 
-## Ввести MIDI по шагам
+If the table changes while you are choosing files, click **Сбросить выбор** (Reset selection), check the active table and select the files again. The original files and the tuning already in use stay intact.
 
-1. Остановите транспорт. В Studio откройте **Alt+K** и подключите экранную клавиатуру к **Keys**. Вторую клавиатуру или выход программы соедините с тем же входом в **Alt+Shift+M**. Проверьте маску входных каналов. Если журнал MIDI открыт, закройте его.
-2. В **F8** выберите регион, проверьте число связанных повторов и нажмите **По шагам**. Щёлкните на линейке над нотами, чтобы поставить золотой курсор. Числа справа показывают его позицию в тиках от начала клипа и длину шага.
-3. Выберите **1/4** и нажмите клавишу. Курсор передвинется на 1920 тиков независимо от времени удержания. Для восьмой с точкой выберите **1/8** и **С точкой**. Кнопка **Пауза** пропускает один шаг. В режиме **Триоль** три шестнадцатые занимают 960 тиков.
-4. Включите **Аккорд**, удерживайте несколько клавиш и отпустите последнюю. Весь аккорд займёт один шаг. **Продлить** увеличивает длительность последней ноты или аккорда на выбранный шаг. **К такту** ставит курсор на следующую тактовую черту при постоянном размере и темпе.
-5. Нажмите **По шагам** ещё раз и прослушайте результат. Ноты сохраняются в общей модели региона. До ввода отделите копию, если нужно изменить один повтор.
+## Enter MIDI one step at a time
 
-Пошаговый ввод учитывает высоту, силу нажатия и канал после фильтра дорожки. Контроллеры и давление пропускаются. Для записи артикуляции используйте обычную MIDI-запись. Перекрытие ноты той же высоты на том же канале оставляет позицию шага на месте.
+1. Stop the transport. In Studio, press **Alt+K** and connect the on-screen keyboard to **Keys**. Press **Alt+Shift+M** and connect a second keyboard or an application output to the same input. Check which input channels are enabled. Close the MIDI log if it is open.
+2. In **F8**, select the region, check how many linked repeats it has and click **По шагам** (Step entry). Click the ruler above the notes to place the gold cursor. The numbers on the right show its position in ticks from the start of the clip and the step length.
+3. Choose **1/4** and press a key. The cursor advances by 1920 ticks regardless of how long you hold the key. For a dotted eighth note, choose **1/8** and **С точкой** (Dotted). **Пауза** (Rest) skips one step. In **Триоль** (Triplet) mode, three sixteenth notes occupy 960 ticks.
+4. Enable **Аккорд** (Chord), hold down several keys and release them. When you release the last key, the whole chord takes up one step. **Продлить** (Extend) adds the selected step length to the last note or chord. **К такту** (Next bar) moves the cursor to the next bar line when meter and tempo are constant.
+5. Click **По шагам** (Step entry) again and listen to the result. Notes are saved in the region’s shared model. Make an independent copy before entering notes if you want to change only one repeat.
 
-## Перенести ноту вместе с её событиями MPE
+Step entry uses the pitch, velocity and channel after the track filter. It ignores controllers and pressure. Use regular MIDI recording to capture articulation. If a note would overlap another of the same pitch on the same channel, the step cursor stays in place.
 
-В **F8** нажмите **▾** рядом с номером канала слева над клавишами. В ячейках показаны номер канала и количество нот в регионе. **Цвет по каналу** различает партии. **Только этот канал** скрывает остальные ноты и их столбики Velocity. В этом режиме **Ctrl+A** выделяет только видимые каналы. Звук и фильтры дорожки остаются прежними.
+## Move a note with its MPE events
 
-1. В секции **Переносить с нотой события MPE** выберите **Нижняя** для голосов на каналах 2–16 или **Верхняя** для каналов 1–15. Общий канал зоны занят управлением. Синтезатор настройте на ту же зону. Редактор не посылает команды её настройки.
-2. Выберите ноту на канале 2. Для переноса на другой канал снимите **Только этот канал**, откройте **▾**, выберите свободный канал 4 и нажмите **Перенести на 4**. В режиме **Выкл.** меняется только нота.
-3. Потяните ноту по времени или измените длину. С ней перемещаются бендер, давление канала, CC74 и давление этой клавиши. При растяжении относительное положение точек сохраняется с точностью до тика. По нажатию **Q** квантизация применяется к ноте вместе с точками. **Ctrl+D** делает копию, **Delete** удаляет ноту и её точки. Каждый шаг отменяется одним **Ctrl+Z**.
-4. Если на одном канале одновременно звучат две ноты, редактор не может определить владельца бендера. Разведите голоса по каналам или отключите перенос MPE. Если назначение уже содержит чужие события или две точки при сжатии попадают в один тик, вся операция отменяется.
+In **F8**, click **▾** next to the channel number above the keys on the left. Each cell shows the channel number and the number of notes in the region. Use **Цвет по каналу** (Color by channel) to distinguish parts. **Только этот канал** (This channel only) hides other notes and their velocity bars. In this mode, **Ctrl+A** selects notes on visible channels only. Sound and track filters stay unchanged.
 
-В перенос входят события от атаки включительно до отпускания исключительно. Сброс бендера ровно на границе, педаль, другие контроллеры и смены программы остаются на своих местах. Для общей MIDI-копии правка слышна во всех её повторах. При выборе другого региона режим переноса нужно включить заново.
+1. Under **Переносить с нотой события MPE** (Move MPE events with the note), choose **Нижняя** (Lower) for voices on channels 2–16 or **Верхняя** (Upper) for channels 1–15. The zone’s master channel is reserved for control messages. Set the synth to the same zone. The editor sends no zone configuration commands.
+2. Select a note on channel 2. To move it to another channel, turn off **Только этот канал** (This channel only), open **▾**, select the unused channel 4 and click **Перенести на 4** (Move to channel 4). If you choose **Выкл.** (Off), only the note changes.
+3. Drag the note in time or change its length. Pitch bend, channel pressure, CC74 and polyphonic pressure for that key move with it. Stretching preserves the relative positions of the points to the nearest tick. Press **Q** to quantize the note and its points together. **Ctrl+D** copies them. **Delete** removes the note and its points. Press **Ctrl+Z** once to undo each operation.
+4. If two notes sound at once on the same channel, the editor cannot tell which note owns the pitch bend. Separate the voices by channel or turn off **Переносить с нотой события MPE** (Move MPE events with the note). If the destination already contains unrelated events or shortening a note would squeeze two points onto one tick, the entire operation is canceled.
 
-## Построить аккорд и выровнять его вступление
+Events from note onset up to, but excluding, note release move with the note. A pitch bend reset exactly at release, pedal events, other controllers and program changes stay in place. Edits to a shared MIDI source are audible in all its repeats. When you select another region, enable the option again.
 
-1. Остановите транспорт. В **F8** выделите одну ноту, откройте **Инспектор → Аккорды**. На ноте 60 кнопка **maj** создаст 60, 64 и 67. При выборе **maj6/9** на том же выделении получится 60, 64, 67, 69 и 74.
-2. **Вверх** переносит нижний голос выше остальных, **Вниз** возвращает его. **Drop 2** опускает второй голос сверху на октаву. Для примера выше это 69 → 57. Отмените шаг через **Ctrl+Z**. При совпадении с другой нотой того же канала проверьте свободное место перед повтором.
-3. В **Квантизации** включите **Начало**, выключите **Конец** и выберите сетку. Оставьте **Порог** равным нулю, **Силу** поставьте на 50 % и нажмите **Q**. Сравните с полной привязкой после отмены и выбора 100 %. Колесо с **Shift** меняет силу по одному процентному пункту.
-4. Для точной проверки сдвиньте начало одной ноты с нуля на 110 тиков. При шаге 480 тиков, нулевом пороге и выключенном свинге после привязки на 50 % останется 55 тиков. Сетка привязана к сессии, поэтому пример рассчитан на регион в начале проекта.
+## Build a chord and align its attacks
 
-## Исправить ноту и выровнять динамику группы
+1. Stop the transport. In **F8**, select one note and open **Инспектор → Аккорды** (Inspector → Chords). Starting from note 60, **maj** creates notes 60, 64 and 67. Choosing **maj6/9** on the same selection gives you 60, 64, 67, 69 and 74.
+2. **Вверх** (Up) moves the lowest voice above the others. **Вниз** (Down) brings it back. **Drop 2** lowers the second voice from the top by an octave. In the example above, that moves 69 → 57. Press **Ctrl+Z** to undo. If a note collides with another on the same channel, check for free space before trying again.
+3. In **Квантизация** (Quantize), enable **Начало** (Start), disable **Конец** (End) and choose a grid. Leave **Порог** (Threshold) at zero, set **Сила** (Strength) to 50% and press **Q**. Undo, select 100% and compare with full snapping. Hold **Shift** while scrolling to adjust strength by one percentage point.
+4. For a precise check, move one note’s start from zero to tick 110. With a grid of 480 ticks, zero threshold and swing off, quantizing at 50% leaves the note at tick 55. The grid aligns to the session, so this example assumes the region starts at the beginning of the project.
 
-В **F8** откройте мелодическую партию, остановите транспорт и выделите ноту. Внизу слева нажмите **Ноты ▴**. В списке один щелчок по строке выбирает ноту, **Shift** добавляет ноты к выделению или убирает их из него. Кнопка **Все C4 на кан. 1** выбирает в регионе все ноты этой высоты на этом канале. Её подпись меняется вместе с текущей нотой.
+## Edit a note and adjust the dynamics of a group
 
-- На вкладке **Нота** щёлкните в нужной колонке и введите тик, номер MIDI, длительность, атаку или канал. Стрелки вверх и вниз меняют значение на единицу, **Tab** переходит к следующему полю. Скорость отпускания доступна для чтения. **Enter** применяет изменение к текущей ноте. **Esc** закрывает список без записи.
-- Для нарастания выделите несколько нот. Удерживая **Alt**, проведите по полосе **Velocity** от первой атаки до последней. Громче вверху, тише внизу. Числа рядом со столбиками показывают силу нажатия. Меняются выделенные атаки внутри линии. Отменить всю протяжку можно одним **Ctrl+Z**.
-- Для точного изменения выберите **Ноты ▴ → Динамика**, задайте начальную и конечную атаку. При 126 и 39 четыре равноотстоящие ноты получат 126, 97, 68 и 39. Одновременные атаки получают одно значение. Если все они звучат одновременно, берётся начальное.
-- В разделе **Условие** можно поднять только тихие ноты. Введите 75, выберите **<**, затем введите 95 и нажмите **Применить**. Изменятся только выбранные ноты с атакой меньше 75.
-- В разделе **Перебор** введите 24 тика и выберите **Снизу вверх**. В каждом выбранном аккорде с общим началом следующая нота вступит на 24 тика позже предыдущей. Длины сохранятся. Если нота выходит за границу региона или накладывается на ноту той же высоты и канала, правка не применяется.
+In **F8**, open a melodic part, stop the transport and select a note. Click **Ноты ▴** (Notes) at the bottom left. Click a row to select a note. **Shift+click** to add notes to the selection or remove them. **Все C4 на кан. 1** (All C4 notes on channel 1) selects every note of that pitch on that channel in the region. The label follows the current note.
 
-## Сопоставить две полосы MIDI-событий
+- On the **Нота** (Note) tab, click a column and type the tick position, MIDI note number, duration, attack velocity or channel. The up and down arrows change the value by one. **Tab** moves to the next field. Release velocity is read-only. **Enter** applies the edit to the current note. **Esc** closes the list without saving.
+- For a crescendo, select several notes. Hold **Alt** and drag across the **Velocity** lane from the first attack to the last. Higher means louder and lower means softer. The numbers next to the bars show note velocities. The line affects selected attacks within its span. A single **Ctrl+Z** undoes the entire drag.
+- For precise values, choose **Ноты ▴ → Динамика** (Notes → Dynamics) and set the starting and ending velocities. With 126 and 39, four evenly spaced notes get 126, 97, 68 and 39. Simultaneous attacks get the same value. If all attacks are simultaneous, they get the starting value.
+- Use **Условие** (Condition) to raise only quiet notes. Enter 75, choose **<**, then enter 95 and click **Применить** (Apply). Only selected notes with a velocity below 75 change.
+- Under **Перебор** (Strum), enter 24 ticks and choose **Снизу вверх** (Low to high). In each selected chord with a common onset, each successive note starts 24 ticks after the previous one. Durations stay unchanged. If a note would extend beyond the region or overlap a note of the same pitch and channel, the edit is rejected.
 
-В Studio откройте **F8** и выберите партию Keys. Остановите транспорт. Внизу над названием **Velocity** нажмите **События**. Выбор канала общий для обеих полос. В окне он отображается от 1 до 16. Для ударных Octet используется канал 10.
+## Compare two MIDI event lanes
 
-1. Выберите **Бендер**. Щёлкните по полю канала и введите 2. Задайте тик 960 и значение 10001. Нажмите **Enter** или **Записать**. Середина диапазона бендера равна 8192.
-2. Нажмите **+ Полоса**. Для второй полосы откройте **События**, выберите **Контроллер**, укажите номер 74 и нажмите **Показать**. Теперь на одном экране видны изгиб тона и CC74. **Показать** меняет только вид.
-3. Щелчок в полосе ставит точку по сетке, **Alt** позволяет выбрать позицию между делениями. **Shift** и щелчок открывают точную правку, правая кнопка удаляет точку. В окне редактирования цифры задают значение, стрелки вверх и вниз меняют его на единицу.
-4. Для давления на одну клавишу выберите **По нотам** и номер ноты MIDI. Для давления всего канала выберите **Давление**. Нажмите **− Полоса** у ненужного ряда, чтобы свернуть его без удаления событий.
+In Studio, press **F8** and select the Keys part. Stop the transport. At the bottom, click **События** (Events) above the **Velocity** label. Both lanes share the channel selection. The window displays channels from 1 to 16. Octet drums use channel 10.
 
-Позиция в тиках отсчитывается от начала клипа. В четверти 1920 тиков. Связанные повторы одного источника отражают его изменения.
+1. Choose **Бендер** (Pitch bend). Click the channel field and enter 2. Set the tick to 960 and the value to 10001. Press **Enter** or click **Записать** (Write). The center value for pitch bend is 8192.
+2. Click **+ Полоса** (Add lane). For the second lane, open **События** (Events), choose **Контроллер** (Controller), enter number 74 and click **Показать** (Show). You can now see pitch bend and CC74 together. **Показать** (Show) changes only the view.
+3. Click in a lane to place a point on the grid. Hold **Alt** to place it between grid lines. **Shift+click** to edit it precisely or right-click to delete it. In the editor, type a value with the number keys or use the up and down arrows to change it by one.
+4. For pressure on a single key, choose **По нотам** (Polyphonic pressure) and the MIDI note number. For channel pressure, choose **Давление** (Pressure). Click **− Полоса** (Remove lane) on a lane you no longer need to hide it without deleting events.
 
-## Переключить линейное и ступенчатое воспроизведение
+Tick positions are relative to the start of the clip. A quarter note lasts 1920 ticks. Changes to a source appear in all its linked repeats.
 
-1. В примере Studio остановите транспорт и откройте **Keys** в **F8**. В левом заголовке нижней полосы нажмите **Velocity**, чтобы перейти к **CC 1** на канале 1.
-2. Между кнопками **CC 1** и **+ Полоса** видно текущее значение **Линия**. Нажмите его. В режиме **Ступени** выход получает только записанные точки. Предыдущее значение держится до следующего события. **Ctrl+Z** возвращает линию.
-3. Откройте **События** для второго контроллера, бендера или давления. Выберите канал, а для полифонического давления ещё и высоту. Если на полосе есть точки, её способ воспроизведения можно менять отдельно. Он общий у связанных повторов одного MIDI-источника.
+## Switch between linear and stepped playback
 
-При линейном воспроизведении Ardour формирует промежуточные события на выходе. У изгиба высоты и давления начальное значение может появиться раньше первой заданной точки. Чтобы сохранить исходные моменты исполнения, оставьте **Ступени**. Для педали CC64 проверьте, что нажатие и отпускание остаются двумя отдельными событиями.
+1. In the Studio example, stop the transport and open **Keys** in **F8**. In the header on the left of the lower lane, click **Velocity** to switch to **CC 1** on channel 1.
+2. Between **CC 1** and **+ Полоса** (Add lane), the current setting reads **Линия** (Linear). Click it. In **Ступени** (Stepped) mode, only recorded points reach the output. Each value holds until the next event. Press **Ctrl+Z** to restore linear playback.
+3. Open **События** (Events) for a second controller, pitch bend or pressure. Choose the channel and, for polyphonic pressure, the pitch. If a lane contains points, you can change its playback mode independently. Linked repeats of one MIDI source share that setting.
 
-## Перенести MIDI между сессиями
+During linear playback, Ardour generates intermediate events at the output. For pitch bend and pressure, the initial value may appear before the first point you set. To preserve the original performance timing, keep **Ступени** (Stepped). For the CC64 pedal, check that pressing and releasing it remain two separate events.
 
-1. Нажмите **Ctrl+I**. Выделите файл `.mid` и проверьте тип 0 или 1, каналы, число дорожек и PPQN — число тиков в четверти. Для файла с метками темпа и размера внизу указаны первые значения и количество смен. При импорте сохраняются темп и размер **текущей сессии**. Положение нот пересчитывается в её музыкальные тики.
-2. Если собираетесь передать MIDI дальше, выберите **Новые дорожки → Без инструмента**. При необходимости нажмите **Разделить по каналам**. Полоса с синтезатором и только аудиовыходом экспортирует звук через обычный аудиоэкспорт.
-3. Остановите транспорт. В меню сессии выберите **Экспортировать MIDI…**. На вкладке **Каналы** отметьте до 32 MIDI-выходов. На вкладке **Отрезок времени** выберите диапазон.
-4. На вкладке **Формат** выберите **SMF 1** и **1920 PPQN** для переноса партий с полной точностью тиков сессии. Первый трек файла содержит темп и размер, дальше идёт по треку на каждый выбранный выход. При экспорте из середины песни файл начинается с темпа и размера в точке среза.
-5. Если принимающая программа требует один трек, выберите **SMF 0**. Номера каналов сохраняются. Одинаковые каналы разных полос окажутся вместе, поэтому заранее разведите партии по каналам.
+## Transfer MIDI between sessions
 
-Режим **По выходам** создаёт отдельные файлы без карты темпа. Используйте его при плавных изменениях темпа или метках сброса музыкального времени BBT. Во всех трёх режимах экспортируются события на выходах после обработки, включая промежуточные значения контроллеров.
+1. Press **Ctrl+I**. Select a `.mid` file and check its type (0 or 1), channels, track count and PPQN (ticks per quarter note). For a file with tempo and meter markers, the bottom of the window shows the initial values and the number of changes. Import keeps the tempo and meter of the **current session** and converts note positions to its musical ticks.
+2. If you plan to pass the MIDI on, choose **Новые дорожки → Без инструмента** (New tracks → No instrument). Click **Разделить по каналам** (Split by channel) if needed. For a strip with a synth and only an audio output, use regular audio export to export the sound.
+3. Stop the transport. In the session menu, choose **Экспортировать MIDI…** (Export MIDI). On the **Каналы** (Channels) tab, select up to 32 MIDI outputs. On the **Отрезок времени** (Time span) tab, select a range.
+4. On the **Формат** (Format) tab, choose **SMF 1** and **1920 PPQN** to preserve the session’s full tick resolution. The first track in the file contains tempo and meter. Each selected output gets its own track after that. If you export from the middle of a song, the file starts with the tempo and meter at the cut.
+5. If the receiving application requires a single track, choose **SMF 0**. Channel numbers are preserved. Events on the same channel from different strips end up together, so assign the parts to separate channels first.
 
-## Проверить педаль в пустой сессии
+**По выходам** (One file per output) creates separate files without a tempo map. Use this mode for tempo ramps or bars, beats and ticks (BBT) reset markers. All three modes export events at the outputs after processing, including intermediate controller values.
 
-Создайте MIDI-дорожку с **ACE Reasonable Synth** и выходом на мастер. На ней создайте клип. В **F8** введите на одном канале две одинаковые короткие ноты с разной силой нажатия, затем несколько одновременных нот.
+## Test the sustain pedal in an empty session
 
-В **События → Контроллер** на том же канале введите номер **64**. Запишите значение **127** перед одновременной атакой и **0** после отпускания клавиш. Удержание должно продолжаться до отпускания педали. Для сравнения отмените нажатие педали, послушайте короткое окончание и верните правку. Для проверки звука при экспорте выберите мастер.
+Create a MIDI track with **ACE Reasonable Synth** and route it to the master. Create a clip on the track. In **F8**, enter two short notes of the same pitch with different velocities on one channel, followed by several simultaneous notes.
 
-## Играть разными тембрами из одного SoundFont
+In **События → Контроллер** (Events → Controller), enter controller number **64** on the same channel. Write a value of **127** before the simultaneous attacks and **0** after the keys are released. The notes should sustain until the pedal is released. For comparison, undo the pedal press, listen to the shorter ending and redo the edit. To check the exported sound, select the master.
 
-1. Остановите транспорт и отпустите клавиши. В примере Studio откройте **F4**. В строке **Keys** нажмите правой кнопкой на **ACE Reasonable Synth**. Нажмите **SF2…** и выберите обычный файл SoundFont 2 размером до 512 МиБ. ACE Fluid Synth займёт место инструмента и сохранит подключения стереопары.
-2. Если банк уже есть в папке `Import` рабочей копии, выберите строку **SF2 · имя файла** в том же меню. При смене банка создаётся новая вставка со штатными настройками. **Ctrl+Z** возвращает прежнюю вставку с её параметрами, **Ctrl+Shift+Z** повторяет замену.
-3. Откройте клип **Keys** в **F8**. В **События → Программа** введите номера банка и программы, которые есть в выбранном SF2, перед первой нотой. Задайте разные программы для каналов 1 и 2. У нот каждой партии выберите соответствующий канал. В меню **Каналы** оставьте воспроизведение всех каналов.
-4. У ACE Fluid Synth один стереовыход для всех 16 MIDI-каналов. Чтобы обработать левый и правый каналы отдельно, создайте две моношины. В матрице **Alt+Shift+A** направьте выход 1 в первую шину, выход 2 во вторую. Снимите прямые связи с мастером, разведите панорамы шин влево и вправо.
+## Play different sounds from one SoundFont
 
-Сохраните проект и переносите всю папку сессии вместе с `plugins`. Инструмент читает собственную копию банка. Если на полосе появляется **! Нет SF2**, выберите доступный банк в меню вставки либо верните **ACE Reasonable Synth**. До замены недоступны сохранение и экспорт. Для второго независимого инструмента создайте ещё одну MIDI-дорожку и назначьте ей банк отдельно.
+1. Stop the transport and release the keys. In the Studio example, press **F4**. On the **Keys** strip, right-click **ACE Reasonable Synth**. Click **SF2…** and choose a standard SoundFont 2 file up to 512 MiB. ACE Fluid Synth replaces the instrument and keeps the stereo pair connected.
+2. If the bank is already in the working copy’s `Import` folder, choose **SF2 · имя файла** (SF2 · file name) from the same menu. Changing banks creates a new insert with default settings. **Ctrl+Z** restores the previous insert and its settings. **Ctrl+Shift+Z** repeats the replacement.
+3. Open the **Keys** clip in **F8**. In **События → Программа** (Events → Program), enter bank and program numbers available in the selected SF2 before the first note. Set different programs for channels 1 and 2. Assign the notes in each part to the corresponding channel. In **Каналы** (Channels), keep playback enabled for all channels.
+4. ACE Fluid Synth has one stereo output for all 16 MIDI channels. To process left and right separately, create two mono buses. In the **Alt+Shift+A** matrix, route output 1 to the first bus and output 2 to the second. Disconnect the direct routes to the master and pan the buses left and right.
 
-## Изменить банк и программу
+Save the project and move the entire session folder, including `plugins`. The instrument reads its own copy of the bank. If the strip shows **! Нет SF2** (Missing SF2), choose an available bank from the insert menu or restore **ACE Reasonable Synth**. Saving and export remain unavailable until you make the replacement. For a second independent instrument, create another MIDI track and assign its bank separately.
 
-В окне **События** выберите **Программа**. На канале 2 в тике 720 введите **Банк MSB** 5, **Банк LSB** 6 и **Программа** 7. Все три числа находятся в диапазоне 0–127. **Записать** создаёт одну смену программы Ardour. При воспроизведении на выходе последовательно появятся CC0, CC32 и Program Change. **Удалить** убирает событие только на выбранном канале. **Ctrl+Z** возвращает его вместе с банком.
+## Change bank and program
 
-### Найти звук по имени
+In **События** (Events), choose **Программа** (Program). On channel 2 at tick 720, set **Банк MSB** (Bank MSB) to 5, **Банк LSB** (Bank LSB) to 6 and **Программа** (Program) to 7. All three values range from 0 to 127. **Записать** (Write) creates a single Ardour program change. During playback, the output sends CC0, CC32 and Program Change in that order. **Удалить** (Delete) removes the event only on the selected channel. **Ctrl+Z** restores it along with the bank.
 
-1. Остановите транспорт. В редакторе **F8** откройте **События**. Задайте канал 3 и тик 720. Нажмите **MIDNAM…** и на вкладке **Модель** введите `SC-88 Pro`. Нажмите **Enter**.
-2. На вкладке **Звук** введите `Pop Celesta`. Рядом с названием проверьте банк 131 и PC 8. Нажмите **Enter**. В черновике появятся MSB 1, LSB 3 и программа 8. Для сохранения события нажмите **Записать**. До этого можно закрыть черновик клавишей **Esc**.
-3. Для поиска внутри одного банка выберите его на вкладке **Банк**. Чтобы снова искать во всех банках, нажмите **Звук**. **Delete** очищает поиск, стрелки и **Page Up** / **Page Down** листают результаты. **Esc** из списка возвращает к полям события.
-4. Для ударных задайте канал 10. Выберите **Модель → MMA · Generic** и режим **General MIDI**. Вкладка **Ноты** показывает названия клавиш. Например, **Snare Drum 1** подставляет клавишу 38 для полифонического давления. На вкладке **CC** найдите `Brightness` для выбора CC74.
+### Find a sound by name
 
-MIDNAM берёт имена из установленных описаний устройств. Выбор модели относится к окну редактора. В клипе сохраняются числовые события и MIDI-канал. Чтобы их получил внешний синтезатор, отдельно соедините с ним MIDI-выход дорожки.
+1. Stop the transport. In the **F8** editor, open **События** (Events). Set channel 3 and tick 720. Click **MIDNAM…** and enter `SC-88 Pro` on the **Модель** (Model) tab. Press **Enter**.
+2. On the **Звук** (Sound) tab, enter `Pop Celesta`. Check for bank 131 and PC 8 next to the name. Press **Enter**. The draft now shows MSB 1, LSB 3 and program 8. Click **Записать** (Write) to save the event. Until then, you can close the draft with **Esc**.
+3. To search within one bank, select it on the **Банк** (Bank) tab. Click **Звук** (Sound) to search all banks again. **Delete** clears the search. Use the arrow keys and **Page Up** / **Page Down** to browse the results. **Esc** takes you from the list back to the event fields.
+4. For drums, set channel 10. Select **Модель → MMA · Generic** (Model → MMA · Generic) and **General MIDI** mode. The **Ноты** (Notes) tab shows key names. For example, **Snare Drum 1** selects key 38 for polyphonic pressure. On the **CC** tab, search for `Brightness` to select CC74.
 
-## Выбрать выход при создании полосы
+MIDNAM gets names from installed device descriptions. The model selection applies to the editor window. The clip stores numeric events and the MIDI channel. To send them to an external synth, connect the track’s MIDI output to it separately.
 
-Остановите транспорт. В микшере дважды щёлкните в пустом месте или нажмите **Ctrl+Shift+N**. Для звуковой дорожки или шины в поле «Выход» выберите **Мастер L+R** или **Не подключать**.
+## Choose an output when creating a strip
 
-Для моно или стерео доступна кнопка **Выбрать пару JACK →**. Нажимайте её, пока не увидите нужную пару. Проверьте оба канала перед добавлением. Полоса пойдёт прямо на устройство, минуя мастер. Если выбрано несколько дорожек, все они будут звучать на этой паре. Дополнительный выход, созданный позже через «+» в матрице, останется свободным.
+Stop the transport. Double-click empty space in the mixer or press **Ctrl+Shift+N**. For an audio track or bus, set **Выход** (Output) to **Мастер L+R** (Master L+R) or **Не подключать** (Leave disconnected).
 
-Чтобы отменить создание полосы, сначала отключите её внешние связи. После повторного открытия проекта проверьте подписи и восстановите нужную пару вручную.
+For mono or stereo, click **Выбрать пару JACK →** (Choose JACK pair) until the desired pair appears. Check both channels before adding the strip. The strip feeds the device directly, bypassing the master. If you selected several tracks, all will play through that pair. An extra output added later with **+** in the matrix starts unconnected.
 
-## Передать каналы широкой шины по порядку
+To undo strip creation, first disconnect the strip from external ports. After reopening the project, check the labels and reconnect the desired pair manually.
 
-На шине с тремя и более выходами проверьте панораму, даже если карта пинов выглядит правильной. Пространственная панорама Ardour может отправить один сигнал сразу на несколько колонок.
+## Route a multichannel bus in channel order
 
-Чтобы вывести каналы без перераспределения, остановите транспорт. Щёлкните правой кнопкой на выходе полосы и выберите **1:1**. Число каналов после обработки должно совпадать с числом выходов. Эффекты на полосе останутся включёнными. Кнопка меняет только обход панорамы. Для прежнего распределения нажмите её повторно или используйте **Ctrl+Z**.
+On a bus with three or more outputs, check the panner even if the pin map looks right. Ardour’s spatial panner can send one signal to several speakers.
 
-## Записать звук после входного эквалайзера
+To send the channels straight through, stop the transport. Right-click the strip output and choose **1:1**. The number of channels after processing must match the output count. Strip effects stay enabled. The button toggles only the panner bypass. Click it again or press **Ctrl+Z** to restore the previous distribution.
 
-1. Остановите транспорт. В микшере откройте список подключений нужного монофонического входа. Снимите прямое подключение и нажмите **＋ EQ** у вкладок входов. Снова откройте список и выберите **ACE EQ до записи · −6 дБ**.
-2. Нажмите **Alt+Shift+A**, затем **F5**. Соедините устройство или приложение с этой дорожкой. В быстром списке путь отмечен **Через EQ**. Внизу матрицы между источником и приёмником видны ACE EQ и его усиление. Включите прослушивание входа.
-3. Для сравнения вставьте обычный ACE EQ на дорожку. Откройте список первого выхода и нажмите **＋ EQ** у вкладок выходов. Выберите для выхода отдельный вход измерителя JACK. Прямые ответвления к другим приёмникам сохраняются.
-4. На каждой из трёх ступеней установите общий уровень −6 дБ, оставьте частотные полосы ровными. Для моносигнала поверните панораму полностью влево, оставьте фейдер на 0 дБ. Запишите дубль. В файле уровень упадёт на 6 дБ. На первом выходе измеритель покажет падение на 18 дБ.
+## Record audio after input EQ
 
-Для удаления эффекта сначала отключите его внешний порт. После открытия проекта заново восстановите внешнюю связь вручную. До этого входной эффект не готов к записи.
+1. Stop the transport. In the mixer, open the connection list for the desired mono input. Disconnect the direct route and click **＋ EQ** next to the input tabs. Reopen the list and choose **ACE EQ до записи · −6 дБ** (ACE EQ before recording · −6 dB).
+2. Press **Alt+Shift+A**, then **F5**. Connect the device or application to this track. The quick list marks the path **Через EQ** (Through EQ). At the bottom of the matrix, ACE EQ and its gain appear between the source and destination. Enable input monitoring.
+3. For comparison, insert a regular ACE EQ on the track. Open the first output’s list and click **＋ EQ** next to the output tabs. Choose a dedicated JACK meter input for that output. Direct connections to other destinations stay in place.
+4. Set the overall gain at each of the three stages to −6 dB and leave all frequency bands flat. For a mono signal, pan hard left and leave the fader at 0 dB. Record a take. The level in the file should drop by 6 dB. The meter on the first output should show a drop of 18 dB.
 
-## Проверить сумму двух шин
+Before removing the effect, disconnect its external port. After reopening the project, restore the external connection manually. Until then, the input effect is unavailable for recording.
 
-1. Создайте три стереодорожки A, B и C и две стереошины без автоподключения. Убавьте громкость прослушивания. Откройте **Alt+Shift+A**, нажмите **F5**. Подайте одну и ту же тихую пару на все три дорожки и включите прослушивание входа.
-2. Выберите «Дорожки» → «Шины». Соедините A с обеими шинами, B с первой, C со второй. Используйте **Ctrl** для пары. В направлении «Шины» → «Устройства» назначьте обе шины на одну выходную пару. Проверьте, что у дорожек нет других назначений.
-3. При одинаковых уровнях и синхронном сигнале слышны четыре одинаковые ветви. На воспроизведении снимите пару A → первая шина. Амплитуда на общем выходе уменьшится на четверть. Нажмите **Ctrl+Z** для возврата четвёртой ветви.
+## Check the sum of two buses
 
-## Оценить нагрузку многоканальной вставки
+1. Create three stereo tracks named A, B and C and two stereo buses with automatic connections disabled. Turn down the monitoring volume. Press **Alt+Shift+A**, then **F5**. Feed the same quiet stereo pair to all three tracks and enable input monitoring.
+2. Choose **Дорожки → Шины** (Tracks → Buses). Connect A to both buses, B to the first and C to the second. Hold **Ctrl** to connect a pair. Under **Шины → Устройства** (Buses → Devices), assign both buses to the same output pair. Check that the tracks have no other destinations.
+3. With equal levels and a synchronized signal, you hear four identical signal paths summed together. During playback, disconnect the pair from A to the first bus. The amplitude at the shared output should drop by one quarter. Press **Ctrl+Z** to restore the fourth path.
 
-В окне нагрузки плагинов одна строка показывает время всей вставки со всеми её копиями. Сравните пиковое время с длительностью блока при воспроизведении того же фрагмента. Чтобы поменять число копий, сначала остановите транспорт.
+## Check the processing load of a multichannel insert
 
-Для одной карты доступны до 64 копий и до 512 суммарных входных и выходных пинов, включая MIDI. Первый достигнутый предел останавливает увеличение. Реальная нагрузка зависит от эффекта, частоты и размера блока. Если карта не подходит, прежние соединения и история остаются на месте.
+In the plugin load window, one row shows the processing time of the entire insert, including all its instances. Compare the peak time with the block duration while playing the same passage. Stop the transport before changing the instance count.
+
+A single mapping supports up to 64 instances and a combined total of 512 input and output pins, including MIDI. Whichever limit you reach first prevents further increases. Actual load depends on the effect, sample rate and block size. If a mapping is incompatible, the previous connections and undo history stay intact.

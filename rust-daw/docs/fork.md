@@ -1,14 +1,16 @@
-# Как создавался форк Ardour 9.8
+# How the Ardour 9.8 fork was created
 
-Эта инструкция относится к первоначальному пакету GPUI 0.2. В готовом Git-проекте достаточно [инструкции в корне](../../README.md). Для проверки исходной основы выполните `git rev-parse 9.8^{commit}` и `git fsck`. Файл IMPORT-705b27c.sha256 относится только к состоянию первого импорта. Текущие файлы Rust с тех пор изменились.
+**English** · [Русский](fork.ru.md) <!-- languages -->
 
-## Восстановление из отдельного пакета 0.2
+These instructions apply to the original GPUI 0.2 package. If you already have the Git project, the [instructions in the repository root](../../README.md) are sufficient. To verify the original baseline, run `git rev-parse 9.8^{commit}` and `git fsck`. The IMPORT-705b27c.sha256 file applies only to the initial import. The Rust files have changed since then.
 
-Для разработки удобнее вариант с `--git`. Он восстанавливает настоящий коммит Ardour 9.8 и добавляет в индекс исходники DAW Lab под `rust-daw/`. Первое собственное изменение можно закоммитить прямо поверх исходной версии. Скрипт работает без сети, не создаёт коммит от вашего имени и ничего не публикует.
+## Restoring the tree from the standalone 0.2 package
 
-## Запуск
+The `--git` option is more convenient for development. It restores the actual Ardour 9.8 commit and stages the DAW Lab source files under `rust-daw/`. You can commit your first change directly on top of the original version. The script runs offline, makes no commits on your behalf and publishes nothing.
 
-Выполните из каталога DAW Lab, в котором находятся [скрипт](../tools/prepare_fork.py) и каталог [upstream](../upstream/). В Linux нужны Python 3.9 или новее и для варианта с историей Git с поддержкой SHA-1, `--object-format` и `--initial-branch`. Модули Python входят в стандартную библиотеку. Оставьте около 400 МБ свободного места для рабочего дерева с локальными объектами Git и дополнительное пространство, если будете собирать программы.
+## Running the script
+
+Run the following commands from the DAW Lab directory containing the [script](../tools/prepare_fork.py) and the [upstream directory](../upstream/). On Linux, you need Python 3.9 or later. To restore the history, you also need Git with support for SHA-1, `--object-format` and `--initial-branch`. All Python modules are part of the standard library. Allow about 400 MB of free space for the working tree and local Git objects, plus extra space if you plan to build the applications.
 
 ```sh
 python3 tools/prepare_fork.py --git ../daw-lab-fork
@@ -19,48 +21,48 @@ git diff --cached --stat
 git fsck --strict
 ```
 
-Команда `git describe HEAD` должна вернуть `9.8`. В индексе должны быть только новые файлы из `rust-daw/`. Ветка называется `daw-lab`. Исходные файлы Ardour остаются в корне. В [журнале первого переноса](port.md) показано, как сверить функцию C++ и её прямой порт на Rust.
+The command `git describe HEAD` should return `9.8`. Only new files under `rust-daw/` should be staged. The branch is named `daw-lab`. The original Ardour files remain at the root. The [log of the first port](port.md) shows how to compare a C++ function with its direct Rust port.
 
-Для просмотра исходников и работы без Git достаточно выполнить из **исходного** пакета отдельную команду.
+To browse the source or work without Git, run this single command from the **original** package.
 
 ```sh
 python3 tools/prepare_fork.py ../daw-lab-tree
 ```
 
-В этом режиме скрипт добавляет `libs/ardour/revision.cc` со значениями 9.8 и 2026-08-19 по формату [wscript](https://github.com/Ardour/ardour/blob/22ed8656c2533e325322ff11831448e5123e0d4b/wscript#L294-L322). Без Git сборочная система [читает версию из этого файла](https://github.com/Ardour/ardour/blob/22ed8656c2533e325322ff11831448e5123e0d4b/wscript#L173-L199). В варианте с Git он создаётся обычным процессом сборки Ardour.
+In this mode, the script adds `libs/ardour/revision.cc` with the values 9.8 and 2026-08-19 in the format specified by [wscript](https://github.com/Ardour/ardour/blob/22ed8656c2533e325322ff11831448e5123e0d4b/wscript#L294-L322). Without Git, the build system [reads the version from this file](https://github.com/Ardour/ardour/blob/22ed8656c2533e325322ff11831448e5123e0d4b/wscript#L173-L199). With Git, the normal Ardour build process creates it.
 
-Каталог назначения должен быть **новым**, его родитель должен существовать. Даже пустой существующий каталог и символическая ссылка отвергаются. Запуск с неверной контрольной суммой прерывается до создания назначения. При сбое ввода-вывода во время записи частично созданный каталог может остаться на диске. Скрипт ничего не удаляет. Для повторного запуска укажите новое имя.
+The destination directory must be **new** and its parent must exist. The script rejects existing directories, even empty ones, and symbolic links. A checksum mismatch stops the script before it creates the destination. An I/O failure during a write may leave a partially populated directory on disk. The script deletes nothing. Use a new name to try again.
 
-## Состав дерева
+## Contents of the tree
 
-| Путь | Назначение |
+| Path | Purpose |
 |---|---|
-| `wscript`, `waf`, `libs/`, `gtk2_ardour/`, `share/` и остальные исходные файлы | Все 6453 отслеживаемых файла Ardour 9.8 с оригинальным содержимым и правами исполнения. Включены исходные изображения, медиапримеры и тестовые данные самого Ardour |
-| `COPYING` | Исходная лицензия Ardour и разъяснение о плагинах. Вложенные лицензии также сохранены |
-| `rust-daw/Cargo.toml`, `rust-daw/Cargo.lock`, `rust-daw/crates/` | Текущие исходники Rust и зафиксированные версии зависимостей |
-| `rust-daw/COPYING`, `rust-daw/upstream/ardour-source/`, `rust-daw/docs/` | Условия новой работы, [уведомления о происхождении](../upstream/ardour-source/NOTICE.md), документация |
-| `rust-daw/SOURCE-MANIFEST.sha256` | SHA-256 каждого скопированного файла DAW Lab на момент развёртывания |
+| `wscript`, `waf`, `libs/`, `gtk2_ardour/`, `share/` and the remaining original files | All 6453 tracked Ardour 9.8 files with their original contents and executable bits. These include Ardour’s original images, sample media and test data |
+| `COPYING` | Ardour’s original license and plugin clarification. Licenses in subdirectories are also preserved |
+| `rust-daw/Cargo.toml`, `rust-daw/Cargo.lock`, `rust-daw/crates/` | Current Rust sources and pinned dependency versions |
+| `rust-daw/COPYING`, `rust-daw/upstream/ardour-source/`, `rust-daw/docs/` | Terms for the new work, [provenance notices](../upstream/ardour-source/NOTICE.md) and documentation |
+| `rust-daw/SOURCE-MANIFEST.sha256` | SHA-256 of each DAW Lab file copied during setup |
 
-Снимок Rust берётся из текущего пакета при запуске. Выбираются текстовые исходники, манифесты, сценарии, лицензии и текстовые примеры. Каталоги `bin/`, `target/`, `.git/`, записи пользователей, видео и исходный `tar.gz` не копируются в `rust-daw/`. Двоичные примеры из поставки DAW Lab могут понадобиться для демонстраций отдельно. Повторно запустить развёртывание можно из внешнего пакета, в котором хранится архив. Контрольные суммы исходного снимка Rust проверяются до своих изменений.
+The script takes a snapshot of the Rust files in the current package when it runs. It selects text source files, manifests, scripts, licenses and text examples. It omits the `bin/`, `target/` and `.git/` directories, user recordings, videos and the original `tar.gz` archive when copying files into `rust-daw/`. Demos may require separate binary examples from the DAW Lab distribution. To repeat the setup, use the external package containing the archive. Verify the Rust snapshot checksums before making your own changes.
 
 ```sh
 cd rust-daw
 sha256sum -c SOURCE-MANIFEST.sha256
 ```
 
-## Две системы сборки
+## Two build systems
 
-**Ardour** собирается из корня средствами Waf. Требуются компилятор C++ и соответствующие системные зависимости. Подготовка дерева не запускает сборку или установку. Используйте [инструкции разработчиков Ardour](https://ardour.org/development.html) для целевой системы.
+Build **Ardour** from the root with Waf. You need a C++ compiler and the appropriate system dependencies. Preparing the tree does not start a build or installation. Follow the [Ardour developers’ instructions](https://ardour.org/development.html) for your target system.
 
-**DAW Lab** собирается отдельно в `rust-daw/` через Cargo. Для проверки проекта можно выполнить `cargo metadata --locked --no-deps --format-version 1`. При подготовленном кэше зависимостей доступны, например, `cargo test --locked --offline -p daw-lab-core` и `cargo build --locked --offline -p daw-lab`. Без кэша для первой сборки потребуются исходники зависимостей и системные библиотеки. Автономным здесь является развёртывание исходного дерева.
+Build **DAW Lab** separately in `rust-daw/` with Cargo. To check the project, run `cargo metadata --locked --no-deps --format-version 1`. With a populated dependency cache, you can run commands such as `cargo test --locked --offline -p daw-lab-core` and `cargo build --locked --offline -p daw-lab`. Without a cache, the first build requires dependency sources and system libraries. The offline procedure described here covers setting up the source tree.
 
-Рабочая связь между частями уже есть в алгоритме фейдера. Порт находится в `rust-daw/crates/core/src/ardour.rs`, исходник — в `libs/pbd/pbd/control_math.h`. Waf пока не собирает Rust, а приложение GPUI не линкуется со всем движком libardour. Состояние дерева само по себе не означает полной совместимости проектов или плагинов.
+The two parts already share the fader algorithm. The port is in `rust-daw/crates/core/src/ardour.rs` and the original is in `libs/pbd/pbd/control_math.h`. Waf does not yet build Rust, and the GPUI application does not link against the full libardour engine. The state of the tree alone does not establish full project or plugin compatibility.
 
-## Как продолжить настоящую историю Git
+## Continuing the original Git history
 
-Режим `--git` восстанавливает неглубокий репозиторий глубиной один. В коммите сохранены исходное дерево, автор, дата, сообщение и ссылка на родительский коммит. Данные самого родителя и более ранних ревизий в пакете отсутствуют. Исходный аннотированный тег 9.8 тоже восстановлен. Дальнейшие коммиты делаются обычным способом на ветке `daw-lab`.
+The `--git` option restores a shallow repository with a depth of one. The commit retains the original tree, author, date, message and reference to the parent commit. The package omits the parent object itself and earlier revisions. The script also restores the original annotated tag 9.8. Make subsequent commits as usual on the `daw-lab` branch.
 
-После просмотра изменений из корня развёрнутого дерева можно оформить первый локальный коммит.
+After reviewing the changes, you can make your first local commit from the root of the restored tree.
 
 ```sh
 git diff --cached --stat
@@ -68,7 +70,7 @@ git commit -m "Add DAW Lab Rust workspace and port Ardour fader controls"
 git log --oneline -2
 ```
 
-Скрипт настраивает `upstream` на [зеркало Ardour на GitHub](https://github.com/Ardour/ardour), которое [указывает сам проект](https://ardour.org/development.html). Получение предыдущих ревизий — отдельная сетевая операция. При доступе к полному репозиторию следующий вызов [снимает ограничение глубины](https://git-scm.com/docs/git-fetch).
+The script sets `upstream` to the [Ardour mirror on GitHub](https://github.com/Ardour/ardour) [listed by the project itself](https://ardour.org/development.html). Fetching earlier revisions is a separate network operation. If you have access to the full repository, the following commands [remove the shallow history limit](https://git-scm.com/docs/git-fetch).
 
 ```sh
 git remote -v
@@ -78,25 +80,25 @@ git branch --remotes
 git log --oneline -- libs/pbd/pbd/control_math.h
 ```
 
-После получения истории ожидается `false`. В дальнейшем достаточно `git fetch upstream --tags`. Сравнивайте конкретную новую версию с 9.8 с помощью `git diff` по интересующим файлам. Переносите правки в Rust с указанием исходной ревизии и сверкой поведения. Собственный сервер для независимой разработки можно добавить отдельным remote с именем `origin`. Публикация в основной проект и настройка собственного сервера здесь не выполняются. Условия выпуска и политика приёма изменений разобраны в [лицензионном аудите](heritage.md).
+After the fetch, the shallow repository check should return `false`. For subsequent updates, `git fetch upstream --tags` is sufficient. Use `git diff` to compare a specific new version with 9.8 for the files you are interested in. When porting changes to Rust, record the source revision and check that the behavior matches. For independent development, you can add your own server as a separate remote named `origin`. These steps do not publish anything upstream or configure your own server. The [license review](heritage.md) covers release terms and the upstream contribution policy.
 
-## Проверка происхождения
+## Verifying provenance
 
-| Объект | Проверенное значение |
+| Object | Verified value |
 |---|---|
-| Базовая версия | [Ardour 9.8](https://github.com/Ardour/ardour/tree/22ed8656c2533e325322ff11831448e5123e0d4b) |
+| Base version | [Ardour 9.8](https://github.com/Ardour/ardour/tree/22ed8656c2533e325322ff11831448e5123e0d4b) |
 | Git commit | `22ed8656c2533e325322ff11831448e5123e0d4b` |
 | Git tree | `55937e8b434678f3185c02ba534bc8143891dd6f` |
-| Объект тега 9.8 | `059c95883d8158b03f632056ba36e5c7de91ef28` |
-| SHA-256 архива | `76c40e0e641602926ee3242466176c1d88e13959649de8d9f434878bba523d7b` |
+| Tag object for 9.8 | `059c95883d8158b03f632056ba36e5c7de91ef28` |
+| Archive SHA-256 | `76c40e0e641602926ee3242466176c1d88e13959649de8d9f434878bba523d7b` |
 
-Перед упаковкой проверены тег, коммит и чистота исходного рабочего дерева, включая неотслеживаемые файлы. В [исходном .gitattributes](https://github.com/Ardour/ardour/blob/22ed8656c2533e325322ff11831448e5123e0d4b/.gitattributes) выставлен [export-ignore](https://git-scm.com/docs/gitattributes) для почти всего дерева. Обычный `git archive` исключает исходники и унаследует это поведение даже после добавления `rust-daw/`. Для полного архива используется список отслеживаемых файлов. См. также исходный [README-GITHUB.txt](../upstream/ardour-source/README-GITHUB.txt).
+Before packaging, we verified the tag and commit and confirmed that the original working tree was clean, with no untracked files. The [original .gitattributes](https://github.com/Ardour/ardour/blob/22ed8656c2533e325322ff11831448e5123e0d4b/.gitattributes) sets [export-ignore](https://git-scm.com/docs/gitattributes) for almost the entire tree. A standard `git archive` excludes the sources and continues to do so even after you add `rust-daw/`. The full archive uses the list of tracked files. See also the original [README-GITHUB.txt](../upstream/ardour-source/README-GITHUB.txt).
 
-В исходном пакете 0.2 лежат архив дерева, содержимое объектов коммита и тега и список SHA-256. В Git эти данные уже есть в истории. Для независимой сверки из каталога `upstream/` выполните `sha256sum -c ardour-9.8.sha256`. Скрипт сравнивает байты с хешами, зафиксированными в самом коде. Контрольные суммы выявляют порчу данных. Подлинность подписи издателя не проверялась.
+The original 0.2 package contains an archive of the tree, the contents of the commit and tag objects, and a list of SHA-256 checksums. In Git, this data is already in the history. For an independent check, go to the `upstream/` directory and run `sha256sum -c ardour-9.8.sha256`. The script compares the bytes against hashes embedded in its code. Checksums detect data corruption. The authenticity of the publisher’s signature was not verified.
 
-### Как повторить упаковку архива Ardour
+### Reproducing the Ardour archive
 
-Команды выполняются в чистом Git-каталоге на теге 9.8 под Linux. Нужен новый выходной каталог. Для воспроизведения тех же байтов использованы GNU tar 1.35 и gzip 1.15, фиксированные время, права, владелец, порядок входных файлов и отсутствие метаданных исходного имени в gzip. В других реализациях сжатия итоговый хеш архива может отличаться при совпадении Git tree.
+Run the commands in a clean Git working tree at tag 9.8 on Linux. Use a new output directory. To reproduce the same bytes, we used GNU tar 1.35 and gzip 1.15 with fixed timestamps, permissions, ownership and input file order, and omitted the original filename metadata from gzip. Other compression implementations may produce a different archive hash even when the Git tree matches.
 
 ```bash
 set -euo pipefail
@@ -116,11 +118,11 @@ sha256sum ardour-9.8.tar.gz ardour-9.8.commit ardour-9.8.tag
 pwd
 ```
 
-### Что проверено на этой машине
+### Checks performed on this machine
 
-- Две независимые упаковки дали одинаковый SHA-256. Содержимое и исполняемые биты каждого из 6453 распакованных файлов совпали с Git-объектами.
-- Оба режима развёрнуты в отдельных тестовых каталогах. В режиме с Git прошли `git fsck --strict` и проверка хешей дерева, коммита и тега. Разница с 9.8 состоит из добавленного дерева `rust-daw/`.
-- Без Git функция чтения версии из оригинального `wscript` вернула 9.8 и 2026-08-19. Списки контрольных сумм Rust для одного и того же входного снимка совпали.
-- В развёрнутом `rust-daw/` Cargo нашёл все пять пакетов рабочего пространства. С локальным кэшем зависимостей `cargo test --locked --offline -p daw-lab-core` прошёл 21 из 21 тестов, включая пять тестов порта фейдера и восемь проверок карт каналов. После теста сверены SHA-256 исходных файлов.
-- Повторная запись в существующий каталог, назначение через висячую ссылку и подмена архива повреждённым файлом отвергнуты.
-- Скачивание полной истории и сборка всего исходного дерева Ardour в эту проверку не входили.
+- Two independent packaging runs produced the same SHA-256. The contents and executable bits of all 6453 extracted files matched the Git objects.
+- We ran both setup modes in separate test directories. In Git mode, `git fsck --strict` passed and the tree, commit and tag hashes matched. The only change from 9.8 was the addition of the `rust-daw/` tree.
+- Without Git, the version reader in the original `wscript` returned 9.8 and 2026-08-19. The Rust checksum lists matched for the same input snapshot.
+- Cargo found all five workspace packages in the restored `rust-daw/` directory. With a local dependency cache, `cargo test --locked --offline -p daw-lab-core` passed 21 of 21 tests, including five fader port tests and eight channel mapping checks. We verified the SHA-256 checksums of the source files after the tests.
+- The script rejected attempts to write to an existing directory, use a dangling symlink as the destination or substitute a corrupted archive.
+- These checks did not include fetching the full history or building the entire Ardour source tree.

@@ -1,119 +1,121 @@
-# Radour · дорожная карта
+# Radour · Roadmap
 
-Редакция от 28 декабря 2026 года. Версия 0.1 закрепляет исходную базу для дальнейшей разработки. Приоритеты по порядку — надёжная запись и озвучка, музыкальное производство, монтаж видео. Возможности совместной работы и браузерной версии проектируем с учётом автономного режима.
+**English** · [Русский](ROADMAP.ru.md) <!-- languages -->
 
-[План трёх агентов](doc/lab/next-three.md) · [Матрица 272 сценариев](rust-daw/docs/parity.csv) · [331 исходное задание](rust-daw/docs/backlog.csv) · [История измерений](doc/lab/plan.md) · [Архитектура](docs/ARCHITECTURE.md)
+Revised December 28, 2026. Version 0.1 sets the baseline for further development. Our priorities, in order, are reliable recording and dubbing, music production, and video editing. We design collaboration features and the browser version to support offline work.
 
-## Правила паритета
+[Three-agent plan](doc/lab/next-three.md) · [Matrix of 272 scenarios](rust-daw/docs/parity.en.csv) · [331 original tasks](rust-daw/docs/backlog.en.csv) · [Measurement history](doc/lab/plan.md) · [Architecture](docs/ARCHITECTURE.md)
 
-За основу взят [Ardour 9.8](https://github.com/Ardour/ardour/tree/22ed8656c2533e325322ff11831448e5123e0d4b). Цель — сохранить всю DAW, включая редко используемые функции и найденные позднее сценарии. Работающая функция GTK может ещё отсутствовать в GPUI. Поэтому для каждого сценария фиксируем клиент, бэкенд, поддерживаемые форматы и пройденные тесты. 240 исходных сценариев и 32 расширения задают объём работы. Процент завершения по числу строк не вычисляется.
+## Feature parity rules
 
-Если перенос неоправданно дорог, сначала записываем стоимость, риск, доступные варианты и точный список потерь. Исключения из объёма требуют отдельного согласования с владельцем проекта. До него строка остаётся открытой. Способ реализации можно менять при сохранении проверенного результата.
+Our reference is [Ardour 9.8](https://github.com/Ardour/ardour/tree/22ed8656c2533e325322ff11831448e5123e0d4b). The goal is to preserve the entire DAW, including rarely used features and workflows we discover later. A feature that works in GTK may still be missing from GPUI. For each scenario, we record the client, backend, supported formats, and tests passed. The 240 original scenarios and 32 extensions define the scope. We do not calculate a completion percentage by counting rows.
 
-## Отправная точка 0.1
+If a port looks prohibitively expensive, first document the cost, risks, alternatives, and exactly what would be lost. Removing anything from scope requires separate approval from the project owner. The item stays open until then. The implementation may change as long as it preserves the verified result.
 
-| Область | Что уже проходило программную проверку | Что проверить дальше |
+## 0.1 baseline
+
+| Area | What has passed software tests | What to test next |
 | --- | --- | --- |
-| M1 · Запись | GPUI управляет libardour, копия сессии, транспорт, запись, реплики, проверка сохранения | Серии коротких дублей, отказ диска, потеря устройства, физическая задержка |
-| M2 · Музыка | MIDI, ноты и CC, темп, сцены, Octet, контрольные рендеры | Многовыходные инструменты, аппаратные контроллеры, внешние порты |
-| M3 · Рабочее пространство | Редактор, микшер, волны, фейды, автоматизация, четыре темы, отдельные окна | Производительность на больших проектах, дробный DPI и несколько экранов |
-| V1 · Видео | Хронометраж FilmCraft, обрезка, склейка, титры, повторное открытие и экспорт на примере | Длинные VFR-материалы, прокси, синхронизация после сложных правок |
-| Хосты | Внутренние и отдельные редакторы, клавиши, тестовые Windows VST2/VST3 со старым дополнительным окружением | Воспроизводимая сборка окружения, восстановление после падения, реальные плагины |
+| M1 · Recording | GPUI control of libardour, session copies, transport, recording, dialogue cues, save verification | Repeated short takes, disk failure, device loss, physical latency |
+| M2 · Music | MIDI, notes and CC, tempo, scenes, Octet, reference renders | Multi-output instruments, hardware controllers, external ports |
+| M3 · Workspace | Editor, mixer, waveforms, fades, automation, four themes, separate windows | Performance on large projects, fractional DPI scaling, multiple displays |
+| V1 · Video | FilmCraft timing, trimming, splicing, titles, reopening and exporting a sample project | Long variable-frame-rate (VFR) footage, proxies, sync after complex edits |
+| Hosts | Embedded and separate editors, keyboard input, test Windows VST2/VST3 plugins with the legacy optional runtime | Reproducible runtime builds, crash recovery, real-world plugins |
 
-Эти результаты ограничены конфигурациями в [журнале проверок](doc/lab/verification.md). Аппаратные измерения остаются открытыми. Сборка исходников 0.1 включает базовые ACE и Octet. Дополнительный набор Windows в поставку не входит.
+These results apply only to the configurations in the [verification log](doc/lab/verification.md). Hardware measurements are still pending. The 0.1 source build includes the basic ACE plugins and Octet. The optional Windows bundle is not included.
 
-## Кандидат 0.2
+## 0.2 release candidate
 
-Завершённые изменения и ограничения собраны в [заметках 0.2](docs/release/0.2.md). Отдельно ведётся [журнал проверок](doc/lab/verification.md). Одна проверенная конфигурация не закрывает весь сценарий паритета.
+The [0.2 release notes](docs/release/0.2.md) cover completed changes and limitations. We keep a separate [verification log](doc/lab/verification.md). Testing one configuration does not establish parity for the entire scenario.
 
-- D4. Врезка и быстрый переход, сохранение уцелевших дорожек, предупреждение о пропущенном периоде JACK. GPUI показывает сохранённые позиции XRUN и позволяет переходить по ним. Проверены [серия из ста дублей и 11 сценариев на виртуальном JACK](doc/lab/lanes/capture-03.md). На [15 000 регионах](doc/lab/lanes/capture-03.md#четыре-серии-по-100-остановок-на-15000-регионах) p50 отклика после Stop снизился с 824 до 751 мс. Дальше сократить паузы первых 12 остановок и время повторного входа, проверить потерю устройства и работу на разных носителях.
-- IO и PIN. Разделены типы соединений, добавлены подсказки внешних портов, выбор и замена Octet. Расширить проверку живого переподключения, восстановления пинов и внешних детекторов.
-- HOST. Есть отдельные процессы Windows VST и защита экспорта при сбое. Группировка по умолчанию требует сравнения стабильности и стоимости на целевых системах. Повторить измерения на реальном оборудовании после отдельной аппаратной приёмки.
+- D4. Punch-in, quick locates, preservation of surviving tracks, and a warning when JACK misses a period. GPUI displays saved XRUN positions and lets you jump to them. Testing covered [a run of one hundred takes and 11 scenarios on virtual JACK](doc/lab/lanes/capture-03.md). With [15,000 regions](doc/lab/lanes/capture-03.md#четыре-серии-по-100-остановок-на-15000-регионах), p50 response time after Stop fell from 824 to 751 ms. Next, shorten the pauses during the first 12 stops and the time to resume recording. Test device loss and different storage media.
+- IO and PIN. Connection types are now distinct. The interface offers external port hints and lets you select or replace Octet. Expand testing of live reconnection, pin restoration, and external detectors.
+- HOST. Windows VST plugins can run in separate processes, and export has safeguards for host failures. Before enabling process grouping by default, compare stability and overhead on target systems. Repeat measurements on real hardware after a separate hardware acceptance test.
 
-## Кандидат 0.4
+## 0.4 release candidate
 
-[Изменения и ограничения 0.4](docs/release/0.4.md). Проверки предыдущих версий сохраняют исходные параметры и номера сборок.
+[0.4 changes and limitations](docs/release/0.4.md). Tests from earlier releases retain their original parameters and build numbers.
 
-- В записи проверены отказы подготовки, повторное взведение и удаление собственных временных объектов. Продолжить поиск причины долгого первого Stop на большой сессии. Сравнить время сохранения, ожидания графа и ответа интерфейса в одних и тех же циклах.
-- Перенос аудио на Rust дошёл до внутреннего графа выходов и мастера для части сессий без вставок. Следом идут посылы с доказанным порядком суммирования, задержки и согласование состояний обработки. Любую новую схему сравнивать с теми же отсчётами Ardour.
-- Проверять пропуски Windows VST отдельно от XRUN входа. Для решения о группировке нужны валидные пары с одинаковыми фактическими приоритетами и повторные измерения на реальном устройстве.
-- Проверить на рабочем экране групповые жесты, импорт из Dolphin и изменение масштаба, затем закрывать оставшиеся пункты паритета по матрице. У сети и браузера сохраняется прежняя очерёдность.
+- Recording tests covered setup failures, rearming, and cleanup of temporary objects created by the recording code. Continue investigating the slow first Stop in a large session. Compare time spent saving, waiting for the graph, and getting a UI response within the same cycles.
+- The Rust audio port now covers the internal output graph and master bus for a subset of sessions without inserts. Next, verify the summing order for sends, handle latency, and reconcile processing states. Compare every new routing configuration against the same samples from Ardour.
+- Track Windows VST deadline misses separately from input XRUNs. A decision on process grouping requires valid paired runs with matching effective priorities and repeated measurements on a real device.
+- Test group gestures, import from Dolphin, and zooming on a physical display. Then work through the remaining parity items in the matrix. Networking and the browser version keep their existing place in the sequence.
 
-## Кандидат 0.3
+## 0.3 release candidate
 
-[Изменения и ограничения](docs/release/0.3.md) · [Распределение работы и приёмка](doc/lab/team.md).
+[Changes and limitations](docs/release/0.3.md) · [Assignments and acceptance testing](doc/lab/team.md).
 
-- Звук. Сверять воспроизведение и форму волны по реальным отсчётам, включая слои, изменение кривой и переход на границе блока. Проверить перенос групповой записи и восстановления в штатный транспорт, сохранив управление JACK. Повторить серию D4 после следующих изменений в сериализации.
-- Музыка. Проверить события MIDI и карты инструментов на нескольких устройствах, смену выхода при прослушивании и восстановление настройки строя. Продолжить работу с автоматизацией и точностью жестов.
-- Видео. Принимать независимыми сценариями привязку замечаний после перемонтажа, точность VFR, дробные границы PCM и текст субтитров с оформлением. Отдельно проверять совместимость ранее сохранённых проектов.
-- Архитектура. Сохранить путь полной сессии через libardour, пока собственный движок на Rust не прошёл ту же приёмку. Сетевые возможности, инфраструктура и браузер остаются за этим этапом.
+- Audio. Check playback and waveform display against actual samples, including layers, curve edits, and transitions at block boundaries. Verify the move of group recording and recovery into the standard transport while retaining JACK control. Repeat the D4 series after the next serialization changes.
+- Music. Test MIDI events and instrument maps on several devices, output switching during auditioning, and restoration of tuning settings. Continue work on automation and gesture precision.
+- Video. Use separate acceptance tests for comment anchors after a recut, VFR accuracy, fractional PCM boundaries, and styled subtitle text. Test compatibility with previously saved projects separately.
+- Architecture. Keep full sessions on libardour until the native Rust engine passes the same acceptance tests. Networking, infrastructure, and the browser version come after that milestone.
 
-## Приёмка трёх параллельных веток
+## Acceptance testing for three parallel branches
 
-Стартовать с одного проверенного коммита main в отдельных Git worktree. Ветка записи ведёт интеграцию. Владельцы остальных веток не меняют общие реестры без согласования. [Полные задания, файлы и протокол приёмки](doc/lab/next-three.md).
+Start from the same verified commit on main in separate Git worktrees. The recording branch leads integration. Owners of the other branches must coordinate changes to shared registries in advance. See the [full assignments, file lists, and acceptance protocol](doc/lab/next-three.md).
 
-1. **D4 · radour/capture.** Воспроизвести stop, rearm, переход с автовоспроизведением и отказ записи. Проверить длину, начало и хвост 100 коротких дублей на фоне 10 000 регионов, Undo и повторное открытие. Привести p50/p95/p99/max времени остановки и готовности следующего дубля, число XRUN. Любая скрытая потеря звука блокирует поставку.
-2. **IO, PIN, INST · radour/routing.** Согласовать быстрое меню и матрицу для аудио и MIDI. Проследить сухой голос, посыл в комнату и детектор приглушения фона. Найти причину редкого аварийного завершения ardour9-lua в tools/lab/music/prepare.lua при создании сессии. В установщике 0.1 для этого сценария используется статическая схема подключения. Развести восемь независимых стереопар Octet, проверить произвольные пины, несколько экземпляров, сайдчейны, смену маршрута на воспроизведении, историю, стемы и повторное открытие в обоих клиентах.
-3. **D6.2–3 · radour/host.** Сравнить отдельные и общие процессы при равной топологии на 128 и 64 отсчётах, с закрытыми и открытыми редакторами. Измерить реальную политику планирования, задержку, копирования, p99.9, PSS, пропуски дедлайнов и XRUN. Проверить отказ процесса во время записи и экспорта, сохранность сухого звука и восстановление параметров. Группировку включать по умолчанию только при подтверждённом выигрыше.
+1. **D4 · radour/capture.** Reproduce stop, rearm, locate with autoplay, and recording failure. Check the length, start, and tail of 100 short takes in a session with 10,000 regions. Test Undo and reopening. Report p50/p95/p99/max for stop time and time until the next take is ready, plus the XRUN count. Any unreported loss of audio blocks release.
+2. **IO, PIN, INST · radour/routing.** Make the quick menu and routing matrix consistent for audio and MIDI. Trace the dry voice, the send to the room bus, and the detector that ducks the background. Find the cause of the occasional ardour9-lua crash in tools/lab/music/prepare.lua during session creation. The 0.1 installer uses a static routing layout for this scenario. Route eight independent Octet stereo pairs. In both clients, test arbitrary pin assignments, multiple instances, sidechains, rerouting during playback, history, stems, and reopening.
+3. **D6.2–3 · radour/host.** Compare separate and shared processes with identical topology at buffer sizes of 128 and 64 samples, with editors closed and open. Measure the actual scheduling policy, latency, copies, p99.9, PSS, missed deadlines, and XRUNs. Test process failure during recording and export, preservation of dry audio, and parameter recovery. Enable grouping by default only after demonstrating a benefit.
 
-После отдельных проверок собрать один кандидат. Записать дубль по реплике, сохранить, назначить сайдчейн, открыть два редактора, прервать тестовый хост, восстановить его и сверить экспорт с эталоном. Нагрузочные испытания выполнять последовательно без конкурирующих сборок.
+Once the branches pass their own tests, build a single candidate. Record a take against a dialogue cue, save, assign a sidechain, open two editors, terminate the test host, restore it, and compare the export with the reference. Run load tests one at a time with no concurrent builds.
 
-## Далее · надёжная повседневная студия
+## Next steps for a reliable everyday studio
 
-### Озвучка и монтаж звука · D1–D4, UX, EDIT, AUTO
+### Dubbing and audio editing · D1–D4, UX, EDIT, AUTO
 
-- Синхронизацию и задержку после перехода проверять по таймкодам входного материала. Сохранить выбор внешних и встроенных ASS/SSA/SRT, стили libass, смещение и роли. Проверить пересечения, многоязычность, журнал, горячие клавиши и regex по говорящему. Подсветка на дорожке и отдельная полоса остаются настраиваемыми. Переход учитывает отступ и «Автовоспр.». «Автовход» управляет мониторингом.
-- Сверить с Ardour выбор диапазона, края и перенос регионов между дорожками, слои, кроссфейды, огибающие и усиление региона. Проверить влияние правок на пики обоих каналов вплоть до отдельных отсчётов. Во время движения и зума сохранять изображение, регистрировать задержку кадра, добиваться плавности на экранах 60 Гц и выше.
-- Довести редактирование автоматизации по последнему затронутому параметру, ступень в один отсчёт, изменение участка, высоту полос, групповые правки и историю. Проверить захват кнопок при переходе границ окна, прокрутку, фокус хоткеев и перетаскивание файлов из файлового менеджера.
-- Провести отдельную приёмку физической петлёй, тесты смены устройства и буфера, многоканальной записи, счётчика пиков, восстановления и компенсации задержки. До получения замеров использовать обозначение «проверено на виртуальном устройстве».
+- Check sync and latency after a locate against source timecodes. Preserve the choice of external and embedded ASS/SSA/SRT subtitles, libass styles, offsets, and roles. Test overlaps, multilingual content, the log, keyboard shortcuts, and regex searches by speaker. Keep track highlighting and the separate cue lane configurable. Locating respects the lead-in and autoplay setting («Автовоспр.»). Auto Input («Автовход») controls monitoring.
+- Compare range selection, region edges, moves between tracks, layers, crossfades, envelopes, and region gain with Ardour. Check how edits affect peaks in both channels down to individual samples. Keep waveforms visible while moving and zooming, record frame latency, and aim for smooth motion on displays running at 60 Hz or higher.
+- Finish support for editing automation by the last touched parameter, single-sample steps, range edits, lane heights, group edits, and history. Test mouse button capture across window boundaries, scrolling, keyboard shortcut focus, and dragging files from the file manager.
+- Run a separate physical loopback acceptance test. Test device and buffer changes, multichannel recording, the peak counter, recovery, and latency compensation. Until measurements are available, use the label “tested on a virtual device” («проверено на виртуальном устройстве»).
 
-### Тяжёлые цепочки · D5
+### CPU-intensive processing chains · D5
 
-Сначала явная обратимая заморозка группы последовательных вставок для всей дорожки. Затем автоматическое использование кэша только для доказуемо повторяемых результатов. Проверять исходные сэмплы, порядок, автоматизацию, версию и состояние плагина, входы, сайдчейн, PDC, preroll, хвосты, смену частоты и границы плейлиста. Повреждённый или устаревший кэш не используется. Экспорт и восстановление сравниваются по PCM. [Контрольный опыт](doc/lab/lanes/freeze-11.md).
+First, let users explicitly freeze a group of consecutive inserts across an entire track and undo the freeze. Then allow automatic cache reuse only for results proven to be repeatable. Check source samples, processing order, automation, plugin version and state, inputs, sidechain, PDC, preroll, tails, sample rate changes, and playlist boundaries. Reject corrupt or stale caches. Compare PCM for export and recovery. See the [reference experiment](doc/lab/lanes/freeze-11.md).
 
-### Доставка и плагины · D6.1–3, HOST
+### Distribution and plugins · D6.1–3, HOST
 
-- В 0.2 GPUI на машине сборки запускается после переноса без дерева Waf. Выпустить воспроизводимый комплект Linux после проверки системных зависимостей на чистой машине и лицензий, подготовить манифест, контрольные суммы и соответствующие исходники. Проверить запуск в чистом профиле, обновление и откат. Отдельно исследовать Flatpak и подключение расширений с плагинами.
-- Нативные LV2, VST и прочие форматы проверять по матрице. Изоляция по умолчанию и исключения по плагину, выбор внешнего или внутреннего редактора, несколько раскрытых редакторов, inline-графика и клавиши DAW. Проверять Wayland, XWayland и разные DPI, системный масштаб GTK, отказ при сканировании, каталог по автору и типу, безопасные миниатюры.
-- Для Windows VST довести поставку встроенного хоста, выбор версии Wine или Proton и префикса, повторное использование существующего префикса, подтверждение запуска EXE, параллельное обнаружение нативных и Windows-плагинов. Проверить потребность в DXVK и VKD3D-Proton. Менять планировщик Wine только на основе трассировок. На Windows предусмотреть нативный путь без Wine.
+- In 0.2, GPUI starts on the build machine after relocation without the Waf tree. Check system dependencies on a clean machine and review licenses before releasing a reproducible Linux package. Prepare a manifest, checksums, and corresponding source code. Test startup with a clean profile, upgrades, and rollback. Investigate Flatpak and plugin extensions separately.
+- Test native LV2, VST, and other formats against the matrix. Cover isolation by default and per-plugin exceptions, choice of external or embedded editor, multiple open editors, inline graphics, and DAW shortcuts. Test Wayland, XWayland, different DPI settings, GTK system scaling, scan failures, browsing by author and type, and safe thumbnail generation.
+- For Windows VST, finish packaging the bundled host. Support choosing a Wine or Proton version and prefix, reusing an existing prefix, confirming EXE launches, and discovering native and Windows plugins in parallel. Determine whether DXVK and VKD3D-Proton are needed. Change Wine scheduling only when justified by trace data. Provide a native path on Windows without Wine.
 
-### Интерфейс и управление · M3, D7
+### Interface and control · M3, D7
 
-Сохранять плотность Ardour и классическую раскладку. Проверить пользовательские панели, вкладки, редактор с нижним микшером, подробный канал, меню и контекстные действия. Клиентские декорации, отключаемое движение, плавный follow, крупный шрифт, перенос окон между мониторами и клавиатурная доступность. Сравнение на одном материале и одинаковом DPI, включая 100, 125, 150 и 200%.
+Preserve Ardour’s information density and classic layout. Test custom panels, tabs, the editor with a mixer below it, the detailed channel strip, menus, and context actions. Cover client-side window decorations, an option to disable motion, smooth playhead following, large fonts, moving windows between monitors, and keyboard accessibility. Compare the same material at matching DPI settings, including 100%, 125%, 150%, and 200% scaling.
 
-Расширять единый реестр команд до полного покрытия интерфейса. Для Lua, MCP и OSC документировать доступ, схему аргументов, чтение состояния, события, ревизии, Undo и ошибки. Права чтения и подтверждение опасных действий проверять отдельно. Поддерживать аппаратные поверхности управления и штатные сценарии Lua.
+Expand the shared command registry to cover the entire interface. For Lua, MCP, and OSC, document access, argument schemas, state queries, events, revisions, Undo, and errors. Test read permissions and confirmation of risky actions separately. Support hardware control surfaces and standard Lua workflows.
 
-## Музыкальное производство · M2+
+## Music production · M2+
 
-Сохранить произвольную коммутацию с внешними приложениями, MIDI и синхронизацию, карты темпа и размера, музыку в музыкальном и абсолютном времени. Закрыть пробелы piano roll, CC, MPE, пошаговой записи, секвенсора, запуска сцен, сэмплирования и поиска в библиотеке. Проверить инструменты с несколькими выходами, пресеты, возврат внешних эффектов, шины, VCA, панорамирование, анализ, мастеринг и экспорт стемов. Сравнивать MIDI-события и время с Ardour, аудио с эталоном при одинаковом графе. Проверять импорт и сохранение в обе стороны.
+Preserve flexible routing to and from external applications, MIDI and synchronization, tempo and meter maps, and editing in both musical and absolute time. Fill gaps in the piano roll, CC, MPE, step recording, sequencer, scene launching, sampling, and library search. Test multi-output instruments, presets, external effects returns, buses, VCA, panning, analysis, mastering, and stem export. Compare MIDI events and timing with Ardour and audio with a reference using the same processing graph. Test importing and saving in both directions.
 
-## Видео · после основных музыкальных сценариев
+## Video editing after the core music workflows
 
-Синхронный монитор для записи остаётся в первом приоритете. Для монтажа расширять связку с FilmCraft по проверяемым сценариям. Оригинальный поток и PTS сохраняются. Проверить фоновый прокси-кэш, VFR, покадровый seek, паузу, монитор внутри редактора и отдельное окно поверх, выбор дорожек субтитров, синхронизацию при склейках и независимый экспорт. Критерий — совпадение кадра и звука в начале, после серии правок и в конце длинного материала.
+A synchronized video monitor for recording remains a top priority. Expand FilmCraft integration for editing through testable scenarios. The original stream and PTS are preserved. Test background proxy caching, VFR, frame-accurate seeking, pause, an in-editor monitor and a separate always-on-top window, subtitle track selection, sync across cuts, and independent export. The picture and sound must match at the start, after a series of edits, and at the end of long footage.
 
-### V2 · Проверка материала автором
+### V2 · Author review
 
-[Подробное задание и контрольные примеры](rust-daw/docs/review.md). Для работы с автором достаточно локального редактора. Есть замечания к тексту, встроенным репликам ASS и SRT, звуковому диапазону, исходным отсчётам дубля и области кадра. Для двух обычных монтажей одного исходника есть явный перенос пометки с проверкой кадра и общим ID. Статусы и история пока независимы. Нужны привязки к реплике связанного монтажа, абзацу, конкретному вхождению повторённого кадра и общей библиотеке планов. Одна правка может касаться нескольких монтажей. Показать затронутые фрагменты до применения, сравнить дубли без изменения скорости и отменить всю связанную правку без потери записи. Обеспечить сохранность обсуждения после закрытия чата и повторного открытия проекта. Расширить монтаж за пределы 32 исходников.
+See the [detailed brief and reference cases](rust-daw/docs/review.md). Authors can review material in the local editor alone. Comments can refer to text, embedded ASS and SRT cues, an audio range, the original samples of a take, or an area of a frame. For two straightforward edits of the same source, users can explicitly transfer a marker with frame verification and a shared ID. Status and history remain independent for now. Add anchors for a cue in a linked edit, a paragraph, a specific occurrence of a repeated frame, and a shared shot library. One change may affect several edits. Preview the affected sections before applying the change, compare takes at their original speed, and let users undo the entire linked change without losing the recording. Keep discussions intact when the chat closes and the project reopens. Support edits with more than 32 sources.
 
-## Собственный движок целиком на Rust
+## A fully native Rust engine
 
-- [Тракт от плейлиста до мастера MIX-01…04](doc/lab/lanes/strip-render.md) доступен в независимом анализе и экспорте. Проверены автоматизация уровня и панорамы, суммирование по сохранённой схеме портов и каскады моно- и стереошин. Дальше проверить компенсацию задержек и посылы, затем подключить процессоры плагинов. До сверки по звуку и восстановлению сессий основной граф остаётся на libardour.
+- The [playlist-to-master signal path MIX-01…04](doc/lab/lanes/strip-render.md) is available for independent analysis and export. Tests covered gain and pan automation, summing according to saved port connections, and cascaded mono and stereo buses. Next, verify latency compensation and sends, then integrate plugin processors. The main graph stays on libardour until audio output and session recovery match the reference.
 
-- [Огибающие, чтение регионов и перекрывающихся слоёв](doc/lab/lanes/automation-vectors.md) в daw-lab-audio проверены на целых отсчётах без региональных эффектов. Для сохранённых сессий доступен дисковый загрузчик PCM. Дальше нужны дробные границы, региональные эффекты и их хвосты, компенсация задержки и сравнение полного микса. Проверять реальный вывод после каждой замены.
+- Tests of [envelopes, region playback, and overlapping layers](doc/lab/lanes/automation-vectors.md) in daw-lab-audio covered integer sample positions without region effects. A disk-based PCM loader is available for saved sessions. Next, cover fractional boundaries, region effects and their tails, latency compensation, and full-mix comparisons. Verify actual output after each replacement.
 
-Переносить участки C++ по одному с дифференциальными тестами против Ardour. Сохранять форматы сессий, офлайн-рендер, realtime-инварианты, JACK, PipeWire и остальные аудиобэкенды. Linux, Windows и macOS проверять независимо, включая родные окна и плагины. Отдельно проверять старые сессии, историю и путь отката. Конечный критерий — весь собственный движок работает на Rust без обязательной libardour. Внешние драйверы и сторонние плагины учитываются отдельно.
+Port one C++ component at a time and run differential tests against Ardour. Preserve session formats, offline rendering, real-time invariants, JACK, PipeWire, and the other audio backends. Test Linux, Windows, and macOS independently, including native windows and plugins. Check older sessions, history, and rollback separately. For final acceptance, Radour’s entire engine must run in Rust without requiring libardour. External drivers and third-party plugins are assessed separately.
 
-## Сеть · только после звука, видео и 100% Rust
+## Networking only after audio, video, and 100% Rust
 
-До приёмки всех трёх направлений сохраняем локальные прототипы и спецификации. Сетевые службы не разрабатываем и не разворачиваем. [План открытого сервера, развёртывания и восстановления](rust-daw/docs/self-hosting.md).
+Keep local prototypes and specifications until all three areas pass acceptance testing. Do not develop or deploy network services before then. See the [open server, deployment, and recovery plan](rust-daw/docs/self-hosting.md).
 
-- **C1.** Совместное редактирование с независимым курсором и опциональным общим транспортом. Виртуальный вход удалённого микрофона, локальная запись оригинала с последующей сверкой, разрешение конфликтов и повторная доставка операций после потери связи. Автономная сессия сохраняет побитовый результат без сетевого сервиса, сжатия и работы сети в аудиоцикле.
-- **W1.** WebAssembly, AudioWorklet, хранение и перенос медиа, тот же набор команд и явный статус неподдержанных модулей. Для нативных плагинов исследовать WebAssembly-версии, заморозку и отдельно согласуемый удалённый хост. Сохранять исходные состояния при отсутствии плагина, не подменять обработку молча.
+- **C1.** Support collaborative editing with independent cursors and an optional shared transport. Provide a virtual input for a remote microphone, record the original locally for later verification, resolve conflicts, and redeliver operations after a connection loss. An offline session must preserve bit-exact results without a network service, compression, or network activity in the audio processing loop.
+- **W1.** Support WebAssembly, AudioWorklet, media storage and transfer, the same command set, and explicit status for unsupported modules. For native plugins, investigate WebAssembly versions, freezing, and a remote host subject to separate approval. Preserve original plugin states when a plugin is missing. Never silently substitute other processing.
 
-- **S1 · Открытый сервер.** Самостоятельный запуск на домашнем сервере или у другого оператора. Разделить реле, хранилище, headless DAW для рендера и стриминга с плагинами, раздачу веб-клиента. Подготовить сборку из исходников, Docker Compose и Kubernetes через Helm.
-- **S2 · Георезервирование.** Проверить репликацию проектов и медиа, отказ и возврат площадки, защиту от двух одновременно пишущих узлов и восстановление из резервной копии. Опубликовать фактическое время восстановления и потери для каждого режима.
-- **Сайт отдельно.** Завести отдельный репозиторий сайта за пределами публичного репозитория Radour. Раздавать загрузки и справку из версионированных артефактов. Домашний сервер может обслуживать сайт и веб-версию независимо друг от друга. Десктоп и сервер должны собираться без исходников сайта.
+- **S1 · Open server.** Support self-hosting on a home server or with another operator. Separate the relay, storage, headless DAW for rendering and streaming with plugins, and web client delivery. Prepare a source build, Docker Compose, and Kubernetes deployment via Helm.
+- **S2 · Geographic redundancy.** Test project and media replication, site failure and recovery, protection against two nodes writing simultaneously, and restoration from backup. Publish measured recovery times and data loss for each mode.
+- **Separate website.** Create a dedicated website repository outside the public Radour repository. Serve downloads and help from versioned artifacts. A home server can host the website and browser version independently. The desktop app and server must build without the website source code.
 
-## Что означает готовность
+## Definition of done
 
-Для изменения нужны коммит, воспроизводимый тест, конфигурация, результат до и после, проверка чтения существующей сессии и повторного открытия. Производительность измеряется без конкурирующих сборок. При отличии аудио указываются точка сравнения и причина допуска. До тега проверяются чистый клон, сценарий установки, документация, комплект лицензий и отсутствие личных данных. [Процедура выпуска](docs/RELEASING.md).
+Each change requires a commit, a reproducible test, the configuration, before-and-after results, and checks that an existing session loads and reopens. Measure performance without competing builds. If audio differs, identify the comparison point and justify the tolerance. Before tagging a release, verify a clean clone, the installation procedure, documentation, the license bundle, and the absence of personal data. See the [release procedure](docs/RELEASING.md).

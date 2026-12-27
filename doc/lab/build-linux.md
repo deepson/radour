@@ -1,17 +1,19 @@
-# Сборка и установка Radour 0.4 на Linux
+# Building and installing Radour 0.4 on Linux
 
-Цель этой инструкции — установить программу из исходников на ПК разработчика с Linux x86-64. Понадобятся Bash, стандартные утилиты GNU, Python 3.10+, C++17 и Rust с Cargo. Ключи и кэши предыдущего компьютера не нужны. Вводите команды из корня распакованного архива или клона Git. Выберите отдельный каталог с правом записи и без пробелов в пути. Встроенные оболочки CLI Ardour подставляют префикс установки напрямую.
+**English** · [Русский](build-linux.ru.md) <!-- languages -->
 
-## Зависимости
+This guide covers building Radour from source on a Linux x86-64 development machine. You need Bash, the standard GNU utilities, Python 3.10+, a C++17 compiler, and Rust with Cargo. You can start without keys or caches from your previous machine. Run the commands from the root of the extracted archive or Git clone. Use a separate writable directory with no spaces in the path. Ardour’s bundled CLI wrappers insert the installation prefix directly. Replace the Cyrillic path placeholders in the examples with your own paths.
 
-На Ubuntu 24.04 с включённым Universe используйте [перечень пакетов](../../tools/release/linux/ubuntu-24.04.txt). Это отправная точка для этой версии дистрибутива. При подборе учтены [зависимости Ardour в Noble](https://packages.ubuntu.com/en/source/noble/amd64/sound/ardour) и [заголовки LV2](https://packages.ubuntu.com/en/noble/lv2-dev). На другой системе сверяйте имена через pkg-config. Команда с sudo нужна только для системных пакетов.
+## Dependencies
+
+On Ubuntu 24.04 with Universe enabled, start with the [package list](../../tools/release/linux/ubuntu-24.04.txt) for this release. It draws on [Ardour’s dependencies in Noble](https://packages.ubuntu.com/en/source/noble/amd64/sound/ardour) and the [LV2 headers](https://packages.ubuntu.com/en/noble/lv2-dev). On other distributions, check package names with pkg-config. Only system package installation requires sudo.
 
 ```bash
 sudo apt-get update
 xargs -a tools/release/linux/ubuntu-24.04.txt sudo apt-get install -y --no-install-recommends
 ```
 
-Установите [rustup](https://rustup.rs/) для своего пользователя. Версия компилятора, использованная при подготовке выпуска, зафиксирована в следующем примере. При первом запуске Cargo потребуется доступ к реестру crates.io и репозиториям Git из `rust-daw/Cargo.lock`.
+Install [rustup](https://rustup.rs/) for your user account. The following example pins the compiler version used to prepare the release. On its first run, Cargo needs access to the crates.io registry and the Git repositories listed in `rust-daw/Cargo.lock`.
 
 ```bash
 rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
@@ -19,52 +21,52 @@ export RUSTUP_TOOLCHAIN=1.100.1
 tools/release/build-linux.sh --check
 ```
 
-Сценарий проверяет основные исполняемые файлы, доступность Python 3 по командам `python` и `python3`, пакеты pkg-config, заголовки C++ и структуру рабочего пространства Cargo. Окончательная проверка заголовков и библиотек проходит при сборке Waf и Cargo. Скрипт не устанавливает пакеты и не изменяет настройки аудиосервера.
+The script checks essential executables, Python 3 availability under both `python` and `python3`, pkg-config packages, C++ headers, and the Cargo workspace layout. The Waf and Cargo builds perform the final checks on headers and libraries. The script leaves system packages and audio server settings unchanged.
 
-На других дистрибутивах ищите следующие группы зависимостей.
+On other distributions, look for these dependencies.
 
-- Clang и libclang для bindgen, GCC с g++, GNU gettext, binutils, Git, CMake и pkg-config.
-- ALSA, JACK, PipeWire и SPA, libsndfile, libsamplerate, FFTW3f, Vamp, aubio, Rubber Band, liblo, TagLib, FLAC и Ogg.
-- LV2 версии 1.18.6 или новее для Octet, Lilv, Serd, Sord и Sratom.
-- GLib и glibmm 2.4, libxml2, Boost 1.68+, nlohmann/json (в Ubuntu пакет `nlohmann-json3-dev`), Cairo и cairomm, Pango и pangomm, libarchive, curl, Wayland, XKB, X11 с XTest и XComposite. GTK2 нужен для отдельного помощника GTK2, Xvfb для виртуального дисплея плагинов.
-- Для тестов библиотеки сэмплов установите утилиту `flac` вместе с библиотекой libFLAC. Для демонстрационного видео нужны FFmpeg и ffprobe. Видеомонитор старого клиента GTK дополнительно требует заголовки libavformat 62+, libavcodec 62+, libavutil 60+, libswscale 9+ и libass 0.17+. Если эта опция Waf недоступна, видеопроцесс GPUI по-прежнему собирается отдельно на FilmCraft.
+- Clang and libclang for bindgen, GCC with g++, GNU gettext, binutils, Git, CMake, and pkg-config.
+- ALSA, JACK, PipeWire and SPA, libsndfile, libsamplerate, FFTW3f, Vamp, aubio, Rubber Band, liblo, TagLib, FLAC, and Ogg.
+- LV2 1.18.6 or later for Octet, plus Lilv, Serd, Sord, and Sratom.
+- GLib and glibmm 2.4, libxml2, Boost 1.68+, nlohmann/json (`nlohmann-json3-dev` on Ubuntu), Cairo and cairomm, Pango and pangomm, libarchive, curl, Wayland, XKB, and X11 with XTest and XComposite. The separate GTK2 helper requires GTK2. The virtual display for plugins requires Xvfb.
+- For the sample library tests, install the `flac` utility alongside libFLAC. The demo video requires FFmpeg and ffprobe. The legacy GTK client’s video monitor also requires headers for libavformat 62+, libavcodec 62+, libavutil 60+, libswscale 9+, and libass 0.17+. If that Waf option is unavailable, the GPUI video process still builds separately with FilmCraft.
 
-## Первая установка
+## First installation
 
 ```bash
 JOBS=2 tools/release/build-linux.sh
 tools/release/build-linux.sh --smoke
 ```
 
-Скрипт собирает Rust-библиотеку субтитров, запускает [сборку Waf](../../tools/lab/build.sh) с локальным префиксом, затем собирает рабочее пространство Cargo с `--release --locked`. Из тех же заголовков и библиотек Waf собираются хост libardour и помощники редакторов. Для трёх учебных сессий используются синтетические материалы. В Music пустая [схема подключения](../../tools/release/linux/Music.template.xml) собрана заранее с помощью [prepare.lua](../../tools/lab/music/prepare.lua). Установщик генерирует шесть MIDI-файлов и встраивает в состояние Octet банк из текущей сборки. Это исключает нестабильную перекоммутацию 16 выходов через Lua при установке. После автоматической проверки скрипт устанавливает результат в новый каталог.
+The script builds the Rust subtitle library, runs the [Waf build](../../tools/lab/build.sh) with a local installation prefix, then builds the Cargo workspace with `--release --locked`. The libardour host and editor helpers use the same Waf headers and libraries. All three tutorial sessions use synthetic media. The Music session starts with an empty [routing template](../../tools/release/linux/Music.template.xml) prepared in advance with [prepare.lua](../../tools/lab/music/prepare.lua). The installer generates six MIDI files and embeds the bank from the current build in Octet’s saved state. This avoids unreliable rerouting of 16 outputs through Lua during installation. Once the automated checks pass, the script installs the result in a new directory.
 
-| Каталог | Назначение |
+| Directory | Contents |
 |---|---|
-| `build/` и `share/` | Библиотеки и данные, нужные при сборке и запуске хоста разработчика |
-| `local/Studio/` | Совместимый клиент GTK, CLI и служебные файлы Ardour 9.8 |
-| `local/GPUI/` | Radour, видеопроцесс, хост, Octet, примеры и скрипт запуска |
-| `local/GPUI/exports/` | Новые рабочие копии пользовательских сессий и экспорты |
-| `rust-daw/target/` | Артефакты Cargo по умолчанию и статическая библиотека субтитров для Waf |
+| `build/` and `share/` | Libraries and data needed to build and run the development host |
+| `local/Studio/` | GTK compatibility client, CLI, and Ardour 9.8 support files |
+| `local/GPUI/` | Radour, the video process, host, Octet, examples, and launcher |
+| `local/GPUI/exports/` | New working copies of user sessions and exported files |
+| `rust-daw/target/` | Default Cargo build artifacts and the static subtitle library for Waf |
 
-**Храните рабочие копии отдельно при переносе или очистке проекта.** В установке GPUI 0.4 папка `host/lib` содержит копии библиотек Waf, а `host/ardour` хранит конфигурацию, данные, плагины, бэкенды и модули панорамы. В ручной сборке через `tools/lab/engine/build.py` без установщика сохраняются ссылки на дерево разработки. Для GTK и CLI важен префикс установки. Для переноса работы сохраняйте целиком папки сессий с медиафайлами и отдельно связанные внешние материалы. Каталог `local/` исключён из Git.
+**Keep working copies separate when moving or cleaning up the project.** In a GPUI 0.4 installation, `host/lib` contains copies of the Waf libraries, and `host/ardour` holds configuration, data, plugins, backends, and panner modules. Manual builds made with `tools/lab/engine/build.py` without the installer retain references to the development tree. GTK and the CLI depend on the installation prefix. When moving your work, save entire session folders with their media files and keep separate copies of any linked external media. Git ignores `local/`.
 
-После копирования можно проверить содержимое командой `(cd local/GPUI && sha256sum --quiet --strict -c SHA256SUMS)`. Список покрывает исполняемые файлы, примеры, хост и скрипт запуска на момент установки. Сессии из `exports/`, изменения в профиле и внешний комплект Wine проверяются отдельно. Контрольная сумма из самого каталога помогает найти повреждения при переносе. Происхождение файлов проверяйте до запуска.
+After copying, run `(cd local/GPUI && sha256sum --quiet --strict -c SHA256SUMS)` to verify the contents. The manifest covers the executables, examples, host, and launcher as installed. Check sessions in `exports/`, profile changes, and the external Wine kit separately. The bundled checksums help detect damage during transfer. Verify the origin of the files before running them.
 
-Папку `GPUI` можно переместить целиком в другое место на той же системе. Выбирайте доступную для записи папку без двоеточия в пути. Дополнительный каталог `DAW-Lab-Linux-67` для Windows VST должен остаться рядом с ней. Бинарная совместимость зависимостей между разными дистрибутивами не проверена. На другом компьютере рекомендуется заново собрать клиент и подключить свои плагины. В Linux с Bubblewrap следующая команда проверяет новый путь с пробелами и кириллицей в отдельном пространстве имён без дерева сборки.
+You can move the entire `GPUI` folder elsewhere on the same system. Choose a writable directory with no colon in its path. Keep the optional `DAW-Lab-Linux-67` folder for Windows VST alongside it. Binary compatibility of dependencies across distributions is untested. On a different computer, we recommend rebuilding the client and configuring your plugins again. On Linux with Bubblewrap, the following command tests a new path containing spaces and Cyrillic characters in an isolated namespace without access to the build tree.
 
 ```sh
 python3 -B tools/release/linux/test_relocation.py local/GPUI
 ```
 
-Базовая сборка рассчитана на собственные плагины ACE и Octet. Закрытые плагины, Wine, окружение Windows VST и старые дополнительные наборы плагинов в этот сценарий не входят. Пункты интерфейса для дополнительных компонентов могут требовать установки соответствующего комплекта. Историческая команда `./run.sh --box` относится к отдельным поставкам.
+The base build supports the bundled ACE and Octet plugins. It excludes proprietary plugins, Wine, the Windows VST environment, and older optional plugin collections. Some interface options require the corresponding add-on kit. The legacy `./run.sh --box` command applies to separate distributions.
 
-## Интерфейсы плагинов
+## Plugin editors
 
-Для встроенных редакторов нужен Xvfb, в том числе при запуске главного окна в Wayland. На Ubuntu он входит в список пакетов. Если в системе нет `/usr/bin/Xvfb`, добавьте при сборке параметр `--xvfb /путь/к/Xvfb`. Скрипт установит этот доверенный локальный бинарник в `GPUI/host`. Ему по-прежнему нужны совместимые библиотеки и данные клавиатуры XKB. Закрытые плагины и ваши префиксы в каталог сборки не копируются.
+Embedded editors require Xvfb even when the main window runs on Wayland. The Ubuntu package list includes it. If your system lacks `/usr/bin/Xvfb`, pass `--xvfb /путь/к/Xvfb` when building. The script installs that trusted local executable in `GPUI/host`. It still needs compatible libraries and XKB keyboard data. The script leaves proprietary plugins and your prefixes out of the build directory.
 
-## Хост Windows VST
+## Windows VST host
 
-При наличии доверенного локального комплекта DAW Lab Linux 67 можно подготовить независимую установку с Wine. Сначала соберите базовую программу, чтобы получить два сканера из `local/Studio`. Понадобятся Python 3.12+, GCC с C++20, Wine development с `wineg++`, Ninja, patch, заголовки D-Bus, libsystemd и XCB. Исходники клиентов и рабочего процесса находятся в [winhost](../../tools/lab/winhost/README.md). Девять входных архивов SDK и заголовочных библиотек перечислены в [SHA256SUMS](../../tools/lab/winhost/SHA256SUMS). Команда `inputs.py` без ключа `--fetch` работает без сети. С этим ключом она скачивает недостающее с GitHub.
+If you have a trusted local copy of the DAW Lab Linux 67 kit, you can prepare a standalone installation with Wine. Build the base application first to obtain the two scanners in `local/Studio`. You need Python 3.12+, GCC with C++20 support, Wine development tools including `wineg++`, Ninja, patch, and headers for D-Bus, libsystemd, and XCB. The sources for the clients and worker process are in [winhost](../../tools/lab/winhost/README.md). [SHA256SUMS](../../tools/lab/winhost/SHA256SUMS) lists the nine required SDK and header library archives. By default, `inputs.py` runs offline. With `--fetch`, it downloads missing archives from GitHub.
 
 ```bash
 python3 -B tools/lab/winhost/inputs.py local/winhost-sources --fetch
@@ -76,15 +78,15 @@ bash tools/release/build-linux.sh --smoke --output local/windows/GPUI
 local/windows/GPUI/start.sh --ardour local/windows/GPUI/examples/Studio/Studio.ardour --live
 ```
 
-Первая команда подготовки комплекта проверяет контрольные суммы файлов Wine, DXVK и VKD3D-Proton по локальному манифесту. Источник комплекта должен быть вам известен. Чужие префиксы, плагины и исполняемые файлы yabridge не копируются. Сканеры берутся из текущей установки Studio. Папка `DAW-Lab-Linux-67` рядом с `GPUI` сохраняет идентификатор каталога плагинов. Если комплект там уже есть, пропустите подготовку или проверьте его командой `python3 -B tools/release/linux/wine_kit.py --parent local/windows`. Самостоятельная сборка распространяемого Wine и проверка прав на его поставку остаются в плане.
+The first kit preparation command verifies Wine, DXVK, and VKD3D-Proton files against the checksums in a local manifest. Make sure you know where the kit came from. The script skips third-party prefixes, plugins, and yabridge executables. It takes the scanners from the current Studio installation. Keeping `DAW-Lab-Linux-67` next to `GPUI` preserves the plugin catalog identifier. If the kit is already there, skip preparation or verify it with `python3 -B tools/release/linux/wine_kit.py --parent local/windows`. Building a redistributable Wine package from source and checking redistribution rights remain planned work.
 
-После переноса запустите `python3 -B tools/release/linux/wine_kit.py --parent local/windows`. Установка сохраняет список файлов Wine, DXVK, VKD3D-Proton и двух сканеров с их библиотеками в `RUNTIME-SHA256SUMS`. Повторная проверка обнаруживает подмену содержимого, потерю и добавление файлов. Для прежних комплектов без этого списка скрипт сообщает об ограничении и проверяет только расположение и формат исполняемых файлов. Список предназначен для сравнения с собственной сборкой. Доверие к источнику комплекта проверяйте отдельно.
+After moving the installation, run `python3 -B tools/release/linux/wine_kit.py --parent local/windows`. The installer records Wine, DXVK, VKD3D-Proton, both scanners, and their libraries in `RUNTIME-SHA256SUMS`. Running the check again detects changed, missing, and added files. For older kits without this manifest, the script reports the limitation and checks only executable locations and formats. The manifest provides a baseline for comparison with your own build. Verify the source of the kit separately.
 
-После запуска откройте Windows VST в параметрах, выберите префикс, выполните поиск и активируйте каталог. Для установки через EXE выбирайте только доверенный файл. Сканирование с активацией загружает код плагинов. Перед открытием существующего префикса в другой версии Wine сделайте резервную копию. Поддержка конкретных коммерческих плагинов требует проверки.
+After startup, open Windows VST in **Параметры** (Settings), select a Wine prefix, choose **Найти всё** (Find all), then **Активировать профиль** (Activate profile) to activate the catalog. For EXE installation, select only a trusted file. Scanning with activation loads plugin code. Back up an existing prefix before opening it with a different version of Wine. Compatibility with individual commercial plugins needs testing.
 
-## Запуск
+## Running Radour
 
-Для живого режима нужны Wayland или X11, графический драйвер GPUI и активный JACK либо PipeWire с совместимостью JACK. Частота сервера должна совпадать с частотой сессии, в примерах 48 кГц. При выборочном подключении JACK через PipeWire можно использовать `pw-jack ./run.sh --gpui --cinema`. Выберите выход в матрице коммутации.
+Live mode requires Wayland or X11, a graphics driver compatible with GPUI, and a running JACK server or PipeWire with JACK support. The server sample rate must match the session rate, which is 48 kHz for the examples. To use PipeWire’s JACK support for this launch only, run `pw-jack ./run.sh --gpui --cinema`. Select an output in the routing matrix.
 
 ```bash
 ./run.sh --gpui --cinema
@@ -93,28 +95,28 @@ local/windows/GPUI/start.sh --ardour local/windows/GPUI/examples/Studio/Studio.a
 ./run.sh --gpui --version
 ```
 
-При нескольких сборках задайте `RADOUR_GPUI` полным путём к выбранной папке GPUI, в которой лежат `start.sh`, `bin` и `host`. Переменная действует на `--gpui`, `--video-export`, `--music-wav` и `--music-editor`. Для неполного комплекта запуск прервётся с диагностикой. Без этой переменной остаётся обычный поиск в `local/GPUI` и рядом с репозиторием. Путь к Studio по-прежнему задаётся отдельно через `PREFIX`.
+If you have several builds, set `RADOUR_GPUI` to the absolute path of the GPUI directory containing `start.sh`, `bin`, and `host`. This variable applies to `--gpui`, `--video-export`, `--music-wav`, and `--music-editor`. If the installation is incomplete, the launcher stops and explains what is missing. With the variable unset, it searches `local/GPUI` and the directory alongside the repository as usual. Set the Studio path separately with `PREFIX`.
 
-Запускайте примеры по отдельности. Для существующей сессии сначала сохраните резервную копию и закройте другие редакторы. Папку для новых копий создайте за пределами исходной сессии. Замените путь к файлу в примере.
+Run the examples one at a time. Before opening an existing session, back it up and close other editors. Create a directory for new copies outside the original session folder. Replace the session file path in this example.
 
 ```bash
 mkdir -p "$HOME/RadourSessions"
 ./run.sh --gpui --ardour "/путь/к/сессии.ardour" --live --out "$HOME/RadourSessions"
 ```
 
-[Руководство по редактору](lanes/gpui-workspaces.md) и [работа с музыкой](lanes/gpui-music.md) описывают горячие клавиши и ограничения.
+See the [editor guide](lanes/gpui-workspaces.md) and [music guide](lanes/gpui-music.md) for keyboard shortcuts and limitations.
 
-## Проверки и повторная сборка
+## Testing and rebuilding
 
-Проверка `--smoke` работает без дисплея и без подключения к оборудованию. Она проверяет версию, открытие копий Base и Music в libardour с бэкендом Dummy, сохранность исходного файла Base, состав Studio, загрузку инструментов и шин Music, запись WAV, каталог команд и импорт тестового видео в FilmCraft. Запись через физическое устройство, графические редакторы плагинов и длительные измерения задержек проверяются отдельно.
+The `--smoke` check runs without a display or a connection to audio hardware. It checks the version, opens copies of Base and Music in libardour with the Dummy backend, verifies that the original Base file is intact, checks the contents of Studio, and tests loading Music instruments and buses. It also checks WAV recording, the command catalog, and importing a test video into FilmCraft. Test physical audio recording, graphical plugin editors, and long-term latency separately.
 
-Полную проверку Rust запускайте из корня командой `bash tools/release/check.sh`. Для проверки графического сценария в изоляции дополнительно требуются Bubblewrap с разрешёнными пространствами имён пользователей, Xvfb, ImageMagick 7, XTest, Vulkan, D-Bus, PipeWire и WirePlumber. Если установлен системный Xvfb в `/usr/bin`, указывать его каталог не требуется.
+Run the full Rust checks from the repository root with `bash tools/release/check.sh`. The isolated GUI test also requires Bubblewrap with user namespaces enabled, Xvfb, ImageMagick 7, XTest, Vulkan, D-Bus, PipeWire, and WirePlumber. If the system Xvfb is in `/usr/bin`, you can omit its directory.
 
 ```bash
 python3 -B tools/lab/engine/test_cinema.py --gpui local/GPUI
 ```
 
-При повторной сборке назначьте новый каталог, чтобы сохранить старые рабочие копии. Следующий пример повторно использует **уже собранный** Waf и CLI в той же ревизии. Если изменились библиотеки, ABI или настройки Waf, уберите `--tree "$PWD"` и заново выполните полную сборку. Для принудительной настройки Waf можно задать `RECONFIGURE=1`.
+When rebuilding, use a new directory to preserve existing working copies. The following example reuses **previously built** Waf artifacts and CLI tools from the same revision. If the libraries, ABI, or Waf settings have changed, omit `--tree "$PWD"` and run a full build again. Set `RECONFIGURE=1` to force Waf to rerun configuration.
 
 ```bash
 tools/release/build-linux.sh --tree "$PWD" --output local/GPUI-next
@@ -122,4 +124,4 @@ tools/release/build-linux.sh --smoke --output local/GPUI-next
 local/GPUI-next/start.sh --ardour "$PWD/local/GPUI-next/examples/Studio/Studio.ardour" --live
 ```
 
-По умолчанию `--tree` ищет CLI в `TREE/local/Studio`. Для другого совместимого префикса укажите `--studio /путь/к/Studio`. Для независимых Git worktree задайте каждому отдельный `CARGO_TARGET_DIR` и дерево Waf. С полным кэшем Cargo можно установить `CARGO_NET_OFFLINE=true`. Если загрузка зависимостей при этом завершается ошибкой, сначала выполните `cargo fetch --manifest-path rust-daw/Cargo.toml --locked` с доступом к сети.
+By default, `--tree` looks for the CLI in `TREE/local/Studio`. For another compatible installation prefix, pass `--studio /путь/к/Studio`. Give each independent Git worktree its own `CARGO_TARGET_DIR` and Waf build tree. With a complete Cargo cache, you can set `CARGO_NET_OFFLINE=true`. If dependency resolution fails in offline mode, first run `cargo fetch --manifest-path rust-daw/Cargo.toml --locked` with network access.

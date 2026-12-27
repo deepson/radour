@@ -1,137 +1,139 @@
-# Выбор звука и каналов в Ctrl+I
+# Choosing audio streams and channels in Ctrl+I
 
-## MEDIA-03 · Как разделить запись по микрофонам
+**English** · [Русский](media-import.ru.md) <!-- languages -->
 
-Отметьте один или несколько файлов. В строке **Каналы** появится число каналов, а для разных файлов — диапазон. Проверка идёт в фоне. При обычной вставке из **Ctrl+I** дожидаться её не нужно. Чтобы разделить звук фильма, сначала выберите звуковую дорожку в том же окне.
+## MEDIA-03 · Split a recording by microphone
 
-| Режим | Клавиши | Результат |
+Select one or more files. The **Channels** (**Каналы**) row shows the channel count or a range if the files differ. The check runs in the background. You can proceed immediately with a standard **Ctrl+I** import. To split the audio from a video, first select its audio stream in the same dialog.
+
+| Mode | Keys | Result |
 | --- | --- | --- |
-| **Как в файле** | **0** | Исходная группа каналов. На шкале допускается моно или стерео, в источниках до 16 каналов на файл |
-| **Отдельные моно** | **C** или **С** в русской раскладке | По одному монофайлу на каждый канал. Назначение — новые дорожки или только источники |
-| **Только канал N** | **1**–**9**, затем **+** или **−** | Один и тот же номер из каждого отмеченного файла. Доступны также кнопки выбора номера |
+| **As recorded** (**Как в файле**) | **0** | Keeps channels together. The timeline accepts mono or stereo. The source list accepts up to 16 channels per file. |
+| **Separate mono files** (**Отдельные моно**) | **C** or **С** on a Russian keyboard | Creates one mono file per channel. Choose new tracks or the source list only. |
+| **Channel N only** (**Только канал N**) | **1**–**9**, then **+** or **−** | Takes the same channel number from each selected file. You can also use the channel selector buttons. |
 
-Нумерация начинается с единицы и соответствует порядку каналов в файле. Чтобы взять второй микрофон из трёхканальной записи, нажмите **2**. Чтобы вставить все три микрофона одновременно, нажмите **C**, выберите **Головка** и нажмите **Enter**. Получатся три синхронные дорожки. **Ctrl+Z** отменяет вставку целиком. Для одного канала доступны также последовательная вставка на выбранную дорожку и размещение по **метке BWF**.
+Channels are numbered from 1 in file order. Press **2** to take the second microphone from a three-channel recording. To insert all three microphones together, press **C**, choose **Playhead** (**Головка**) and press **Enter**. This creates three synchronized tracks. **Ctrl+Z** undoes the entire import. When taking one channel per file, you can also place the files end to end on the selected track or use their **BWF timestamps**.
 
-При смене набора файлов или звуковой дорожки фильма окно возвращает режим **Как в файле** и показывает подсказку. Если номер не существует в каком-либо файле, исправьте его прямо в окне. При выборе раздельного импорта на существующую дорожку назначение переключается на **Новые дорожки**. Для размещения по BWF каждый полученный канал наследует позицию своего исходника.
+Changing the file selection or the audio stream resets the mode to **As recorded** (**Как в файле**) and displays a hint. If any file lacks the selected channel, choose a different number in the dialog. If you select separate mono files while targeting an existing track, the destination switches to **New tracks** (**Новые дорожки**). With BWF placement, each channel inherits its source file’s position.
 
-### Как перенести группу BWF в выбранное место
+### Move a group of BWF files to a chosen position
 
-Если микрофоны писали одновременно и их часы были синхронизированы, интервалы между началами записей можно сохранить на новой позиции.
+If the microphones recorded together with synchronized clocks, you can preserve the intervals between recording start times when moving the group.
 
-1. Перетащите несколько аудиофайлов на нужное место шкалы. В окне импорта уже отмечены файлы и выбрана **Точка**. При сбросе на аудиодорожку проверьте её имя в строке назначения. При сбросе на свободное место появятся **Новые дорожки**. Один файл при перетаскивании на шкалу по-прежнему импортируется сразу.
-2. Если удобнее выбрать файлы из папки, вместо перетаскивания откройте **Ctrl+I** и отметьте файлы WAV/BWF или RF64. В этом окне по умолчанию выбран вариант **С начала**. Выберите **Головка**, чтобы поставить группу к позиции головки на момент открытия окна. При открытии через контекстное меню доступна точка щелчка.
-3. Нажмите **Shift+B** (**Shift+И**) или выберите **BWF от точки**. Самая ранняя запись начнётся в выбранном месте. Прочие записи сдвинутся вместе с ней. Стрелки ← и → меняют опорную точку. Повторное нажатие **Shift+B** выключает размещение по меткам.
-4. Проверьте число файлов и позиции первого и последнего начала в сэмплах сессии. Если все записи начинаются одновременно, показана одна позиция. **Enter** подтверждает сразу всю группу. **Esc** до подтверждения закрывает окно, **Ctrl+Z** после вставки отменяет всю группу.
+1. Drag several audio files to the desired position on the timeline. The import dialog opens with the files checked and **Drop point** (**Точка**) selected. If you dropped the files on an audio track, check its name in the destination row. Dropping them on empty space selects **New tracks** (**Новые дорожки**). A single file dropped on the timeline still imports immediately.
+2. To select files from a folder instead, press **Ctrl+I** and check the WAV/BWF or RF64 files. The default here is **Session start** (**С начала**). Choose **Playhead** (**Головка**) to use the playhead position from when you opened the dialog. Opening it from the context menu also lets you use the point where you clicked.
+3. Press **Shift+B** (**Shift+И**) or choose **BWF from point** (**BWF от точки**). The earliest recording starts at the chosen position. The other recordings move with it. Use ← and → to change the anchor. Press **Shift+B** again to turn off timestamp placement.
+4. Check the file count and the earliest and latest start positions in session samples. If all recordings start together, the dialog shows one position. **Enter** confirms the whole group. **Esc** closes the dialog before confirmation. **Ctrl+Z** undoes the entire group after import.
 
-Для возврата на исходные позиции служит **B** (**И**). В этом режиме каждая метка отсчитывается от нуля шкалы. Выбор **С начала** или **Головка** отключает абсолютное размещение. В режиме **Только источники** позиций на шкале нет. На одной дорожке дубли могут перекрываться. При разделении по микрофонам каждому каналу достанется время его исходника.
+Press **B** (**И**) to restore the original positions. This mode measures each timestamp from sample zero on the timeline. Choosing **Session start** (**С начала**) or **Playhead** (**Головка**) turns off absolute placement. **Sources only** (**Только источники**) does not place anything on the timeline. Takes on the same track can overlap. If you split a recording by microphone, every channel retains its source file’s start time.
 
-Например, у двух файлов с частотами 48 и 44,1 кГц метки равны 790 000 и 110 250. В сессии 48 кГц получатся такие позиции в порядке выбора файлов.
+For example, suppose the first file has a sample rate of 48 kHz and a timestamp of 790,000, and the second has a sample rate of 44.1 kHz and a timestamp of 110,250. In a 48 kHz session, the positions in selection order are as follows.
 
-| Режим | Первый файл | Второй файл |
+| Mode | First file | Second file |
 | --- | ---: | ---: |
-| **B** | 790 000 | 120 000 |
-| **Shift+B** от точки 24 000 | 694 000 | 24 000 |
+| **B** | 790,000 | 120,000 |
+| **Shift+B** from sample 24,000 | 694,000 | 24,000 |
 
-### Как проверить позиции дублей до вставки
+### Check take positions before importing
 
-- Для **Shift+B** программа сначала вычитает время самой ранней метки в исходных частотах, затем один раз округляет каждую разницу до сэмплов сессии. Половина сэмпла округляется вверх. Порядок файлов сохраняется. Отдельная метка `TimeReference` внутри производного WAV сохраняет исходное время записи в частоте этого WAV.
-- Начало каждого региона должно попадать между началом сессии и её концом плюс 24 часа включительно. Нулевая метка допустима. Если время самой записи слишком далеко от сессии, попробуйте **Shift+B**. Отсутствующие, неоднозначные и повреждённые метки требуют исправления или выключения режима BWF. Режим не определяет дату записи и переход через полночь.
-- Каждый файл может длиться до четырёх часов. После пересчёта требуется хотя бы один сэмпл. Последний занятый сэмпл должен лежать раньше 2⁴⁸. В режиме **Ardour** проверка округляет дробную длину вверх, при явном пересчёте в Rust учитывает точную округлённую длину будущего WAV.
-- Если не хватает места в пределах лимита 2 ГиБ, предпросмотр BWF сообщает об этом до копирования. В расчёт входят все временные копии и производные WAV с заголовками. Попробуйте выбрать один канал, уменьшить набор или вернуть **Ardour** клавишей **Q**. Свободное место на диске при этом не резервируется.
-- При ошибке метки окно остаётся открытым. Проверьте указанный файл или снимите с него отметку. При создании производных WAV требуется корректное чтение исходных метаданных даже при обычной вставке.
-- Перед отправкой движку программа повторно проверяет набор исходников и позиции во временных копиях, затем частоту, длину, число каналов и метку каждого результата. При расхождении вставка всей партии отменяется. Если файл изменился, отметьте его заново. Для управления через команды доступно [абсолютное размещение по BWF](control.md#разместить-дубли-по-метке-bwf).
+- With **Shift+B**, the importer calculates each offset from the earliest timestamp using the original sample rates. It then rounds each offset once to the nearest session sample. Half samples round up. File order stays the same. The `TimeReference` in each derived WAV retains the original recording time expressed at that WAV’s sample rate.
+- Each region must start between the session start and 24 hours after the session end, inclusive. Zero is a valid timestamp. If the original recording time falls too far outside the session, try **Shift+B**. For missing, ambiguous or damaged timestamps, correct the metadata or turn off BWF placement. The importer does not infer recording dates or detect midnight crossings.
+- Each file can be up to four hours long and must yield at least one sample after resampling. The last occupied sample must be below 2⁴⁸. In **Ardour** mode, the check rounds fractional lengths up. For explicit Rust resampling, it uses the exact rounded length of the resulting WAV.
+- The BWF preview warns you before copying if the batch would exceed 2 GiB. This limit includes all temporary copies and derived WAV files, including headers. Try selecting one channel, choosing fewer files or pressing **Q** to switch back to **Ardour**. The check does not reserve disk space.
+- If a timestamp is invalid, the dialog stays open. Check the named file or deselect it. Creating derived WAV files requires readable source metadata even for a standard import.
+- Before submitting the batch to the engine, the importer rechecks the source selection and the positions in the temporary copies. It then verifies the sample rate, length, channel count and timestamp of every output. Any mismatch cancels the entire import. If a file changed, select it again. The command interface supports [absolute BWF placement](control.md#placing-takes-by-bwf-timestamp).
 
-### Ограничения выбора каналов
+### Channel selection limits
 
-- Поддержаны [PCM](../../doc/lab/lanes/media-formats-03.md) в WAV/BWF, RF64, Wave64, AIFF/AIFC и CAF, на Unix также [FLAC](../../doc/lab/lanes/media-flac-03.md) 16/24 бит с известной длиной и 1–8 каналами. В Linux можно разобрать на каналы извлечённую звуковую дорожку видео. Для остальных поддерживаемых форматов выберите **Как в файле** клавишей **0** и режим частоты **Ardour** клавишей **Q**.
-- Канал можно выбрать в пределах 1–64 и фактической ширины каждого файла. На один импорт допускается до 16 выходных файлов. При разбиении общий размер временных исходников и производных WAV ограничен 2 ГиБ. Длительность одного файла ограничена четырьмя часами в движке.
-- [Обработка](../crates/desktop/src/ardour/live/import_audio/channels.rs) выдаёт одноканальные WAV Float32 без суммирования или нормализации, например `00-poly-ch01.wav` и `00-poly-ch02.wav`. При совпадении имён выберите разные имена исходников. При изменении частоты в режиме **Q** отсчёты и метка BWF переводятся в частоту сессии один раз. Остальные метаданные исходника в производные WAV не переносятся.
-- В Linux [предпросмотр](../crates/desktop/src/ardour/live/import_audio/channels/preview.rs) удерживает открытые дескрипторы исходников до окончания копирования. Проверяются порядок, размер, устройство и inode, время изменения данных и метаданных. Замена файла после просмотра останавливает вставку. Все подготовленные каналы передаются движку одной командой. В сессию импортируются копии. Внешние ссылки этот режим не создаёт.
+- Supported formats include [PCM](../../doc/lab/lanes/media-formats-03.md) in WAV/BWF, RF64, Wave64, AIFF/AIFC and CAF. Unix also supports 16-bit and 24-bit [FLAC](../../doc/lab/lanes/media-flac-03.md) with a known length and 1–8 channels. On Linux, you can split an audio stream extracted from a video. For other supported formats, press **0** for **As recorded** (**Как в файле**) and use **Q** to select **Ardour** for sample rate conversion.
+- Choose a channel from 1 to 64 that exists in every file. One import can produce up to 16 files. When splitting channels, temporary source copies and derived WAV files together must fit within 2 GiB. The engine limits each file to four hours.
+- [Channel processing](../crates/desktop/src/ardour/live/import_audio/channels.rs) creates mono Float32 WAV files such as `00-poly-ch01.wav` and `00-poly-ch02.wav` without summing or normalization. If names collide, give the source files distinct names. When **Q** selects resampling, the audio and BWF timestamp are converted to the session rate once. Other source metadata is omitted from derived WAV files.
+- On Linux, the [preview](../crates/desktop/src/ardour/live/import_audio/channels/preview.rs) keeps the source file descriptors open until copying finishes. It checks file order, size, device, inode, modification time and metadata change time. Replacing a file after preview cancels the import. The engine receives all prepared channels in one command. This mode imports copies into the session without linking to external files.
 
-### Если файл изменился между выбором и вставкой
+### If a file changes between selection and import
 
-Снимите отметку, проверьте исходник и выберите нужную версию заново. В Linux окно удерживает исходники после успешного просмотра PCM и FLAC даже при обычной вставке и в режиме **Q**. Для [MIDI](../crates/desktop/src/ardour/live/view/import_dialog/midi.rs) сохраняются открытые файлы, по которым вы уже видели сводку и которые оставили отмеченными. Повторный переход на такую строку использует готовую сводку. Изменение на месте или подмена файла одноимённой копией до окончания копирования останавливает всю вставку.
+Deselect the file, check the source and select the correct version again. On Linux, the dialog keeps PCM and FLAC sources open after a successful preview, including for standard imports and **Q** mode. For [MIDI](../crates/desktop/src/ardour/live/view/import_dialog/midi.rs), it keeps files open if you have viewed their summaries and left them checked. Returning to a row reuses its summary. An in-place edit or replacement with a copy of the same name before copying finishes cancels the entire import.
 
-При перетаскивании нескольких записей PCM или FLAC на шкалу окно ждёт проверки заголовков. Обычная вставка из **Ctrl+I** доступна сразу. Для файлов без готового просмотра проверка начинается при подготовке партии. [Перед копированием](../crates/desktop/src/ardour/live/import_audio/staging.rs) программа проверяет имена и суммарный размер всех исходников. При копировании сверяются исходные файлы и созданные копии, включая длину после записи. Снимок не блокирует запись другими приложениями. Для отмены закройте окно до подтверждения. После отправки задания в движок дождитесь результата.
+When you drop multiple PCM or FLAC recordings on the timeline, the dialog waits for header checks. Standard import through **Ctrl+I** is available immediately. For files without a completed preview, validation starts during batch preparation. [Before copying](../crates/desktop/src/ardour/live/import_audio/staging.rs), the importer checks all source names and their combined size. During copying, it verifies the originals and copies, including the final file lengths. These checks do not prevent other applications from writing to the files. To cancel, close the dialog before confirming. Once the engine receives the job, wait for the result.
 
-В партии допускаются непустые обычные файлы. Ограничение в 128 байт UTF-8 относится к имени вместе с расширением и к производным именам. Если к имени нельзя добавить номер канала, укоротите его до импорта. При обычном декодировании M4A, AAC и Opus ошибка FFmpeg останавливает всю партию. Перед вставкой программа проверяет непустой WAV Float32. Повреждение, которое декодер не распознал как ошибку, при такой проверке может остаться незамеченным.
+A batch can contain only nonempty regular files. The 128-byte UTF-8 limit applies to each filename including its extension, and to derived filenames. If there is no room to append the channel number, shorten the name before importing. During standard decoding of M4A, AAC and Opus, an FFmpeg error stops the entire batch. The importer checks for a nonempty Float32 WAV before insertion. Corruption that the decoder does not flag may go undetected.
 
-### Если не хватило места или файловых дескрипторов
+### If disk space or file descriptors run out
 
-Все производные WAV создаются в отдельной временной папке. Перед отправкой в движок программа завершает запись всех каналов, синхронизирует данные и повторно проверяет заголовки и длину файлов на тех же дескрипторах. При неполной записи, отказе файловой системы или ошибке декодирования в середине FLAC ни один из этих каналов не передаётся в плейлист. Устраните причину и повторите импорт.
+The importer writes all derived WAV files to a separate temporary directory. Before sending them to the engine, it finishes writing every channel, syncs the data to disk and rechecks file headers and lengths on the same descriptors. If a write is incomplete, the file system fails or decoding fails partway through a FLAC file, none of these channels reach the playlist. Resolve the issue and retry the import.
 
-Временная папка удаляется и при успешной вставке, и при обработанной ошибке. На Unix программа заранее оставляет два дескриптора для очистки. Если удалить папку всё же не удалось, сообщение указывает её имя. Проверьте результат вставки перед повтором. Ошибка очистки после успешной вставки не отменяет её. При аварийном завершении процесса или потере доступа к файловой системе временные файлы могут сохраниться.
+The importer removes the temporary directory after success or a handled error. On Unix, it reserves two file descriptors for cleanup. If removal still fails, the message identifies the directory. Check the import result before retrying. Cleanup failure after a successful import leaves the edit in place. Temporary files may remain if the process crashes or loses access to the file system.
 
-## MEDIA-02 · Как выбрать звук из видео в Ctrl+I
+## MEDIA-02 · Choose an audio stream from a video in Ctrl+I
 
-В рабочем редакторе GPUI под Linux можно вставить в сессию одну звуковую дорожку из **MKV, MP4, MOV, MKA или WebM**. Видео и субтитры в сессию при этом не добавляются.
+In the GPUI editor on Linux, you can import one audio stream from an **MKV, MP4, MOV, MKA or WebM** file. Video and subtitles stay out of the session.
 
-1. Установите головку в точку вставки. Если нужен существующий канал, выберите аудиодорожку в сессии.
-2. Нажмите **Ctrl+I**. Выберите один файл через **Обзор файлов…** или отметьте файл в списке папки `Import` рядом с сессией. Для отметки используйте щелчок или стрелки ↑ и ↓ с пробелом.
-3. Дождитесь появления кнопки **Звук 1/2 · A**. Числа показывают номер звуковой дорожки в списке и общее количество. Рядом указаны абсолютный индекс потока в контейнере, кодек, число каналов, частота, язык и название. Если видео занимает поток #0, первая звуковая дорожка может иметь индекс #1.
-4. Щёлкните **Звук** или нажмите **A** (Ф), чтобы перейти к следующей дорожке. **Shift+A** возвращает предыдущую. Переключение идёт по кругу. Сначала выбран поток с отметкой по умолчанию. Если такой отметки нет, выбран первый звуковой поток.
-5. **Tab** меняет назначение между новыми дорожками, выбранной аудиодорожкой и добавлением только в источники. Для вставки на шкалу выберите **Головка** или **С начала**. Стрелки ← и → переключают эти позиции. При импорте из контекстного меню доступна точка щелчка.
-6. Нажмите **Enter** или **Импортировать**. До подтверждения можно выйти через **Esc**. После успешной вставки действует **Ctrl+Z**.
+1. Move the playhead to the insertion point. To use an existing track, select the audio track in the session.
+2. Press **Ctrl+I**. Choose one file via **Browse files…** (**Обзор файлов…**) or check a file in the list from the `Import` folder next to the session. Click a file or use ↑ and ↓ followed by **Space**.
+3. Wait for the **Audio 1/2 · A** (**Звук 1/2 · A**) button. The numbers show the selected audio stream’s position in the list and the total number of audio streams. Beside it you’ll see the absolute stream index within the container, codec, channel count, sample rate, language and title. If video occupies stream #0, the first audio stream may be #1.
+4. Click **Audio** (**Звук**) or press **A** (**Ф**) to select the next stream. **Shift+A** goes back one. The list wraps in both directions. The stream marked as default is selected initially. If none is marked, the first audio stream is selected.
+5. **Tab** cycles between new tracks, the selected audio track and the source list only. For timeline placement, choose **Playhead** (**Головка**) or **Session start** (**С начала**). Press ← or → to switch positions. Opening the dialog from the context menu lets you use the point where you clicked.
+6. Press **Enter** or click **Import** (**Импортировать**). Press **Esc** to exit before confirmation. After a successful import, **Ctrl+Z** undoes it.
 
-### Размещение и формат
+### Placement and format
 
-При открытии окна через Ctrl+I начальным вариантом служит **С начала**. Выберите **Головка**, чтобы использовать позицию головки на момент открытия окна. Временная метка потока внутри фильма не сдвигает вставку. Например, если вторая звуковая дорожка начинается на 250 мс позже видео, при частоте сессии 48 кГц и позиции головки 120 000 первый декодированный кадр окажется на позиции 120 000. Дополнительные 12 000 кадров тишины не создаются.
+**Ctrl+I** defaults to **Session start** (**С начала**). Choose **Playhead** (**Головка**) to use the playhead position from when you opened the dialog. The stream’s timestamp within the movie does not shift the insertion point. For example, suppose the second audio stream starts 250 ms after the video. In a 48 kHz session with the playhead at sample 120,000, the first decoded frame lands at sample 120,000. The importer does not add 12,000 frames of silence.
 
-[Извлечение](../crates/audio/src/wave/streams.rs) создаёт во временной папке сессии проверенный WAV Float32 с исходными частотой и числом каналов, без нормализации, панорамирования и метки BWF. Пересчёт в частоту сессии при необходимости выполняет libardour. Время начала потока не заменяет BWF TimeReference. Клавиши **Q** и **B** остаются в [обычном режиме импорта](control.md#импорт-аудио-и-midi-в-рабочую-сессию).
+[Extraction](../crates/audio/src/wave/streams.rs) creates a verified Float32 WAV in the session’s temporary directory, preserving the original sample rate and channel count without normalization, panning or a BWF timestamp. If needed, libardour resamples the audio to the session rate. A stream start time cannot substitute for a BWF TimeReference. **Q** and **B** remain available in [standard import mode](control.md#importing-audio-and-midi-into-the-working-session).
 
-### Если вставка недоступна
+### If you can’t import
 
-- Для выбора звука отметьте ровно один контейнер. При выборе вместе с другими файлами снимите лишние отметки. Во время проверки и при ошибке чтения Enter оставляет окно открытым.
-- Для неподдерживаемого кодека выберите другую дорожку. Автоматического перехода на первый поток после ошибки нет.
-- Если файл изменился, откройте его заново. При подтверждении [рабочий поток](../crates/desktop/src/ardour/live/import_audio/streams.rs) проверяет путь, устройство и inode, размер, время изменения данных и метаданных. Во время выбора удерживается дескриптор исходного объекта. При извлечении список потоков читается заново, затем индекс и свойства извлечённой дорожки сверяются с выбором в окне. Исходник не блокируется от записи другими программами.
-- Используйте обычный локальный файл до 16 ГиБ. Символические ссылки в пути, плейлисты, внешние дорожки и сетевые источники не принимаются. Для MP4 и MOV требуется начальная сигнатура `ftyp`. Ограничение для извлечённого WAV составляет 2 ГиБ. На диске нужно место под декодированные отсчёты, временный WAV и копию для сессии.
-- Требуются Linux с `openat2` и `/proc/self/fd`, установленные `/usr/bin/ffmpeg` и `/usr/bin/ffprobe` с входным протоколом `fd` и декодером выбранной дорожки. Проверенная версия обеих программ — **9.0.2**. Проверьте раздел Input в выводе `ffmpeg -hide_banner -protocols` и `ffprobe -hide_banner -protocols`. При отсутствии `fd` обхода через открытие исходного пути нет. Подробные [условия и измерения](../../doc/lab/lanes/media-streams-03.md).
+- Select exactly one container to choose an audio stream. Deselect any other files. While the probe is running or after a read error, pressing **Enter** leaves the dialog open.
+- If the codec is unsupported, select another stream. An error never triggers an automatic fallback to the first stream.
+- If the file changed, reopen it. On confirmation, the [worker](../crates/desktop/src/ardour/live/import_audio/streams.rs) checks the path, device, inode, size, modification time and metadata change time. It keeps a descriptor for the original file open while you choose. During extraction it reads the stream list again, then checks the extracted stream’s index and properties against your selection. Other programs can still write to the source file.
+- Use a regular local file up to 16 GiB. Paths containing symbolic links, playlists, external tracks and network sources are unsupported. MP4 and MOV files must start with the `ftyp` signature. The extracted WAV is limited to 2 GiB. Allow disk space for the decoded samples, the temporary WAV and the session copy.
+- You need Linux with `openat2` and `/proc/self/fd`, plus `/usr/bin/ffmpeg` and `/usr/bin/ffprobe` with the `fd` input protocol and a decoder for the selected stream. Both programs were tested at version **9.0.2**. Check the Input section of `ffmpeg -hide_banner -protocols` and `ffprobe -hide_banner -protocols`. If `fd` is unavailable, the importer will not fall back to opening the source by path. See the [requirements and measurements](../../doc/lab/lanes/media-streams-03.md).
 
-### Извлечение из терминала
+### Extract audio from the terminal
 
-Сначала посмотрите доступные звуковые потоки и их поле `index`. Если у нужного дубля индекс 2, сохраните его в новый файл следующей парой команд.
+First list the available audio streams and check the `index` field. If the take you want has index 2, the second command saves it to a new file.
 
 ```bash
 ./run.sh --gpui --audio-streams "episode.mkv"
 ./run.sh --gpui --extract-stream "episode.mkv" 2 --out dialogue.wav
 ```
 
-Номер относится ко всему контейнеру, включая дорожки видео и субтитров. Для другого файла проверьте его заново. Исходный контейнер и сессия сохраняются, существующий файл назначения не заменяется.
+The index covers the entire container, including video and subtitle streams. Check it again for each file. These commands leave the source container and session unchanged and never overwrite an existing destination file.
 
-## Состояние и проверка
+## Status and verification
 
-[Окно](../crates/desktop/src/ardour/live/view/import_dialog/audio.rs) запрашивает сведения в фоне. Для видеоконтейнеров, заголовков аудиофайлов и сводок MIDI одновременно выполняется [по одной проверке каждого вида](../crates/desktop/src/ardour/live/view/import_dialog/jobs.rs). При быстром переключении сохраняется последний ожидающий выбор. При закрытии окна ожидающая задача отменяется. Уже запущенный запрос ffprobe может продолжаться до окончания проверки или тайм-аута 30 секунд. Ответы после замены набора файлов или закрытия окна отбрасываются. Выбор звукового потока выполняется локально в Ctrl+I. Для перетаскивания на дорожку и команд MCP/Lua этот выбор не применяется.
+The [dialog](../crates/desktop/src/ardour/live/view/import_dialog/audio.rs) requests information in the background. The [job queue](../crates/desktop/src/ardour/live/view/import_dialog/jobs.rs) runs at most one check of each kind at a time for video containers, audio file headers and MIDI summaries. If you switch quickly, only the most recent pending selection is kept. Closing the dialog cancels the pending task. An ffprobe request already in progress may run until it finishes or reaches the 30-second timeout. The dialog discards replies after you replace the selection or close the window. Audio stream selection is local to **Ctrl+I**. It does not apply to files dropped on a track or to MCP/Lua commands.
 
-В `import_dialog` поле `channel_mode` принимает `native`, `split` или `mono`. Поле `channel` содержит номер от единицы при выборе одного канала. Иначе оно равно `null`. При отказе причина доступна в `channel_error`. Для PCM и FLAC состояние `channel_probe.state` проходит через `loading` до `ready` либо `error`. В `ready` поля `min`, `max` и `total` показывают минимальное, максимальное и суммарное число каналов. Для видео ширина доступна в `stream.channels`.
+In `import_dialog`, `channel_mode` can be `native`, `split` or `mono`. For a single channel, `channel` contains its one-based number. Otherwise it is `null`. If the selection is invalid, `channel_error` gives the reason. For PCM and FLAC, `channel_probe.state` goes from `loading` to `ready` or `error`. In `ready`, `min`, `max` and `total` give the minimum, maximum and combined channel counts. For video, see `stream.channels`.
 
-[Предпросмотр BWF](../crates/desktop/src/ardour/live/view/import_dialog/bwf.rs) заполняет `import_dialog.bwf_preview` только при активном размещении по меткам. В остальных режимах поле равно `null`. При `state=loading` проверка ещё идёт, при `state=error` в `error` указан отказ. В состоянии `ready` поля `count` и `positions` относятся к исходным файлам в порядке списка до разделения каналов. Поля `first` и `last` содержат минимум и максимум позиций. В примере выше `positions=[790000,120000]`, `first=120000`, `last=790000`.
+The [BWF preview](../crates/desktop/src/ardour/live/view/import_dialog/bwf.rs) populates `import_dialog.bwf_preview` only when timestamp placement is active. Otherwise the field is `null`. A value of `state=loading` means the check is still running. With `state=error`, the `error` field gives the reason. In `ready`, `count` and `positions` describe the source files in list order before splitting channels. The `first` and `last` fields give the minimum and maximum start positions. For the absolute placement example above, `positions=[790000,120000]`, `first=120000` and `last=790000`.
 
-[Проверки размещения](../crates/desktop/src/ardour/live/view/import_dialog/audio/tests/bwf.rs) охватывают нулевую и 64-битную метки, округление на половине сэмпла, сохранение выбора при ошибке, повторный `bext`, границы допустимых позиций и смену отметок во время проверки.
+[Placement tests](../crates/desktop/src/ardour/live/view/import_dialog/audio/tests/bwf.rs) cover zero and 64-bit timestamps, half-sample rounding, retaining the selection after an error, duplicate `bext` chunks, position limits and changes to the selection during a check.
 
-[Тесты каналов](../crates/desktop/src/ardour/live/import_audio/channels/tests.rs) проверяют нулевой и 64-битный BWF TimeReference, точность Float32, преобразование 44,1 → 48 кГц, FLAC 16 и 24 бит, проверку всей партии до создания WAV, коллизии имён и замену файла при копировании. Для генерации FLAC используется локальная программа `flac`.
+[Channel tests](../crates/desktop/src/ardour/live/import_audio/channels/tests.rs) cover zero and 64-bit BWF TimeReference values, Float32 precision, 44.1 → 48 kHz conversion, 16-bit and 24-bit FLAC, validation of the whole batch before WAV creation, name collisions and file replacement during copying. The tests use the local `flac` program to generate FLAC files.
 
-[Проверки подготовки](../crates/desktop/src/ardour/live/import_audio/staging/tests.rs) охватывают пустой и отсутствующий файл в конце партии, конфликт имён, лимит 2 ГиБ на разреженном объекте, длинный путь и имя на границе 128 байт, замену без изменения размера и времени модификации, отказ от передачи уже разделённых каналов. [Проверки очереди](../crates/desktop/src/ardour/live/view/import_dialog/audio/tests/jobs.rs) моделируют 4096 смен выбора, отмену системного окна и повторные переходы по 16 отмеченным MIDI.
+[Staging tests](../crates/desktop/src/ardour/live/import_audio/staging/tests.rs) cover an empty or missing file at the end of a batch, name conflicts, the 2 GiB limit using a sparse file, a long path, a filename at the 128-byte limit, file replacement with unchanged size and modification time, and cancellation before submitting channels that have already been split. [Queue tests](../crates/desktop/src/ardour/live/view/import_dialog/audio/tests/jobs.rs) simulate 4,096 selection changes, cancellation of the system file picker and repeated navigation through 16 checked MIDI files.
 
-[Проверка сжатого аудио](../crates/desktop/src/ardour/live/import_audio.rs) повреждает один AAC-пакет в синтетическом M4A. В локальном сравнении FFmpeg 9.0.2 по умолчанию вернул код 0 и 10 001 кадр вместо 11 025. С `-xerror` программа вернула код 183. Тест проверяет отказ партии независимо от конкретного ненулевого кода.
+The [compressed audio test](../crates/desktop/src/ardour/live/import_audio.rs) corrupts one AAC packet in a synthetic M4A file. In a local comparison, FFmpeg 9.0.2 with default settings returned exit code 0 and 10,001 frames instead of 11,025. With `-xerror` it returned exit code 183. The test checks that the batch fails regardless of the exact nonzero exit code.
 
-[Проверки отказов](../crates/desktop/src/ardour/live/import_audio/channels/tests/failures.rs) воспроизводят короткую запись и отказ из-за нехватки места на последнем из 16 каналов, повторный импорт после ошибки и повреждение середины трёхканального FLAC. При наличии `/usr/bin/prlimit` в Linux проверяется исчерпание файловых дескрипторов. Ограничение в 64 дескриптора действует только в отдельном дочернем процессе теста.
+[Failure tests](../crates/desktop/src/ardour/live/import_audio/channels/tests/failures.rs) simulate a short write and a disk-full error on the last of 16 channels, retrying after an error, and corruption in the middle of a three-channel FLAC file. On Linux with `/usr/bin/prlimit`, the tests also check file descriptor exhaustion. The 64-descriptor limit applies only to a separate child process in the test.
 
-В состоянии окна `import_dialog.stream` равно `null` для обычного импорта. При выборе контейнера поле `state` принимает одно из значений ниже.
+For standard imports, `import_dialog.stream` is `null`. When you select a container, the `state` field takes one of the following values.
 
-| Значение | Что показывает окно |
+| Value | What the dialog shows |
 | --- | --- |
-| `loading` | Идёт проверка дорожек |
-| `multiple` | Контейнер отмечен вместе с другими файлами |
-| `error` | Проверка не удалась, причина в `error` |
-| `ready` | Выбран поток с абсолютным индексом `index`, всего дорожек `count`. При `supported=false` подтверждение недоступно |
+| `loading` | Checking audio streams |
+| `multiple` | The container is selected along with other files |
+| `error` | The check failed. See `error` for the reason. |
+| `ready` | The selected stream has absolute index `index`. There are `count` audio streams. Confirmation is disabled when `supported=false`. |
 
-В состоянии `ready` доступны `language`, `title`, `codec`, `rate`, `channels` и `start_frames` в кадрах исходного звука. Отсутствующие язык, название и время могут иметь значение `null`. Позиция вставки остаётся в `import_dialog.at` в отсчётах сессии.
+In `ready`, the dialog provides `language`, `title`, `codec`, `rate`, `channels` and `start_frames`. The start position is measured in frames at the original audio sample rate. Missing language, title and start time values can be `null`. The insertion point stays in `import_dialog.at` in session samples.
 
-[Проверки выбора](../crates/desktop/src/ardour/live/view/import_dialog/audio/tests.rs) используют синтетический `00-streams.mkv` с видео #0 и двумя монофоническими дорожками FLAC по 48 000 кадров при 48 кГц. Дорожка #1 «Голос» имеет язык `rus` и тон 441 Гц. Дорожка #2 «Voice» с языком `eng` и тоном 672 Гц начинается на 250 мс позже. Проверяются точная длина `00-streams-a2.wav`, выбор отличимого тона, отказ после замены исходника идентичной копией, изменение на месте и повторный выбор после ошибки.
+[Stream selection tests](../crates/desktop/src/ardour/live/view/import_dialog/audio/tests.rs) use a synthetic `00-streams.mkv` with video stream #0 and two mono FLAC streams of 48,000 frames each at 48 kHz. Stream #1, “Голос”, has language `rus` and a 441 Hz tone. Stream #2, “Voice”, has language `eng` and a 672 Hz tone and starts 250 ms later. The tests check the exact length of `00-streams-a2.wav`, selection of the correct tone, rejection after replacing the source with an identical copy, in-place changes and selecting again after an error.
 
-Внешняя проверка MKV запускается, когда обе программы перечисляют отдельную строку `fd` в разделе `Input`. На машине без этой возможности остаются проверки состояний диалога, списка файлов и отказа при ошибке. Опция `--nocapture` показывает сообщение о пропуске внешней проверки.
+The external MKV check runs when both programs list `fd` on its own line in the `Input` section. Machines without this capability still run the dialog state, file list and error handling tests. Pass `--nocapture` to see the message when the external check is skipped.
 
-Запуск из корня репозитория
+Run the tests from the repository root.
 
 ```sh
 rust-daw/dev.sh test --locked -p daw-lab -- --nocapture import_audio:: import_dialog::

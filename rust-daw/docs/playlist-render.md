@@ -1,10 +1,12 @@
-# WAV из сохранённого плейлиста
+# Render a saved playlist to WAV
 
-Чтобы послушать смонтированный голос без эффектов дорожки или проверить перенос проекта, можно выгрузить активный аудиоплейлист прямо из файла `.ardour`. Команды работают локально. Они не запускают libardour, графическое окно, JACK, скрипты или плагины сессии.
+**English** · [Русский](playlist-render.ru.md) <!-- languages -->
 
-## Пример
+To hear an edited voice track before track effects or check a project after moving it, render the active audio playlist directly from the `.ardour` file. These commands run locally. They do not start libardour, a graphical interface, JACK, or any of the session’s scripts or plugins.
 
-Запускайте из каталога установленного Radour с `run.sh`. Укажите свой путь к снимку и выберите ID из выведенного списка дорожек. Второй пример использует ID из учебной сессии Studio. Выходной файл должен быть новым.
+## Example
+
+Run these commands from the installed Radour directory containing `run.sh`. Supply the path to your snapshot and choose an ID from the track list. The second command uses a track ID from the Studio tutorial session. Choose a new output filename.
 
 ```sh
 session=local/GPUI/examples/Studio/Studio.ardour
@@ -13,19 +15,19 @@ session=local/GPUI/examples/Studio/Studio.ardour
 ./run.sh --gpui --render-playlist "$session" 213 --out phrase.wav --range 108000 172800
 ```
 
-В каталоге комплекта GPUI используйте `./start.sh` вместо `./run.sh --gpui`. При сборке только из Rust подходит `rust-daw/dev.sh run --locked --release -p daw-lab --bin daw-lab --` с теми же дальнейшими аргументами.
+From the GPUI bundle directory, use `./start.sh` in place of `./run.sh --gpui`. For a Rust-only build, use `rust-daw/dev.sh run --locked --release -p daw-lab --bin daw-lab --` followed by the same arguments.
 
-Список в формате JSON содержит частоту сессии `rate`, признак обнаруженных файлов восстановления `recovery` и массив `tracks`. В нём указаны ID и имя дорожки, число регионов и состояние заглушения дорожки. Имена могут совпадать. Используйте ID из той же версии проекта.
+The JSON listing includes the session sample rate (`rate`), a flag indicating whether recovery files were found (`recovery`), and a `tracks` array. Each entry gives the track ID, name, region count and mute state. Names can repeat. Use an ID from the same version of the project.
 
-По умолчанию сохраняется отрезок от нуля до правой границы последнего региона, включая возможную тишину в начале и заглушённые регионы. В `--range` укажите начальный отсчёт и первый исключённый отсчёт в сессии. В примере при 48 кГц это 2,25–3,60 с, ровно 64 800 кадров аудио. Вне регионов записывается тишина. Индекс ноль в новом WAV соответствует началу выбранного диапазона. Исходная частота и порядок каналов сохраняются. По умолчанию результат записывается в WAV float32 без нормализации, метки позиции BWF или ограничения пиков.
+By default, the render spans sample zero through the end of the last region, including any leading silence and the time occupied by muted regions. For `--range`, specify the first sample to include and the first sample to exclude, both in session samples. At 48 kHz, the example covers 2.25–3.60 seconds, exactly 64,800 audio frames. Gaps between regions and any time outside them render as silence. Sample zero in the new WAV corresponds to the start of the selected range. The render preserves the original sample rate and channel order. The default output is a float32 WAV without normalization, a BWF timestamp or peak limiting.
 
-Команда читает сохранённые значения. Отдельно проверяйте, есть ли несохранённые изменения в редакторе. Используйте завершённую локальную копию с неизменными медиа и без открытой записи. При наличии `.pending` или `.reclog` сначала завершите восстановление в копии. Временный файл создаётся рядом с результатом. Перед публикацией WAV программа сверяет текст и путь снимка, повторно ищет признаки незавершённой записи и проверяет каждый использованный источник. Под Linux проверка включает устройство, inode, размер, время изменения содержимого и метаданных. Замена файла даже с прежним размером и временем правки приведёт к отказу. Проверка не блокирует другие приложения и не заменяет снимок файловой системы. Если процесс меняет данные после последней проверки, экспорт этого уже не обнаружит.
+The command reads saved values. Check the editor for unsaved changes. Use a complete local copy with stable media and no recording in progress. If you find `.pending` or `.reclog`, finish recovery in the copy first. The renderer creates a temporary file next to the destination. Before making the WAV available, it rechecks the snapshot text and path, looks again for signs of an unfinished recording and verifies every source it used. On Linux, this includes the device, inode, size, content modification time and metadata change time. Replacing a file causes the render to fail even if the size and modification time stay the same. These checks do not lock out other applications or replace a file system snapshot. The renderer cannot detect changes made after its final check.
 
-## Выход дорожки после фейдера
+## Post-fader track output
 
-Команды `--render-strip` и `--analyze-strip` читают один сохранённый маршрут вплоть до его основных выходов. Они позволяют сравнить исходный монтаж со звуком после трима, полярности, фейдера, заглушения и панорамы. Для обеих операций нужны одинаковые границы диапазона. Мастер, другие дорожки и возвраты шин в этот сигнал не входят.
+The `--render-strip` and `--analyze-strip` commands follow one saved route through to its main outputs. Use them to compare the original edit with the sound after trim, polarity, fader gain, mute and panning. Use the same range boundaries for both operations. This signal excludes the master, other tracks and bus returns.
 
-В учебной сессии Base обе точки дают одинаковые два канала и примерно −10,59 LUFS-I. Это контрольный пример для проверки тракта с нейтральными настройками. Файл результата и профиль должны иметь новые имена.
+In the Base tutorial session, both measurement points give the same two channels and about −10.59 LUFS-I. Use this as a reference for a signal path with neutral settings. Choose new filenames for both the output and the profile.
 
 ~~~sh
 session=local/GPUI/examples/Base/Base.ardour
@@ -35,23 +37,23 @@ session=local/GPUI/examples/Base/Base.ardour
 ./run.sh --gpui --render-strip "$session" 213 --out after.wav --bwf --format s24
 ~~~
 
-Поле `point` в отчёте равно `playlist` до микшера и `strip` на выходе дорожки. Если для экспорта вы задаёте `--normalize`, анализ до выравнивания и контроль результата имеют разную громкость. Громкость оценивается по всем выходным каналам выбранной точки. Ключи формата, нормализации, BWF, профиля и границ действуют так же, как при работе до микшера.
+The report’s `point` field is `playlist` before the mixer and `strip` at the track output. If you render with `--normalize`, the initial analysis and the final verification will show different loudness readings. Loudness is measured across all output channels at the selected point. Format, normalization, BWF, profile and edge options work the same way as they do before the mixer.
 
-Работают сохранённые в формате Ardour 7003 обычные моно- и стереодорожки с чтением с диска до фейдера. Поддержаны штатная моно-панорама, баланс, стереопанорама с шириной и статический обход панорамы. Для трима и фейдера поддержан режим чтения Play в AudioTime. Для панорамы нужна согласованная группа Play. Пустая кривая в Play даёт штатное значение по умолчанию. Для трима и фейдера это 1, для панорамы 0,5 и для ширины 0.
+The commands support standard mono and stereo tracks saved in Ardour format 7003 with pre-fader disk playback. Supported panner modes include the stock mono panner, balance, stereo panning with width and static panner bypass. Trim and fader automation support Play mode in AudioTime. All panner automation lists must agree on Play mode. An empty curve in Play mode uses the stock default of 1 for trim and fader gain, 0.5 for pan position and 0 for width.
 
-Если в цепочке есть плагин, посыл, неизвестная коммутация или автоматизация, которую движок не может воспроизвести, команда прервётся с пояснением. Например, у Ники в Studio есть LV2. Для полного звука используйте экспорт из редактора. Чтобы услышать её регионы до микшера, явно используйте `--render-playlist`.
+If the signal path contains a plugin, a send, unrecognized routing or automation that the renderer cannot reproduce, the command stops and explains why. For example, the Nika track (**Ника**) in Studio uses LV2. To hear the full mix, export from the editor. To hear Nika’s regions before the mixer, use `--render-playlist` explicitly.
 
-Каждый диапазон начинается с новой позиции транспорта. Сглаживание уровня в этой точке начинается заново. Полный экспорт с последующей нарезкой и независимый экспорт короткой реплики могут поэтому отличаться. Штатный квант сравнения с Ardour составляет 4096 отсчётов. Даже в коротком последнем блоке движок сначала вычисляет всю кривую, затем берёт нужную часть.
+Each range starts with a fresh transport locate. Gain smoothing restarts at that point. A line rendered separately can therefore differ from the same line cut out of a full render. The standard block size for comparison with Ardour is 4,096 samples. Even for a short final block, the engine evaluates the entire curve for the block before taking the requested portion.
 
-### Что делать с ошибкой диапазона Curved
+### If a Curved value goes out of range
 
-В старом алгоритме Ardour многочлен для близких точек далеко от нуля может терять точность. Если вычисленное значение вышло за разрешённые границы, экспорт останавливается без публикации файла. Повторите анализ и экспорт с `--local-spline`. Ключ пересчитывает Curved на местных координатах между узлами автоматизации дорожки. Другие законы и огибающие отдельных регионов сохраняются. Результат с этим ключом может отличаться от Ardour, поэтому указывайте его в обеих командах. В отчёте он отмечен полем `local_spline`.
+Ardour’s older polynomial calculation can lose precision when automation points are close together but far from sample zero. If a calculated value falls outside the allowed range, the render stops without publishing an output file. Retry both analysis and rendering with `--local-spline`. This option evaluates Curved segments using local coordinates between track automation points. Other interpolation modes and individual region envelopes stay unchanged. The result can differ from Ardour’s, so specify the option in both commands. The report records it in `local_spline`.
 
-Подробности проверки и известные ограничения приведены в [протоколе сравнения с Ardour](../../doc/lab/lanes/strip-render.md).
+See the [Ardour comparison report](../../doc/lab/lanes/strip-render.md) for test details and known limitations.
 
-## Сумма на шине или мастере
+## Bus or master mix
 
-В выводе `--list-playlists` есть массив `buses`. Выберите `id` нужной шины. Поле `master` отмечает мастер. В учебной сессии Base его ID равен 26.
+The output of `--list-playlists` includes a `buses` array. Choose the `id` of the bus you want. The `master` field identifies the master bus. Its ID in the Base tutorial session is 26.
 
 ~~~sh
 session=local/GPUI/examples/Base/Base.ardour
@@ -59,95 +61,95 @@ session=local/GPUI/examples/Base/Base.ardour
 ./run.sh --gpui --render-mix "$session" 26 --out master.wav --range 5 72005 --bwf
 ~~~
 
-В отчёте анализа указаны `point=mix` и `bus`. Для рендера и анализа доступны те же параметры, что и у отдельной дорожки. При выборе промежуточной шины результат снимается с её основных выходов до следующего каскада. Конец по умолчанию определяется последней областью среди подключённых дорожек.
+The analysis report includes `point=mix` and `bus`. Rendering and analysis accept the same options as for a single track. When you select an intermediate bus, the signal comes from its main outputs before the next stage. The default end point is the end of the last region across all connected tracks.
 
-Учитываются сохранённые соединения основных аудиопортов, включая несколько источников на одном входе, разделение сигнала между шинами, каскады шин, моно и стерео. Уровень и панорама каждого маршрута обрабатываются один раз на блок, даже если его сигнал идёт по нескольким путям.
+The renderer follows saved main audio port connections. It supports multiple sources feeding one input, signals split across buses, cascaded buses, mono and stereo. It processes each route’s gain and panning once per block, even when the signal follows several paths.
 
-Используйте обычный экспорт в редакторе для цепочек с плагинами, посылами, внешними входами на шинах и компенсацией задержки. Отдельная ручка `mastervolume` должна быть в единичном положении, потому что её влияние зависит от профиля Ardour. Автоматизация обычного фейдера мастера поддержана. При неоднозначном соединении, цикле или неподдерживаемом процессоре в тракте команда возвращает ошибку, не создавая готовый файл.
+Use the editor’s regular export for signal paths involving plugins, sends, external bus inputs or latency compensation. The separate `mastervolume` control must be at unity because its effect depends on the Ardour profile. Automation of the regular master fader is supported. If the signal path contains an ambiguous connection, a cycle or an unsupported processor, the command reports an error and leaves no finished file.
 
-## Временная метка, разрядность и дизеринг
+## Timestamp, bit depth and dither
 
 ```sh
 ./run.sh --gpui --render-playlist "$session" 213 --out line.wav \
     --range 108000 172800 --format s24 --bwf --tpdf-seed 127
 ```
 
-- `--bwf` добавляет позицию первого отсчёта в поле `TimeReference`. В этом примере метка равна 108000 при 48 кГц. Нулевая метка тоже допустима. Позиция отсчитывается от нуля таймлайна. Смещение SMPTE и время суток здесь не прибавляются.
-- `--format f32` оставляет значения Float32, в том числе выше 0 dBFS. При `s16` и `s24` отсчёт по модулю выше единицы останавливает рендер без публикации файла. При округлении значений у границы диапазона итоговая строка сообщает число ограниченных отсчётов.
-- Для целочисленного выхода можно добавить треугольный дизеринг. Повторите значение `--tpdf-seed` для воспроизводимого результата. Без ключа шум не добавляется. При превышении вместимости RIFF автоматически выбирается RF64. [Проверки формата и ограничений](../../doc/lab/lanes/media-writer-03.md).
+- `--bwf` writes the first sample’s position to `TimeReference`. In this example the timestamp is 108000 at 48 kHz. Zero is also valid. Positions are measured from timeline zero, with no SMPTE offset or time of day added.
+- `--format f32` preserves Float32 values, including those above 0 dBFS. With `s16` or `s24`, a sample with an absolute value above unity stops the render before the file is published. The final status line reports how many samples were clamped when rounding values near the limits.
+- For integer output, you can add triangular dither. Reuse the same `--tpdf-seed` value for reproducible results. Omitting the option adds no noise. The renderer switches to RF64 automatically if the file exceeds RIFF capacity. See the [format and limit checks](../../doc/lab/lanes/media-writer-03.md).
 
-Для обмена с другими редакторами укажите `--container` и подходящее расширение.
+For interchange with other editors, specify `--container` and a matching extension.
 
-| Ключ | Выход | Ограничения |
+| Option | Output | Limits |
 | --- | --- | --- |
-| `wav` | `.wav` | По умолчанию. Поддерживает `--bwf` и RF64 |
-| `aiff` | `.aiff`, `.aif` при `s16` и `s24`, `.aifc` при `f32` | Полный размер ограничен контейнером, около 4 ГиБ |
-| `caf` | `.caf` | Только LPCM |
+| `wav` | `.wav` | Default. Supports `--bwf` and RF64 |
+| `aiff` | `.aiff` or `.aif` for `s16` and `s24`, `.aifc` for `f32` | Container limits the total size to about 4 GiB |
+| `caf` | `.caf` | LPCM only |
 | `w64` | `.w64` | Wave64 |
 
-Для этих контейнеров заголовок, длина и выравнивание сверяются перед публикацией. Ключ `--bwf` действует только с `wav`.
+For each container, the renderer checks the header, file length and alignment before making the file available. The `--bwf` option works only with `wav`.
 
-## Подготовить файлы для прослушивания
+## Prepare listening copies
 
-Сначала сохраните несжатый WAV. Для набора, включающего FLAC, выберите целочисленный звук. Например, чтобы получить четыре варианта одной дорожки в новой папке с проверкой длительности, выполните
+First save an uncompressed WAV. Choose integer PCM if the set will include FLAC. The following example creates four versions of one track in a new directory and checks their durations.
 
 ```sh
 ./run.sh --gpui --render-playlist "$session" 213 --out full-track.wav --format s24
 ./run.sh --gpui --encode-set full-track.wav --out preview --formats flac,opus,mp3,vorbis --quality high
 ```
 
-Можно передать готовый WAV из другого редактора. Команда работает в Linux с локальными `/usr/bin/ffmpeg` и `/usr/bin/ffprobe`, файловой системой с атомарным переименованием без замены, поддержкой `openat2` и доступом к `/proc/self/fd`. Выберите каталог, доступный только доверенным пользователям.
+You can also supply a WAV from another editor. This command runs on Linux and requires local copies of `/usr/bin/ffmpeg` and `/usr/bin/ffprobe`, a file system that supports atomic rename without replacement, `openat2` support and access to `/proc/self/fd`. Choose a directory accessible only to trusted users.
 
-- Входом служит один обычный RIFF WAV до 2 ГиБ, моно или стерео, 44,1 или 48 кГц, PCM16 либо PCM24. Для форматов с потерями подходит и Float32 в пределах от −1 до +1. Для архивного сохранения метки BWF оставьте исходный файл.
-- Перечисляйте нужные форматы через запятую без пробелов. Профили `compact`, `standard` (по умолчанию) и `high` определяют настройки кодеков. FLAC всегда проходит проверку декодированных отсчётов. Opus декодируется при 48 кГц.
-- В новой папке появятся выбранные файлы `render.flac`, `render.opus`, `render.mp3`, `render.ogg` и таблица `report.tsv`. Программа также печатает отчёт в JSON. При `directory_synced: false` папка уже создана, но подтверждения записи каталога на диск нет.
-- Папка с таким именем уже существует, отсутствует кодек или изменилась длина при декодировании короткой фразы — весь набор отклоняется. Для очень коротких фрагментов попробуйте один FLAC. [Условия проверки и результаты](../../doc/lab/lanes/media-delivery-03.md).
+- Supply one regular RIFF WAV file up to 2 GiB, mono or stereo, at 44.1 or 48 kHz, in PCM16 or PCM24. Lossy formats also accept Float32 in the range −1 to +1. Keep the original file to archive the BWF timestamp.
+- List the formats separated by commas without spaces. The `compact`, `standard` (default) and `high` profiles determine the codec settings. FLAC always undergoes a decoded sample check. Opus is decoded at 48 kHz.
+- The new directory contains your choice of `render.flac`, `render.opus`, `render.mp3` and `render.ogg`, plus `report.tsv`. The command also prints a JSON report. If you see `directory_synced: false`, the directory exists but the system has not confirmed that the directory entry reached disk.
+- The entire set is rejected if the directory already exists, a codec is unavailable or decoding changes the length of a short line. For very short clips, try FLAC alone. See the [validation criteria and results](../../doc/lab/lanes/media-delivery-03.md).
 
-## Два дубля в редакторе
+## Compare two takes in the editor
 
-Остановите транспорт, выделите два аудиорегиона с одинаковым числом каналов и откройте «Анализ громкости…». Можно также задать два раздельных диапазона. Переключайтесь между вкладками стрелками. После изменения усиления верните фокус окну отчёта и нажмите F5. До обновления сравнение скрыто.
+Stop the transport, select two audio regions with the same channel count and open **Loudness analysis…** (**Анализ громкости…**). You can also specify two separate ranges. Use the arrow keys to switch tabs. After changing the gain, return focus to the report window and press **F5**. The comparison stays hidden until you refresh it.
 
-Для коротких реплик, где у Ardour нет интегрального значения, комплектный хост проверяет тот же поток отсчётов измерителем Rust. Подпись «LUFS-I · Radour» отмечает этот случай. Для измерения нужно хотя бы одно полное окно 400 мс с достаточным уровнем. Короткий обрывок, пауза и реальный уровень 0 LUFS различаются. Штатные измерения Ardour остаются приоритетными.
+For short lines where Ardour provides no integrated reading, the bundled host checks the same sample stream with the Rust meter. The label **LUFS-I · Radour** identifies this case. Measurement requires at least one full 400 ms window at a sufficient level. The meter distinguishes a clip that is too short, a pause and an actual reading of 0 LUFS. Native Ardour measurements take precedence.
 
-В учебном проекте Studio первые два региона дорожки «Ника» длятся 1,1 и 2,7 с. До редактирования их значения округляются до −32,40 и −33,44 LUFS-I. Выравнивание для сравнения предлагает ослабить первый на 1,04 дБ. Громкость регионов в сессии от этого не меняется.
+In the Studio tutorial project, the first two regions on the Nika track (**Ника**) last 1.1 and 2.7 seconds. Before editing, their readings round to −32.40 and −33.44 LUFS-I. To match loudness for comparison, the report suggests lowering the first region by 1.04 dB. This leaves the regions’ levels in the session unchanged.
 
-## Выравнивание громкости
+## Loudness normalization
 
 ```sh
 ./run.sh --gpui --render-playlist "$session" 213 --out checked.wav --normalize -23 --ceiling -1
 ```
 
-Эта пара значений задаёт цель −23 LUFS-I и предел −1 dBTP только для данного примера. Для многоканального файла дополнительно укажите роли каналов через `--layout`. Программа выбирает **один коэффициент** на весь фрагмент. Динамика внутри фрагмента остаётся прежней. Если подъём к заданной цели приведёт к превышению пика, результат останется тише.
+For this example, the two values set a target of −23 LUFS-I and a ceiling of −1 dBTP. For a multichannel file, also specify the channel roles with `--layout`. The renderer applies **one gain factor** to the entire selection, preserving its internal dynamics. If reaching the target would exceed the peak ceiling, the result stays quieter.
 
-Команда возвращает JSON. В `normalization.plan` видны исходные измерения, цель и коэффициент. Поле `float_verification.outcome` сообщает, удалось ли попасть в цель с допуском 0,01 LU (`target_met`), ограничил ли уровень пик (`peak_limited`) или изменился набор окон, участвующих в расчёте громкости (`gate_limited`). В `encoded` указаны измерения повторно прочитанного файла, включая результат округления и дизеринга. Проверьте `encoded_target_met` и `encoded_headroom_db`. При превышении заданного пика, чрезмерной погрешности округления или отсутствии измеримой громкости выходной файл не публикуется. Поэтому очень тихие фрагменты лучше сначала проверять в Float32. Для интегральной громкости нужно хотя бы одно полное окно 400 мс.
+The command returns JSON. The `normalization.plan` field lists the original measurements, target and gain factor. The `float_verification.outcome` field tells you whether the result came within 0.01 LU of the target (`target_met`), the peak ceiling limited the level (`peak_limited`), or the set of windows included in the loudness measurement changed (`gate_limited`). The `encoded` section contains measurements taken after reopening the file, including the effects of rounding and dither. Check `encoded_target_met` and `encoded_headroom_db`. The renderer does not publish the output file if the result exceeds the peak ceiling, the rounding error is too large or loudness cannot be measured. For very quiet passages, try Float32 first. Integrated loudness requires at least one full 400 ms window.
 
-## Где начинается и заканчивается звук
+## Find where the audio starts and ends
 
-Добавьте `--edges` к анализу плейлиста. Программа предложит границы и оставит исходный материал и точки монтажа как есть.
+Add `--edges` to the playlist analysis command. It suggests boundaries and leaves the source material and edit points unchanged.
 
 ```sh
 ./run.sh --gpui --analyze-playlist "$session" 213 --range 108000 172800 --edges voice
 ./run.sh --gpui --analyze-playlist "$session" 213 --range 108000 172800 --edges voice --threshold-dbfs -76
 ```
 
-- `strict` находит первый и последний отсчёты, которые превышают −90 дБFS хотя бы в одном канале. Порог `-320` учитывает все ненулевые отсчёты.
-- `voice` по умолчанию использует −60 дБFS. Нужно суммарно 1 мс выше порога, промежутки до 3 мс допускаются. К обнаруженному сигналу добавляются до 20 мс имеющегося начала и до 250 мс имеющегося хвоста. Алгоритм может пропустить шёпот или принять несколько щелчков за речь. Слушайте оба края и при необходимости уменьшайте порог.
-- `edges.signal_range` и `edges.keep_range` содержат абсолютные границы для `--range` в отсчётах сессии, правая граница исключена. Вложенный `edges.report` даёт отсчёты относительно начала анализируемого участка и фактические настройки. `plan.tail_missing` показывает, сколько отсчётов хвоста не вошло. Если подтверждённого сигнала нет, обе пары границ и план пусты.
-- Внутренние паузы сохраняются. Уровни и профиль всегда относятся к целому запрошенному диапазону. [Проверка с AudioGrapher и тихими фрагментами](../../doc/lab/lanes/edges-03.md).
+- `strict` finds the first and last samples that exceed −90 dBFS in at least one channel. A threshold of `-320` includes every nonzero sample.
+- `voice` defaults to −60 dBFS. It requires a total of 1 ms above the threshold and allows gaps of up to 3 ms. It keeps up to 20 ms of available audio before the detected signal and up to 250 ms of available tail. It can miss a whisper or mistake several clicks for speech. Listen to both ends and lower the threshold if needed.
+- `edges.signal_range` and `edges.keep_range` give absolute boundaries for `--range` in session samples, with the end point excluded. The nested `edges.report` gives sample positions relative to the start of the analyzed range and the settings actually used. The `plan.tail_missing` field shows how many tail samples could not be included. If no signal is confirmed, both ranges and the plan are empty.
+- Internal pauses are preserved. Levels and the profile always cover the full requested range. See the [checks against AudioGrapher and quiet passages](../../doc/lab/lanes/edges-03.md).
 
-## Как найти скачок уровня
+## Locate a level jump
 
 ```sh
 ./run.sh --gpui --analyze-playlist "$session" 213 --range 108000 172800 --profile line.jsonl
 ```
 
-В stdout остаётся сводка JSON. Поле `profile` указывает число интервалов, общий пик и его положение. Нужен **новый** файл JSONL. Каждая строка охватывает 100 мс от начала выбранного диапазона. Последняя может быть короче (`partial`). Интервал `[start, end)` и `peak_frame` заданы в отсчётах сессии, номер канала `peak_channel` начинается с нуля. При равных пиках указывается первый отсчёт, затем первый канал.
+The JSON summary still goes to stdout. Its `profile` field gives the number of intervals, the overall peak and its position. Choose a **new** JSONL file. Each line covers a 100 ms interval measured from the start of the selected range. The last interval can be shorter (`partial`). The interval `[start, end)` and `peak_frame` use session samples. Channel numbering in `peak_channel` starts at zero. If peaks tie, the earliest sample wins, then the first channel.
 
-Для поиска перегруза отсортируйте интервалы по `sample_peak_dbfs`. Поле `full_scale_samples` считает отдельные отсчёты всех каналов с модулем от единицы. Оно показывает касание полной шкалы и превышение, без вывода об искажениях. Межсэмпловые пики проверяйте по `levels.true_peak_dbtp` в сводке. `momentary_lufs` и `short_term_lufs` относятся к окнам 400 мс и 3 с, которые заканчиваются на правой границе интервала. Значение `null` означает отсутствие измеримого уровня либо полного окна.
+To find overloads, sort the intervals by `sample_peak_dbfs`. The `full_scale_samples` field counts individual samples across all channels with an absolute value at or above unity. It shows where the signal reached or exceeded full scale. It does not establish whether distortion occurred. For intersample peaks, check `levels.true_peak_dbtp` in the summary. The `momentary_lufs` and `short_term_lufs` readings cover 400 ms and 3 s windows respectively, ending at the interval’s right boundary. A value of `null` means the level was unmeasurable or the window was incomplete.
 
-## Громкость и сравнение дублей
+## Measure loudness and compare takes
 
-Для выбора дорожки используйте `--list-playlists`. У каждой дорожки свой список регионов. Пример использует два фрагмента дорожки «Ника» в учебной сессии. Параметр `--fps` нужен для перевода разницы длительностей в видеокадры. Укажите частоту своего монтажа, например `60` или `24000/1001`.
+Use `--list-playlists` to choose a track. Each track has its own list of regions. The example uses two clips from the Nika track (**Ника**) in the tutorial session. The `--fps` option converts the duration difference to video frames. Supply the frame rate of your edit, such as `60` or `24000/1001`.
 
 ```sh
 session=local/GPUI/examples/Studio/Studio.ardour
@@ -157,21 +159,21 @@ session=local/GPUI/examples/Studio/Studio.ardour
 ./run.sh --gpui --compare-takes "$session" 801 802 --fps 60 --ceiling -1 --out pair.wav
 ```
 
-**Анализ** читает активный плейлист с учётом перекрытий. Возвращает измерения в JSON, включая LUFS-I, кратковременную и моментальную громкость, LRA, пиковый уровень и true peak. Для тишины и неполных окон возможен `null`. При числе каналов больше двух обязательно укажите роли в фактическом порядке, например `--layout F,F,F,LFE,S,S`. Здесь F обозначает фронтальный канал, S — окружающий, LFE — канал низкочастотных эффектов. Обычное моно учитывается один раз.
+**Analysis** reads the active playlist with overlaps and returns JSON measurements including LUFS-I, short-term and momentary loudness, LRA, sample peak and true peak. Silence and incomplete windows can yield `null`. For more than two channels, specify the roles in actual channel order, for example `--layout F,F,F,LFE,S,S`. F means front, S means surround and LFE means low-frequency effects. A standard mono signal counts once.
 
-**Сравнение** читает два региона по их ID отдельно друг от друга и от соседних регионов. Оно включает даже заглушённый дубль. Сохраняются исходные фейды, огибающая и усиление региона, а также полярность и длительность. Поддерживаются две записи одной ширины в моно или стерео. Выравнивание производится ослаблением по интегральной громкости. Необязательный `--ceiling` в диапазоне от −60 до 0 dBTP даёт дополнительное общее ослабление. Сжатие и растяжение времени не применяются.
+**Comparison** reads two regions by ID, each in isolation from the other and from neighboring regions. It includes muted takes. Each region retains its original fades, envelope, gain, polarity and duration. Both recordings must have the same channel count, either mono or stereo. The comparison matches integrated loudness by attenuation. The optional `--ceiling` setting, from −60 to 0 dBTP, can apply additional attenuation to both takes. No compression or time stretching is applied.
 
-- `plan.delta_samples`, `delta_ms` и `delta_video_frames` — разница B минус A. Значение +42 при 60 кадрах/с означает, что второй фрагмент на 700 мс длиннее. Это разница полных длительностей регионов, включая паузы.
-- `verification.residual_lu` — разница громкости B минус A **после** применения коэффициентов и повторного измерения. Она может остаться заметной, если часть сигнала при ослаблении вышла за порог измерителя. Проверяйте на слух. [Контрольные замеры](../../doc/lab/lanes/loudness-03.md).
-- Без `--out` вы получаете только отчёт. С `--out` в новый WAV последовательно пишутся A, пауза в полсекунды и B. `audition.start_b` — отсчёт начала B. Уровни измеряются отдельно. Если хотя бы на одном дубле нет измеримой интегральной громкости, команда завершается без создания WAV. Сохраните более длинный фрагмент или прослушайте исходники без выравнивания.
-- Для сравнения через одну цепочку можно импортировать полученный WAV на отдельную дорожку. При этом состояние компрессора или ревербератора может изменяться между фрагментами. Автоматического переключения дублей внутри одного живого канала здесь пока нет.
+- `plan.delta_samples`, `delta_ms` and `delta_video_frames` give the difference in duration, B minus A. A difference of +42 at 60 frames per second means the second clip is 700 ms longer. This compares the full region lengths, including pauses.
+- `verification.residual_lu` gives the loudness difference, B minus A, **after** applying the gain factors and measuring again. The difference may still be audible if attenuation pushed part of the signal below the meter’s gate. Check by ear. See the [reference measurements](../../doc/lab/lanes/loudness-03.md).
+- Without `--out`, the command returns only the report. With `--out`, it writes a new WAV containing A, half a second of silence, then B. The `audition.start_b` field gives the sample where B starts. Levels are measured separately. If either take lacks measurable integrated loudness, the command exits without creating a WAV. Save a longer clip or listen to the originals without loudness matching.
+- To compare both takes through the same processing chain, import the resulting WAV onto a separate track. A compressor or reverb may carry state from one clip to the next. Automatic switching between takes within a single live channel is not yet available here.
 
-## Что войдёт в звук
+## What the playlist render includes
 
-- Включены выбранные каналы исходников и их усиление, смещение внутри источника, знак и коэффициент региона, отключённые регионы, ручной порядок слоёв Ardour, прозрачность, фейды, их обратные кривые, огибающая региона.
-- Точка съёма находится до микшера. Мьют и соло дорожки, процессоры, фейдер, его автоматизация, панорама, мониторинг, посылы, шины и мастер здесь не применяются. Для сдачи итогового микса пользуйтесь экспортом рабочей сессии.
-- Версия 7003, локальные файлы в interchange, целые позиции границ аудиорегионов, шкала superclock с целым числом делений на отсчёт, WAV/BWF/RF64, AIFF/AIFC, CAF LPCM и Wave64 с [поддерживаемым PCM](../../doc/lab/lanes/media-formats-03.md). На Unix также доступны [локальные FLAC](../../doc/lab/lanes/media-flac-03.md) с известной длиной, 16 или 24 битами и 1–8 каналами. Ширина всех регионов должна совпадать. Каналы берутся из исходных регионов. При отсутствии явной формы фейда используется заводской вариант постоянной мощности на 64 отсчёта. Из пользовательского профиля Ardour настройки не импортируются.
-- Выбирайте плейлисты без эффектов регионов и составных источников. Внешние каталоги, нестандартные огибающие, неизвестные структуры регионов, некоторые старые варианты сериализации и слишком короткие регионы могут привести к отказу. Также действуют ограничения чтения модели сессии, в том числе для других дорожек. Размер XML ограничен 128 МиБ. Для снимков свыше 64 МиБ допускается до 2 097 152 символов `<` и 4 194 304 символов `=` с учётом комментариев и содержимого полей. Максимальная длина одного диапазона — 4 294 967 295 кадров аудио. Проверьте свободное место перед длинным рендером. Редактор оригинала доступен для остальных форматов.
-- Режим расчёта совместим с чтением Ardour блоками по 4096 отсчётов от указанного начала. Последний блок может быть короче. На огибающих результат отдельного диапазона может отличаться от вырезки из длинного WAV. См. [разбор и тесты](../../doc/lab/lanes/automation-vectors.md).
+- The render accounts for the selected source channels and their gain, the offset into each source, region polarity and gain, muted regions, Ardour’s manual layer order, transparency, fades and their inverse curves, and the region envelope.
+- The playlist signal comes from before the mixer. Track mute and solo, processors, the fader and its automation, panning, monitoring, sends, buses and the master do not affect it. For final mix delivery, export from the working session.
+- The renderer supports session format 7003, local files in interchange, audio region boundaries on whole samples and a superclock timebase with an integer number of ticks per sample. Supported containers are WAV/BWF/RF64, AIFF/AIFC, CAF LPCM and Wave64 with [supported PCM encodings](../../doc/lab/lanes/media-formats-03.md). Unix also supports [local FLAC files](../../doc/lab/lanes/media-flac-03.md) with a known length, 16 or 24 bits and 1–8 channels. All regions must have the same channel count. Channels come from the original regions. If no fade shape is specified, the renderer uses the factory default 64-sample constant-power fade. It does not import settings from the user’s Ardour profile.
+- Choose playlists without region effects or compound sources. External directories, nonstandard envelopes, unknown region structures, some older serialization formats and very short regions can cause the command to fail. Session model reader limits also apply, including those affecting other tracks. XML size is limited to 128 MiB. Snapshots over 64 MiB can contain up to 2,097,152 `<` characters and 4,194,304 `=` characters, including those in comments and field contents. The maximum length of a single range is 4,294,967,295 audio frames. Check free disk space before a long render. Use the original editor for other formats.
+- The calculation follows Ardour’s read pattern of 4,096-sample blocks starting at the requested position. The final block may be shorter. With envelopes, rendering a range separately can produce a different result from cutting the same range out of a longer WAV. See the [analysis and tests](../../doc/lab/lanes/automation-vectors.md).
 
-Это отдельная функция перехода на Rust. Полный рабочий микшер, запись и обработка плагинами по-прежнему используют движок Ardour.
+This standalone feature is part of the migration to Rust. The full mixer, recording and plugin processing still use the Ardour engine.

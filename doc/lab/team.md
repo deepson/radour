@@ -1,51 +1,53 @@
-# Параллельная работа над одной сборкой Radour
+# Working in parallel on a single Radour build
 
-Каждый исполнитель ведёт отдельную ветку в собственном Git worktree от одной ревизии. В начале цикла ведущий назначает одного владельца каждого общего файла, выбирает участки больших файлов для независимых изменений и записывает их в локальный план. Рабочие журналы лежат **вне Git** в общем каталоге под `local/` основной рабочей копии. Его абсолютный путь все исполнители получают через `S`. Каталоги `local/` у разных worktree не общие.
+**English** · [Русский](team.ru.md) <!-- languages -->
 
-## Как разделить работу
+Each contributor works on a separate branch in a dedicated Git worktree. All branches start from the same revision. At the start of each cycle, the lead assigns one owner to each shared file, identifies sections of large files that can be edited independently and records the assignments in a local plan. Keep work logs **outside Git** in a shared directory under `local/` in the main working copy. All contributors get its absolute path through `S`. Each worktree has its own `local/` directory.
 
-| Владелец | Область | Что передаёт для проверки |
+## Dividing the work
+
+| Owner | Scope | What to submit for verification |
 | --- | --- | --- |
-| capture | Интеграция, команды, общие диспетчеры, ABI, сборка | Проверенный клиент и журнал повторной приёмки |
-| takes | Запись и восстановление нескольких входов | PCM по каналам, границы, журнал сбоев |
-| media | Импорт, позиции и каналы, ошибки чтения | Сравнение исходников, отмена всей операции |
-| meters | Уровни, спектр, пики | Синтетические эталоны на границах блока |
-| wave | Волны и кеш | Знаковые минимумы и максимумы, RMS, затраты на повтор |
-| automation | Огибающие, границы, перемещение и фейды | Пары предпросмотра и применённой правки |
-| host | Плагины, мост, изоляция | Пропуски, ошибки экспорта, восстановление, задержки |
-| routing | Коммутация, инструменты и MIDI | События, повторное открытие, сопоставление с GTK |
-| cues | Разметка и кодировки субтитров | Байты исходников и изменённого фрагмента |
-| film | Временная сетка связанного монтажа | Точные номера кадров и исходных отсчётов |
-| review | Локальные замечания | Перенос, отказ при неоднозначности, история |
-| quality | Независимая приёмка готовой поставки | Проверка после обратного импорта и отказов |
+| capture | Integration, commands, shared dispatchers, ABI, build | Verified client and log of the acceptance test rerun |
+| takes | Recording and recovery across multiple inputs | Per-channel PCM, boundaries and failure log |
+| media | Import, positions, channels and read errors | Comparison with the sources and undo of the entire operation |
+| meters | Levels, spectrum and peaks | Synthetic reference values at block boundaries |
+| wave | Waveforms and caching | Signed minima and maxima, RMS and the cost of repeat requests |
+| automation | Envelopes, boundaries, moves and fades | Each preview paired with the applied edit |
+| host | Plugins, bridge and isolation | Dropouts, export errors, recovery and latency |
+| routing | Routing, instruments and MIDI | Events, session reopening and comparison with GTK |
+| cues | Subtitle markup and encodings | Bytes of the original files and the edited section |
+| film | Timing grid for a linked cut | Exact frame and source sample numbers |
+| review | Local review notes | Transfer, rejection of ambiguous matches and history |
+| quality | Independent acceptance testing of the finished package | Checks after reimport and after failures |
 
-Это пример распределения. При меньшем числе участников объединяйте соседние области и оставляйте независимый прогон установленного клиента. Не размножайте полную сборку ради каждой небольшой правки.
+This is one way to divide the work. With fewer contributors, combine related areas and keep an independent test run of the installed client. Avoid a separate full build for every small change.
 
-## Общие файлы
+## Shared files
 
-- `TEAM.md` задаёт роли, участки, сроки и условия остановки. Подтверждение, задача, результат и ограничения пишутся в `<роль>.md`.
-- `resources/<роль>.txt` отражает состояние последней операции со временем, именем сценария и ожидаемой нагрузкой. Ожидание тоже отмечается. Для перезаписи используйте временный файл рядом с целевым и атомарное переименование.
-- `contracts.md` хранит согласованные изменения интерфейсов, данных, ABI и границ ответственности. Адресные вопросы идут в `inbox/<роль>.md`. Добавляйте записи под общей краткой блокировкой `decisions.lock`. Освобождайте её до запуска теста.
-- `<роль>.ready` содержит единственный полный идентификатор передаваемого коммита. Обновляйте его атомарно после локальной проверки. Для кода UI отмечайте отдельно, что подтверждено только изолированным тестом. Ведущий проверяет принадлежность коммита оговорённой ветке, список затронутых файлов и только затем объединяет его с остальными.
-- `STATUS.md` — снимок состояния. Попадание коммита в ветку интеграции не означает, что он прошёл приёмку. Доказательство — журнал прогона с точной ревизией и оговорённым объёмом проверки.
-- При появлении `STOP` или `RELEASE` исполнители перестают брать новые задачи, безопасно завершают текущие и записывают результат. Заморозка версии и установка остаются у ведущего.
+- `TEAM.md` defines roles, areas of responsibility, deadlines and stop conditions. Record your acknowledgment, task, result and limitations in `<роль>.md`.
+- `resources/<роль>.txt` shows the status of the latest operation, including the time, scenario name and expected load. Record queue waits too. To replace the file, write a temporary file in the same directory and rename it atomically.
+- `contracts.md` records agreed changes to interfaces, data, the ABI and responsibilities. Put questions for a specific role in `inbox/<роль>.md`. Hold the shared `decisions.lock` briefly while appending entries. Release it before starting a test.
+- `<роль>.ready` contains only the full ID of the commit being handed over. Update it atomically after local verification. For UI code, specify which results have only been verified in isolated tests. Before merging, the lead checks that the commit belongs to the agreed branch and reviews the list of affected files.
+- `STATUS.md` gives a snapshot of progress. A commit on the integration branch still needs acceptance testing. The evidence is a test log that identifies the exact revision and the agreed scope of verification.
+- When `STOP` or `RELEASE` appears, contributors stop taking new tasks, finish the current work safely and record the results. The lead handles the release freeze and installation.
 
-Никогда не добавляйте в документацию и отчёты содержимое рабочих сессий пользователя, установщики, префиксы, идентификаторы диалогов или данные доступа.
+Never include the contents of user sessions, installers, prefixes, conversation IDs or credentials in documentation or reports.
 
-## Следующая задача
+## Next task
 
-В `NEXT.md` для каждой роли заранее назначайте основную задачу и одну резервную, с непересекающимися файлами и проверяемым результатом. После передачи первого SHA можно начинать резерв, пока ведущий проверяет интеграцию. Если резерв окончен или зависит от чужого изменения, укажите, что проверено и что мешает продолжать, в `inbox/capture.md`. Ведущий сверяет сообщения, состояние исполнителей и ветки после каждой сборки и по завершении работы исполнителя. Свободный слот компиляции сам по себе не означает, что разработчик закончил.
+In `NEXT.md`, assign each role a primary task and one backup task in advance. Keep file assignments separate and give each task a verifiable outcome. After handing over the first SHA, contributors can start the backup task while the lead checks integration. If the backup task is complete or depends on another contributor's change, record what you verified and any blockers in `inbox/capture.md`. The lead checks messages, contributor status and branches after each build and whenever a contributor finishes. A free compilation slot alone does not mean a contributor has finished.
 
-## Локальная очередь Linux
+## Local queue on Linux
 
-[Скрипт очереди](../../tools/lab/team-slot.sh) согласует нагрузку через `flock`, один каталог и общий файл `load.lock`. Для новой серии в ведущем терминале выполните
+The [queue script](../../tools/lab/team-slot.sh) coordinates resource use through `flock`, a single directory and a shared `load.lock` file. To start a new round, run the following in the lead's terminal.
 
 ```bash
 export RADOUR_TEAM_DIR="$(mktemp -d)"
 printf '%s\n' "$RADOUR_TEAM_DIR"
 ```
 
-У остальных участников укажите тот же абсолютный путь в `RADOUR_TEAM_DIR`. Запускайте команды из корня своего дерева. Например, три разных владельца могут выполнить
+All other contributors should set `RADOUR_TEAM_DIR` to the same absolute path. Run commands from the root of your own worktree. Here are example commands for three different owners.
 
 ```bash
 bash tools/lab/team-slot.sh media small wave-input rust-daw/dev.sh test --locked -p daw-lab-audio --test wave_input
@@ -53,24 +55,24 @@ bash tools/lab/team-slot.sh capture app general bash tools/release/check.sh
 bash tools/lab/team-slot.sh host rt cycle-clock bash tools/release/check.sh --quick
 ```
 
-Последняя команда иллюстрирует получение исключительного доступа на время прогона. Для настоящего замера подставьте команду теста JACK. При работе через очередь действуют следующие условия.
+The last command illustrates how to get exclusive access for the duration of a run. For an actual measurement, substitute the JACK test command. The following settings apply to jobs submitted through the queue.
 
-| Настройка | Значение по умолчанию | Назначение |
+| Setting | Default | Purpose |
 | --- | --- | --- |
-| `RADOUR_TEAM_SMALL` | 3 | Число одновременных малых задач по одному потоку |
-| `RADOUR_TEAM_JOBS` | 2 | Задания Cargo при одной общей сборке |
-| `RADOUR_TEAM_RAM_MIB`, `RADOUR_TEAM_DISK_MIB` | 5120, 25600 | Минимальный остаток памяти и места в каталоге очереди в МиБ перед стартом |
-| `RADOUR_TEAM_UNTIL` | 0 | Последний срок допуска новых задач по времени Unix, 0 отключает проверку |
-| `RADOUR_TEAM_TIMEOUT` | 600 | Ограничение уже запущенной команды в секундах, без ожидания в очереди |
+| `RADOUR_TEAM_SMALL` | 3 | Maximum number of concurrent single-threaded small tasks |
+| `RADOUR_TEAM_JOBS` | 2 | Cargo jobs for a single shared build |
+| `RADOUR_TEAM_RAM_MIB`, `RADOUR_TEAM_DISK_MIB` | 5120, 25600 | Minimum available RAM and free disk space on the volume holding the queue directory, in MiB, before a job can start |
+| `RADOUR_TEAM_UNTIL` | 0 | Deadline for admitting new jobs, in Unix time. Set to 0 to disable the check |
+| `RADOUR_TEAM_TIMEOUT` | 600 | Time limit in seconds for a running command, excluding time in the queue |
 
-Очередь задаёт `CARGO_NET_OFFLINE=true`. Заранее подготовьте зависимости. Значения ёмкости и сроки согласуйте для всех участников. Нагрузочный тест ждёт завершения текущих команд. Пока он ожидает общий ресурс, новым читателям закрывается вход. Команда из другой оболочки в обход очереди этому правилу не подчиняется.
+The queue sets `CARGO_NET_OFFLINE=true`. Prepare dependencies in advance. Agree on capacity limits and deadlines across the team. A load test waits for running commands to finish. While it waits for the shared resource, the queue blocks new readers. Commands run from another shell outside the queue bypass this rule.
 
-Код 75 означает, что роль занята. Код 76 выдаётся после срока или при наличии `STOP` либо `RELEASE` в общем каталоге. Они оставляют уже идущие операции в покое. Код 77 означает, что исчерпан резерв. Для запущенных команд сохраняется статус процесса, при истечении времени обычно 124. Историю ищите в `resources/history.log`, текущее состояние в `resources/<роль>.txt`. Метки должны быть короткими и не содержать личных данных. Проверить очередь на временных файлах можно командой `python3 -B tools/lab/test_team_slot.py`.
+Exit code 75 means the role is busy. Code 76 indicates that the deadline has passed or that `STOP` or `RELEASE` is present in the shared directory. These conditions leave running operations alone. Code 77 means the resource reserve is exhausted. For commands that start, the queue returns the process exit status, usually 124 on timeout. See `resources/history.log` for the history and `resources/<роль>.txt` for the current status. Keep labels short and free of personal data. To test the queue with temporary files, run `python3 -B tools/lab/test_team_slot.py`.
 
-## Нагрузка и приёмка
+## Resource use and acceptance testing
 
-На стенде с шестью ядрами, 12 потоками и 30 ГиБ памяти хватало трёх однопоточных малых проверок и единственной общей сборки GPUI с двумя заданиями Cargo. Для такой конфигурации оставляйте не менее 5 ГиБ доступной памяти и 25 ГиБ свободного диска, следите за задержками ввода-вывода и ростом целевых каталогов. Подбирайте лимиты заново на другой машине. Предпочтительны отдельные каталоги сборки и общие проверенные входные наборы только для чтения. При поддержке файловой системой используйте копирование с отложенным выделением блоков для больших кешей.
+On a test system with six cores, 12 threads and 30 GiB of RAM, three single-threaded small checks and one shared GPUI build with two Cargo jobs worked well. For this configuration, keep at least 5 GiB of RAM available and 25 GiB of disk space free. Monitor I/O latency and the size of build directories. Tune the limits for each machine. Prefer separate build directories and shared, verified, read-only test inputs. For large caches, use file system reflinks where supported.
 
-Работа с исходниками и чтение результатов не требуют очереди. Нагрузочные задачи используют общий файл `load.lock`. Компиляция и функциональные проверки получают совместную блокировку. Для сравнения сроков аудиообработки и непрерывности JACK необходима исключительная блокировка. Выход из процесса должен освобождать все занятые слоты. Делите длинные серии на отдельные измерения. До следующего измерения дайте пройти уже ожидающим проверкам. Не запускайте несколько сборок в одном Cargo target и не удерживайте блокировку ради отчёта.
+Editing source files and reading results do not require the queue. Resource-intensive jobs use the shared `load.lock` file. Compilation and functional checks take shared locks. Comparing audio processing times and checking JACK continuity require an exclusive lock. Process exit must release all occupied slots. Split long runs into individual measurements. Let queued checks run before the next measurement. Never run multiple builds in the same Cargo target directory or hold a lock while writing a report.
 
-Перед передачей ведущий проверяет конфликты, запускает [общий набор](../../tools/release/check.sh) и профильные тесты на точной ревизии интеграции. Заново собирает затронутые нативные библиотеки. Проверяет комплект в изолированном профиле, включая повторное открытие, сохранность данных и ошибочные операции. Для измерения производительности фиксирует размер блока, число каналов, частоту, бэкенд, загрузку и различия между виртуальным и аппаратным тестом.
+Before handoff, the lead checks for conflicts and runs the [full suite](../../tools/release/check.sh) and targeted tests on the exact integration revision. The lead rebuilds affected native libraries and checks the package in an isolated profile, including reopening sessions, verifying data integrity and testing invalid operations. For performance measurements, record the block size, channel count, sample rate, backend, system load and differences between virtual and hardware tests.

@@ -1,18 +1,20 @@
-# Проверка клиента Rust и GPUI
+# Verifying the Rust and GPUI client
 
-В нативном редакторе и экспериментальном окне используются разные звуковые движки. Приведённые здесь результаты получены на Linux x86-64 с Cargo.lock и синтетическими проектами. Их нельзя переносить на все плагины, устройства и системы.
+**English** · [Русский](verification.ru.md) <!-- languages -->
 
-- **Рабочее пространство форка.** 51 тест без ошибок. Прошли проверка форматирования и Clippy с предупреждениями как ошибками. Часть тестов относится к модулям, добавленным после первичного импорта 0.2.
-- **Перенос из Ardour.** Проверены [327 685 результатов фейдера](port.md) и [15 552 сравнения карт аудиоканалов и MIDI](pins.md) с исходным кодом C++. Карты ещё требуется подключить к реальному хосту в GPUI.
-- **План.** Проверены уникальность 272 сценариев, обязательность, покрытие 331 задачей и отсутствие циклов в графе зависимостей. Это проверка целостности списка работ.
-- **Автономная обработка.** Скрипт проверил реестр команд, запись PCM, склейку и обрезку видео, сохранение, повторное открытие и вывод MP4 с двумя вариантами звука. Подробности и ограничения приведены в [разделе видео](video.md).
-- **Границы прототипа.** Экспериментальная DAW работает со своим JSON, отдельным проектом FilmCraft и синтетическими примерами. В этом окне по-прежнему нет записи настоящей сессии через libardour, всех инструментов микшера или эквивалента хоста плагинов Ardour.
+The native editor and the experimental window use different audio engines. These results come from Linux x86-64 runs with Cargo.lock and synthetic projects. They do not generalize to all plugins, devices or systems.
 
-![Окно GPUI с примером](screens/editor.png)
+- **The fork’s workspace** passed 51 tests. Formatting checks and Clippy also passed with warnings treated as errors. Some tests cover modules added after the initial 0.2 import.
+- **Porting from Ardour** involved checking [327,685 fader results](port.md) and [15,552 audio and MIDI channel map comparisons](pins.md) against the original C++ code. The maps still need to be integrated with the actual host in GPUI.
+- **The roadmap check** verified that all 272 scenarios are unique, checked which are mandatory, confirmed coverage by 331 tasks and found no cycles in the dependency graph. This check covers the integrity of the task list.
+- A script checked **standalone processing**, covering the command registry, PCM recording, video splicing and trimming, saving, reopening and MP4 output with two audio options. See the [video section](video.md) for details and limitations.
+- **The experimental DAW** uses its own JSON format, a separate FilmCraft project and synthetic examples. The experimental window still lacks recording in a real libardour session, the full set of mixer tools and an equivalent of Ardour’s plugin host.
 
-![Тест нотного редактора](screens/piano.png)
+![GPUI window with an example project](screens/editor.png)
 
-Из каталога Rust можно повторить базовую проверку. Для проверки готовых программ в последней команде укажите путь к каталогу, где лежат daw-lab и daw-video. Для чистого Cargo по умолчанию это target/debug.
+![Piano roll test](screens/piano.png)
+
+Run the basic checks from the Rust directory. In the last command, specify the directory containing the built daw-lab and daw-video executables. With a default Cargo setup, this is target/debug.
 
 ```sh
 cargo fmt --all -- --check
