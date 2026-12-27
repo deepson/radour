@@ -62,16 +62,45 @@ impl Pipe {
 }
 type AudioMix = Option<(Pcm, u32, i16)>;
 type Reply = Result<(Value, Vec<u8>, String), String>;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct FrameRequest {
+    sample: u64,
+    rate: u32,
+    tick: Option<u64>,
+}
+
+impl FrameRequest {
+    fn moving_preview(self, target: Self) -> bool {
+        self.rate == target.rate && self.tick.is_none() && target.tick.is_none()
+    }
+
+    fn can_show(self, wanted: Option<Self>, settled: bool) -> bool {
+        wanted.is_some_and(|target| self == target || (!settled && self.moving_preview(target)))
+    }
+
+    fn coalesce(self, target: Self, fps: f64, settled: bool) -> bool {
+        // Nominal FPS limits work during motion only. A VFR source can
+        // change picture between two samples in the same nominal frame.
+        let index = |sample: u64| ((sample as f64 + 0.5) * fps / f64::from(self.rate)) as u64;
+        !settled && self.moving_preview(target) && index(self.sample) == index(target.sample)
+    }
+}
+
 pub struct Video {
     pub info: Value,
     pub img: Option<Arc<RenderImage>>,
     pub busy: bool,
     strip: Strip,
-    strip_edit: bool,
+    // Some for a submitted editor command, including saves. Its reply
+    // remains distinct from an invalidated monitor job with no target.
+    edit_changes_strip: Option<bool>,
     pub(crate) cuts: Vec<i64>,
     reader: Option<Reader>,
     slot: Option<Tile>,
-    last: Option<(u64, bool)>,
+    last: Option<FrameRequest>,
+    wanted: Option<FrameRequest>,
+    retried: bool,
     // Exact program tick requested by the local review panel. Keep separate
     // from the asynchronous timeline strip and ordinary playback requests.
     precise: Option<(u64, u64)>,
@@ -143,11 +172,13 @@ impl Video {
                 img: None,
                 busy: false,
                 strip: Strip::default(),
-                strip_edit: false,
+                edit_changes_strip: None,
                 cuts: Vec::new(),
                 reader: None,
                 slot: None,
                 last: None,
+                wanted: None,
+                retried: false,
                 precise: None,
                 displayed_tick: None,
                 failed: false,
@@ -166,8 +197,9 @@ impl Video {
         }
         let changes_strip = matches!(p["op"].as_str(), Some("split" | "trim" | "undo" | "redo"));
         self.busy = self.tx.send((p, mix)).is_ok();
-        self.strip_edit = self.busy && changes_strip;
+        self.edit_changes_strip = self.busy.then_some(changes_strip);
         self.last = None;
+        self.retried = false;
         "Видеомонтаж…".into()
     }
     pub fn live(path: &Path) -> media::Result<Self> {
@@ -190,6 +222,47 @@ impl Video {
     pub fn thumbnail_count(&self) -> usize {
         self.strip.count()
     }
+    fn clear_picture(&mut self, w: &mut Window) {
+        self.displayed_tick = None;
+        if let Some(old) = self.img.take() {
+            let _ = w.drop_image(old);
+        }
+    }
+
+    fn monitor_reply(&mut self, w: &mut Window, reply: Reply, settled: bool) -> Option<String> {
+        let sent = self.last?;
+        let current = self.wanted == self.last;
+        // Playback can use a lagging frame, but once the cursor is still
+        // only its own reply should replace the monitor texture.
+        if !sent.can_show(self.wanted, settled) || (!current && reply.is_err()) {
+            self.last = None;
+            return None;
+        }
+        let error = match reply {
+            Ok((value, bytes, _)) => {
+                let tick = value["ticks"].as_u64();
+                if sent.tick.is_none_or(|t| tick == Some(t))
+                    && let Some(image) = decode(&value, bytes)
+                {
+                    self.clear_picture(w);
+                    self.img = Some(image);
+                    self.displayed_tick = tick;
+                    self.retried = false;
+                    return None;
+                }
+                "Не удалось получить запрошенный кадр".to_owned()
+            }
+            Err(error) => error,
+        };
+        if current && self.retried {
+            self.clear_picture(w);
+            return Some(error);
+        }
+        self.last = None;
+        self.retried = current;
+        None
+    }
+
     pub fn poll(
         &mut self,
         w: &mut Window,
@@ -202,6 +275,26 @@ impl Video {
         if self.failed {
             return;
         }
+        let wanted = match self.precise.take() {
+            Some((sample, tick)) => Some(FrameRequest {
+                sample,
+                rate,
+                tick: Some(tick),
+            }),
+            None => visible.then_some(FrameRequest {
+                sample: pos,
+                rate,
+                tick: None,
+            }),
+        };
+        let settled = self.wanted == wanted;
+        if !settled {
+            self.wanted = wanted;
+            if self.retried && !self.busy {
+                self.last = None;
+            }
+            self.retried = false;
+        }
         let mut strip_error = None;
         let mut status = None;
         if self.busy {
@@ -209,12 +302,15 @@ impl Video {
                 Ok(result) => {
                     self.busy = false;
                     let slot = self.slot.take();
-                    let edited = std::mem::take(&mut self.strip_edit);
+                    let edited = self.edit_changes_strip.take();
                     match result {
+                        reply if slot.is_none() && edited.is_none() => {
+                            status = self.monitor_reply(w, reply, settled);
+                        }
                         Ok((value, bytes, msg)) if bytes.is_empty() && slot.is_none() => {
                             // Keep the last confirmed images on a rejected edit.
                             // The old read-only producer cannot serve a new revision.
-                            if edited {
+                            if edited == Some(true) {
                                 self.strip.reset();
                                 self.cuts.clear();
                                 self.reader = None;
@@ -223,18 +319,13 @@ impl Video {
                             status = Some(msg);
                         }
                         Ok((value, bytes, _)) => {
-                            let frame = decode(&value, bytes);
                             if let Some(tile) = slot {
+                                let frame = decode(&value, bytes);
                                 if frame.is_none() {
                                     strip_error =
                                         Some((tile, "Не удалось прочитать миниатюру".to_owned()));
                                 }
                                 self.strip.accept(tile, frame);
-                            } else if let Some(frame) = frame {
-                                self.displayed_tick = value["ticks"].as_u64();
-                                if let Some(old) = self.img.replace(frame) {
-                                    let _ = w.drop_image(old);
-                                }
                             }
                         }
                         Err(e) => {
@@ -250,29 +341,49 @@ impl Video {
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.failed = true;
                     self.busy = false;
+                    self.clear_picture(w);
                     *message = "Завершился процесс видео".into();
                     return;
                 }
                 _ => (),
             }
         }
-        let precise = self.precise.take();
-        if (visible || precise.is_some()) && !self.busy {
-            // Frame edges are stored at the nearest sample, not the next sample.
-            let index = ((pos as f64 + 0.5) * self.info["fps"].as_f64().unwrap_or(25.)
-                / rate as f64) as u64;
-            let (pos, key) = precise.map_or((pos, (index, false)), |(sample, ticks)| {
-                (sample, (ticks, true))
-            });
-            if self.last != Some(key) {
-                self.last = Some(key);
+        if self
+            .strip
+            .configure(rate, &self.cuts, || thumbnail_cuts(&self.info, rate))
+        {
+            self.last = None;
+            self.retried = false;
+            self.clear_picture(w);
+        }
+        let mut settling = false;
+        if !self.busy
+            && let Some(target) = wanted
+            && self.last != wanted
+        {
+            let fps = self.info["fps"].as_f64().unwrap_or(25.);
+            if self
+                .last
+                .is_some_and(|last| last.coalesce(target, fps, settled))
+            {
+                // One more paint is necessary even if this was the last
+                // mouse event. Keep the primary decoder free for it.
+                settling = true;
+            } else {
+                self.last = wanted;
                 self.busy = self
                     .tx
                     .send((
-                        json!({"op":"frame","width":800,"frame":pos,"rate":rate}),
+                        json!({"op":"frame","width":800,"frame":target.sample,"rate":rate}),
                         None,
                     ))
-                    .is_ok()
+                    .is_ok();
+                if !self.busy {
+                    self.failed = true;
+                    self.clear_picture(w);
+                    *message = "Завершился процесс видео".into();
+                    return;
+                }
             }
         }
         if let Some(reader) = &mut self.reader {
@@ -293,8 +404,6 @@ impl Video {
                 Err(mpsc::TryRecvError::Empty) => (),
             }
         }
-        self.strip
-            .configure(rate, &self.cuts, || thumbnail_cuts(&self.info, rate));
         if let Some((origin, length)) = ruler
             && let Some(tile) = self.strip.next(origin as i64, length as i64)
         {
@@ -306,7 +415,7 @@ impl Video {
                         w.request_animation_frame();
                     }
                 }
-            } else if !self.busy {
+            } else if !self.busy && !settling {
                 self.busy = self.tx.send((thumbnail(tile, rate), None)).is_ok();
                 if self.busy {
                     self.slot = Some(tile);
@@ -322,7 +431,7 @@ impl Video {
         {
             *message = error;
         }
-        if self.busy || self.reader.as_ref().is_some_and(|r| r.pending) {
+        if settling || self.busy || self.reader.as_ref().is_some_and(|r| r.pending) {
             w.request_animation_frame()
         }
     }
@@ -411,6 +520,48 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monitor_keeps_moving_but_honours_the_exact_mouse_release() {
+        let first = FrameRequest {
+            sample: 1,
+            rate: 48000,
+            tick: None,
+        };
+        let last = FrameRequest {
+            sample: 1517,
+            ..first
+        };
+        assert!(first.coalesce(last, 25., false));
+        assert!(first.can_show(Some(last), false));
+        assert!(!first.coalesce(last, 25., true));
+        assert!(!first.can_show(Some(last), true));
+        assert!(last.can_show(Some(last), true));
+        assert!(!last.can_show(None, false));
+    }
+
+    #[test]
+    fn monitor_never_borrows_a_preview_across_a_still_or_sample_rate_change() {
+        let first = FrameRequest {
+            sample: 100,
+            rate: 48000,
+            tick: None,
+        };
+        for other in [
+            FrameRequest {
+                rate: 44100,
+                ..first
+            },
+            FrameRequest {
+                tick: Some(0),
+                ..first
+            },
+        ] {
+            assert!(!first.coalesce(other, 25., false));
+            assert!(!first.can_show(Some(other), false));
+            assert!(!other.can_show(Some(first), false));
+        }
+    }
 
     #[test]
     fn standalone_previews_stop_at_overlaps_and_gaps_in_track_order() {

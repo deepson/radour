@@ -62,14 +62,14 @@ impl Strip {
     }
     // A linked document supplies sample-accurate cuts. Other documents
     // derive boundaries once per successful edit or sample-rate change.
-    pub fn configure(&mut self, rate: u32, cuts: &[i64], infer: impl FnOnce() -> Vec<i64>) {
+    pub fn configure(&mut self, rate: u32, cuts: &[i64], infer: impl FnOnce() -> Vec<i64>) -> bool {
         let inferred = cuts.is_empty();
         if self.rate == rate
             && self.inferred == inferred
             && !self.cuts.is_empty()
             && (inferred || self.cuts == cuts)
         {
-            return;
+            return false;
         }
         self.reset();
         self.rate = rate;
@@ -79,6 +79,7 @@ impl Strip {
         } else {
             self.cuts.extend_from_slice(cuts);
         }
+        true
     }
     pub fn images(self) -> impl Iterator<Item = Image> {
         self.discarded
