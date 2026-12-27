@@ -46,6 +46,8 @@ pub(super) struct Grid {
     group: usize,
     #[serde(skip)]
     origin: Option<Origin>,
+    #[serde(skip)]
+    selection_lost: bool,
 }
 impl Default for Grid {
     fn default() -> Self {
@@ -57,6 +59,7 @@ impl Default for Grid {
             column: 0,
             group: 0,
             origin: None,
+            selection_lost: false,
         }
     }
 }
@@ -327,7 +330,70 @@ fn page(index: usize, count: usize, visible: usize) -> std::ops::Range<usize> {
 fn step(index: usize, count: usize, by: isize) -> usize {
     index.saturating_add_signed(by).min(count.saturating_sub(1))
 }
+// Rows are positions in a transient JACK list. Keep the same endpoint
+// through a refresh, including when a new client sorts before it.
+fn follow_port(old: &[End<'_>], next: &[End<'_>], index: usize) -> Option<usize> {
+    let Some(wanted) = old.get(index) else {
+        return next.is_empty().then_some(0);
+    };
+    next.iter().position(|candidate| match (wanted, candidate) {
+        (End::External(a), End::External(b)) => a == b,
+        (End::Strip(a, x), End::Strip(b, y)) => a.id == b.id && x == y,
+        _ => false,
+    })
+}
+
+fn only_match<T: Copy>(values: &[T], matches: impl Fn(T) -> bool) -> Option<usize> {
+    let mut found = values
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|(_, v)| matches(*v));
+    let (index, _) = found.next()?;
+    found.next().is_none().then_some(index)
+}
+
 impl Grid {
+    pub(super) fn follow(&mut self, before: &State, after: &State) -> bool {
+        if self.selection_lost {
+            return false;
+        }
+        let old_rows = endpoints(before, self.sources, true, self.midi);
+        let old_cols = endpoints(before, self.targets, false, self.midi);
+        let rows = endpoints(after, self.sources, true, self.midi);
+        let cols = endpoints(after, self.targets, false, self.midi);
+        let mut row = follow_port(&old_rows, &rows, self.row);
+        let mut column = follow_port(&old_cols, &cols, self.column);
+        // A session opened with an empty JACK bank never had an active
+        // cell to lose. Focus only an unambiguous remembered assignment
+        // after refresh. The actual patch still requires an explicit click
+        // or Enter. Never inherit a vacated cell by position.
+        if old_rows.is_empty()
+            && !rows.is_empty()
+            && !self.sources.internal()
+            && let Some(&target) = column.and_then(|c| cols.get(c))
+        {
+            row = only_match(&rows, |a| remembered(a, target, self.midi));
+        }
+        if old_cols.is_empty()
+            && !cols.is_empty()
+            && !self.targets.internal()
+            && let Some(&source) = row.and_then(|r| rows.get(r))
+        {
+            column = only_match(&cols, |b| remembered(source, b, self.midi));
+        }
+        if row == Some(self.row) && column == Some(self.column) {
+            return false;
+        }
+        self.selection_lost = row.is_none() || column.is_none();
+        if self.selection_lost {
+            self.origin = None;
+        }
+        self.row = row.unwrap_or(0);
+        self.column = column.unwrap_or(0);
+        true
+    }
+
     pub(super) fn initial(midi: bool) -> Self {
         Self {
             midi,
@@ -340,6 +406,9 @@ impl Grid {
         rows: &[End<'_>],
         cols: &[End<'_>],
     ) -> Option<(String, patchbay::Side, u32)> {
+        if self.selection_lost {
+            return None;
+        }
         let (input, strip) = match (self.sources.internal(), self.targets.internal()) {
             (true, false) => (false, rows.get(self.row)?),
             (false, true) => (true, cols.get(self.column)?),
@@ -376,6 +445,11 @@ impl Grid {
         }
         info["sources_list"] = json!(rows.iter().map(|e| e.caption()).collect::<Vec<_>>());
         info["targets_list"] = json!(cols.iter().map(|e| e.caption()).collect::<Vec<_>>());
+        if self.selection_lost {
+            info["selection_lost"] = json!(true);
+            info["connected"] = Value::Null;
+            return info;
+        }
         if let (Some(a), Some(b)) = (rows.get(self.row), cols.get(self.column)) {
             info["connected"] = json!(connection(*a, *b, self.midi).map(|p| p.0));
             info["remembered"] = json!(remembered(*a, *b, self.midi));
@@ -422,6 +496,7 @@ impl Grid {
         if !self.sources.internal() || !self.targets.internal() {
             self.group = 0;
         }
+        self.selection_lost = false;
         self.row = 0;
         self.column = 0;
         self
@@ -457,6 +532,12 @@ impl Grid {
         let cols = endpoints(s, self.targets, false, self.midi);
         let (h, w) = self.size(v);
         let ctrl = k.modifiers.control || k.modifiers.platform;
+        if matches!(
+            k.key.as_str(),
+            "up" | "down" | "left" | "right" | "pageup" | "pagedown" | "home" | "end"
+        ) {
+            self.selection_lost = false;
+        }
         let action = match k.key.as_str() {
             "a" | "ф" | "m" | "ь" if k.modifiers.alt && k.modifiers.shift => {
                 let midi = matches!(k.key.as_str(), "m" | "ь");
@@ -501,7 +582,8 @@ impl Grid {
                 None
             }
             "enter" | "return" | "space"
-                if !v.waiting
+                if !self.selection_lost
+                    && !v.waiting
                     && (s.snap.session.transport.stopped || s.snap.session.transport.rolling)
                     && !s.snap.session.transport.record_enabled
                     && !s.snap.session.transport.exporting()
@@ -569,6 +651,7 @@ impl Grid {
         .enumerate()
         {
             let mut next = self;
+            next.selection_lost = false;
             if isrow {
                 next.row = step(self.row, rows.len(), d * h as isize)
             } else {
@@ -651,7 +734,7 @@ impl Grid {
                     .truncate()
                     .border_b_2()
                     .border_color(rgb(item.color(s)))
-                    .bg(if j == self.column {
+                    .bg(if !self.selection_lost && j == self.column {
                         dialog_style::selected(0x506273)
                     } else {
                         dialog_style::button(0x3e4043)
@@ -669,7 +752,7 @@ impl Grid {
                     .truncate()
                     .border_l_4()
                     .border_color(rgb(item.color(s)))
-                    .bg(if i == self.row {
+                    .bg(if !self.selection_lost && i == self.row {
                         dialog_style::selected(0x506273)
                     } else {
                         dialog_style::button(0x3e4043)
@@ -683,12 +766,13 @@ impl Grid {
                 let mut next = self;
                 next.row = i;
                 next.column = j;
-                let here = (i, j) == (self.row, self.column);
+                next.selection_lost = false;
+                let here = !self.selection_lost && (i, j) == (self.row, self.column);
                 let bg = if on {
                     dialog_style::connected(0x27483a)
                 } else if !allowed {
                     dialog_style::panel(0x303134)
-                } else if i == self.row || j == self.column {
+                } else if !self.selection_lost && (i == self.row || j == self.column) {
                     dialog_style::selected(0x384550)
                 } else {
                     dialog_style::entry(0x212326)
@@ -755,7 +839,9 @@ impl Grid {
             }
             body = body.child(row)
         }
-        let title = if let (Some(a), Some(b)) = (rows.get(self.row), cols.get(self.column)) {
+        let title = if self.selection_lost {
+            "Порт исчез. Выберите ячейку заново".into()
+        } else if let (Some(a), Some(b)) = (rows.get(self.row), cols.get(self.column)) {
             let suffix = if remembered(*a, *b, self.midi)
                 && matches!(connection(*a, *b, self.midi), Some((false, _)))
             {
@@ -782,6 +868,8 @@ impl Grid {
             } else {
                 "Остановите транспорт для изменения связей"
             }
+        } else if self.selection_lost {
+            "Выберите связь мышью или стрелками. Enter временно отключён"
         } else if self.origin.is_some() {
             "Alt + щелчок по новому входу в этой строке    ·    Esc закрывает матрицу без замены"
         } else if self.sources.internal() && self.targets.internal() {
@@ -824,6 +912,24 @@ mod tests {
         assert_eq!(unique_group(&wires, 0, 2), None);
         assert_eq!(unique_group(&wires, 1, 2), None);
     }
+    #[test]
+    fn jack_selection_follows_names_and_never_uses_a_replacement_at_the_same_index() {
+        use super::{End::External, follow_port};
+        let old = [External("one:A"), External("two:A")];
+        let inserted = [External("new:A"), External("one:A"), External("two:A")];
+        assert_eq!(follow_port(&old, &inserted, 1), Some(2));
+        assert_eq!(follow_port(&old, &inserted[..2], 1), None);
+        assert_eq!(follow_port(&old, &[], 0), None);
+    }
+
+    #[test]
+    fn empty_bank_only_focuses_a_single_saved_assignment() {
+        let ports = ["New:in", "Monitor:in", "Print:in"];
+        assert_eq!(super::only_match(&ports, |p| p == "Monitor:in"), Some(1));
+        assert_eq!(super::only_match(&ports, |p| p == "Gone:in"), None);
+        assert_eq!(super::only_match(&ports, |p| p.ends_with(":in")), None);
+    }
+
     #[test]
     fn bounded_edges_and_ports_disappearing() {
         assert_eq!(page(77, 0, 9), 0..0);

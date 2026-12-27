@@ -1090,6 +1090,12 @@ impl Live {
                     self.knobs
                         .trails
                         .update(&state.snap.session.transport, Some(&state));
+                    if let Some(mut grid) = self.connection_grid()
+                        && let Some(previous) = &self.state
+                        && grid.follow(previous, &state)
+                    {
+                        self.connections(Some(grid));
+                    }
                     self.state = Some(state);
                     if switched {
                         self.save_tracks();
