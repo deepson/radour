@@ -99,6 +99,34 @@ impl Shared {
 
 pub(super) type Sample = [u8; 4];
 
+// Production passes pure slice iterators and immutable index maps. Check
+// the whole selection before writing any slot. Replaying a cloned iterator
+// rereads the source but avoids a scratch copy, default-initializing every
+// queue slot, and any unsafe partial-commit path. T is Sample in production.
+fn enqueue<T: From<Sample>>(
+    queue: &mut Producer<T>,
+    count: usize,
+    samples: impl Iterator<Item = f32> + Clone,
+    admit: impl FnOnce(),
+) -> Result<(), InputError> {
+    let checked = samples.clone().try_fold(0usize, |n, x| {
+        if super::super::valid_sample(x) {
+            Ok(n + 1)
+        } else {
+            Err(InputError::Sample)
+        }
+    })?;
+    if checked != count {
+        return Err(InputError::Shape);
+    }
+    let chunk = queue.write_chunk_uninit(count).unwrap();
+    // Publish admission counters before the consumer can observe the tail.
+    admit();
+    let filled = chunk.fill_from_iter(samples.map(|x| T::from(x.to_le_bytes())));
+    debug_assert_eq!(filled, count);
+    Ok(())
+}
+
 /// Move to one audio thread. Only push_* and xrun belong in the callback.
 /// Release the endpoint off the audio thread, after requesting Stop.
 pub struct Input {
@@ -107,12 +135,33 @@ pub struct Input {
     shared: Arc<Shared>,
     next: i64,
     physical_width: usize,
+    direct: bool,
     ports: [u16; 64],
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum Block<'a> {
     Planar(&'a [&'a [f32]]),
     Interleaved(&'a [f32]),
+}
+
+impl Block<'_> {
+    fn gather(
+        self,
+        physical_width: usize,
+        ports: &[u16],
+        frames: impl Iterator<Item = usize> + Clone,
+    ) -> impl Iterator<Item = f32> + Clone {
+        frames.flat_map(move |frame| {
+            ports.iter().map(move |&port| {
+                let port = usize::from(port);
+                match self {
+                    Self::Planar(planes) => planes[port][frame],
+                    Self::Interleaved(data) => data[frame * physical_width + port],
+                }
+            })
+        })
+    }
 }
 
 impl Input {
@@ -130,6 +179,7 @@ impl Input {
                 shared,
                 next: config.start,
                 physical_width: usize::from(config.channels),
+                direct: true,
                 ports: std::array::from_fn(|i| i as u16),
             },
             consumer,
@@ -141,6 +191,11 @@ impl Input {
         assert_eq!(order.len(), usize::from(self.plan.config.channels));
         assert!(order.iter().all(|&port| port < width));
         self.physical_width = usize::from(width);
+        self.direct = self.physical_width == order.len()
+            && order
+                .iter()
+                .enumerate()
+                .all(|(i, &port)| usize::from(port) == i);
         self.ports[..order.len()].copy_from_slice(order);
     }
 
@@ -260,39 +315,43 @@ impl Input {
 
         // Slots cannot disappear between this producer's check and reserve.
         // Capacity, commits and disk reads are always multiples of a frame.
-        let mut chunk = self.queue.write_chunk(count * width).unwrap();
-        let (first, second) = chunk.as_mut_slices();
-        let frames = first
-            .chunks_exact_mut(width)
-            .chain(second.chunks_exact_mut(width));
-        for (offset, row) in frames.enumerate() {
-            let frame =
-                skip + (self.plan.punch.position(first_sample + offset as u64) - at) as usize;
-            for (channel, out) in row.iter_mut().enumerate() {
-                let port = usize::from(self.ports[channel]);
-                let x = match block {
-                    Block::Planar(p) => p[port][frame],
-                    Block::Interleaved(data) => data[frame * self.physical_width + port],
-                };
-                if !super::super::valid_sample(x) {
-                    // Nothing reaches the consumer, including prior channels.
-                    drop(chunk);
-                    return Err(self.reject(InputError::Sample, at, count));
-                }
-                *out = x.to_le_bytes();
+        let status = &self.shared;
+        let level = self.plan.config.queue_frames - free + count;
+        let admit = || {
+            if level > status.high_water.load(Relaxed) {
+                status.high_water.store(level, Relaxed);
             }
+            status
+                .received
+                .store((next - self.plan.config.start) as u64, Release);
+            status.accepted.store(total, Release);
+        };
+        let result = if count == 0 {
+            admit();
+            Ok(())
+        } else if let Block::Interleaved(data) = block
+            && self.direct
+            && count == consumed
+        {
+            // No pre-roll, skipped loop gaps or hard-stop suffix may leak in.
+            let pcm = &data[skip * width..(skip + count) * width];
+            enqueue(&mut self.queue, pcm.len(), pcm.iter().copied(), admit)
+        } else {
+            let punch = self.plan.punch;
+            let frames = (0..count).map(|offset| {
+                skip + if count == consumed {
+                    offset
+                } else {
+                    (punch.position(first_sample + offset as u64) - at) as usize
+                }
+            });
+            let samples = block.gather(self.physical_width, &self.ports[..width], frames);
+            enqueue(&mut self.queue, count * width, samples, admit)
+        };
+        if let Err(cause) = result {
+            return Err(self.reject(cause, at, count));
         }
         self.next = next;
-        let level = self.plan.config.queue_frames - free + count;
-        let status = &self.shared;
-        if level > status.high_water.load(Relaxed) {
-            status.high_water.store(level, Relaxed);
-        }
-        status
-            .received
-            .store((next - self.plan.config.start) as u64, Release);
-        status.accepted.store(total, Release);
-        chunk.commit_all();
         if self.plan.stop == Some(next) {
             status.gate.store(STOP, Release);
         } else {
@@ -314,6 +373,107 @@ impl Drop for Input {
 mod tests {
     use super::*;
     use crate::capture::takes::start;
+
+    #[test]
+    fn direct_and_gathered_enqueue_avoid_slot_prefill_and_commit_across_wraps() {
+        static DEFAULTS: AtomicUsize = AtomicUsize::new(0);
+        struct Counted(Sample);
+        impl Default for Counted {
+            fn default() -> Self {
+                DEFAULTS.fetch_add(1, Relaxed);
+                Self([0; 4])
+            }
+        }
+        impl From<Sample> for Counted {
+            fn from(word: Sample) -> Self {
+                Self(word)
+            }
+        }
+        let mut pcm = [0.; 1024 * 6];
+        for (i, sample) in pcm.iter_mut().enumerate() {
+            *sample = i as f32 / 65536.;
+        }
+        let (mut queue, mut receiver) = RingBuffer::<Counted>::new(pcm.len() + 6);
+        // Original reservation primitive, without any sample assignments.
+        queue.write_chunk(pcm.len()).unwrap().commit_all();
+        receiver.read_chunk(pcm.len()).unwrap().commit_all();
+        assert_eq!(DEFAULTS.swap(0, Relaxed), 6144);
+        for _ in 0..3 {
+            enqueue(&mut queue, pcm.len(), pcm.iter().copied(), || {}).unwrap();
+            assert_eq!(DEFAULTS.load(Relaxed), 0);
+            let block = receiver.read_chunk(pcm.len()).unwrap();
+            let (a, b) = block.as_slices();
+            assert!(!a.is_empty() && !b.is_empty());
+            for (slot, &expected) in a.iter().chain(b).zip(&pcm) {
+                assert_eq!(slot.0, expected.to_le_bytes());
+            }
+            block.commit_all();
+        }
+
+        // The same mapped selection in either source format. Ignore port 4
+        // and odd frames, duplicate port 0 and keep the requested order.
+        let ports = [5u16, 0, 3, 2, 0, 1];
+        let signal = |frame: usize, port: usize| {
+            if port == 4 || frame % 2 == 1 {
+                f32::NAN
+            } else {
+                (frame * 6 + port) as f32 / 65536.
+            }
+        };
+        let planar: [[f32; 2048]; 6] =
+            std::array::from_fn(|port| std::array::from_fn(|frame| signal(frame, port)));
+        let planes = planar.each_ref().map(|p| &p[..]);
+        let interleaved: [f32; 2048 * 6] = std::array::from_fn(|n| signal(n / 6, n % 6));
+        for input in [Block::Planar(&planes), Block::Interleaved(&interleaved)] {
+            let samples = input.gather(6, &ports, (0..2048).step_by(2));
+            enqueue(&mut queue, pcm.len(), samples, || {}).unwrap();
+            assert_eq!(DEFAULTS.load(Relaxed), 0);
+            let block = receiver.read_chunk(pcm.len()).unwrap();
+            let (a, b) = block.as_slices();
+            assert!(!a.is_empty() && !b.is_empty());
+            for (i, slot) in a.iter().chain(b).enumerate() {
+                let value = signal((i / 6) * 2, usize::from(ports[i % 6]));
+                assert_eq!(slot.0, value.to_le_bytes());
+            }
+            block.commit_all();
+            let samples = input.gather(6, &ports, (0..2046).step_by(2));
+            assert_eq!(
+                enqueue(&mut queue, pcm.len(), samples, || unreachable!()),
+                Err(InputError::Shape)
+            );
+            assert_eq!(receiver.slots(), 0);
+        }
+    }
+
+    #[test]
+    fn bad_last_sample_cannot_commit_a_partial_wrap_or_reorder_a_full_width_bus() {
+        let config = Config {
+            channels: 2,
+            rate: 48000,
+            start: 17,
+            max_block: 4,
+            queue_frames: 5,
+            end: None,
+        };
+        for reversed in [false, true] {
+            let plan = Plan::new(config, None).unwrap();
+            let (mut input, mut queue) = Input::prepare(plan, Arc::new(Shared::default()));
+            input.select_ports(2, if reversed { &[1, 0] } else { &[0, 1] });
+            assert_eq!(input.push_interleaved(17, &[1., 2., 3., 4., 5., 6.]), Ok(3));
+            let chunk = queue.read_chunk(6).unwrap();
+            assert_eq!(
+                chunk.as_slices().0[0],
+                if reversed { 2f32 } else { 1f32 }.to_le_bytes()
+            );
+            chunk.commit_all();
+            let mut last = [1.; 8];
+            last[7] = f32::NAN;
+            assert_eq!(input.push_interleaved(20, &last), Err(InputError::Sample));
+            assert_eq!(queue.slots(), 0);
+            assert_eq!(input.next_frame(), 20);
+            assert_eq!(input.shared.progress(config).accepted, 3);
+        }
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
