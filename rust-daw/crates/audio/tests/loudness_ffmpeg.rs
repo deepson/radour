@@ -314,3 +314,88 @@ fn every_profile_window_and_the_short_final_peak() {
         assert!(max_lu <= 0.002 && max_db <= 0.000002);
     }
 }
+
+#[test]
+#[ignore = "requires FFmpeg with ebur128, true peak and ametadata"]
+fn float_wav_normalization_is_checked_after_reopening_the_export() {
+    use daw_lab_audio::loudness::normalize::{Outcome::*, plan};
+    use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
+
+    let rate = 48000;
+    let measure = |pcm: &[f32]| {
+        let mut meter = LoudnessMeter::new(rate, 1).unwrap();
+        for block in pcm.chunks(257) {
+            meter.push_interleaved(block).unwrap();
+        }
+        meter
+    };
+    let check = |label, pcm: Vec<f32>, target, ceiling, outcome| {
+        let p = plan(measure(&pcm), target, ceiling).unwrap();
+        let mut file = tempfile::tempfile().unwrap();
+        let spec = WavSpec {
+            channels: 1,
+            sample_rate: rate,
+            bits_per_sample: 32,
+            sample_format: SampleFormat::Float,
+        };
+        let mut w = WavWriter::new(BufWriter::new(&mut file), spec).unwrap();
+        for original in pcm.chunks(4096) {
+            let mut chunk = original.to_vec();
+            p.apply(&mut chunk).unwrap();
+            for sample in chunk {
+                w.write_sample(sample).unwrap();
+            }
+        }
+        w.finalize().unwrap();
+        file.rewind().unwrap();
+        let mut reader = WavReader::new(std::io::BufReader::new(file)).unwrap();
+        assert_eq!(reader.spec(), spec);
+        let output: Vec<_> = reader.samples::<f32>().collect::<Result<_, _>>().unwrap();
+        assert_eq!(output.len(), pcm.len());
+        let after = measure(&output).finish();
+        let v = p.verify(&after).unwrap();
+        assert_eq!(v.outcome, outcome);
+        assert!(v.headroom_db >= 0.0);
+        let actual = after.integrated_lufs.unwrap();
+        let values = reference(rate, "mono", &output);
+        let last = |key| values.iter().rev().find(|(k, _)| k == key).unwrap().1;
+        let independent = last("I");
+        println!(
+            "{label}, gain {:.7} dB, LUFS-I Rust {actual:.7}, FFmpeg {independent:.7}",
+            p.gain_db
+        );
+        assert!((actual - independent).abs() <= 0.02);
+        // FFmpeg exports peaks as linear amplitudes rounded to 0.001.
+        // Compare amplitudes directly, even near the absolute loudness gate.
+        for (reference_name, db) in [
+            ("sample_peak", after.sample_peak_dbfs.unwrap()),
+            ("true_peak", after.true_peak_dbtp.unwrap()),
+        ] {
+            let amplitude = 10.0_f64.powf(db / 20.0);
+            let other = last(reference_name);
+            println!("{reference_name} Rust {amplitude:.7}, FFmpeg {other:.7}");
+            assert!((amplitude - other).abs() <= 0.001);
+            assert!(other <= 10.0_f64.powf(ceiling / 20.0) + 0.0005);
+        }
+    };
+    let tone = |amp: f64| {
+        (0..192000)
+            .map(|i| {
+                let scale = if i < 96000 { amp } else { 0.4 * amp };
+                (scale * (TAU * i as f64 / 48.0).sin()) as f32
+            })
+            .collect::<Vec<_>>()
+    };
+    check(
+        "attenuation across gate",
+        tone(0.5),
+        -67.44,
+        -1.0,
+        TargetMet,
+    );
+    check("boost across gate", tone(0.0007), -23.0, -1.0, TargetMet);
+    let hi = (0..192000)
+        .map(|i| (1.1 * fade(i, 192000) * (TAU * (i as f64 + 0.5) / 4.0).sin()) as f32)
+        .collect();
+    check("intersample peak", hi, 0.0, -1.0, PeakLimited);
+}
