@@ -1,0 +1,260 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Plan the entire set before creating any derived WAV. Keep the same
+//! resampler and BWF mapping for grouped, split and single-channel imports.
+use super::{DawResult, LIMIT, Path, Quality, allowed, fs};
+use daw_lab_audio::wave::{
+    Encoding, WaveLayout,
+    resample::{Resampler, output_frames, time_reference},
+    writer::{Container, Spec, WaveWriter},
+};
+use std::io;
+
+const PAGE: usize = 4096;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Channels {
+    #[default]
+    Native,
+    Split,
+    /// Physical channel, numbered from one in both the UI and the file name.
+    Mono(u16),
+}
+
+fn flac(path: &Path) -> bool {
+    cfg!(unix)
+        && path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("flac"))
+}
+
+pub fn supported(path: &Path) -> bool {
+    super::pcm_path(path) || flac(path)
+}
+
+enum Reader {
+    Wave(fs::File, WaveLayout),
+    #[cfg(unix)]
+    Flac(Box<daw_lab_audio::wave::flac::FlacReader>),
+}
+
+struct Input {
+    reader: Reader,
+    width: u16,
+    frames: u64,
+    rate: u32,
+}
+
+impl Input {
+    fn open(path: &Path) -> DawResult<Self> {
+        let mut file = fs::File::open(path)?;
+        #[cfg(unix)]
+        if flac(path) {
+            let audio = daw_lab_audio::wave::flac::FlacReader::open(&file)
+                .map_err(|_| "Нужен FLAC 16 или 24 бит с известной длиной, до 8 каналов")?;
+            return Ok(Self {
+                width: audio.channels(),
+                frames: audio.frames(),
+                rate: audio.rate(),
+                reader: Reader::Flac(Box::new(audio)),
+            });
+        }
+        let wave = WaveLayout::inspect(&mut file)
+            .map_err(|_| "Для обработки каналов нужен поддерживаемый PCM или FLAC")?;
+        Ok(Self {
+            width: wave.channels(),
+            frames: wave.frames(),
+            rate: wave.rate(),
+            reader: Reader::Wave(file, wave),
+        })
+    }
+
+    fn timestamp(&mut self, rate: u32) -> DawResult<Option<u64>> {
+        let raw = match &mut self.reader {
+            Reader::Wave(file, wave) => wave
+                .time_reference(file)
+                .map_err(|_| "Неоднозначная или повреждённая метка BWF")?,
+            #[cfg(unix)]
+            Reader::Flac(_) => None,
+        };
+        Ok(raw
+            .map(|at| time_reference(at, self.rate, rate))
+            .transpose()?
+            .map(|at| at as u64))
+    }
+
+    fn read(
+        &mut self,
+        channel: Option<u16>,
+        at: u64,
+        out: &mut [f32],
+        scratch: &mut [u8],
+    ) -> io::Result<()> {
+        match &mut self.reader {
+            Reader::Wave(file, wave) => match channel {
+                Some(c) => wave.read_channel(file, c, at, out, scratch),
+                None => wave.read_interleaved(file, at, out, scratch),
+            },
+            #[cfg(unix)]
+            Reader::Flac(audio) => match channel {
+                Some(c) => audio.read_channel(c, at, out),
+                None => audio.read_interleaved(at, out),
+            },
+        }
+    }
+}
+
+struct Plan {
+    input: Input,
+    channel: Option<u16>,
+    spec: Spec,
+    names: Vec<String>,
+}
+
+impl Plan {
+    fn write(mut self, dir: &Path, quality: Quality) -> DawResult<()> {
+        let mut writers = Vec::new();
+        for name in &self.names {
+            writers.push(WaveWriter::new(
+                fs::File::create_new(dir.join(name))?,
+                self.spec,
+            )?);
+        }
+        let channels = if self.channel.is_some() {
+            1
+        } else {
+            self.input.width
+        };
+        let mut converter = Resampler::new(self.input.rate, self.spec.rate, channels, quality)?;
+        let mut samples = vec![0.0; PAGE * usize::from(channels)];
+        let mut scratch = match &self.input.reader {
+            Reader::Wave(_, wave) => {
+                vec![0; wave.scratch_bytes(PAGE).ok_or("Размер блока")?]
+            }
+            #[cfg(unix)]
+            Reader::Flac(_) => vec![],
+        };
+        let mut mono = Vec::with_capacity(PAGE);
+        let mut emit = |pcm: &[f32]| -> io::Result<()> {
+            let width = writers.len();
+            if width == 1 {
+                return writers[0].write_interleaved(pcm);
+            }
+            for (index, writer) in writers.iter_mut().enumerate() {
+                mono.clear();
+                mono.extend(pcm.chunks_exact(width).map(|row| row[index]));
+                writer.write_interleaved(&mono)?;
+            }
+            Ok(())
+        };
+        let mut at = 0;
+        while at < self.input.frames {
+            let n = (self.input.frames - at).min(PAGE as u64) as usize;
+            let block = &mut samples[..n * usize::from(channels)];
+            self.input.read(self.channel, at, block, &mut scratch)?;
+            converter.process(block, &mut emit)?;
+            at += n as u64;
+        }
+        if converter.finish(emit)? != self.spec.frames {
+            return Err("Неполное преобразование частоты".into());
+        }
+        for (writer, name) in writers.into_iter().zip(&self.names) {
+            if writer.finish()?.frames != self.spec.frames {
+                return Err("Неполный WAV после обработки каналов".into());
+            }
+            self.spec
+                .verify_header(Container::Wav, &mut fs::File::open(dir.join(name))?)?;
+        }
+        Ok(())
+    }
+}
+
+pub fn prepare(
+    dir: &Path,
+    names: &[String],
+    rate: u32,
+    quality: Option<Quality>,
+    mode: Channels,
+) -> DawResult<(Vec<String>, usize)> {
+    let mut budget = LIMIT;
+    for entry in fs::read_dir(dir)? {
+        budget = budget
+            .checked_sub(entry?.metadata()?.len())
+            .ok_or("Превышен лимит импорта")?;
+    }
+    let mut plans = Vec::new();
+    let mut output = Vec::new();
+    let mut converted = 0;
+    for (index, name) in names.iter().enumerate() {
+        let path = dir.join(name);
+        let mut input = Input::open(&path).map_err(|e| format!("{name} · {e}"))?;
+        let dst = if quality.is_some() { rate } else { input.rate };
+        if mode == Channels::Native && dst == input.rate {
+            output.push(name.clone());
+            continue;
+        }
+        let channel = match mode {
+            Channels::Mono(c) if c == 0 || c > input.width => {
+                return Err(
+                    format!("{name} · нет канала {c}, всего каналов {}", input.width).into(),
+                );
+            }
+            Channels::Mono(c) => Some(c - 1),
+            _ => None,
+        };
+        let count = if mode == Channels::Split {
+            input.width
+        } else {
+            1
+        };
+        if output.len() + usize::from(count) > 16 {
+            return Err("После разделения допускается до 16 файлов за один импорт".into());
+        }
+        let spec = Spec {
+            rate: dst,
+            channels: if mode == Channels::Native {
+                input.width
+            } else {
+                1
+            },
+            frames: output_frames(input.frames, input.rate, dst)?,
+            encoding: Encoding::F32,
+            time_reference: input.timestamp(dst)?,
+            tpdf_seed: None,
+        };
+        let bytes = spec
+            .file_bytes()?
+            .checked_mul(u64::from(count))
+            .ok_or("Размер WAV")?;
+        budget = budget
+            .checked_sub(bytes)
+            .ok_or("Размер временных файлов превысит 2 ГиБ")?;
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .ok_or("Неверное имя")?;
+        let mut leaves = Vec::new();
+        for i in 1..=count {
+            let leaf = match mode {
+                Channels::Native => format!("{stem}-{}-{dst}.wav", index + 1),
+                Channels::Split => format!("{stem}-ch{i:02}.wav"),
+                Channels::Mono(n) => format!("{stem}-ch{n:02}.wav"),
+            };
+            if !allowed(&leaf) || output.contains(&leaf) || dir.join(&leaf).try_exists()? {
+                return Err(format!("{name} · укоротите или измените имя для конвертации").into());
+            }
+            output.push(leaf.clone());
+            leaves.push(leaf);
+        }
+        converted += usize::from(dst != input.rate);
+        plans.push(Plan {
+            input,
+            channel,
+            spec,
+            names: leaves,
+        });
+    }
+    for plan in plans {
+        plan.write(dir, quality.unwrap_or(Quality::Standard))?;
+    }
+    Ok((output, converted))
+}

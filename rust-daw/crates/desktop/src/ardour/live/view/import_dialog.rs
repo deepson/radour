@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Audio import uses session-relative files only when invoked remotely.
 //! The picker and native DnD are local capabilities.
-use super::super::import_audio::{Batch, MidiOptions, midi_info, midi_path, streams};
+use super::super::import_audio::{
+    Batch, MidiOptions,
+    channels::{Channels, supported},
+    midi_info, midi_path, streams,
+};
 use super::*;
 
 use daw_lab_audio::wave::resample::Quality;
 mod audio;
+mod channels;
 use audio::Audio;
 
 pub(super) struct Dialog {
@@ -21,6 +26,7 @@ pub(super) struct Dialog {
     summary: String,
     inspected: Option<PathBuf>,
     audio: Audio,
+    channels: Channels,
     probing: bool,
     start: i64,
     head: i64,
@@ -41,7 +47,7 @@ impl Dialog {
     }
     fn dest(&self) -> String {
         match (self.target, &self.lane) {
-            (1, Some((id, _))) if self.midi() == self.lane_midi => id.clone(),
+            (1, Some((id, _))) if self.lane_available() => id.clone(),
             (2, _) => "sources".into(),
             _ => "new".into(),
         }
@@ -56,15 +62,36 @@ impl Dialog {
         !self.midi() && !self.audio.active()
     }
     pub fn status(&self) -> Value {
-        json!({"files":self.choices.len(),"checked":self.checked.len(),"track":self.dest(),"bwf":self.stamped(),"at":(!self.stamped()).then(||self.at()),"midi":self.midi(),"stream":self.audio.status(),"quality":match self.quality.filter(|_| !self.audio.active()) {Some(Quality::Standard)=>"standard",Some(Quality::High)=>"high",None=>"native"},"summary":self.summary,"split":self.options.split,"instrument":if self.options.bare{"none"}else{"reasonable"}})
+        let (mode, channel) = match self.channels {
+            Channels::Native => ("native", None),
+            Channels::Split => ("split", None),
+            Channels::Mono(n) => ("mono", Some(n)),
+        };
+        let quality = match self.quality.filter(|_| !self.audio.active()) {
+            Some(Quality::Standard) => "standard",
+            Some(Quality::High) => "high",
+            None => "native",
+        };
+        json!({
+            "files": self.choices.len(), "checked": self.checked.len(), "track": self.dest(),
+            "bwf": self.stamped(), "at": (!self.stamped()).then(|| self.at()),
+            "midi": self.midi(), "stream": self.audio.status(), "quality": quality,
+            "channel_mode": mode, "channel": channel, "channel_error": self.channel_error(),
+            "summary": self.summary, "split": self.options.split,
+            "instrument": if self.options.bare { "none" } else { "reasonable" }
+        })
     }
     fn mark(&mut self, i: usize) {
         if i >= self.choices.len() {
             return;
         }
         self.cursor = i;
+        let count = self.checked.len();
         if !self.checked.remove(&i) && self.checked.len() < 16 {
             self.checked.insert(i);
+        }
+        if count != self.checked.len() {
+            self.reset_channels();
         }
     }
     pub fn draw(&self, v: &Live, cx: &Context<Live>) -> Div {
@@ -108,7 +135,7 @@ impl Dialog {
             );
         }
         let count = self.checked.len();
-        let submit = count > 0 && self.audio.can_submit();
+        let submit = count > 0 && self.audio.can_submit() && self.channel_error().is_none();
         let choices = self.choices.len();
         let cursor = if choices == 0 { 0 } else { self.cursor + 1 };
         if choices == 0 {
@@ -150,7 +177,7 @@ impl Dialog {
         .into_iter()
         .enumerate()
         {
-            if title.is_empty() || i == 1 && self.midi() != self.lane_midi {
+            if title.is_empty() || i == 1 && !self.lane_available() {
                 continue;
             }
             target = target.child(
@@ -169,7 +196,9 @@ impl Dialog {
                 .truncate(),
             );
         }
-        let hint = if self.audio.active() && self.note.is_empty() {
+        let hint = if let Some(message) = self.channel_error() {
+            message
+        } else if self.audio.active() && self.note.is_empty() {
             self.audio.hint()
         } else if self.stamped() && self.note.is_empty() {
             "BWF  ·  Каждый файл встанет по своей метке.  Без метки импорт не начнётся."
@@ -180,7 +209,11 @@ impl Dialog {
         } else {
             &self.note
         };
-        let offset = v.dialog_offset(630., 430., true);
+        let offset = v.dialog_offset(
+            630.,
+            if self.channel_controls() { 455. } else { 430. },
+            true,
+        );
         let panel = stack()
             .relative()
             .left(offset.x)
@@ -214,6 +247,7 @@ impl Dialog {
             )
             .child(list)
             .child(target)
+            .when(self.channel_controls(), |b| b.child(self.channel_row(cx)))
             .when(self.audio.active(), |b| b.child(self.audio.row(cx)))
             .when(self.pcm(), |b| {
                 let mut row = pack().child(label("Частота · Q", INK).w(px(116.)));
@@ -334,7 +368,11 @@ impl Dialog {
             .child(
                 label(
                     hint.to_owned(),
-                    if self.note.is_empty() { MUTED } else { GOLD },
+                    if self.note.is_empty() && self.channel_error().is_none() {
+                        MUTED
+                    } else {
+                        GOLD
+                    },
                 )
                 .text_size(px(11.))
                 .truncate(),
@@ -387,6 +425,7 @@ impl Dialog {
     }
     fn replace(&mut self, paths: Vec<PathBuf>, select: bool) {
         self.note.clear();
+        self.reset_channels();
         self.audio = Audio::None;
         self.choices = paths;
         self.checked.clear();
@@ -407,7 +446,7 @@ impl Live {
         let Some(d) = &mut self.import_dialog else {
             return;
         };
-        if d.target == 1 && d.lane_midi != d.midi() {
+        if d.target == 1 && !d.lane_available() {
             d.target = 0;
         }
         let path = d.choices.get(d.cursor).filter(|p| midi_path(p));
@@ -514,6 +553,7 @@ impl Live {
             summary: String::new(),
             inspected: None,
             audio: Audio::None,
+            channels: Channels::Native,
             probing: false,
             lane_midi,
             start: s.snap.session.start,
@@ -592,6 +632,7 @@ impl Live {
             quality: None,
             midi: None,
             stream: None,
+            channels: Channels::Native,
             track,
             at,
         })
@@ -610,6 +651,10 @@ impl Live {
             self.pick_audio(cx);
             return;
         }
+        if d.channel_error().is_some() {
+            return;
+        }
+        let channels = d.channels;
         let track = d.dest();
         let at = d.at();
         let files = d
@@ -631,7 +676,12 @@ impl Live {
             return;
         }
         self.import_dialog = None;
-        if midi.is_some() || quality.is_some() || stamped || stream.is_some() {
+        if midi.is_some()
+            || quality.is_some()
+            || stamped
+            || stream.is_some()
+            || channels != Channels::Native
+        {
             self.import_files(Batch {
                 files,
                 track,
@@ -640,6 +690,7 @@ impl Live {
                 quality,
                 stamped,
                 stream,
+                channels,
             });
         } else {
             self.drop_audio(&files, track, at);
@@ -658,7 +709,7 @@ impl Live {
             "home" => d.cursor = 0,
             "end" => d.cursor = d.choices.len().saturating_sub(1),
             "space" => d.mark(d.cursor),
-            "a" | "ф" if !k.modifiers.control => d.audio.step(k.modifiers.shift),
+            "a" | "ф" if !k.modifiers.control => d.step_audio(k.modifiers.shift),
             "q" | "й" if d.pcm() && !k.modifiers.control => {
                 d.quality = match d.quality {
                     None => Some(Quality::Standard),
@@ -678,12 +729,13 @@ impl Live {
             "tab" => {
                 let step = if k.modifiers.shift { 2 } else { 1 };
                 d.target = (d.target + step) % 3;
-                if d.target == 1 && (d.lane.is_none() || d.lane_midi != d.midi()) {
+                if d.target == 1 && !d.lane_available() {
                     d.target = (d.target + step) % 3
                 }
             }
             "enter" => self.confirm_import(cx),
             "o" | "щ" if k.modifiers.control => self.pick_audio(cx),
+            key if !k.modifiers.control && !k.modifiers.alt => d.channel_key(key),
             _ => (),
         }
         self.refresh_import(cx);

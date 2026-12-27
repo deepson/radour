@@ -92,7 +92,7 @@ impl Audio {
             true,
             |v, _, _| {
                 if let Some(d) = &mut v.import_dialog {
-                    d.audio.step(false);
+                    d.step_audio(false);
                 }
             },
         ))
