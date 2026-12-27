@@ -67,6 +67,7 @@ pub struct Video {
     pub img: Option<Arc<RenderImage>>,
     pub busy: bool,
     strip: Strip,
+    strip_edit: bool,
     pub(crate) cuts: Vec<i64>,
     reader: Option<Reader>,
     slot: Option<Tile>,
@@ -142,6 +143,7 @@ impl Video {
                 img: None,
                 busy: false,
                 strip: Strip::default(),
+                strip_edit: false,
                 cuts: Vec::new(),
                 reader: None,
                 slot: None,
@@ -162,10 +164,9 @@ impl Video {
         if self.busy {
             return "Идёт обработка кадра. Повтори команду после паузы".into();
         }
-        if matches!(p["op"].as_str(), Some("split" | "trim" | "undo" | "redo")) {
-            self.strip.reset();
-        }
+        let changes_strip = matches!(p["op"].as_str(), Some("split" | "trim" | "undo" | "redo"));
         self.busy = self.tx.send((p, mix)).is_ok();
+        self.strip_edit = self.busy && changes_strip;
         self.last = None;
         "Видеомонтаж…".into()
     }
@@ -201,19 +202,33 @@ impl Video {
         if self.failed {
             return;
         }
+        let mut strip_error = None;
+        let mut status = None;
         if self.busy {
             match self.rx.try_recv() {
                 Ok(result) => {
                     self.busy = false;
                     let slot = self.slot.take();
+                    let edited = std::mem::take(&mut self.strip_edit);
                     match result {
-                        Ok((value, bytes, msg)) if bytes.is_empty() => {
+                        Ok((value, bytes, msg)) if bytes.is_empty() && slot.is_none() => {
+                            // Keep the last confirmed images on a rejected edit.
+                            // The old read-only producer cannot serve a new revision.
+                            if edited {
+                                self.strip.reset();
+                                self.cuts.clear();
+                                self.reader = None;
+                            }
                             self.info = value;
-                            *message = msg;
+                            status = Some(msg);
                         }
                         Ok((value, bytes, _)) => {
                             let frame = decode(&value, bytes);
                             if let Some(tile) = slot {
+                                if frame.is_none() {
+                                    strip_error =
+                                        Some((tile, "Не удалось прочитать миниатюру".to_owned()));
+                                }
                                 self.strip.accept(tile, frame);
                             } else if let Some(frame) = frame {
                                 self.displayed_tick = value["ticks"].as_u64();
@@ -225,8 +240,10 @@ impl Video {
                         Err(e) => {
                             if let Some(tile) = slot {
                                 self.strip.accept(tile, None);
+                                strip_error = Some((tile, e));
+                            } else {
+                                status = Some(e);
                             }
-                            *message = e;
                         }
                     }
                 }
@@ -266,7 +283,7 @@ impl Video {
                         Ok(frame) => self.strip.accept(tile, Some(frame)),
                         Err(e) => {
                             self.strip.accept(tile, None);
-                            *message = e;
+                            strip_error = Some((tile, e));
                         }
                     }
                 }
@@ -276,32 +293,34 @@ impl Video {
                 Err(mpsc::TryRecvError::Empty) => (),
             }
         }
-        self.strip.release(w);
-        if let Some((origin, length)) = ruler {
-            let duration =
-                (self.info["seconds"].as_f64().unwrap_or_default() * rate as f64).round() as i64;
-            let single = [duration];
-            let cuts = if self.cuts.is_empty() {
-                &single[..]
-            } else {
-                &self.cuts
-            };
-            if let Some(tile) = self.strip.plan(cuts, origin as i64, length as i64) {
-                if let Some(reader) = &mut self.reader {
+        self.strip
+            .configure(rate, &self.cuts, || thumbnail_cuts(&self.info, rate));
+        if let Some((origin, length)) = ruler
+            && let Some(tile) = self.strip.next(origin as i64, length as i64)
+        {
+            if let Some(reader) = &mut self.reader {
+                if !reader.pending {
+                    reader.pending = reader.tx.send((tile, rate)).is_ok();
                     if !reader.pending {
-                        reader.pending = reader.tx.send((tile, rate)).is_ok();
-                        if !reader.pending {
-                            self.reader = None;
-                            w.request_animation_frame();
-                        }
-                    }
-                } else if !self.busy {
-                    self.busy = self.tx.send((thumbnail(tile, rate), None)).is_ok();
-                    if self.busy {
-                        self.slot = Some(tile);
+                        self.reader = None;
+                        w.request_animation_frame();
                     }
                 }
+            } else if !self.busy {
+                self.busy = self.tx.send((thumbnail(tile, rate), None)).is_ok();
+                if self.busy {
+                    self.slot = Some(tile);
+                }
             }
+        }
+        self.strip.release(w);
+        if let Some(msg) = status {
+            *message = msg;
+        } else if let Some((tile, error)) = strip_error
+            && ruler.is_some()
+            && self.strip.failed_visible(tile)
+        {
+            *message = error;
         }
         if self.busy || self.reader.as_ref().is_some_and(|r| r.pending) {
             w.request_animation_frame()
@@ -316,6 +335,32 @@ fn decode(value: &Value, bytes: Vec<u8>) -> Option<Arc<RenderImage>> {
         bytes,
     )?;
     Some(Arc::new(RenderImage::new([image::Frame::new(bitmap)])))
+}
+
+// Standalone projects can contain gaps and overlapping video tracks.
+// Stop a preview at every edge, including the end of a trimmed clip.
+fn thumbnail_cuts(info: &Value, rate: u32) -> Vec<i64> {
+    let sample = |seconds: f64| (seconds * f64::from(rate)).round() as i64;
+    let end = sample(info["seconds"].as_f64().unwrap_or_default());
+    let mut cuts = vec![end];
+    if let Some(clips) = info["video"].as_array() {
+        for clip in clips {
+            let Some(start) = clip["start"].as_f64() else {
+                continue;
+            };
+            let Some(duration) = clip["duration"].as_f64() else {
+                continue;
+            };
+            for at in [sample(start), sample(start + duration)] {
+                if at > 0 && at < end {
+                    cuts.push(at);
+                }
+            }
+        }
+        cuts.sort_unstable();
+        cuts.dedup();
+    }
+    cuts
 }
 
 fn thumbnail(tile: Tile, rate: u32) -> Value {
@@ -360,5 +405,35 @@ impl Reader {
             rx,
             pending: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standalone_previews_stop_at_overlaps_and_gaps_in_track_order() {
+        let info = json!({"seconds": 2.0, "video": [
+            {"start": 0.9, "duration": 1.1},
+            {"start": 0.0, "duration": 0.117},
+            {"start": 0.117, "duration": 0.253},
+            {"start": 0.25, "duration": 0.15}
+        ]});
+        let cuts = thumbnail_cuts(&info, 1000);
+        assert_eq!(cuts, [117, 250, 370, 400, 900, 2000]);
+        let mut strip = Strip::default();
+        strip.configure(1000, &[], || cuts.clone());
+        strip.next(0, 800);
+        for (a, b, _) in strip.frames() {
+            assert!(!cuts.iter().any(|&cut| a < cut && cut < b));
+        }
+    }
+
+    #[test]
+    fn standalone_edges_round_absolute_times_and_fall_back_to_the_duration() {
+        let info = json!({"seconds": 2, "video":[{"start":0.1004, "duration":0.1004}]});
+        assert_eq!(thumbnail_cuts(&info, 1000), [100, 201, 2000]);
+        assert_eq!(thumbnail_cuts(&json!({"seconds":2}), 44100), [88200]);
     }
 }
