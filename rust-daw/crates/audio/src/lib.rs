@@ -1,5 +1,6 @@
 //! Offline mono preview and independent multichannel PCM routing.
 pub mod automation;
+pub mod ballistics;
 pub mod capture;
 pub mod device;
 mod instrument;
