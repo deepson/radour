@@ -188,3 +188,56 @@ fn literal_shortcuts_cannot_change_user_regex_semantics() {
         }
     }
 }
+
+#[test]
+fn edit_each_rank_of_identical_subtitles_with_unsorted_ties_and_skips() {
+    let mut file = String::from("[Events]\rFormat: Text, X, Start, Name, End\r\n");
+    let mut order = Vec::new();
+    for i in 0..127 {
+        if i % 13 == 0 {
+            file.push_str("Dialogue: broken\r\n");
+        }
+        let start = (i * 13) % 7;
+        order.push((start, i));
+        let eol = ["\n", "\r", "\r\n"][i % 3];
+        write!(
+            file,
+            "Dialogue: {{\\b1}}Раз, два{{\\b0}}\\Nда,{i},0:00:00.{start:02},Ян,0:00:05.00{eol}"
+        )
+        .unwrap();
+    }
+    order.sort_unstable();
+    for (rank, &(_, id)) in order.iter().enumerate() {
+        let (raw, report) =
+            replace_text(file.as_bytes(), rank, "Раз, два\nда", "Раз, два\nда!").unwrap();
+        let wanted = file.replace(&format!(r"\Nда,{id},"), &format!(r"\Nда!,{id},"));
+        assert!(raw == wanted.as_bytes(), "sorted rank {rank}, source {id}");
+        assert_eq!(report.cues[rank].text, "Раз, два\nда!");
+        assert_eq!(report.skipped, 10);
+        assert_eq!(report.first_bad_line, Some(3));
+        assert!(report.cues.iter().is_sorted_by_key(|row| row.start_ms));
+    }
+}
+
+#[test]
+fn growing_one_cue_keeps_a_single_output_buffer_in_either_encoding() {
+    let base = "\u{feff}1\r\n00:00:02,000 --> 00:00:05,000\r\n<v Вера>Да</v>\r\r\n\
+                2\r00:00:01,000 --> 00:00:03,000\rДо\r\n";
+    for endian in [
+        None,
+        Some(u16::to_le_bytes as fn(u16) -> [u8; 2]),
+        Some(u16::to_be_bytes),
+    ] {
+        let encode = |text: &str| match endian {
+            Some(bytes) => text.encode_utf16().flat_map(bytes).collect::<Vec<_>>(),
+            None => text.as_bytes().to_vec(),
+        };
+        let original = encode(base);
+        let (raw, report) = replace_text(&original, 1, "Да", "Да🎙").unwrap();
+        assert_eq!(raw, encode(&base.replace("Да", "Да🎙")));
+        assert!(raw.capacity() < 2 * original.len());
+        assert_eq!(report.cues[0].text, "До");
+        assert_eq!(report.cues[1].actor, "Вера");
+        assert_eq!(replace_text(&raw, 1, "Да🎙", "Да").unwrap().0, original);
+    }
+}

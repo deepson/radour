@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Edit the embedded document by changing only the visible text of one cue.
 //! Preserve the source encoding, comments, line endings and formatting.
-use crate::{MAX_BYTES, MAX_TEXT, Report, decode, markup, normalize, parse, scan};
+use crate::{MAX_BYTES, MAX_TEXT, Report, decode, markup, normalize, scan};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -24,30 +24,33 @@ fn physical(text: &str, mut span: Range<usize>) -> Range<usize> {
 fn write(data: &[u8], text: &str, range: Range<usize>, value: &str) -> Result<Vec<u8>, String> {
     let (a, b) = (range.start, range.end);
     let utf16 = data.starts_with(&[0xff, 0xfe]) || data.starts_with(&[0xfe, 0xff]);
-    let out = if utf16 {
+    let (start, end, size) = if utf16 {
+        let start = 2 + text[..a].encode_utf16().count() * 2;
+        let end = start + text[a..b].encode_utf16().count() * 2;
+        (start, end, value.encode_utf16().count() * 2)
+    } else {
+        let bom = data.len() - text.len();
+        (bom + a, bom + b, value.len())
+    };
+    // A one-byte extension must not double the allocation for the whole
+    // document. Check the actual encoded size before copying any prefix.
+    let len = data.len() - (end - start) + size;
+    if len > MAX_BYTES {
+        return Err("Документ после правки превышает 32 МиБ".into());
+    }
+    let mut out = Vec::with_capacity(len);
+    out.extend_from_slice(&data[..start]);
+    if utf16 {
         let encode = if data[0] == 0xff {
             u16::to_le_bytes
         } else {
             u16::to_be_bytes
         };
-        let prefix = 2 + text[..a].encode_utf16().count() * 2;
-        let end = prefix + text[a..b].encode_utf16().count() * 2;
-        let mut bytes = Vec::with_capacity(data.len());
-        bytes.extend_from_slice(&data[..prefix]);
-        bytes.extend(value.encode_utf16().flat_map(encode));
-        bytes.extend_from_slice(&data[end..]);
-        bytes
+        out.extend(value.encode_utf16().flat_map(encode));
     } else {
-        let bom = data.len() - text.len();
-        let mut bytes = Vec::with_capacity(data.len());
-        bytes.extend_from_slice(&data[..bom + a]);
-        bytes.extend_from_slice(value.as_bytes());
-        bytes.extend_from_slice(&data[bom + b..]);
-        bytes
-    };
-    if out.len() > MAX_BYTES {
-        return Err("Документ после правки превышает 32 МиБ".into());
+        out.extend_from_slice(value.as_bytes());
     }
+    out.extend_from_slice(&data[end..]);
     Ok(out)
 }
 
@@ -172,19 +175,27 @@ pub fn replace_text(
         return Err("Проверьте новый текст реплики".into());
     }
     let original = decode(data)?;
-    let source = normalize(Cow::Borrowed(&original));
-    let mut spans = Vec::new();
-    let (mut before, ass) = scan(&source, &mut |span| spans.push(span))?;
-    let mut order: Vec<usize> = (0..before.cues.len()).collect();
-    order.sort_by_key(|&i| before.cues[i].start_ms);
-    let i = *order.get(index).ok_or("Реплика не найдена")?;
-    if before.cues[i].text != expected {
-        return Err("Текст реплики уже изменился".into());
-    }
-    let mut span = spans.get(i).ok_or("Не найдены границы текста")?.clone();
-    if source.len() != original.len() {
-        span = physical(&original, span);
-    }
+    let (mut before, ass, i, span) = {
+        let source = normalize(Cow::Borrowed(&original));
+        let mut spans = Vec::new();
+        let (report, ass) = scan(&source, &mut |span| spans.push((spans.len(), span)))?;
+        if index >= spans.len() {
+            return Err("Реплика не найдена".into());
+        }
+        // Only one chronological rank is needed here. Break ties with the
+        // original accepted ordinal, exactly as in the stable public sort.
+        if !report.cues.is_sorted_by_key(|row| row.start_ms) {
+            spans.select_nth_unstable_by_key(index, |&(n, _)| (report.cues[n].start_ms, n));
+        }
+        let (i, mut span) = spans.swap_remove(index);
+        if report.cues[i].text != expected {
+            return Err("Текст реплики уже изменился".into());
+        }
+        if source.len() != original.len() {
+            span = physical(&original, span);
+        }
+        (report, ass, i, span)
+    };
     // A new SRT line follows the timing line's local convention even in a
     // file assembled from multiple sources with different line endings.
     let prefix = &original[..span.start];
@@ -202,17 +213,18 @@ pub fn replace_text(
         span.start + range.start..span.start + range.end,
         &encoded,
     )?;
-    let after = parse(&raw)?;
-    if before.skipped != after.skipped || before.cues.len() != after.cues.len() {
+    drop(original);
+    // Compare in file order before sorting. This also verifies exact ties and
+    // permits the original map and decoded buffers to be freed before rereading.
+    let (after, after_ass) = scan(&normalize(decode(&raw)?), &mut |_| {})?;
+    if ass != after_ass || before.skipped != after.skipped || before.cues.len() != after.cues.len()
+    {
         return Err("Изменились границы реплик".into());
     }
     before.cues[i].text = new.into();
-    if order
-        .iter()
-        .zip(&after.cues)
-        .any(|(&n, row)| before.cues[n] != *row)
-    {
+    if before.cues != after.cues {
         return Err("Правка влияет на роль, разметку или соседние реплики".into());
     }
-    Ok((raw, after))
+    drop(before);
+    Ok((raw, after.chronological()))
 }

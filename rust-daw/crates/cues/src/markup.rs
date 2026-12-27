@@ -91,7 +91,7 @@ fn voice_name(mut raw: &str) -> String {
         }
     }
     name.push_str(raw);
-    name.trim().to_owned()
+    trimmed(name)
 }
 
 fn escaped(source: &str) -> Option<(char, &str)> {
@@ -128,10 +128,19 @@ fn enclosed(source: &str, open: char, close: char) -> Option<(&str, &str)> {
     Some((&body[..end], body[end..].strip_prefix(close)?))
 }
 
+fn trimmed(text: String) -> String {
+    let visible = text.trim();
+    if visible.len() == text.len() {
+        text
+    } else {
+        visible.to_owned()
+    }
+}
+
 pub(super) fn plain(source: &str, ass: bool) -> String {
     let mut text = String::new();
     visit(source, ass, |c, _| text.push(c));
-    text.trim().to_owned()
+    trimmed(text)
 }
 
 // Only visible characters produce spans. Tags and vector drawings are gaps;

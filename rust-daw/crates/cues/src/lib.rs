@@ -35,6 +35,11 @@ pub struct Report {
 }
 
 impl Report {
+    fn chronological(mut self) -> Self {
+        self.cues.sort_by_key(|cue| cue.start_ms);
+        self
+    }
+
     fn push(&mut self, line: usize, cue: Option<Cue>) -> Result<(), String> {
         if let Some(cue) = cue
             .filter(|c| c.start_ms < c.end_ms && !c.text.is_empty() && c.actor.len() <= MAX_ACTOR)
@@ -94,11 +99,19 @@ fn decode(data: &[u8]) -> Result<Cow<'_, str>, String> {
 }
 
 fn normalize(text: Cow<'_, str>) -> Cow<'_, str> {
-    if text.contains('\r') {
-        Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
-    } else {
-        text
+    let Some((head, rest)) = text.split_once('\r') else {
+        return text;
+    };
+    let mut normalized = String::with_capacity(text.len());
+    normalized.push_str(head);
+    for line in rest.split('\r') {
+        // Keep a following LF once. Insert one for a standalone CR.
+        if !line.starts_with('\n') {
+            normalized.push('\n');
+        }
+        normalized.push_str(line);
     }
+    Cow::Owned(normalized)
 }
 
 // Integer arithmetic preserves millisecond and centisecond precision.
@@ -120,9 +133,8 @@ fn timestamp(value: &str) -> Option<i64> {
 /// Retain overlaps, including exact duplicates. Ties are in file order.
 pub fn parse(data: &[u8]) -> Result<Report, String> {
     let source = normalize(decode(data)?);
-    let (mut report, _) = scan(&source, &mut |_| {})?;
-    report.cues.sort_by_key(|cue| cue.start_ms);
-    Ok(report)
+    let (report, _) = scan(&source, &mut |_| {})?;
+    Ok(report.chronological())
 }
 
 // The edit path also collects the decoded byte span of each accepted cue
