@@ -5280,14 +5280,48 @@ def test_window():
                     call("cue.scope",track="project")
                     refused()
                     call("cue.scope",track=tid)
+                    def notes():return call("review.list",first=0)
+                    def linked():return notes()["items"][0]
+                    params=dict(index=0,cue_token=item["token"],token=notes()["token"],text="Уточнить произношение")
+                    call("review.cue",**params)
+                    assert not linked()["position"]["text_changed"] and linked()["position"]["start"]==40800
+                    assert invoke("review.cue",**params)["isError"]
+                    call("cue.scope",track="project")
+                    assert linked()["position"]["index"]==1 and linked()["position"]["start"]==48000
+                    assert invoke("review.cue",**dict(params,token=notes()["token"]))["isError"]
+                    call("cue.scope",track=tid)
+                    call("cue.configure",**dict(pol,pattern="^Ника$"))
+                    assert not linked()["available"] and linked()["position"] is None
+                    call("edit.undo")
+                    call("cue.scope",track=tid)
+                    call("cue.go",index=0)
+                    wait_for(frame=0,playing=False)
+                    key("j",alt=True)
+                    wait_view(lambda v:v["review_panel"] is not None)
+                    key("c")
+                    wait_view(lambda v:v["cue_editor"] and v["cue_editor"]["review"])
+                    key("z");key("Return")
+                    wait_view(lambda v:v["review_panel"] and v["review_panel"]["total"]==2 and not v["busy"])
+                    assert notes()["items"][1]["target"]==linked()["target"]
+                    key("Return")
+                    wait_view(lambda v:not v["review_panel"] and not v["busy"])
+                    assert sheet()["items"][0]["token"]==item["token"]
                     replace(item["token"],["Первая","Вторая"])
                     edited=sheet()["items"][0]
                     assert edited["text"]=="Первая\nВторая" and edited["actor"]=="Ян" and edited["start"]==40800
                     refused()
                     call("edit.undo")
                     assert sheet()["items"][0]["text"]==item["text"]
+                    assert not linked()["position"]["text_changed"]
                     call("edit.redo")
+                    assert linked()["position"]["text_changed"]
+                    call("cue.import",file=srt.name)
+                    assert not linked()["available"]
+                    call("edit.undo")
+                    call("cue.scope",track=tid)
+                    assert linked()["position"]["text_changed"]
                     assert sheet()["items"][0]["text"]==edited["text"] and ass.read_text()==text
+                    print("PASS GPUI and MCP cue notes follow edits, filters, scope and undo without retargeting another import",flush=True)
                     text=text.replace("Другая строка","Первая\\NВторая")
                     print("PASS single SRT and ASS edits, stale token, scope, undo and redo",flush=True)
                     call("session.save")
@@ -5306,6 +5340,9 @@ def test_window():
                         local b=daw.cue.list({first=0})
                         assert(b.total==1 and b.items[1].start==40800 and b.items[1].actor=="Ян")
                         assert(b.items[1].text=="Первая"..string.char(10).."Вторая")
+                        local notes=daw.review.list({first=0})
+                        assert(notes.total==2 and notes.items[1].available)
+                        assert(notes.items[2].position.text_changed and notes.items[2].position.start==40800)
                         daw.cue.replace_text({index=0,token=b.items[1].token,lines={"Третья"}})
                         assert(daw.cue.list({first=0}).items[1].text=="Третья")
                         daw.edit.undo()

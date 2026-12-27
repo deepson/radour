@@ -4,6 +4,12 @@
 use super::{Arc, DawResult, PathBuf, Value, json};
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use daw_cues::Cue;
+use daw_lab_core::review::notes::CueMark;
+use sha2::{Digest, Sha256};
+
+fn fingerprint(raw: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(raw))
+}
 use std::collections::HashMap;
 
 #[derive(Default, PartialEq, Clone)]
@@ -65,6 +71,8 @@ pub(super) struct Sheet {
     // Only the embedded working copy is editable. Never follow the source
     // path from session XML or write to an external subtitle file.
     embedded: Option<Arc<Vec<u8>>>,
+    // Fingerprint once at import/load, never on a paint or a position update.
+    origin: Option<Arc<str>>,
     settings: Arc<HashMap<String, Settings>>,
     pub scope: String,
     pub ids: Arc<[usize]>,
@@ -132,6 +140,11 @@ impl Sheet {
         }
         let mut sheet = Self {
             rows: report.cues.into(),
+            origin: options.path.is_none().then(|| {
+                saved
+                    .and_then(|n| n.attribute("radour-origin"))
+                    .map_or_else(|| Arc::from(fingerprint(&raw)), Arc::from)
+            }),
             embedded: options.path.is_none().then(|| Arc::new(raw)),
             settings: Arc::new(settings),
             scope: String::new(),
@@ -170,6 +183,7 @@ impl Sheet {
         let mut result = existing.cloned().unwrap_or_else(|| Self {
             rows: Arc::from([]),
             embedded: None,
+            origin: None,
             settings: Arc::new(HashMap::from([(
                 String::new(),
                 Settings::from(None, options),
@@ -185,6 +199,7 @@ impl Sheet {
             ends: Arc::from([]),
         });
         result.embedded = None;
+        result.origin = None;
         result.rows = rows.into();
         let id = result.scope.clone();
         result.scope(&id, name)?;
@@ -306,6 +321,7 @@ impl Sheet {
         // Navigation, transient lead-in changes and ruler visibility live outside the document.
         // CLI overrides also shadow the saved settings of untouched tracks.
         self.rows == other.rows
+            && self.origin == other.origin
             && self.rate == other.rate
             && (options.lead.is_some()
                 || options.pattern.is_some()
@@ -319,10 +335,34 @@ impl Sheet {
         }
         settings
     }
+    pub(super) fn mark(&self, n: usize) -> Option<CueMark> {
+        let origin = self.origin.as_deref()?;
+        if origin.len() != 64
+            || !origin
+                .bytes()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        {
+            return None;
+        }
+        let source = *self.ids.get(n)?;
+        let r = self.rows.get(source)?;
+        let bytes = serde_json::to_vec(&(origin, source, r.start_ms, r.end_ms, &r.actor)).ok()?;
+        let mark = CueMark {
+            source: source.try_into().ok()?,
+            identity: fingerprint(&bytes)[..32].to_owned(),
+            wording: fingerprint(r.text.as_bytes())[..32].to_owned(),
+        };
+        mark.valid().then_some(mark)
+    }
+    pub(super) fn marked(&self, mark: &CueMark) -> Option<(usize, bool)> {
+        let index = self.ids.binary_search(&(mark.source as usize)).ok()?;
+        let current = self.mark(index)?;
+        (current.identity == mark.identity).then_some((index, current.wording != mark.wording))
+    }
+
     // Distinguish even identical lines in one scope. The token must be
     // checked again by the session owner, not just when opening a dialog.
     pub fn token(&self, n: usize, instance: &str, version: u64) -> Option<String> {
-        use sha2::{Digest, Sha256};
         self.embedded.as_ref()?;
         let source = *self.ids.get(n)?;
         let row = self.rows.get(source)?;
@@ -481,6 +521,7 @@ impl super::Desk {
                 let mut sheet = Sheet {
                     rows: report.cues.into(),
                     embedded: None,
+                    origin: Some(Arc::from(fingerprint(&raw))),
                     settings: Arc::new(HashMap::from([(String::new(), policy)])),
                     scope: String::new(),
                     ids: Arc::from([]),
@@ -522,7 +563,8 @@ impl super::Desk {
                 // Keep the active filter, offsets, lead-in and current row.
                 sheet.rows = report.cues.into();
                 sheet.embedded = Some(Arc::new(raw));
-                (sheet, json!({"kind":"text","size":at}), String::new())
+                let params = json!({"kind":"text","size":at,"origin":sheet.origin.as_deref()});
+                (sheet, params, String::new())
             }
             Change::Configure(track, policy) => {
                 policy.check()?;
@@ -590,6 +632,26 @@ mod tests {
         Sheet::load(&xml(), 48000, &CueOptions::default())
             .unwrap()
             .unwrap()
+    }
+    #[test]
+    fn note_tracks_the_original_ordinal_with_a_new_text_and_filter() {
+        let mut s = sheet();
+        s.scope("1", "Анна").unwrap();
+        let mark = s.mark(1).unwrap();
+        assert_eq!(s.marked(&mark), Some((1, false)));
+        s.scope("2", "").unwrap();
+        assert_eq!(s.marked(&mark), None);
+        s.scope("", "").unwrap();
+        assert_eq!(s.marked(&mark), Some((2, false)));
+        Arc::get_mut(&mut s.rows).unwrap()[2].text = "Новая реплика".into();
+        assert_eq!(s.marked(&mark), Some((2, true)));
+        let origin = s.origin.take();
+        assert!(s.marked(&mark).is_none());
+        s.origin = Some(Arc::from("a".repeat(64)));
+        assert!(s.marked(&mark).is_none());
+        s.origin = origin;
+        Arc::get_mut(&mut s.rows).unwrap()[2].start_ms += 1;
+        assert!(s.marked(&mark).is_none());
     }
     #[test]
     fn bounded_audition_does_not_skip_overlapping_lines() {

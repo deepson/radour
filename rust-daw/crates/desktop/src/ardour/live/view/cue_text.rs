@@ -302,6 +302,11 @@ impl Dialog {
         if let Some(target) = &self.note {
             return s.note_token().as_ref() == Some(&self.token)
                 && match target {
+                    Target::Cue { mark } => s
+                        .cues
+                        .as_ref()
+                        .and_then(|c| c.marked(mark))
+                        .is_some_and(|(_, changed)| !changed),
                     Target::Frame { mark } => s.frame_mark(mark.area).as_ref() == Some(mark),
                     _ => true,
                 };
@@ -463,6 +468,21 @@ impl Live {
                 Target::Text {} => json!({"start":0,"end":0,"track":"project"}),
                 Target::Audio { start, end, track } => {
                     json!({"start":start,"end":end,"track":track.as_deref().unwrap_or("project")})
+                }
+                Target::Cue { mark } => {
+                    let Some(s) = self.state.as_deref() else {
+                        return;
+                    };
+                    let Some(c) = s.cues.as_ref() else { return };
+                    let Some((index, false)) = c.marked(mark) else {
+                        return;
+                    };
+                    let Some(token) =
+                        c.token(index, &s.snap.version.instance, s.snap.session.cue_version)
+                    else {
+                        return;
+                    };
+                    json!({"index":index,"cue_token":token})
                 }
                 Target::Frame { mark } => json!({"frame":mark.original_frame,"area":mark.area}),
             };

@@ -17,6 +17,27 @@ fn notes(s: &State) -> &[Note] {
 fn caption(s: &State, target: &Target) -> String {
     match target {
         Target::Text {} => "Без привязки ко времени".into(),
+        Target::Cue { mark } => s
+            .cues
+            .as_ref()
+            .and_then(|c| {
+                let (idx, changed) = c.marked(mark)?;
+                let row = c.row(idx);
+                let time = clock(c.bounds(idx).0 as u64, s.snap.session.rate);
+                let label = if changed {
+                    "Текст изменён"
+                } else {
+                    "Реплика"
+                };
+                let excerpt = row
+                    .text
+                    .chars()
+                    .take(80)
+                    .collect::<String>()
+                    .replace('\n', " ");
+                Some(format!("{label}  ·  {time}  {}  {excerpt}", row.actor))
+            })
+            .unwrap_or_default(),
         Target::Frame { mark } => s.mark_position(mark).map_or_else(
             || "Нет однозначной привязки к исходнику".into(),
             |pos| {
@@ -111,6 +132,7 @@ impl Panel {
                         label(
                             match &n.target {
                                 Target::Text {} => "Текст".into(),
+                                Target::Cue { .. } => "Реплика".into(),
                                 Target::Frame { mark } => s.mark_position(mark).map_or_else(
                                     || "Нет кадра".to_string(),
                                     |p| format!("Кадр {}", p.frame),
@@ -151,6 +173,8 @@ impl Panel {
         let hint = active.map_or_else(String::new, |n| {
             if s.note_valid(n) {
                 caption(s, &n.target)
+            } else if matches!(&n.target, Target::Cue { .. }) {
+                "Реплика скрыта фильтром или изменился документ субтитров".into()
             } else if matches!(&n.target, Target::Frame { .. }) {
                 "Кадр отсутствует, повторяется или исходник изменён".into()
             } else {
@@ -158,6 +182,7 @@ impl Panel {
             }
         });
         let can_edit = v.can_import() && s.snap.session.transport.stopped;
+        let can_cue = can_edit && v.note_cue(s).is_some();
         let can_range = can_edit && v.note_range(s).is_some();
         let can_frame = can_edit && v.seeking.is_none() && s.frame_mark(FULL).is_some();
         let next = first + PAGE < rows.len();
@@ -176,11 +201,12 @@ impl Panel {
             .child(pack()
                 .child(tool(cx,"review-text","Текст…",can_edit,|v,_,_|v.write_note(false)))
                 .child(tool(cx,"review-range","К выделению…",can_range,|v,_,_|v.write_note(true)))
+                .when(s.cues.is_some() && s.film.is_none(), |row| row.child(tool(cx,"review-cue","Реплика…",can_cue,|v,_,_|v.write_cue_note())))
                 .child(div().flex_1())
                 .when(s.film.is_some(),|row|row.child(tool(cx,"review-frame","Кадр…",can_frame,|v,_,_|v.open_still())))
                 .child(tool(cx,"review-jump","Перейти",timed,|v,_,_|v.jump_note()))
                 .child(tool(cx,"review-status",if active.is_some_and(|n|n.resolved){"Вернуть в работу"}else{"Готово"},can_edit && active.is_some(),|v,_,_|v.resolve_note())))
-            .child(label(if !can_edit {"Для правки остановите транспорт"}else if can_frame {"F  ·  Кадр     N  ·  Текст     R  ·  К выделению     Enter  ·  Перейти"}else if can_range {"R  ·  К выделению     N  ·  Текст     Enter  ·  Перейти     Esc  ·  Закрыть"}else{"N  ·  Текст     Для привязки выделите один диапазон времени"},MUTED).text_size(px(11.)));
+            .child(label(if !can_edit {"Для правки остановите транспорт"}else if can_frame {"F  ·  Кадр     N  ·  Текст     R  ·  К выделению     Enter  ·  Перейти"}else if can_cue {"C  ·  Реплика     R  ·  К выделению     N  ·  Текст     Enter  ·  Перейти"}else if can_range {"R  ·  К выделению     N  ·  Текст     Enter  ·  Перейти     Esc  ·  Закрыть"}else{"N  ·  Текст     Для привязки выделите один диапазон времени"},MUTED).text_size(px(11.)));
         div()
             .absolute()
             .inset_0()
@@ -260,6 +286,35 @@ impl Live {
             track,
         })
     }
+    fn note_cue(&self, s: &State) -> Option<Target> {
+        if self.seeking.is_some() {
+            return None;
+        }
+        let c = s.cues.as_ref()?;
+        let i = if let Some(i) = c.selected {
+            i
+        } else {
+            let t = s.snap.session.transport.sample;
+            let mut active = c
+                .window(t, t.saturating_add(1))
+                .filter(|&i| c.bounds(i).1 > t);
+            let i = active.next()?;
+            if active.next().is_some() {
+                return None;
+            }
+            i
+        };
+        Some(Target::Cue { mark: c.mark(i)? })
+    }
+    fn write_cue_note(&mut self) {
+        if self.can_import()
+            && let Some(s) = self.state.as_deref()
+            && s.snap.session.transport.stopped
+            && let Some(t) = self.note_cue(s)
+        {
+            self.write_target(t);
+        }
+    }
     fn write_note(&mut self, audio: bool) {
         let Some(s) = self.state.as_deref() else {
             return;
@@ -293,6 +348,13 @@ impl Live {
             || s.punch.is_some()
             || !s.snap.session.transport.stopped
         {
+            return;
+        }
+        if let Target::Cue { mark } = &n.target {
+            if let Some((i, _)) = s.cues.as_ref().and_then(|c| c.marked(mark)) {
+                self.close_notes();
+                self.send(Action::Cue(i));
+            }
             return;
         }
         if let Target::Frame { mark } = &n.target {
@@ -359,6 +421,7 @@ impl Live {
             "pageup" => self.step_review_note(-(PAGE as isize)),
             "pagedown" => self.step_review_note(PAGE as isize),
             "return" | "enter" => self.jump_note(),
+            "c" | "с" if !k.modifiers.control && !k.modifiers.alt => self.write_cue_note(),
             "n" | "т" if !k.modifiers.control && !k.modifiers.alt => self.write_note(false),
             "r" | "к" if !k.modifiers.control && !k.modifiers.alt => self.write_note(true),
             _ => {}

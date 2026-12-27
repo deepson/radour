@@ -41,6 +41,14 @@ void cue_edit (Json const& a, uint64_t& revision) {
         for (auto* p : current->properties ()) next->set_property (p->name ().c_str (),p->value ());
         for (auto* t : current->children ("Track")) next->add_child_copy (*t);
     }
+    if (text_only && a.contains ("origin")) {
+        // Keep the original sheet fingerprint across single-line revisions.
+        // Old clients and imported documents have no such attribute.
+        auto origin = string ("origin",64);
+        require (origin.size () == 64 && origin.find_first_not_of ("0123456789abcdef") == std::string::npos &&
+                 (!current->property ("radour-origin") || attr (*current,"radour-origin") == origin), "invalid_cues");
+        next->set_property ("radour-origin",origin);
+    }
     if (!settings) {
         require (text_only || kind == "import", "invalid_cues");
         std::string bytes;

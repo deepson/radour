@@ -7,10 +7,30 @@ use std::collections::BTreeSet;
 
 pub const MAX_NOTES: usize = 512;
 pub const MAX_BYTES: usize = 3840;
+
+/// The source ordinal is in the original, unfiltered embedded sheet.
+/// Text replacements keep that order. Never use a filtered GUI row as an ID.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CueMark {
+    pub source: u32,
+    pub identity: String,
+    pub wording: String,
+}
+
+impl CueMark {
+    pub fn valid(&self) -> bool {
+        self.source < 100_000 && valid_id(&self.identity) && valid_id(&self.wording)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Target {
     Text {},
+    Cue {
+        mark: CueMark,
+    },
     Frame {
         mark: super::picture::FrameMark,
     },
@@ -46,6 +66,11 @@ impl Note {
             || self.text.chars().any(|c| c.is_control() && c != '\n')
         {
             return Err("Введите замечание длиной от 1 до 768 символов");
+        }
+        if let Target::Cue { mark } = &self.target
+            && !mark.valid()
+        {
+            return Err("Проверьте ссылку на реплику");
         }
         if let Target::Audio { start, end, track } = &self.target
             && (end <= start

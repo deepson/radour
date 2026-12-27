@@ -68,6 +68,9 @@ impl State {
         let s = &self.snap.session;
         match &n.target {
             Target::Text {} => true,
+            Target::Cue { mark } => {
+                n.rate == s.rate && self.cues.as_ref().and_then(|c| c.marked(mark)).is_some()
+            }
             Target::Frame { mark } => n.rate == s.rate && self.mark_position(mark).is_some(),
             Target::Audio { end, track, .. } => {
                 n.rate == s.rate
@@ -87,6 +90,14 @@ impl State {
             .map(|n| {
                 let mut item = json!(n);
                 item["available"] = json!(self.note_valid(n));
+                if let Target::Cue { mark } = &n.target {
+                    item["position"] = self.cues.as_ref().filter(|_|n.rate==self.snap.session.rate)
+                        .and_then(|c| {
+                            let (index,changed)=c.marked(mark)?;
+                            let (start,end,locate)=c.bounds(index);
+                            Some(json!({"index":index,"text_changed":changed,"start":start,"end":end,"locate":locate,"scope":c.scope}))
+                        }).unwrap_or(Value::Null);
+                }
                 if let Target::Frame { mark } = &n.target {
                     item["position"] = if n.rate == self.snap.session.rate {
                         json!(self.mark_position(mark))
@@ -134,7 +145,19 @@ impl Desk {
                 .ok_or("id")?;
             (note, doc.data[index].as_str())
         } else {
-            let target = if let Some(area) = change.get("area") {
+            let target = if let Some(token) = change.get("cue_token") {
+                let c = s.cues.as_ref().ok_or("Нет субтитров")?;
+                let index = usize::try_from(change["index"].as_u64().ok_or("index")?)?;
+                let current = c
+                    .token(index, &snap.version.instance, snap.session.cue_version)
+                    .ok_or("Сначала выберите встроенную реплику")?;
+                if token.as_str() != Some(current.as_str()) {
+                    return Err("Реплика или выборка изменилась. Выберите строку заново".into());
+                }
+                Target::Cue {
+                    mark: c.mark(index).ok_or("Нет ссылки на реплику")?,
+                }
+            } else if let Some(area) = change.get("area") {
                 let area = serde_json::from_value(area.clone())?;
                 let mark = s
                     .frame_mark(area)
