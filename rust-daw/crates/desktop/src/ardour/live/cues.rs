@@ -83,6 +83,86 @@ pub(super) struct Sheet {
     rate: i64,
     offset: i64,
     ends: Arc<[i64]>,
+    actors: Arc<Actors>,
+}
+
+// Keep one representative ordinal per distinct spelling, including the
+// empty name for ^$. A text edit preserves actors and all source ordinals.
+struct Actors {
+    first: Vec<usize>,
+    by_row: Vec<usize>,
+    common: Vec<(String, usize)>,
+}
+
+impl Actors {
+    fn new(rows: &[Cue]) -> Self {
+        let mut names = HashMap::new();
+        let mut first = Vec::new();
+        let mut counts = Vec::new();
+        let mut by_row = Vec::with_capacity(rows.len());
+        for (i, row) in rows.iter().enumerate() {
+            let code = *names.entry(row.actor.as_str()).or_insert_with(|| {
+                first.push(i);
+                counts.push(0);
+                first.len() - 1
+            });
+            counts[code] += 1;
+            by_row.push(code);
+        }
+
+        // Prepare the same six shortcuts as the role panel, off the UI
+        // thread. Sort ties by the original spelling, independent of hashing.
+        let mut top: Vec<_> = names
+            .into_iter()
+            .filter(|(name, _)| !name.is_empty())
+            .map(|(name, code)| (std::cmp::Reverse(counts[code]), name))
+            .collect();
+        if top.len() > 6 {
+            top.select_nth_unstable(6);
+            top.truncate(6);
+        }
+        top.sort_unstable();
+        let common = top
+            .into_iter()
+            .map(|(n, name)| (name.to_owned(), n.0))
+            .collect();
+        Self {
+            first,
+            by_row,
+            common,
+        }
+    }
+
+    fn matches(
+        &self,
+        rows: &[Cue],
+        pattern: &str,
+        role: &str,
+        offset: i64,
+    ) -> Result<Vec<usize>, String> {
+        let mut mask = Vec::new();
+        if !pattern.is_empty() {
+            let names: Vec<_> = self.first.iter().map(|&i| rows[i].actor.as_str()).collect();
+            mask.resize(names.len(), false);
+            for code in daw_cues::filter(pattern, &names)? {
+                mask[code] = true;
+            }
+        } else if !role.is_empty() {
+            mask = self
+                .first
+                .iter()
+                .map(|&i| rows[i].actor.trim().to_lowercase() == role)
+                .collect();
+            // An unmatched automatic name falls back to all speakers. An
+            // explicit regex returning zero matches really means no rows.
+            if !mask.contains(&true) {
+                mask.clear();
+            }
+        }
+        Ok((0..rows.len())
+            .filter(|&i| (mask.is_empty() || mask[self.by_row[i]]) && rows[i].end_ms + offset > 0)
+            .collect())
+    }
 }
 
 // A long background cue can outlive an entire book of short lines. Visit
@@ -142,6 +222,36 @@ impl DoubleEndedIterator for Intersections<'_> {
 }
 
 impl Sheet {
+    fn unfiltered(
+        rows: Vec<Cue>,
+        rate: i64,
+        settings: Arc<HashMap<String, Settings>>,
+    ) -> DawResult<Self> {
+        if rows.len() > daw_cues::MAX_CUES {
+            return Err(format!("В списке больше {} реплик", daw_cues::MAX_CUES).into());
+        }
+        Ok(Self {
+            actors: Arc::new(Actors::new(&rows)),
+            rows: rows.into(),
+            embedded: None,
+            origin: None,
+            settings,
+            scope: String::new(),
+            ids: Arc::from([]),
+            selected: None,
+            lead: 0,
+            through: None,
+            visible: true,
+            rate,
+            offset: 0,
+            ends: Arc::from([]),
+        })
+    }
+
+    pub(super) fn popular_actors(&self) -> &[(String, usize)] {
+        &self.actors.common
+    }
+
     pub fn load(xml: &str, rate: u32, options: &CueOptions) -> DawResult<Option<Self>> {
         let doc = roxmltree::Document::parse(xml)?;
         let saved = doc
@@ -194,25 +304,15 @@ impl Sheet {
         if report.skipped != 0 {
             eprintln!("{}", report.warning());
         }
-        let mut sheet = Self {
-            rows: report.cues.into(),
-            origin: options.path.is_none().then(|| {
+        let mut sheet = Self::unfiltered(report.cues, i64::from(rate), Arc::new(settings))?;
+        if options.path.is_none() {
+            sheet.origin = Some(
                 saved
                     .and_then(|n| n.attribute("radour-origin"))
-                    .map_or_else(|| Arc::from(fingerprint(&raw)), Arc::from)
-            }),
-            embedded: options.path.is_none().then(|| Arc::new(raw)),
-            settings: Arc::new(settings),
-            scope: String::new(),
-            ids: Arc::from([]),
-            selected: None,
-            lead: 0,
-            through: None,
-            visible: true,
-            rate: i64::from(rate),
-            offset: 0,
-            ends: Arc::from([]),
-        };
+                    .map_or_else(|| Arc::from(fingerprint(&raw)), Arc::from),
+            );
+            sheet.embedded = Some(Arc::new(raw));
+        }
         sheet.scope("", "")?;
         Ok(Some(sheet))
     }
@@ -236,29 +336,14 @@ impl Sheet {
                 });
             }
         }
-        let mut result = existing.cloned().unwrap_or_else(|| Self {
-            rows: Arc::from([]),
-            embedded: None,
-            origin: None,
-            settings: Arc::new(HashMap::from([(
+        let settings = existing.map(|old| old.settings.clone()).unwrap_or_else(|| {
+            Arc::new(HashMap::from([(
                 String::new(),
                 Settings::from(None, options),
-            )])),
-            scope: String::new(),
-            ids: Arc::from([]),
-            selected: None,
-            lead: 0,
-            through: None,
-            visible: true,
-            rate: i64::from(rate),
-            offset: 0,
-            ends: Arc::from([]),
+            )]))
         });
-        result.embedded = None;
-        result.origin = None;
-        result.rows = rows.into();
-        let id = result.scope.clone();
-        result.scope(&id, name)?;
+        let mut result = Self::unfiltered(rows, i64::from(rate), settings)?;
+        result.scope(existing.map_or("", |old| old.scope.as_str()), name)?;
         if let Some(old) = existing {
             result.lead = old.lead;
             result.visible = old.visible;
@@ -267,20 +352,14 @@ impl Sheet {
     }
     pub fn scope(&mut self, id: &str, name: &str) -> DawResult<()> {
         let opt = self.settings.get(id).unwrap_or(&self.settings[""]);
-        let actors: Vec<_> = self.rows.iter().map(|r| r.actor.as_str()).collect();
-        let mut ids = daw_cues::filter(&opt.pattern, &actors)?;
-        if opt.pattern.is_empty() && opt.auto && !id.is_empty() && !name.trim().is_empty() {
-            let role = name.trim().to_lowercase();
-            let exact: Vec<_> = ids
-                .iter()
-                .copied()
-                .filter(|&i| actors[i].trim().to_lowercase() == role)
-                .collect();
-            if !exact.is_empty() {
-                ids = exact;
-            }
-        }
-        ids.retain(|&i| self.rows[i].end_ms + opt.offset > 0);
+        let role = if opt.pattern.is_empty() && opt.auto && !id.is_empty() {
+            name.trim().to_lowercase()
+        } else {
+            String::new()
+        };
+        let ids = self
+            .actors
+            .matches(&self.rows, &opt.pattern, &role, opt.offset)?;
         self.offset = opt.offset;
         self.ids = ids.into();
         self.scope = id.to_string();
@@ -580,21 +659,12 @@ impl super::Desk {
                 }
                 let policy = Settings::default();
                 let mut params = serde_json::to_value(&policy)?;
-                let mut sheet = Sheet {
-                    rows: report.cues.into(),
-                    embedded: None,
-                    origin: Some(Arc::from(fingerprint(&raw))),
-                    settings: Arc::new(HashMap::from([(String::new(), policy)])),
-                    scope: String::new(),
-                    ids: Arc::from([]),
-                    selected: None,
-                    lead: 0,
-                    through: None,
-                    visible: true,
-                    rate: i64::from(snap.session.rate),
-                    offset: 0,
-                    ends: Arc::from([]),
-                };
+                let mut sheet = Sheet::unfiltered(
+                    report.cues,
+                    i64::from(snap.session.rate),
+                    Arc::new(HashMap::from([(String::new(), policy)])),
+                )?;
+                sheet.origin = Some(Arc::from(fingerprint(&raw)));
                 sheet.scope("", "")?;
                 let at = stage(&mut self.engine, &snap.version, &raw)?;
                 sheet.embedded = Some(Arc::new(raw));
@@ -805,21 +875,7 @@ mod lookup_tests {
             ("role".into(), settings("(?i)^ЁЖ$", -10)),
             ("bad".into(), settings("[", 0)),
         ]);
-        let mut sheet = Sheet {
-            rows: rows.into(),
-            embedded: None,
-            origin: None,
-            settings: Arc::new(settings),
-            scope: String::new(),
-            ids: Arc::from([]),
-            selected: None,
-            lead: 0,
-            through: None,
-            visible: true,
-            rate,
-            offset: 0,
-            ends: Arc::from([]),
-        };
+        let mut sheet = Sheet::unfiltered(rows, rate, Arc::new(settings)).unwrap();
         sheet.scope("", "").unwrap();
         sheet
     }
@@ -982,5 +1038,53 @@ mod lookup_tests {
         s.scope("", "").unwrap();
         assert_eq!(s.choose(44, 0), None);
         assert_eq!(s.ids.len(), 5);
+    }
+
+    #[test]
+    fn role_shortcuts_and_regex_keep_exact_spellings_and_anonymous_rows() {
+        let actors = [
+            "Ян", "Б", "В", "Б", "В", "А", "Г", "Д", "Е", "", "", "Ёж", "ёж", "Ян",
+        ];
+        let rows = actors
+            .iter()
+            .enumerate()
+            .map(|(i, actor)| {
+                let mut cue = row(i as i64, 10, 11);
+                cue.actor = actor.to_string();
+                cue
+            })
+            .collect();
+        let mut s = book(rows, 48_000);
+        assert_eq!(
+            s.popular_actors()
+                .iter()
+                .map(|(a, n)| (a.as_str(), *n))
+                .collect::<Vec<_>>(),
+            [("Б", 2), ("В", 2), ("Ян", 2), ("Ёж", 1), ("А", 1), ("Г", 1)]
+        );
+        s.scope("lane", "  ЁЖ ").unwrap();
+        assert_eq!(s.ids.as_ref(), [11, 12]);
+        s.scope("role", "Ян").unwrap();
+        assert_eq!(s.ids.as_ref(), [11, 12]);
+        for pattern in [
+            "^$",
+            "^Ян$",
+            "^(Б|Е)$",
+            "(?i)^ЁЖ$",
+            "^Ёж$",
+            "несуществующая",
+        ] {
+            Arc::make_mut(&mut s.settings).insert("role".into(), settings(pattern, 0));
+            s.scope("role", "Анна").unwrap();
+            assert_eq!(s.ids.as_ref(), daw_cues::filter(pattern, &actors).unwrap());
+        }
+        assert!(s.ids.is_empty());
+        assert_eq!(s.target(0), None);
+        s.scope("lane", "Ян").unwrap();
+        assert_eq!(s.ids.as_ref(), [0, 13]);
+        s.scope("lane", "пропуск").unwrap();
+        assert_eq!(s.ids.len(), actors.len());
+        s.scope("", "Б").unwrap();
+        assert_eq!(s.ids.len(), actors.len());
     }
 }
