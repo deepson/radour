@@ -27,7 +27,7 @@ fn dialog() -> Dialog {
         channels: Channels::Native,
         width: Width::None,
         checking_width: false,
-        probing: false,
+        probing: None,
         start: 0,
         head: 120000,
         context: false,
@@ -42,7 +42,7 @@ fn request(d: &mut Dialog) -> Arc<PathBuf> {
     let Audio::Loading(request) = &d.audio else {
         panic!("probe not requested");
     };
-    d.probing = true;
+    d.probing = Some(gpui::Task::ready(()));
     request.clone()
 }
 
@@ -388,4 +388,43 @@ fn a_failed_preview_preserves_native_import_and_blocks_only_explicit_channel_con
     assert_eq!(d.channel_error(), Some("FLAC unsupported"));
     d.channel_key("0");
     assert!(d.channels_ready());
+}
+
+#[test]
+fn rapid_four_movie_switches_keep_only_the_running_and_latest_requests() {
+    let permit = super::ProbeSlot::claim().unwrap();
+    assert!(super::ProbeSlot::claim().is_none());
+    let mut d = dialog();
+    d.replace(
+        ["a.mkv", "b.mp4", "c.mov", "d.webm"]
+            .map(PathBuf::from)
+            .into(),
+        false,
+    );
+    d.mark(0);
+    let running = d.plan_probe().unwrap().upgrade().unwrap();
+    d.probing = Some(gpui::Task::ready(()));
+    let mut previous = std::sync::Weak::<PathBuf>::new();
+    for i in 1..4096 {
+        d.mark((i - 1) % 4);
+        assert!(d.plan_probe().is_none());
+        assert!(
+            previous.upgrade().is_none(),
+            "discarded selection was retained"
+        );
+        d.mark(i % 4);
+        assert!(d.plan_probe().is_none());
+        let Audio::Loading(candidate) = &d.audio else {
+            panic!("no pending choice")
+        };
+        previous = Arc::downgrade(candidate);
+    }
+    drop(permit);
+    d.finish_probe(&running, Err("outdated".into()));
+    let latest = d.plan_probe().unwrap();
+    assert_eq!(latest.upgrade().unwrap().as_ref(), &d.choices[3]);
+    assert!(super::ProbeSlot::claim().is_some());
+    drop(d);
+    assert!(latest.upgrade().is_none());
+    assert!(previous.upgrade().is_none());
 }
