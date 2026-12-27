@@ -318,6 +318,23 @@ struct SnapshotKey {
 }
 
 impl Browser {
+    // A hidden source can still be selected in the timeline context menu.
+    // Object IDs may repeat on another activation, even at the same revision.
+    fn keep_session(&mut self, instance: Option<&str>) {
+        if self
+            .key
+            .as_ref()
+            .is_some_and(|k| Some(k.instance.as_str()) != instance)
+        {
+            self.key = None;
+            self.rows = Index::default();
+            self.anchor = None;
+            self.focus = None;
+            self.revealed = None;
+            self.typing = false;
+        }
+    }
+
     fn same_clips(&self, music: &Music) -> bool {
         // Mixer edits replace Music too. Only compare the displayed clip
         // fields, never note/event arrays or the audio region collection.
@@ -349,8 +366,7 @@ impl Browser {
     fn update_rows(&mut self, s: &State, config: Config) {
         let version = &s.snap.version;
         let old = self.key.as_ref();
-        let new_page =
-            old.is_none_or(|k| k.instance != version.instance || k.config.page != config.page);
+        let new_page = old.is_none_or(|k| k.config.page != config.page);
         let sort = old.is_none_or(|k| k.config != config);
         let filter = old.is_none_or(|k| k.query != self.query);
         let audio = old.is_none_or(|k| match config.page {
@@ -426,6 +442,11 @@ impl Live {
     pub(super) fn refresh_browser(&mut self) {
         let p = self.views.current;
         let b = &mut self.browser;
+        b.keep_session(
+            self.state
+                .as_ref()
+                .map(|s| s.snap.version.instance.as_str()),
+        );
         if !p.regions || !matches!(p.page, Page::Editor | Page::Split) {
             b.typing = false;
             if !p.regions {
@@ -1281,6 +1302,33 @@ mod tests {
             ]
         );
     }
+    #[test]
+    fn hidden_focus_cannot_carry_to_a_source_with_the_same_id_in_another_session() {
+        use super::{Browser, SnapshotKey};
+        use std::sync::{Arc, Weak};
+        for next in [None, Some("other")] {
+            let mut browser = Browser {
+                key: Some(SnapshotKey {
+                    instance: "first".into(),
+                    config: Config::default(),
+                    query: String::new(),
+                    regions: Arc::downgrade(&Arc::from([])),
+                    shapes: Weak::new(),
+                    music: Weak::new(),
+                }),
+                focus: Some("same-id".into()),
+                anchor: Some("same-id".into()),
+                revealed: Some(("same-id".into(), 5)),
+                ..Browser::default()
+            };
+            browser.keep_session(Some("first"));
+            assert_eq!(browser.focus.as_deref(), Some("same-id"));
+            browser.keep_session(next);
+            assert!(browser.key.is_none() && browser.focus.is_none());
+            assert!(browser.anchor.is_none() && browser.revealed.is_none());
+        }
+    }
+
     #[test]
     fn browser_width_includes_all_columns() {
         for page in TABS {
