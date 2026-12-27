@@ -9,11 +9,13 @@ struct MidiJournal {
     struct Entry {
         samplecnt_t stamp;
         size_t length;
-        uint8_t bytes[16];
+        uint8_t bytes[256];
     };
     static_assert (std::atomic<uint32_t>::is_always_lock_free, "MIDI trace requires lock-free indices");
     static constexpr unsigned capacity = 2048;
-    std::array<Entry, capacity> slots;
+    // Match MIDI::Parser's initial message size. Keep the bounded copy
+    // off the owner's stack and allocate only before the parser attaches.
+    std::unique_ptr<Entry[]> slots=std::make_unique<Entry[]> (capacity);
     std::atomic<uint32_t> read {0}, write {0}, dropped {0};
     std::shared_ptr<MidiPort> port;
     std::shared_ptr<MIDI::Parser> parser;

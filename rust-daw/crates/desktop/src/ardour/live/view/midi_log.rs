@@ -50,7 +50,112 @@ struct Report {
     dropped: u64,
 }
 
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Kind {
+    #[default]
+    All,
+    Notes,
+    Cc,
+    Pressure,
+    Pitch,
+    Program,
+    Sysex,
+    System,
+}
+
+impl Kind {
+    const ITEMS: [Self; 8] = [
+        Self::All,
+        Self::Notes,
+        Self::Cc,
+        Self::Pressure,
+        Self::Pitch,
+        Self::Program,
+        Self::Sysex,
+        Self::System,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "Все события",
+            Self::Notes => "Ноты",
+            Self::Cc => "Контроллеры",
+            Self::Pressure => "Давление",
+            Self::Pitch => "Бендер",
+            Self::Program => "Программы",
+            Self::Sysex => "SysEx",
+            Self::System => "Системные",
+        }
+    }
+
+    fn from_status(status: u8) -> Self {
+        match status {
+            0x80..=0x9f => Self::Notes,
+            0xa0..=0xaf | 0xd0..=0xdf => Self::Pressure,
+            0xb0..=0xbf => Self::Cc,
+            0xc0..=0xcf => Self::Program,
+            0xe0..=0xef => Self::Pitch,
+            0xf0 => Self::Sysex,
+            _ => Self::System,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Deserialize)]
+struct Filter {
+    kind: Kind,
+    channel: i8,
+}
+
+impl Default for Filter {
+    fn default() -> Self {
+        Self {
+            kind: Kind::All,
+            channel: -1,
+        }
+    }
+}
+
+impl Filter {
+    fn accepts(self, item: &Message) -> bool {
+        let Some(&status) = item.2.first() else {
+            return false;
+        };
+        (self.kind == Kind::All || self.kind == Kind::from_status(status))
+            && (self.channel == -1 || (status < 0xf0 && status & 15 == self.channel as u8))
+    }
+
+    fn channel_free(self) -> bool {
+        matches!(self.kind, Kind::Sysex | Kind::System)
+    }
+
+    fn choose(&mut self, kind: Kind) {
+        self.kind = kind;
+        if self.channel_free() {
+            self.channel = -1;
+        }
+    }
+
+    fn step(&mut self, channel: bool, backwards: bool) {
+        if channel {
+            if self.channel_free() {
+                self.kind = Kind::All;
+            }
+            self.channel = (self.channel + if backwards { 17 } else { 2 }) % 17 - 1;
+        } else {
+            let at = Kind::ITEMS
+                .iter()
+                .position(|k| *k == self.kind)
+                .unwrap_or(0);
+            let n = Kind::ITEMS.len();
+            self.choose(Kind::ITEMS[(at + if backwards { n - 1 } else { 1 }) % n]);
+        }
+    }
+}
+
 pub(super) struct Journal {
+    filter: Filter,
     pub panel: auxiliary::Panel<Tracer>,
     port: Port,
     enabled: bool,
@@ -73,6 +178,7 @@ impl Default for Journal {
     fn default() -> Self {
         Self {
             panel: Default::default(),
+            filter: Filter::default(),
             port: Default::default(),
             enabled: true,
             decimal: false,
@@ -93,6 +199,20 @@ impl Default for Journal {
     }
 }
 impl Journal {
+    pub(super) fn filter(&mut self, a: &Value) -> Result<(), String> {
+        if !self.panel.visible {
+            return Err("Журнал MIDI закрыт".into());
+        }
+        let filter = serde_json::from_value::<Filter>(a.clone()).map_err(|_| "Параметр журнала")?;
+        if !(-1..=15).contains(&filter.channel) || (filter.channel_free() && filter.channel != -1) {
+            return Err("Для системных событий выберите все каналы".into());
+        }
+        self.filter = filter;
+        Ok(())
+    }
+    fn selected(&self) -> impl Iterator<Item = &Message> {
+        self.items.iter().filter(|item| self.filter.accepts(item))
+    }
     pub(super) fn configure(&mut self, a: &Value, s: &State) -> Result<(), String> {
         let port = serde_json::from_value::<Port>(a.clone()).map_err(|_| "Порт MIDI")?;
         if port.caption(s).is_none() {
@@ -142,6 +262,9 @@ impl Journal {
         v["port"] = json!(self.port);
         v["lines"] = json!(self.lines);
         v["count"] = json!(self.items.len());
+        v["shown"] = json!(self.selected().count());
+        v["kind"] = json!(self.filter.kind);
+        v["midi_channel"] = json!(self.filter.channel);
         v["enabled"] = json!(self.enabled);
         v["decimal"] = json!(self.decimal);
         v["delta"] = json!(self.delta);
@@ -225,6 +348,32 @@ impl Journal {
     }
 }
 impl Message {
+    // Keep wrapping independent of frame updates. Long SysEx can span
+    // many rows, so format only the visible page, including its offsets.
+    const COLUMNS: usize = 16;
+    fn rows(&self) -> usize {
+        if self.2.first() == Some(&0xf0) {
+            1 + self.2.len().div_ceil(Self::COLUMNS)
+        } else {
+            1
+        }
+    }
+    fn line(&self, line: usize, decimal: bool, previous: Option<&Message>) -> String {
+        if line == 0 {
+            return self.format(decimal, previous);
+        }
+        let at = (line - 1) * Self::COLUMNS;
+        let mut row = format!("{at:03}  ");
+        for byte in self.2.iter().skip(at).take(Self::COLUMNS) {
+            use std::fmt::Write;
+            if decimal {
+                let _ = write!(row, " {byte:3}");
+            } else {
+                let _ = write!(row, " {byte:02x}");
+            }
+        }
+        row
+    }
     fn format(&self, decimal: bool, previous: Option<&Message>) -> String {
         let stamp = previous.map_or_else(
             || self.0.to_string(),
@@ -233,6 +382,14 @@ impl Message {
         let Some((&status, data)) = self.2.split_first() else {
             return String::new();
         };
+        if status == 0xf0 {
+            let size = self.1;
+            return if self.2.len() as u64 == size {
+                format!("{stamp:>12}   SysEx · {size} Б")
+            } else {
+                format!("{stamp:>12}   SysEx · первые {} из {size} Б", self.2.len())
+            };
+        }
         let kind = match status {
             0x80..=0x8f => "NoteOff",
             0x90..=0x9f if data.get(1) == Some(&0) => "NoteOff",
@@ -242,7 +399,6 @@ impl Message {
             0xc0..=0xcf => "Program",
             0xd0..=0xdf => "Pressure",
             0xe0..=0xef => "PitchBend",
-            0xf0 => "SysEx",
             0xf1 => "MTC",
             0xf2 => "Song position",
             0xf8 => "Clock",
@@ -313,7 +469,10 @@ impl Tracer {
     }
     fn contents(&mut self, ui: Chrome, cx: &Context<Self>, s: &State, j: &Journal, h: f32) -> Div {
         let visible = ((h - 106.) / 15.).floor().max(1.) as usize;
-        let cap = j.items.len().saturating_sub(visible);
+        let (shown, total) = j
+            .selected()
+            .fold((0usize, 0usize), |(n, rows), m| (n + 1, rows + m.rows()));
+        let cap = total.saturating_sub(visible);
         let first = if j.follow { cap } else { self.first.min(cap) };
         self.first = first;
         let mut lines = stack()
@@ -332,21 +491,28 @@ impl Tracer {
                 v.update(cx, |j| j.follow = v.first == cap);
                 cx.notify();
             }));
-        for (i, item) in j.items.iter().enumerate().skip(first).take(visible) {
-            let previous = if j.delta && i > 0 {
-                j.items.get(i - 1)
-            } else {
-                None
-            };
-            lines = lines.child(
-                label(item.format(j.decimal, previous), ui.text)
-                    .h(px(15.))
-                    .flex_none()
-                    .text_size(px(11.))
-                    .line_height(px(15.))
-                    .font_family("DejaVu Sans Mono")
-                    .whitespace_nowrap(),
-            );
+        let mut previous = None;
+        let mut start = 0;
+        for item in j.selected() {
+            if start >= first + visible {
+                break;
+            }
+            let end = start + item.rows();
+            for index in start.max(first)..end.min(first + visible) {
+                lines = lines.child(
+                    label(item.line(index - start, j.decimal, previous), ui.text)
+                        .h(px(15.))
+                        .flex_none()
+                        .text_size(px(11.))
+                        .line_height(px(15.))
+                        .font_family("DejaVu Sans Mono")
+                        .whitespace_nowrap(),
+                );
+            }
+            if j.delta {
+                previous = Some(item);
+            }
+            start = end;
         }
         let status = if j.lost {
             "Порт потерян".into()
@@ -354,8 +520,10 @@ impl Tracer {
             "Пауза".into()
         } else if j.dropped > 0 {
             format!("Потеряно {}", j.dropped)
+        } else if shown != j.items.len() {
+            format!("Показано {shown} из {}", j.items.len())
         } else {
-            format!("События · {}", j.items.len())
+            format!("События · {shown}")
         };
         let title = ui
             .bar(23.)
@@ -416,6 +584,26 @@ impl Tracer {
                 }),
             ));
         }
+        let selector = |channel: bool, text: String, active: bool, width: f32| {
+            field_button(ui, text, active)
+                .w(px(width))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |v, _, _, cx| {
+                        v.update(cx, |j| j.filter.step(channel, false));
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |v, _, _, cx| {
+                        v.update(cx, |j| j.filter.step(channel, true));
+                    }),
+                )
+        };
+        let channel = match j.filter.channel {
+            -1 => "Все каналы".to_string(),
+            n => format!("Канал {}", n + 1),
+        };
         let ports = Port::all(s);
         let here = ports.iter().position(|p| p == &j.port).unwrap_or(0);
         let mut panel = stack()
@@ -449,7 +637,14 @@ impl Tracer {
                                 cx.notify()
                             }),
                         ),
-                    ),
+                    )
+                    .child(selector(
+                        false,
+                        j.filter.kind.label().into(),
+                        j.filter.kind != Kind::All,
+                        103.,
+                    ))
+                    .child(selector(true, channel, j.filter.channel != -1, 84.)),
             )
             .child(lines)
             .child(footer)
@@ -571,7 +766,52 @@ impl Render for Tracer {
 }
 #[cfg(test)]
 mod tests {
-    use super::Message;
+    use super::{Filter, Kind, Message};
+    #[test]
+    fn trace_filters_do_not_confuse_system_and_channel_messages() {
+        let messages: Vec<_> = [0x80, 0x90, 0xa0, 0xcb, 0xdf, 0xb0, 0xe5, 0xf0, 0xfe]
+            .into_iter()
+            .map(|n| Message(0, 1, vec![n]))
+            .collect();
+        let selected = |filter: Filter| {
+            messages
+                .iter()
+                .filter(|m| filter.accepts(m))
+                .map(|m| m.2[0])
+                .collect::<Vec<_>>()
+        };
+        let mut f = Filter::default();
+        assert_eq!(selected(f).len(), 9);
+        f.step(true, false);
+        assert_eq!(selected(f), [0x80, 0x90, 0xa0, 0xb0]);
+        f.step(false, false);
+        assert_eq!(selected(f), [0x80, 0x90]);
+        f.choose(Kind::Pressure);
+        assert_eq!(selected(f), [0xa0]);
+        f.step(true, true);
+        assert_eq!(selected(f), [0xa0, 0xdf]);
+        f.step(true, true);
+        assert_eq!(selected(f), [0xdf]);
+        f.choose(Kind::Sysex);
+        assert_eq!(f.channel, -1);
+        assert_eq!(selected(f), [0xf0]);
+        f.step(false, false);
+        assert_eq!(selected(f), [0xfe]);
+        f.step(false, false);
+        assert_eq!(selected(f).len(), 9);
+    }
+    #[test]
+    fn sysex_multiline_includes_boundaries_and_last_byte() {
+        let mut data = vec![0xf0, 0x7d];
+        data.extend(0..30);
+        data.push(0xf7);
+        let message = Message(55, 33, data);
+        assert_eq!(message.rows(), 4);
+        assert!(message.line(0, false, None).ends_with("33 Б"));
+        assert!(message.line(1, false, None).starts_with("000   f0 7d 00"));
+        assert!(message.line(2, false, None).starts_with("016   0e"));
+        assert!(message.line(3, true, None).ends_with("247"));
+    }
     #[test]
     fn hex_time_and_truncated_sysex() {
         let a = Message(98523, 3, vec![0x92, 60, 100]);
