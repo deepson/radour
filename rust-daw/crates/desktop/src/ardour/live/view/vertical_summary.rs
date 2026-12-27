@@ -6,15 +6,36 @@ use std::rc::Rc;
 
 pub(super) const WIDTH: f32 = 20.;
 
+// The timeline orders the master with the other visible routes and excludes
+// foldbacks. Use its IDs verbatim. Only index the console if the order differs.
+fn in_order<'a, T>(
+    ids: &'a [String],
+    rows: &'a [T],
+    key: impl Fn(&T) -> &str,
+) -> impl Iterator<Item = &'a T> {
+    let mut index = None;
+    ids.iter().enumerate().filter_map(move |(i, id)| {
+        if let Some(row) = rows.get(i)
+            && key(row) == id
+        {
+            return Some(row);
+        }
+        index
+            .get_or_insert_with(|| rows.iter().map(|r| (key(r), r)).collect::<HashMap<_, _>>())
+            .get(id.as_str())
+            .copied()
+    })
+}
+
 struct Band {
-    y: f32,
+    y: f64,
     color: u32,
     group: Option<u32>,
 }
 #[derive(Default)]
 struct Axis {
     bands: Vec<Band>,
-    total: f32,
+    total: f64,
 }
 impl Axis {
     fn push(&mut self, height: f32, color: u32, group: Option<u32>) {
@@ -23,44 +44,126 @@ impl Axis {
             color,
             group,
         });
-        self.total += height;
+        self.total += f64::from(height);
     }
-    fn offset(&self, p: ListOffset) -> f32 {
+    fn offset(&self, p: ListOffset) -> f64 {
         self.bands
             .get(p.item_ix)
-            .map_or(self.total, |b| b.y + f32::from(p.offset_in_item))
+            .map_or(self.total, |b| b.y + f64::from(f32::from(p.offset_in_item)))
     }
     fn padding(&self, h: f32) -> f32 {
         self.bands
             .last()
-            .map_or(0., |b| (h - (self.total - b.y)).max(0.))
+            .map_or(0., |b| (f64::from(h) - (self.total - b.y)).max(0.) as f32)
     }
-    fn extent(&self, h: f32) -> f32 {
-        (self.total + self.padding(h)).max(h).max(1.)
+    fn limit(&self, h: f32) -> f64 {
+        // A short final row can reach the top. A tall one can scroll to its end.
+        self.bands
+            .last()
+            .map_or(0., |b| b.y.max(self.total - f64::from(h)))
     }
-    fn locate(&self, y: f32, h: f32) -> ListOffset {
-        let y = y.clamp(0., self.extent(h) - h);
+    fn locate(&self, y: f64, h: f32) -> ListOffset {
+        let y = y.clamp(0., self.limit(h));
         let item_ix = self.bands.partition_point(|b| b.y <= y).saturating_sub(1);
-        let offset_in_item = px(self.bands.get(item_ix).map_or(0., |b| y - b.y));
+        let offset_in_item = px(self.bands.get(item_ix).map_or(0., |b| (y - b.y) as f32));
         ListOffset {
             item_ix,
             offset_in_item,
         }
     }
+    fn rail(&self, origin: f32, height: f32, pixel: f32) -> Rail {
+        let limit = self.limit(height);
+        let h = f64::from(height);
+        let scale = h / (limit + h);
+        let thumb = ((h * scale) as f32).max(pixel * 2.).min(height);
+        Rail {
+            origin,
+            height,
+            limit,
+            thumb,
+            scale,
+        }
+    }
+}
+
+// Paint and pointer handling must agree on the thumb's minimum device size.
+// Map the full scroll range onto the remaining travel, including both ends.
+struct Rail {
+    origin: f32,
+    height: f32,
+    limit: f64,
+    thumb: f32,
+    scale: f64,
+}
+impl Rail {
+    fn top(&self, offset: f64) -> f32 {
+        if self.limit == 0. {
+            return 0.;
+        }
+        let fraction = offset.clamp(0., self.limit) / self.limit;
+        (fraction * f64::from(self.height - self.thumb)) as f32
+    }
+    fn shift(&self, start: f64, delta: f32) -> f64 {
+        let travel = self.height - self.thumb;
+        if travel <= 0. {
+            return start;
+        }
+        (start + f64::from(delta) / f64::from(travel) * self.limit).clamp(0., self.limit)
+    }
 }
 pub(super) struct Drag {
     axis: Rc<Axis>,
     original: ListOffset,
-    height: f32,
-    grip: f32,
+    press: f32,
+    start: f64,
 }
 impl Drag {
+    fn begin(axis: Rc<Axis>, original: ListOffset, rail: &Rail, press: f32) -> Self {
+        let offset = axis.offset(original);
+        // Compare in window coordinates, with the same rounding as paint.
+        // Subtracting the origin first can move an edge click outside.
+        let top = rail.origin + rail.top(offset);
+        let start = if (top..=top + rail.thumb).contains(&press) {
+            offset
+        } else {
+            // Anchor the drag at the clamped click position, even near the ends.
+            rail.shift(0., press - rail.origin - rail.thumb * 0.5)
+        };
+        Self {
+            axis,
+            original,
+            press,
+            start,
+        }
+    }
+    fn target(&self, rail: &Rail, y: f32) -> ListOffset {
+        let at = if y == self.press {
+            self.start
+        } else if y <= rail.origin {
+            0.
+        } else if y >= rail.origin + rail.height {
+            rail.limit
+        } else {
+            rail.shift(self.start, y - self.press)
+        };
+        self.axis.locate(at, rail.height)
+    }
     pub(super) fn drag(&self, live: &Live, y: Pixels) {
-        let at = (f32::from(y) - self.grip) * self.axis.extent(self.height) / self.height;
-        live.scroll.scroll_to(self.axis.locate(at, self.height));
+        let bounds = live.scroll.viewport_bounds();
+        let h = f32::from(bounds.size.height);
+        if h <= 0. || live.scroll.item_count() != self.axis.bands.len() {
+            return;
+        }
+        let rail = self.axis.rail(f32::from(bounds.top()), h, 1. / live.factor);
+        let target = self.target(&rail, f32::from(y));
+        if live.scroll.logical_scroll_top() != target {
+            live.scroll.scroll_to(target);
+        }
     }
     pub(super) fn cancel(&self, live: &Live) {
-        live.scroll.scroll_to(self.original);
+        if live.scroll.item_count() == self.axis.bands.len() {
+            live.scroll.scroll_to(self.original);
+        }
     }
 }
 impl Live {
@@ -88,13 +191,11 @@ impl Live {
         ids: &[String],
         height: f32,
     ) -> (Div, f32) {
-        let mut a = Axis::default();
-        let master = s
-            .music
-            .console
-            .iter()
-            .find(|r| r.master && ids.first() == Some(&r.id));
-        let add = |axis: &mut Axis, t: &Strip| {
+        let mut a = Axis {
+            bands: Vec::with_capacity(ids.len()),
+            total: 0.,
+        };
+        for t in in_order(ids, &s.music.console, |t| &t.id) {
             let h = self.lane_size(s, &t.id, height);
             let fx = self
                 .shown_lanes(&t.id)
@@ -109,18 +210,7 @@ impl Live {
                 .iter()
                 .find(|g| g.tracks.contains(&t.id) && g.rgb != 0)
                 .map(|g| g.rgb);
-            axis.push(h + fx, color, group);
-        };
-        if let Some(t) = master {
-            add(&mut a, t);
-        }
-        for t in s
-            .music
-            .console
-            .iter()
-            .filter(|t| !t.master && !self.views.tracks.hidden(&t.id))
-        {
-            add(&mut a, t);
+            a.push(h + fx, color, group);
         }
         let expected = f32::from(self.scroll.viewport_bounds().size.height);
         let padding = a.padding(expected);
@@ -147,22 +237,8 @@ impl Live {
                         return;
                     }
                     let original = v.scroll.logical_scroll_top();
-                    let scale = h / grab.extent(h);
-                    let top = grab.offset(original) * scale;
-                    let local = f32::from(e.position.y - bounds.top()) - top;
-                    let thumb = h * scale;
-                    let grip = f32::from(bounds.top())
-                        + if (0.0..=thumb).contains(&local) {
-                            local
-                        } else {
-                            thumb * 0.5
-                        };
-                    let d = Drag {
-                        axis: grab.clone(),
-                        original,
-                        height: h,
-                        grip,
-                    };
+                    let rail = grab.rail(f32::from(bounds.top()), h, pixel);
+                    let d = Drag::begin(grab.clone(), original, &rail, f32::from(e.position.y));
                     d.drag(v, e.position.y);
                     v.gesture = Some(Gesture::VerticalSummary(d));
                     cx.notify();
@@ -190,7 +266,7 @@ impl Live {
                         if (h - expected).abs() > pixel * 0.5 {
                             w.request_animation_frame();
                         }
-                        let scale = h / axis.extent(h);
+                        let rail = axis.rail(f32::from(b.top()), h, pixel);
                         let paint =
                             |w: &mut Window, x: f32, y: f32, width: f32, height: f32, ink: u32| {
                                 if height > 0. {
@@ -204,8 +280,9 @@ impl Live {
                                 }
                             };
                         for (i, band) in axis.bands.iter().enumerate() {
-                            let top = band.y * scale;
-                            let bottom = axis.bands.get(i + 1).map_or(axis.total, |n| n.y) * scale;
+                            let top = (band.y * rail.scale) as f32;
+                            let bottom = (axis.bands.get(i + 1).map_or(axis.total, |n| n.y)
+                                * rail.scale) as f32;
                             let l = if let Some(c) = band.group {
                                 paint(w, 0., top, 2., bottom - top, c << 8 | 0xff);
                                 2.
@@ -221,8 +298,8 @@ impl Live {
                                 band.color << 8 | 0x9f,
                             );
                         }
-                        let top = axis.offset(scroll.logical_scroll_top()) * scale;
-                        let thumb = (h * scale).max(pixel * 2.);
+                        let top = rail.top(axis.offset(scroll.logical_scroll_top()));
+                        let thumb = rail.thumb;
                         paint(w, 0., top, WIDTH, thumb, 0xffffff22);
                         for edge in [0., WIDTH - pixel] {
                             paint(w, edge, top, pixel, thumb, 0xdddddd99);
@@ -238,21 +315,4 @@ impl Live {
     }
 }
 #[cfg(test)]
-mod tests {
-    use super::{Axis, px};
-    #[test]
-    fn last_track_aligns_to_top_and_taller_tracks_can_scroll() {
-        let mut a = Axis::default();
-        a.push(100., 1, None);
-        a.push(320., 2, None);
-        a.push(40., 3, None);
-        assert_eq!(a.padding(240.), 200.);
-        let bottom = a.locate(1000., 240.);
-        assert_eq!(bottom.item_ix, 2);
-        assert_eq!(bottom.offset_in_item, px(0.));
-        assert_eq!(a.offset(a.locate(212.25, 240.)), 212.25);
-        a.push(500., 4, None);
-        assert_eq!(a.padding(240.), 0.);
-        assert_eq!(a.offset(a.locate(1000., 240.)), 720.);
-    }
-}
+mod tests;
