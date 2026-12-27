@@ -106,15 +106,122 @@ static Json bridge_settings (fs::path const& data=wine_data) {
     } catch (...) {}
     return Json::object ();
 }
+// The Python publisher holds gpui-<root>.lock across both renames and all
+// recovery. Legacy scan_windows.py locks the scan directory for current.json.
+// Readers never create either file or run recovery from the engine.
+struct WindowsCatalogConflict {
+    const char* message;
+};
+
+struct WindowsCatalogRead {
+    struct Lease {
+        int fd=-1;
+        Lease ()=default;
+        Lease (Lease const&)=delete;
+        Lease& operator= (Lease const&)=delete;
+        ~Lease () { if (fd>=0) ::close (fd); }
+        void lock () const {
+            if (fd>=0 && ::flock (fd,LOCK_SH|LOCK_NB))
+                throw WindowsCatalogConflict {"catalog busy"};
+        }
+        void unlock () const {
+            if (fd>=0 && ::flock (fd,LOCK_UN))
+                throw WindowsCatalogConflict {"cannot release catalog lock"};
+        }
+    } selection, legacy;
+
+    struct Name {
+        fs::path path;
+        struct stat initial {};
+        bool present=false;
+    };
+    std::vector<Name> names;
+    fs::path transaction;
+
+    static bool inspect (fs::path const& path, struct stat& info) {
+        if (!::lstat (path.c_str (),&info)) return true;
+        if (errno==ENOENT) return false;
+        throw WindowsCatalogConflict {"catalog inaccessible"};
+    }
+
+    bool watch (fs::path const& path, struct stat* info=nullptr) {
+        Name name {path};
+        name.present=inspect (path,name.initial);
+        if (info) *info=name.initial;
+        names.push_back (name);
+        return name.present;
+    }
+
+    bool has_selection_lock () const { return selection.fd>=0; }
+
+    void share (fs::path const& path, Lease& lease, bool directory=false) {
+        if (!watch (path)) {
+            if (!directory) return;
+            throw WindowsCatalogConflict {"catalog changed"};
+        }
+        auto const& s=names.back ().initial;
+        if (!(directory ? S_ISDIR (s.st_mode) : S_ISREG (s.st_mode)) ||
+            s.st_uid!=getuid () || (s.st_mode & 0022) || fs::canonical (path)!=path)
+            throw WindowsCatalogConflict {"invalid catalog lock"};
+        lease.fd=::open (path.c_str (),O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC|(directory ? O_DIRECTORY : 0));
+        struct stat actual {};
+        if (lease.fd<0 || ::fstat (lease.fd,&actual) || actual.st_dev!=s.st_dev || actual.st_ino!=s.st_ino)
+            throw WindowsCatalogConflict {"catalog lock changed"};
+        lease.lock ();
+    }
+
+    explicit WindowsCatalogRead (fs::path path) : transaction (path) {
+        transaction.replace_extension (".transaction");
+        watch (path.parent_path ());
+        share (path.replace_extension (".lock"),selection);
+        verify ();
+    }
+
+    void verify () const {
+        struct stat now {};
+        if (inspect (transaction,now))
+            throw WindowsCatalogConflict {"unfinished transaction, reopen the Windows VST helper"};
+        // A first publisher creates the persistent lock before writing. If
+        // the catalog had no lock, its continued absence is part of the read.
+        for (auto const& name:names) {
+            if (inspect (name.path,now)!=name.present)
+                throw WindowsCatalogConflict {"catalog changed"};
+            if (!name.present) continue;
+            auto const& old=name.initial;
+            std::error_code ec;
+            if (old.st_dev!=now.st_dev || old.st_ino!=now.st_ino ||
+                fs::canonical (name.path,ec)!=name.path || ec ||
+                (!S_ISDIR (old.st_mode) && (old.st_size!=now.st_size ||
+                old.st_ctim.tv_sec!=now.st_ctim.tv_sec || old.st_ctim.tv_nsec!=now.st_ctim.tv_nsec)))
+                throw WindowsCatalogConflict {"catalog changed"};
+        }
+    }
+
+    void unlock () const {
+        legacy.unlock ();
+        selection.unlock ();
+    }
+
+    // The generation check under the same leases is the snapshot boundary.
+    // Adapters belong to an immutable rev-* and may take time to register.
+    void finish () const {
+        selection.lock ();
+        legacy.lock ();
+        verify ();
+        unlock ();
+    }
+};
+
 // A portable Wine is authorized only by a local selection. Both the
 // profile and its executable files must still match that selection. Never
 // obtain an executable or a search directory from a session or command.
-static fs::path pinned_wine_file (Json const& pin, bool executable) {
+static fs::path pinned_wine_file (WindowsCatalogRead& reading, Json const& pin, bool executable) {
     auto text=pin.at ("path").get<std::string> ();
     require (!text.empty () && text.front ()=='/' && text.find (':')==std::string::npos &&
         text.find ('\0')==std::string::npos && fs::canonical (text)==fs::path (text),"wine_path");
     struct stat s {};
-    require (!lstat (text.c_str (),&s) && S_ISREG (s.st_mode) && (s.st_uid==getuid () || !s.st_uid) &&
+    require (reading.watch (text,&s) && S_ISREG (s.st_mode) &&
+        (s.st_uid==getuid () || !s.st_uid) &&
         !(s.st_mode & 06022) && s.st_size>0 && s.st_size<=134217728 &&
         (!executable || !access (text.c_str (),X_OK)),"wine_file");
     std::ifstream input (text,std::ios::binary);
@@ -130,12 +237,13 @@ static fs::path pinned_wine_file (Json const& pin, bool executable) {
     return text;
 }
 
-static std::string check_wine_bundle (Json const& info, fs::path const& prefix, fs::path& wine) {
+static std::string check_wine_bundle (WindowsCatalogRead& reading, Json const& info,
+                                      fs::path const& prefix, fs::path& wine) {
     auto const& runtime=info.at ("runtime");
     auto const& env=info.at ("environment");
-    wine=pinned_wine_file (runtime.at ("loader"),true);
-    auto server=pinned_wine_file (runtime.at ("server"),true);
-    auto ntdll=pinned_wine_file (runtime.at ("ntdll"),false);
+    wine=pinned_wine_file (reading,runtime.at ("loader"),true);
+    auto server=pinned_wine_file (reading,runtime.at ("server"),true);
+    auto ntdll=pinned_wine_file (reading,runtime.at ("ntdll"),false);
     auto bin=wine.parent_path (), root=bin.parent_path ();
     auto lib=ntdll.parent_path ();
     if (lib.filename ()=="x86_64-unix") lib=lib.parent_path ();
@@ -150,8 +258,8 @@ static std::string check_wine_bundle (Json const& info, fs::path const& prefix, 
     std::string dirs;
     if (runtime.at ("kind")=="proton") {
         require (prefix.filename ()=="pfx" && (root.filename ()=="files" || root.filename ()=="dist") &&
-            pinned_wine_file (runtime.at ("script"),true)==root.parent_path ()/"proton" &&
-            pinned_wine_file (runtime.at ("version"),false)==prefix.parent_path ()/"version" &&
+            pinned_wine_file (reading,runtime.at ("script"),true)==root.parent_path ()/"proton" &&
+            pinned_wine_file (reading,runtime.at ("version"),false)==prefix.parent_path ()/"version" &&
             fs::canonical (prefix/"dosdevices/c:")==prefix/"drive_c","proton_bundle");
         auto const& list=runtime.at ("dll_dirs");
         require (list.is_array () && list.size ()>0 && list.size ()<=2,"proton_bundle");
@@ -205,16 +313,21 @@ static bool load_windows_catalog () {
         auto box=host.parent_path ().parent_path ()/"DAW-Lab-Linux-67";
         auto directory=wine_data/"dawlab9/windows";
         auto selection=directory/("gpui-"+wine_hash (box.string ())+".json");
+        WindowsCatalogRead reading (selection);
         auto prefix=directory/"default/pfx";
         Json config=Json::object ();
-        if (fs::exists (selection)) config=Json::parse (private_data (selection,1048576));
+        if (reading.watch (selection)) {
+            config=Json::parse (private_data (selection,1048576));
+            require (config.is_object () && config.at ("prefix").is_string () &&
+                (!config.contains ("keys") || config.at ("keys").is_object ()) &&
+                (!config.contains ("runtimes") || (config.contains ("keys") && config.at ("runtimes").is_object ())),"invalid_index");
+        }
         if (!pinned_wine_prefix.empty ()) {
             prefix=pinned_wine_prefix;
         } else if (!config.empty ()) {
             prefix=config.at ("prefix").get<std::string> ();
         }
         require (prefix.is_absolute () && prefix.string ().find ('\0')==std::string::npos);
-        if (wine_prefix.empty ()) wine_prefix=prefix;
         if (windows_used && prefix!=wine_prefix) return false;
         auto wine=box/"runtime/wine/bin/wine";
         auto bridge=host;
@@ -227,23 +340,48 @@ static bool load_windows_catalog () {
                 hash.find_first_not_of ("0123456789abcdef")==std::string::npos,"wine_runtime");
         }
         auto base=directory/"scan"/hash;
-        if (!fs::exists (base/"gpui.json")) return false;
-        require (fs::canonical (prefix)==prefix && fs::is_regular_file (prefix/"system.reg") &&
+        reading.watch (base.parent_path ());
+        reading.watch (base);
+        if (!reading.watch (base/"gpui.json")) {
+            reading.verify ();
+            return false;
+        }
+        require (reading.watch (prefix) && reading.watch (prefix/"drive_c") &&
+                 fs::canonical (prefix)==prefix && fs::is_regular_file (prefix/"system.reg") &&
                  fs::canonical (prefix/"drive_c")==prefix/"drive_c");
         auto index=Json::parse (private_data (base/"gpui.json",4194304));
+        bool own=index.value ("provider","")=="dawlab-1";
+        // A modern publisher always records a choice, including the default.
+        // Old snapshots may instead rely on a separately verified current.json.
+        if (own && reading.has_selection_lock () && !config.contains ("keys"))
+            throw WindowsCatalogConflict {"incomplete selection"};
+        auto const& keys=index.at ("keys");
+        require (keys.is_object () && !keys.empty () && index.at ("modules").is_array () &&
+                 !index.at ("modules").empty (),"invalid_index");
+        // A pinned prefix may predate newer classes in the global key map.
+        // Its own keys must still refer to the same classes.
+        if (config.contains ("keys")) {
+            for (auto it=keys.begin ();it!=keys.end ();++it)
+                require (config.at ("keys").at (it.key ())==it.value (),"invalid_index");
+        }
         auto rev=index.at ("profile").get<std::string> ();
         require (rev.size ()==36 && rev.substr (0,4)=="rev-" && rev.find_first_not_of ("0123456789abcdef",4)==std::string::npos);
         auto profile=base/rev;
+        require (reading.watch (profile) && reading.watch (profile/"profile.json"),"invalid_index");
         auto raw=private_data (profile/"profile.json",16777216);
         auto digest=wine_hash (raw);
         require (index.at ("sha256")==digest);
-        bool own=index.value ("provider","")=="dawlab-1";
         if (!own) {
             // Previous profiles remain readable, but their adapters are never
             // instantiated. Session paths always point to our own entry point.
+            reading.share (base,reading.legacy,true);
+            require (reading.watch (base/"current.json"),"invalid_index");
             auto pointer=Json::parse (private_data (base/"current.json",65536));
             require (pointer.at ("sha256")==digest && pointer.at ("profile")==profile.string ());
         }
+        // A portable bundle can require hashing multiple executables. Let
+        // publishers proceed while validating it, then recheck the sources.
+        reading.unlock ();
         auto info=Json::parse (raw);
         auto const& env=info.at ("environment");
         require (info.at ("root")==box.string () && env.at ("WINEPREFIX")==prefix.string ());
@@ -251,12 +389,14 @@ static bool load_windows_catalog () {
         if (custom) {
             require (own && info.at ("provider")=="dawlab-1" && info.at ("prefix")==prefix.string () &&
                 config["runtimes"].at (prefix.string ()).at ("sha256")==digest,"wine_runtime");
-            dll_path=check_wine_bundle (info,prefix,wine);
+            dll_path=check_wine_bundle (reading,info,prefix,wine);
             require (hash==key (),"wine_runtime");
         } else {
             require (!info.contains ("runtime") && env.at ("WINELOADER")==fs::canonical (wine).string () &&
                 env.at ("WINESERVER")==fs::canonical (wine.parent_path ()/"wineserver").string ());
         }
+        // Check even the cache hit, before touching any process-global state.
+        reading.finish ();
         if (wine_generation==digest) return !windows_classes.empty ();
         auto identity=custom ? wine_hash (info.at ("runtime").dump ()) : std::string ();
         if (windows_used && identity!=wine_runtime_identity) return false;
@@ -336,6 +476,8 @@ static bool load_windows_catalog () {
         }
         if (!windows_classes.empty ()) wine_generation=digest;
         return !windows_classes.empty ();
+    } catch (WindowsCatalogConflict const& e) {
+        std::cerr<<"DAW Lab: Windows VST "<<e.message<<". Retry refresh.\n";
     } catch (...) { std::cerr<<"DAW Lab: Windows VST index unavailable. Activate the profile again.\n"; }
 #endif
     return false;
