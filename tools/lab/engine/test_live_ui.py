@@ -7704,7 +7704,7 @@ def test_window():
                     def report(tab=0,refresh=False,log=False,rect=False,visible=True):
                         return call("workspace.loudness_view",visible=visible,refresh=refresh,tab=tab,logarithmic=log,rectified=rect)
                     def ready(g):
-                        o=wait_view(lambda v:v["loudness_view"]["visible"] and not v["loudness_view"]["busy"])["loudness_view"]
+                        o=wait_view(lambda v:v["loudness_view"]["visible"] and not v["loudness_view"]["busy"] and (v["loudness_view"]["error"] or v["loudness_view"]["generation"]>=g))["loudness_view"]
                         assert not o["error"] and o["generation"]==g,o
                         return o
                     def close():
@@ -7771,6 +7771,7 @@ def test_window():
                     call("clip.level",tracks=ids[:1],regions=[original["region"]],db=-6)
                     assert wait_view(lambda v:v["loudness_view"].get("stale"))["loudness_view"]["comparison"] is None
                     call("workspace.select_objects",regions=choices)
+                    wait_view(lambda v:not v["busy"] and set(v["selection"]["regions"])==set(choices))
                     key("F5")
                     ui=ready(3)
                     assert not ui["stale"]
