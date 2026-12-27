@@ -720,6 +720,38 @@ def private():
         call("workspace.embedded_chain", route=master, enabled=False)
         wait(lambda: not surfaces() and not any(s["editor_open"] for s in windows()))
 
+        def mixer_controls():
+            def inline_ports(slot):
+                lane = call("workspace.status")["lanes"].get(master, {})
+                return lane.get("inserts", {}).get(slot, {}).get("ports", [])
+
+            # Pin the control from a filtered generic panel, not by an index in
+            # the visible list. Its sibling and both DSP values must stay intact.
+            original = [s["controls"][0]["value"] for s in windows()]
+            revision = call("workspace.status")["revision"]
+            for i, (_, slot) in enumerate(targets):
+                port = windows()[i]["controls"][0]
+                call("workspace.plugin", route=master, slot=slot, query=port["label"], enabled=True)
+                time.sleep(.35)
+                panel = call("workspace.status")["plugin"]
+                assert panel["slot"] == slot and panel["query"] == port["label"]
+                panel_x, panel_y = map(round, panel["position"])
+                input_at(panel_x+18, panel_y+69)
+                shot("mixer-control-"+str(i))
+                wait(lambda: inline_ports(slot) == [port["index"]])
+                assert not inline_ports(targets[1-i][1])
+                call("workspace.history", redo=False)
+                assert not inline_ports(slot)
+                call("workspace.history", redo=True)
+                assert inline_ports(slot) == [port["index"]]
+                input_at(panel_x+18, panel_y+69)
+                wait(lambda: not inline_ports(slot))
+                call("workspace.plugin", route=master, slot=slot, query="", enabled=False)
+            assert [s["controls"][0]["value"] for s in windows()] == original
+            assert call("workspace.status")["revision"] == revision
+            print("PASS per-instance mixer controls from filtered panels, view undo/redo, unchanged DSP", flush=True)
+
+        mixer_controls()
         if has_calf:
             # The default native path on X11 should use the same GPUI title
             # bar. Remove this temporary effect before checking the reference mix.

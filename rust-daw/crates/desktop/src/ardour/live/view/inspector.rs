@@ -363,6 +363,62 @@ impl Live {
         }
         true
     }
+    fn mixer_button(
+        &self,
+        cx: &Context<Self>,
+        route: &str,
+        slot: &str,
+        p: &Parameter,
+    ) -> Stateful<Div> {
+        let index = p.index;
+        let visible = self
+            .views
+            .tracks
+            .inline(route, slot)
+            .is_some_and(|c| c.ports.contains(&index));
+        let target = (route.to_owned(), slot.to_owned());
+        let action = if visible {
+            "Скрыть регулятор на полосе микшера"
+        } else {
+            "Показать регулятор на полосе микшера"
+        };
+        let hint: SharedString = format!("{action}\n{}", p.label).into();
+        label("М", if visible { GREEN } else { MUTED })
+            .id(("mixer-param", index as usize))
+            .flex_none()
+            .w(px(18.))
+            .mr(px(3.))
+            .h(px(18.))
+            .text_size(px(11.))
+            .text_center()
+            .line_height(px(16.))
+            .border_1()
+            .border_color(if visible {
+                dialog_style::accent(0x79aacb)
+            } else {
+                dialog_style::edge(BLACK)
+            })
+            .rounded(px(3.))
+            .bg(if visible {
+                dialog_style::selected(0x30543f)
+            } else {
+                dialog_style::button(0x3e4144)
+            })
+            .cursor_pointer()
+            .hover(|b| b.bg(dialog_style::hover(0x526986)))
+            .tooltip(move |_, app| app.new(|_| icons::Hint(hint.clone())).into())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |v, _, _, cx| {
+                    // This also sits inside clickable switch rows. Never
+                    // toggle the DSP control or touch its automation lane.
+                    cx.stop_propagation();
+                    v.change_inline(&target.0, &target.1, inline::Change::Toggle(index));
+                    cx.notify()
+                }),
+            )
+    }
+
     fn line_button(&self, cx: &Context<Self>, route: &str, slot: &str, p: &Parameter) -> Div {
         let id = slot.to_owned();
         let route = route.to_owned();
@@ -420,6 +476,7 @@ impl Live {
             dialog_style::entry(0x171717)
         };
         pack().flex_none().h(px(23.)).w_full().px_1()
+            .child(self.mixer_button(cx,route,slot,p))
             .child(label(p.label.clone(),if p.writable{INK}else{MUTED}).truncate().flex_1().min_w_0())
             .child(label(if enabled{"✓"}else{""},INK).flex_none()
                 .text_center().line_height(px(16.)).w(px(21.)).h(px(18.)).rounded(px(3.))
@@ -567,6 +624,9 @@ impl Live {
             .px_1()
             .child(
                 pack()
+                    .when(!compact, |b| {
+                        b.child(self.mixer_button(cx, &route, &slot, p))
+                    })
                     .child(
                         label(
                             if compact && active {
@@ -1053,7 +1113,8 @@ impl Panel {
                 p.label, p.min, p.max
             )
         } else {
-            "A или ПКМ — автоматизация     Shift — точно     Ctrl — сброс     Число — ввод".into()
+            "М — микшер    A — автоматизация    Shift — точно    Ctrl — сброс    Число — ввод"
+                .into()
         };
         stack()
             .absolute()
