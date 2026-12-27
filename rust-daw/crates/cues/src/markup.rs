@@ -58,6 +58,12 @@ pub(super) fn visit(
     let mut drawing = false;
     while let Some(c) = source.chars().next() {
         let start = total - source.len();
+        // The editor visits the physical field to retain mixed line endings.
+        if c == '\r' {
+            source = source.strip_prefix("\r\n").unwrap_or(&source[1..]);
+            emit('\n', start..total - source.len());
+            continue;
+        }
         if c == '{'
             && (ass || source.starts_with("{\\"))
             && let Some((block, tail)) = enclosed(source, '{', '}')
