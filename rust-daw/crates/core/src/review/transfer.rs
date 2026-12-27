@@ -2,7 +2,7 @@
 //! Explicit handoff of one open picture note. Never open a second project or
 //! read a path supplied in the handoff. IDs of media items are project-local.
 use super::notes::{Book, MAX_NOTES, Note, Target};
-use super::picture::{FrameMark, Position};
+use super::picture::{FrameMark, Position, clip_index};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -43,11 +43,7 @@ pub fn copy(note: &Note, film: &Value, rate: u32) -> Result<String> {
         .ok_or("Кадр больше не доступен в исходном монтаже")?;
     let row = film["video"]
         .as_array()
-        .and_then(|clips| {
-            clips
-                .iter()
-                .find(|c| c["id"] == position.insert && c["source"] == mark.source)
-        })
+        .and_then(|clips| clips.get(clip_index(clips, position.start)?))
         .ok_or("Вставка не найдена")?;
     let packet = Packet {
         format: FORMAT.into(),
@@ -172,6 +168,66 @@ mod tests {
         assert!(preview(&data, &film, 44100, 11, &book).is_err());
         assert!(book.resolve(&n.id, true).unwrap().resolved);
         assert!(!n.resolved);
+    }
+
+    #[test]
+    fn transfer_uses_the_right_side_of_a_split_and_never_the_replacement() {
+        let n = note();
+        let data = copy(&n, &cut(48000, 0), 48000).unwrap();
+        let mut target = cut(44100, 54);
+        // Source frame 100 begins exactly at the join. Splitting assigns
+        // a new insert ID, while the two halves still share a media item.
+        let mut right = target["video"][0].clone();
+        right["id"] = json!(91);
+        right["start"] = json!(33810);
+        right["ticks"] = json!(46000);
+        right["in_ticks"] = json!(100000);
+        right["duration_ticks"] = json!(20000);
+        target["video"][0]["end"] = json!(33810);
+        target["video"][0]["duration_ticks"] = json!(46000);
+        target["video"].as_array_mut().unwrap().push(right);
+
+        let apply = |film: &Value| preview(&data, film, 44100, 10, &Book::default());
+        let (linked, pos) = apply(&target).unwrap();
+        assert_eq!(
+            (pos.insert, pos.frame, pos.start, pos.end),
+            (91, 46, 33810, 34545)
+        );
+        let mark = open_mark(&linked).unwrap();
+        let original = target.clone();
+        target["video"][1]["media_revision"] = json!("2".repeat(64));
+        assert!(mark.locate(&target, 44100).is_none());
+        assert!(apply(&target).is_err());
+        target["video"].as_array_mut().unwrap().pop();
+        target["end"] = json!(33810);
+        assert!(mark.locate(&target, 44100).is_none());
+        assert!(apply(&target).is_err());
+        assert_eq!(apply(&original).unwrap(), (linked, pos));
+    }
+
+    #[test]
+    fn reject_a_target_when_the_cursor_would_display_another_source() {
+        let n = note();
+        let data = copy(&n, &cut(48000, 0), 48000).unwrap();
+        let mut target = cut(44100, 54);
+        // Inconsistent summary: the old row still claims the marked frame,
+        // but the current timeline switches to another item at that sample.
+        let mut replacement = target["video"][0].clone();
+        replacement["id"] = json!(99);
+        replacement["source"] = json!(777);
+        replacement["media_revision"] = json!("2".repeat(64));
+        replacement["start"] = json!(33810);
+        replacement["ticks"] = json!(46000);
+        replacement["duration_ticks"] = json!(20000);
+        target["video"].as_array_mut().unwrap().push(replacement);
+        let visible = crate::review::picture::picture(&target, 33810, 44100).unwrap();
+        assert_eq!(visible["source"], 777);
+        assert!(preview(&data, &target, 44100, 10, &Book::default()).is_err());
+        // A conflict restricted to the last sample is unsafe too.
+        target["video"][1]["start"] = json!(34544);
+        target["video"][1]["ticks"] = json!(46999);
+        target["video"][1]["duration_ticks"] = json!(19001);
+        assert!(preview(&data, &target, 44100, 10, &Book::default()).is_err());
     }
 
     #[test]
