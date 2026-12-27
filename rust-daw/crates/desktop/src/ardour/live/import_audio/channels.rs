@@ -258,3 +258,6 @@ pub fn prepare(
     }
     Ok((output, converted))
 }
+
+#[cfg(test)]
+mod tests;

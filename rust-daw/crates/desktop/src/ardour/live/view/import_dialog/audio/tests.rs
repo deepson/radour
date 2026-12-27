@@ -175,7 +175,13 @@ fn explicit_delayed_track_is_staged_at_the_cursor_and_bound_to_the_probed_source
     d.finish_probe(&job, Ok(Pick::probe(&job).unwrap()));
     assert_eq!(d.status()["stream"]["index"], 1);
     assert_eq!(d.status()["stream"]["title"], "Голос");
-    d.audio.step(false);
+    d.channel_key("2");
+    assert!(d.status()["channel_error"].is_string());
+    d.channel_key("1");
+    assert!(d.status()["channel_error"].is_null());
+    d.step_audio(false);
+    assert_eq!(d.status()["channel_mode"], "native");
+    assert!(!d.note.is_empty());
     assert_eq!(
         d.status()["stream"],
         json!({
@@ -226,4 +232,49 @@ fn explicit_delayed_track_is_staged_at_the_cursor_and_bound_to_the_probed_source
     fs::write(&path, [0; 16]).unwrap();
     assert!(now.stage(&path, empty.path()).is_err());
     assert_eq!(fs::read_dir(empty.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn channel_keys_keep_destinations_explicit_and_never_reuse_a_stale_choice() {
+    let mut d = dialog();
+    d.replace(vec!["00-poly.wav".into()], true);
+    d.channel_key("с");
+    assert_eq!(d.status()["channel_mode"], "split");
+    assert_eq!(d.status()["track"], "new");
+    assert!(!d.lane_available());
+    d.channel_key("c");
+    assert_eq!(d.status()["channel_mode"], "native");
+    d.channel_key("2");
+    assert_eq!(d.status()["channel_mode"], "mono");
+    assert_eq!(d.status()["channel"], 2);
+    assert!(d.lane_available());
+    d.target = 1;
+    assert_eq!(d.status()["track"], "lane");
+    for _ in 0..65 {
+        d.channel_key("+");
+    }
+    assert_eq!(d.status()["channel"], 64);
+    d.channel_key("-");
+    assert_eq!(d.status()["channel"], 63);
+    d.channel_key("0");
+    assert_eq!(d.status()["channel_mode"], "native");
+    assert!(d.status()["channel"].is_null());
+    d.channel_key("1");
+    d.mark(0);
+    d.mark(0);
+    assert_eq!(d.status()["channel_mode"], "native");
+    assert!(!d.note.is_empty());
+    d.replace(vec!["field.flac".into()], true);
+    d.channel_key("c");
+    assert!(d.status()["channel_error"].is_null());
+    d.replace(vec!["speech.mp3".into()], true);
+    assert_eq!(d.status()["channel_mode"], "native");
+    d.channel_key("c");
+    assert!(d.status()["channel_error"].is_string());
+    d.channel_key("0");
+    assert!(d.status()["channel_error"].is_null());
+    d.replace(vec!["part.mid".into()], true);
+    d.channel_key("c");
+    assert_eq!(d.status()["channel_mode"], "native");
+    assert!(!d.channel_controls());
 }
