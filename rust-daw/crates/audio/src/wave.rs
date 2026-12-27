@@ -179,22 +179,64 @@ impl WaveLayout {
         out: &mut [f32],
         scratch: &mut [u8],
     ) -> io::Result<()> {
-        if channel >= self.channels() || at > self.frames || out.len() as u64 > self.frames - at {
+        if channel >= self.channels() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        if out.is_empty() {
-            return Ok(());
-        }
-        let stride = self.format.stride();
+        let bytes = self.read_span(input, at, out.len(), scratch)?;
         let first = usize::from(channel) * self.encoding().width();
+        let rows = bytes
+            .chunks_exact(self.format.stride())
+            .map(|row| &row[first..]);
+        self.decode_rows(rows, out);
+        Ok(())
+    }
+
+    /// Read all channels in physical frame order in a single pass. `at` is a
+    /// frame number. Pass one complete frame per group of channels() samples,
+    /// and scratch_bytes(frame_count) bytes of reusable storage. On an error
+    /// the output remains unchanged, just as for read_channel.
+    pub fn read_interleaved(
+        self,
+        input: &mut (impl Read + Seek),
+        at: u64,
+        out: &mut [f32],
+        scratch: &mut [u8],
+    ) -> io::Result<()> {
+        let channels = usize::from(self.channels());
+        if !out.len().is_multiple_of(channels) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let bytes = self.read_span(input, at, out.len() / channels, scratch)?;
+        self.decode_rows(bytes.chunks_exact(self.encoding().width()), out);
+        Ok(())
+    }
+
+    fn read_span<'a>(
+        self,
+        input: &mut (impl Read + Seek),
+        at: u64,
+        frames: usize,
+        scratch: &'a mut [u8],
+    ) -> io::Result<&'a [u8]> {
+        if at > self.frames || frames as u64 > self.frames - at {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        if frames == 0 {
+            return Ok(&[]);
+        }
         let bytes = self
-            .scratch_bytes(out.len())
+            .scratch_bytes(frames)
             .and_then(|n| scratch.get_mut(..n))
             .ok_or(io::ErrorKind::InvalidInput)?;
         // inspect bounded the entire payload by the actual file length.
-        input.seek(SeekFrom::Start(self.offset + at * stride as u64))?;
+        input.seek(SeekFrom::Start(
+            self.offset + at * self.format.stride() as u64,
+        ))?;
         input.read_exact(bytes)?;
-        let rows = bytes.chunks_exact(stride).map(|row| &row[first..]);
+        Ok(bytes)
+    }
+
+    fn decode_rows<'a>(self, rows: impl Iterator<Item = &'a [u8]>, out: &mut [f32]) {
         match (self.encoding(), self.format.endian) {
             (Encoding::I8, _) => decode(rows, out, |[x]| f32::from(x as i8) / 128.),
             (Encoding::U8, _) => decode(rows, out, |[x]| (f32::from(x) - 128.) / 128.),
@@ -222,7 +264,6 @@ impl WaveLayout {
             (Encoding::F64, Endian::Little) => decode(rows, out, |x| f64::from_le_bytes(x) as f32),
             (Encoding::F64, Endian::Big) => decode(rows, out, |x| f64::from_be_bytes(x) as f32),
         }
-        Ok(())
     }
 }
 
