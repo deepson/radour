@@ -2,6 +2,24 @@
 //! Consult source marks; an engine counter also includes non-recording events.
 use super::*;
 
+fn buffer_hint(block: u32, recorded: bool) -> String {
+    let mut hint = if block > 0 {
+        format!("Текущий буфер JACK — {block} отсч.")
+    } else {
+        "Текущий размер буфера JACK неизвестен.".into()
+    };
+    if recorded {
+        hint.push_str("\nПропуски возможны и без плагинов. Проверьте запись у отметок.");
+        if (1..256).contains(&block) {
+            let next = if block < 128 { 128 } else { 256 };
+            hint.push_str(&format!(
+                "\nСначала остановите запись и транспорт. Затем попробуйте\nбуфер JACK {next} отсч. и сделайте пробный дубль."
+            ));
+        }
+    }
+    hint
+}
+
 fn nearest(
     candidates: impl Iterator<Item = (i64, usize)>,
     here: i64,
@@ -97,8 +115,8 @@ impl Live {
             _ => INK,
         };
         let hint: SharedString = format!(
-            "XRUN движка {}  ·  при записи {}  ·  с отметками в проекте {}\nЩелчок — следующий пропуск на видимых дорожках. Shift — предыдущий.",
-            self.xruns,self.recorded,count
+            "XRUN движка {}  ·  при записи {}  ·  с отметками в проекте {}\nЩелчок — следующий пропуск на видимых дорожках. Shift — предыдущий.\n{}",
+            self.xruns,self.recorded,count,buffer_hint(s.snap.session.block_size,self.recorded > 0)
         ).into();
         label(text, ink)
             .id(if compact { "xrun-bottom" } else { "xrun-top" })
@@ -123,7 +141,18 @@ impl Live {
 
 #[cfg(test)]
 mod tests {
-    use super::nearest;
+    use super::{buffer_hint, nearest};
+    #[test]
+    fn offer_a_longer_buffer_only_after_capture_xruns_at_short_periods() {
+        let short = buffer_hint(64, true);
+        assert!(short.contains("64 отсч.") && short.contains("128 отсч."));
+        assert!(short.contains("остановите") && short.contains("без плагинов"));
+        assert!(buffer_hint(128, true).contains("256 отсч."));
+        assert!(!buffer_hint(64, false).contains("128 отсч."));
+        assert!(!buffer_hint(256, true).contains("попробуйте"));
+        assert!(!buffer_hint(0, true).contains("0 отсч."));
+    }
+
     #[test]
     fn walks_the_project_in_both_directions_and_keeps_simultaneous_lanes() {
         let hits = [(30, 2), (60, 3), (10, 4), (30, 5)];
