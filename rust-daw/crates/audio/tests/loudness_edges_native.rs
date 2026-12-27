@@ -6,6 +6,9 @@ use std::io::{BufWriter, Seek, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+#[path = "support/loudness_edges_signal.rs"]
+mod signal;
+
 const DRIVER: &str = r#"
 #include <algorithm>
 #include <cassert>
@@ -263,5 +266,85 @@ fn thresholds_frames_and_padding_match_export_and_internal_quiet_pcm_is_preserve
     assert_eq!(differences.len(), 4);
     println!(
         "Exact samples {exact}, interior samples zeroed by AudioGrapher (block, count) {differences:?}"
+    );
+    quiet_bursts(&exe);
+}
+
+fn quiet_bursts(exe: &Path) {
+    // All starts and ends, including gaps, occur only in the second plane.
+    let mut cases = Vec::new();
+    for middle_db in [-68.0, -52.0] {
+        let signal = signal::bursts(48000, middle_db);
+        for db in [-90.0, -76.0, -60.0] {
+            for block in [1, 64, 257, 4096] {
+                cases.push(Case {
+                    db,
+                    channels: 2,
+                    block,
+                    pcm: signal.iter().flat_map(|&v| [0.0, v]).collect(),
+                    quiet_inside: true,
+                });
+            }
+        }
+    }
+    let bytes = read_native(exe, &cases);
+    let mut rest = bytes.as_slice();
+    let mut exact_boundaries = 0;
+    let mut no_signal = 0;
+    let mut zeroed = 0;
+    for case in cases {
+        let settings = EdgeSettings {
+            threshold_dbfs: case.db,
+            pad_before: 13,
+            pad_after: 31,
+            ..Default::default()
+        };
+        let mut m = EdgeAnalyzer::new(48000, 2, settings).unwrap();
+        for input in case.pcm.chunks(2 * case.block) {
+            m.push_interleaved(input).unwrap();
+        }
+        let r = m.finish().unwrap();
+        let size = u32::from_ne_bytes(rest[..4].try_into().unwrap()) as usize;
+        rest = &rest[4..];
+        let (raw, tail) = rest.split_at(size * 4);
+        rest = tail;
+        let output: Vec<f32> = raw
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&v| f32::from_ne_bytes(v))
+            .collect();
+        let Some(p) = r.plan else {
+            assert_eq!(case.db, -60.0);
+            assert!(output.is_empty());
+            no_signal += 1;
+            continue;
+        };
+        let threshold = 10.0_f32.powf(0.05 * case.db);
+        assert_eq!(size, 2 * p.output_frames as usize);
+        let source = &case.pcm[2 * p.source_start as usize..2 * p.source_end as usize];
+        let selected = &output[26..size - 62];
+        assert_eq!(source.first_chunk::<2>(), selected.first_chunk::<2>());
+        assert_eq!(source.last_chunk::<2>(), selected.last_chunk::<2>());
+        assert!(source[1].abs() > threshold && source[source.len() - 1].abs() > threshold);
+        assert!(
+            output[..26]
+                .iter()
+                .chain(&output[size - 62..])
+                .all(|&x| x == 0.0)
+        );
+        for (&ours, &theirs) in source.iter().zip(selected) {
+            if ours != theirs {
+                assert!(ours.abs() <= threshold && theirs == 0.0);
+                zeroed += 1;
+            }
+        }
+        exact_boundaries += 1;
+    }
+    assert!(rest.is_empty());
+    assert_eq!((exact_boundaries, no_signal), (20, 4));
+    assert!(zeroed > 0);
+    println!(
+        "Noise-like bursts: {exact_boundaries} equal boundaries, {no_signal} all below threshold, {zeroed} interior samples zeroed by the reference"
     );
 }
