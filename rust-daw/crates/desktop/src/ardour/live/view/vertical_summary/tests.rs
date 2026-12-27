@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use super::{Axis, Drag, ListOffset, Rc, in_order, px};
+use super::{Axis, Drag, ListOffset, Rc, RouteGroup, group_colors, in_order, px};
 
 #[test]
 fn last_track_aligns_to_top_and_taller_tracks_can_scroll() {
@@ -132,4 +132,73 @@ fn both_thumb_edges_preserve_fractional_offsets_and_reach_exact_limits() {
             }
         }
     }
+}
+
+#[test]
+fn group_stripe_and_enabled_tint_choose_first_matches_independently() {
+    let group = |rgb, color, tracks: &[&str]| RouteGroup {
+        id: String::new(),
+        name: String::new(),
+        tracks: tracks.iter().map(|t| t.to_string()).collect(),
+        rgb,
+        color,
+        active: true,
+        gain: false,
+        relative: false,
+        mute: false,
+        solo: false,
+        select: false,
+        protected: false,
+    };
+    let groups = [
+        group(0, true, &["a", "b", "c"]),
+        group(1, false, &["a", "b"]),
+        group(2, true, &["a", "d"]),
+        group(3, true, &["a", "d"]),
+    ];
+    let colors = group_colors(&groups);
+    assert_eq!(colors["a"].stripe, 1);
+    assert_eq!(colors["a"].tint, Some(2));
+    assert_eq!(colors["b"].stripe, 1);
+    assert_eq!(colors["b"].tint, None);
+    assert!(!colors.contains_key("c"));
+    assert_eq!(colors["d"].stripe, 2);
+    assert_eq!(colors["d"].tint, Some(2));
+}
+
+#[test]
+fn dense_bands_match_pixel_centers_without_repeated_paint() {
+    let mut a = Axis::default();
+    for i in 0..10_000 {
+        a.push([29., 48.5, 77., 331.25][i % 4], i as u32, None);
+    }
+    for factor in [1., 1.25, 1.5, 2.] {
+        let rail = a.rail(172., 400., 1. / factor);
+        let mut row = 0;
+        a.paint_bands(&rail, factor, |band, top, height| {
+            assert_eq!((top * factor).round() as u32, row);
+            assert_eq!(height, 1. / factor);
+            let center = (f64::from(row) + 0.5) / f64::from(factor) / rail.scale;
+            let at = a.locate(center, rail.height);
+            assert_eq!(band.color as usize, at.item_ix);
+            row += 1;
+        });
+        assert_eq!(row, (rail.height * factor) as u32);
+        assert_eq!(a.bands.len(), 10_000);
+    }
+}
+
+#[test]
+fn growing_viewport_during_drag_moves_from_the_new_limit() {
+    let mut a = Axis::default();
+    a.push(600., 1, None);
+    a.push(600., 2, None);
+    let a = Rc::new(a);
+    let before = a.rail(172., 250., 1.);
+    let original = a.locate(before.limit, before.height);
+    let d = Drag::begin(a.clone(), original, &before, 382.);
+    let after = a.rail(172., 400., 1.);
+    assert_eq!(d.target(&after, 382.).offset_in_item, px(200.));
+    assert_eq!(d.target(&after, 381.).offset_in_item, px(197.));
+    assert_eq!(d.target(&before, 382.), original);
 }
