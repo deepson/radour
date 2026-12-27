@@ -149,7 +149,50 @@
 		return file.path ().parent_path () / ".dawlab-recording.json";
 	}
 
-	bool prepare_recovery (struct stat& created) {
+	// Pin the inode until this take is resolved. A pathname or an old inode
+	// number alone cannot distinguish a replacement journal after unlink.
+	// All operations run on the command owner in the locked working copy.
+	struct TakeJournal {
+		int pin = -1;
+		struct stat written {};
+		TakeJournal () = default;
+		TakeJournal (TakeJournal const&) = delete;
+		TakeJournal& operator= (TakeJournal const&) = delete;
+		~TakeJournal () { release (); }
+
+		void release () {
+			if (pin >= 0) ::close (pin);
+			pin = -1;
+		}
+
+		bool create (fs::path const& path, std::string const& body) {
+			require (pin < 0, "recovery_required");
+			pin = ::open (path.c_str (), O_CREAT | O_EXCL | O_CLOEXEC | O_WRONLY, 0600);
+			if (pin < 0) return false;
+			int fd = ::fcntl (pin, F_DUPFD_CLOEXEC, 3);
+			bool const complete = fd >= 0 &&
+			                      ::write (fd, body.data (), body.size ()) == static_cast<ssize_t> (body.size ()) &&
+			                      ::fsync (fd) == 0;
+			bool const closed = fd >= 0 && ::close (fd) == 0;
+			return ::fstat (pin, &written) == 0 && complete && closed;
+		}
+
+		bool retire (fs::path const& path, fs::path const& archive = {}) {
+			struct stat current {};
+			bool const owned = pin >= 0 && S_ISREG (written.st_mode) &&
+			                   ::lstat (path.c_str (), &current) == 0 &&
+			                   current.st_dev == written.st_dev && current.st_ino == written.st_ino &&
+			                   current.st_size == written.st_size &&
+			                   current.st_ctim.tv_sec == written.st_ctim.tv_sec &&
+			                   current.st_ctim.tv_nsec == written.st_ctim.tv_nsec;
+			bool const done = owned && (archive.empty () ? ::unlink (path.c_str ()) == 0
+			                                              : ::rename (path.c_str (), archive.c_str ()) == 0);
+			release ();
+			return done;
+		}
+	} take_journal;
+
+	bool prepare_recovery () {
 		Json entries=Json::array ();
 		for (auto const& lane:take_lanes) {
 			auto audio=std::dynamic_pointer_cast<AudioTrack> (lane.track);
@@ -172,12 +215,7 @@
 		}
 		auto body=(entries.size ()==1 ? entries.at (0) : Json {{"captures",entries}}).dump ();
 		if (body.size ()>32768) throw std::runtime_error ("capture journal too large");
-		int fd = open (journal ().c_str (), O_CREAT | O_EXCL | O_CLOEXEC | O_WRONLY, 0600);
-		if (fd < 0) return false;
-		bool written = ::fstat (fd, &created) == 0 &&
-		               write (fd, body.data (), body.size ()) == static_cast<ssize_t> (body.size ()) &&
-		               !fsync (fd);
-		return close (fd) == 0 && written;
+		return take_journal.create (journal (), body);
 	}
 
 	// Registration, routing and latency propagation can extend over several
@@ -454,7 +492,7 @@ void connect_click () {
 		}
 	}
 
-	void release_take_inputs (bool added_click, bool stop_at_end) {
+	bool release_take_inputs (bool added_click, bool stop_at_end) {
 		lap_signal.disconnect ();
 		{
 			PBD::Mutex::Lock lock (session.engine ().process_lock ());
@@ -466,9 +504,18 @@ void connect_click () {
 		for (auto& lane:take_lanes)
 			session.set_control (lane.track->rec_enable_control (),0,PBD::Controllable::NoGroup);
 		owner.await ([&] { return !armed (); }, "record disarm timeout");
+		// A refused disconnect must not interrupt rollback. In particular
+		// capture must never stay armed for a subsequent Stop to commit.
+		auto disconnect = [] (auto const& io, auto const& port, std::string const& peer) {
+			for (int attempt = 0; attempt < 2; ++attempt) {
+				if (!port->connected_to (peer) || io->disconnect (port, peer) == 0) return true;
+			}
+			return !port->connected_to (peer);
+		};
+		bool restored = true;
 		if (temporary_input) {
 			auto io=capture->input ();
-			if (io->audio (0)->connected_to (source)) io->disconnect (io->audio (0), source);
+			restored = disconnect (io, io->audio (0), source);
 		}
 		for (auto& lane:take_lanes) {
 			auto monitor=lane.track->monitoring_control ();
@@ -479,12 +526,15 @@ void connect_click () {
 		if (added_click) {
 			auto click = session.click_io ();
 			for (auto const& sink : output) {
-				if (click->nth (0)->connected_to (sink))
-					require (!click->disconnect (click->nth (0), sink), "output_connect");
+				if (!disconnect (click, click->nth (0), sink)) restored = false;
 			}
 		}
-		await_graph ();
 		Config->set_stop_at_session_end (stop_at_end);
+		await_graph ();
+		for (auto const& lane : take_lanes) {
+			if (track_take && lane.track->monitoring_control ()->monitoring_choice () != lane.monitor) restored = false;
+		}
+		return restored;
 	}
 
 	void release_take_target () {
@@ -502,20 +552,18 @@ void connect_click () {
 	// This rollback is only valid before libardour starts rolling. Never
 	// save or trim a playlist, discard a partial take or clear another
 	// process's journal to turn a failed preflight into a normal Stop.
-	void reject_take_start (struct stat const& created, bool added_click, bool stop_at_end, const char* error) {
+	[[noreturn]] void reject_take_start (bool was_clean, bool added_click, bool stop_at_end, const char* error) {
 		if (!stopped () || session.get_record_enabled ()) {
 			throw std::runtime_error ("transport changed during record preflight");
 		}
-		release_take_inputs (added_click, stop_at_end);
+		bool const restored = release_take_inputs (added_click, stop_at_end);
 		release_take_target ();
 		take_lanes.clear ();
-		if (S_ISREG (created.st_mode)) {
-			struct stat current {};
-			auto const path = journal ();
-			require (::lstat (path.c_str (), &current) == 0 &&
-			         current.st_dev == created.st_dev && current.st_ino == created.st_ino &&
-			         ::unlink (path.c_str ()) == 0, "recovery_required");
-		}
+		if (restored && was_clean) session.set_clean ();
+		if (take_journal.pin >= 0) require (take_journal.retire (journal ()), "recovery_required");
+		require (restored, "record_restore_failed");
+		auto pending = file.path ();
+		require (!fs::exists (pending.replace_extension (".pending")), "recovery_required");
 		throw Rejected {error};
 	}
 
@@ -551,6 +599,7 @@ void connect_click () {
 			require (midi_writer && take_lanes.size ()==1,"midi_replace_only");
 			take_lanes.front ().replacement=std::make_shared<MidiReplacement> (midi_writer,start,out ? marker->end_sample () : 0);
 		}
+		bool const was_clean = !session.dirty ();
 		take_write_errors = session.capture_write_errors ();
 		file.validate (session);
 		attach_master ();
@@ -598,10 +647,9 @@ void connect_click () {
 				if (!lane.track->rec_enable_control ()->get_value ()) return false;
 			return session.have_rec_enabled_track ();
 		}, "record arm timeout");
-		struct stat created {};
 		bool const stop_at_end = Config->get_stop_at_session_end ();
-		if (!prepare_recovery (created)) {
-			reject_take_start (created, added_click, stop_at_end, "record_journal_failed");
+		if (!prepare_recovery ()) {
+			reject_take_start (was_clean, added_click, stop_at_end, "record_journal_failed");
 		}
 		native_audio.recording.store (true);
 		Config->set_stop_at_session_end (out);
@@ -609,7 +657,7 @@ void connect_click () {
 		                      record_lead ? session.try_preroll_record_trim_with_pending (start, record_lead) :
 		                      session.try_enable_record_with_pending ();
 		if (!armed_ok) {
-			reject_take_start (created, added_click, stop_at_end, "record_checkpoint_failed");
+			reject_take_start (was_clean, added_click, stop_at_end, "record_checkpoint_failed");
 		}
 		if (counting || record_lead) {
 			// Lead-in requests already scheduled transport after the checkpoint.
@@ -626,7 +674,9 @@ void connect_click () {
 		}, "record roll timeout");
 	}
 
-	bool finish_take (bool discard = false) {
+	// Return errors after committing healthy tracks so the peer advances
+	// its revision even when recovery metadata or a connection was lost.
+	const char* finish_take (bool discard = false) {
 		// The driver already supplied its own latency. Only a measured residual
 		// is compensated here. Capture the tail before shortening the region.
 		const auto requested = session.transport_sample ();
@@ -643,12 +693,12 @@ void connect_click () {
 		// Never disarm or inspect the playlist before the writer has finished.
 		owner.await ([&] { return stopped () && !session.butler ()->transport_work_requested (); }, "take flush timeout");
 		bool const write_failed = session.capture_write_errors () != take_write_errors;
-		release_take_inputs (false, true);
+		bool const restored = release_take_inputs (false, true);
 		samplepos_t end=0;
 		bool const cancelled=early || (session.config.get_punch_in () && requested<=punch);
 		for (auto& lane:take_lanes) {
 			require (lane.track->meter_point ()==(track_take ? lane.meter : MeterPostFader),"meter_point");
-			if (track_take) require (lane.track->monitoring_control ()->monitoring_choice ()==lane.monitor,"restore_monitor");
+
 			if (lane.replacement) {
 				lane.replacement->finish (lane.layers,cancelled || write_failed);
 			} else {
@@ -696,9 +746,9 @@ void connect_click () {
 			// If making the archive fails, the original crash journal stays put.
 			auto pattern = (journal ().parent_path () / "failed-take-XXXXXX").string ();
 			if (!mkdtemp (pattern.data ())) throw std::runtime_error ("cannot archive failed take");
-			fs::rename (journal (), fs::path (pattern) / "capture.json");
-			return false;
+			if (!take_journal.retire (journal (), fs::path (pattern) / "capture.json")) return "recovery_required";
+			return "capture_write_failed";
 		}
-		fs::remove (journal ());
-		return true;
+		if (!take_journal.retire (journal ())) return "recovery_required";
+		return restored ? nullptr : "record_restore_failed";
 	}

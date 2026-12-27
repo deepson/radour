@@ -421,17 +421,27 @@ fn midi_replacement<'a>(
     Ok(takes)
 }
 
-fn capture_write_failed(error: &engine::Error) -> bool {
-    matches!(error, engine::Error::Rejected { code, .. } if code == "capture_write_failed")
+fn take_needs_resync(error: &engine::Error, previous: &engine::Version) -> bool {
+    matches!(error, engine::Error::Rejected { code, version }
+        if version.instance == previous.instance && version.revision > previous.revision &&
+        matches!(code.as_str(), "capture_write_failed" | "record_restore_failed" | "recovery_required"))
 }
 
 // Only local notifications convert this rejection to text. Remote requests
 // and close still receive an error instead of a successful take.
 fn capture_notice(result: DawResult<String>) -> DawResult<String> {
     match result {
-        Err(err) if err.downcast_ref::<engine::Error>().is_some_and(capture_write_failed) => {
-            Ok("Ошибка записи на диск. Проверьте свободное место и каналы в failed-take-*/capture.json в папке сессии".into())
-        }
+        Err(err) => match err.downcast_ref::<engine::Error>() {
+            Some(engine::Error::Rejected { code, .. }) if code == "capture_write_failed" => {
+                Ok("Ошибка записи на диск. Проверьте свободное место и каналы в failed-take-*/capture.json в папке сессии".into())
+            }
+            Some(engine::Error::Rejected { code, .. })
+                if matches!(code.as_str(), "record_restore_failed" | "recovery_required") =>
+            {
+                Ok(edit_hint(code).expect("recording error hint").to_owned())
+            }
+            _ => Err(err),
+        },
         other => other,
     }
 }
@@ -450,6 +460,20 @@ fn only_the_local_capture_notice_handles_a_partial_commit() {
     };
     let msg = capture_notice(rejected("capture_write_failed")).unwrap();
     assert!(msg.contains("Ошибка записи") && msg.contains("capture.json"));
+    for code in ["recovery_required", "record_restore_failed"] {
+        let error = rejected(code).unwrap_err();
+        let err = error.downcast_ref::<engine::Error>().unwrap();
+        let mut previous = engine::Version {
+            instance: "test".into(),
+            revision: 3,
+        };
+        assert!(!take_needs_resync(err, &previous));
+        previous.revision = 2;
+        assert!(take_needs_resync(err, &previous));
+        previous.instance = "other".into();
+        assert!(!take_needs_resync(err, &previous));
+        assert_eq!(capture_notice(Err(error)).unwrap(), edit_hint(code).unwrap());
+    }
     assert!(capture_notice(rejected("save_failed")).is_err());
     assert!(capture_notice(Err("host lost".into())).is_err());
 }
@@ -588,8 +612,10 @@ impl Desk {
                 }
                 snap
             }
-            Err(e @ engine::Error::Rejected { .. }) if capture_write_failed(&e) => {
-                // A failed lane and its intact partners share one revision. Resync
+            Err(e @ engine::Error::Rejected { .. })
+                if take_needs_resync(&e, &self.state.snap.version) =>
+            {
+                // Errors after committing healthy tracks advance the revision. Resync
                 // before accepting another command, even when the stop was automatic.
                 self.failed_takes = self.failed_takes.saturating_add(1);
                 self.state.snap = self.engine.snapshot()?;
@@ -1925,6 +1951,12 @@ fn edit_hint(code: &str) -> Option<&'static str> {
         "invalid_stage" => "Проверьте имя и доступность файла",
         "punch_enabled" => "Перед циклической записью отключите врезку клавишей 8",
         "punch_position" => "Для врезки поставьте головку до включённой границы записи",
+        "recovery_required" => {
+            "Проверьте журнал восстановления в папке сессии перед следующей записью. Сохраните копию исходных файлов."
+        }
+        "record_restore_failed" => {
+            "После остановки не удалось вернуть все подключения. Проверьте вход дорожки, мониторинг и выход метронома."
+        }
         "record_checkpoint_failed" => {
             "Запись не началась. Не удалось подготовить аварийный снимок. Проверьте свободное место и права на папку сессии."
         }
