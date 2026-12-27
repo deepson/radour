@@ -14,7 +14,27 @@ pub(super) struct Installer {
     pending: Option<PathBuf>,
     pub(super) busy: bool,
     can_sync: bool,
+    quarantined: u64,
+    files: Vec<Scanned>,
+    report: bool,
+    review: Option<String>,
     note: String,
+}
+
+#[derive(serde::Deserialize)]
+struct Scanned {
+    title: String,
+    path: String,
+    failed: bool,
+}
+
+#[derive(Default)]
+struct ScanResult {
+    note: String,
+    can_sync: bool,
+    quarantined: u64,
+    files: Vec<Scanned>,
+    review: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -22,6 +42,7 @@ enum Job {
     Install(PathBuf),
     Discover,
     Sync,
+    Retry,
 }
 
 fn kit(client: &Path) -> Option<PathBuf> {
@@ -62,6 +83,10 @@ impl Installer {
         self.token = None;
         self.exe = None;
         self.can_sync = false;
+        self.quarantined = 0;
+        self.files.clear();
+        self.report = false;
+        self.review = None;
     }
     fn select_prefix(&mut self, choice: Option<&Path>) {
         if self.busy {
@@ -101,8 +126,11 @@ fn helper(folder: &Path, job: &Job, prefix: &Path, managed: bool) -> Command {
             }
             command.arg("--exe").arg(exe);
         }
-        Job::Sync => {
+        Job::Sync | Job::Retry => {
             command.arg("--sync");
+            if matches!(job, Job::Retry) {
+                command.arg("--retry-failed");
+            }
         }
         Job::Discover => (),
     }
@@ -113,21 +141,74 @@ fn helper(folder: &Path, job: &Job, prefix: &Path, managed: bool) -> Command {
     command
 }
 
+// Catalog discovery runs concurrently with the Wine helper. A dead native
+// scanner must not leave the confirmation UI busy, even if it fills its pipe.
+fn native_output(
+    cmd: &mut Command,
+    budget: std::time::Duration,
+    limit: usize,
+) -> Result<Vec<u8>, String> {
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+    use std::io::{ErrorKind, Read};
+
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let result = (|| {
+        let mut pipe = child.stdout.take().ok_or("Нет канала сканера")?;
+        fcntl_getfl(&pipe)
+            .and_then(|flags| fcntl_setfl(&pipe, flags | OFlags::NONBLOCK))
+            .map_err(|e| e.to_string())?;
+        let start = std::time::Instant::now();
+        let mut bytes = Vec::new();
+        let mut buf = [0; 16384];
+        while start.elapsed() < budget {
+            match pipe.read(&mut buf) {
+                Ok(0) => {
+                    if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+                        if status.success() {
+                            return Ok(bytes);
+                        }
+                        return Err(format!("Сбой сканера LV2 и VST3 ({status})"));
+                    }
+                }
+                Ok(n) => {
+                    if bytes.len() + n > limit {
+                        return Err("Слишком большой ответ сканера LV2 и VST3".into());
+                    }
+                    bytes.extend_from_slice(&buf[..n]);
+                    continue;
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == ErrorKind::WouldBlock => (),
+                Err(e) => return Err(e.to_string()),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        Err("Сканер LV2 и VST3 не ответил вовремя".into())
+    })();
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
+}
+
 fn scan_native() -> Result<Vec<daw_control::engine::Effect>, String> {
     let program = host::host_dir()
         .ok_or("Не найден хост")?
         .join("dawlab-engine");
-    let out = Command::new(program)
-        .arg("--scan-native")
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        return Err("Проверка LV2 и VST3 завершилась с ошибкой".into());
-    }
-    serde_json::from_slice(&out.stdout).map_err(|_| "Нет ответа от нативного сканера".into())
+    let out = native_output(
+        Command::new(program).arg("--scan-native"),
+        std::time::Duration::from_secs(90),
+        8 * 1024 * 1024,
+    )?;
+    serde_json::from_slice(&out).map_err(|_| "Нет ответа от нативного сканера".into())
 }
-fn run(job: Job, prefix: &Path) -> Result<(String, bool), String> {
+fn run(job: Job, prefix: &Path, review: Option<String>) -> Result<ScanResult, String> {
     let folder = std::env::current_exe()
         .ok()
         .and_then(|path| kit(&path))
@@ -144,17 +225,22 @@ fn run(job: Job, prefix: &Path) -> Result<(String, bool), String> {
             .status()
             .map_err(|e| format!("Не удалось запустить комплектный Wine · {e}"))?;
         return if status.success() {
-            Ok((
-                "Установщик завершён. Проверьте найденные VST перед включением моста.".into(),
-                false,
-            ))
+            Ok(ScanResult {
+                note: "Установщик завершён. Проверьте найденные VST перед включением моста.".into(),
+                ..Default::default()
+            })
         } else {
             Err(format!(
                 "Установщик завершился с ошибкой ({status}). Проверьте префикс Wine и журнал терминала."
             ))
         };
     }
-    let sync = matches!(job, Job::Sync);
+    let sync = matches!(job, Job::Sync | Job::Retry);
+    if sync {
+        command
+            .arg("--review")
+            .arg(review.ok_or("Повторите поиск перед активацией")?);
+    }
 
     let isolated = if sync && std::env::var_os("DISPLAY").is_none() {
         Some(host::Screen::connect().map_err(|e| e.to_string())?)
@@ -165,9 +251,10 @@ fn run(job: Job, prefix: &Path) -> Result<(String, bool), String> {
         screen.assign(&mut command);
     }
     let out = command
+        .arg("--details")
         .output()
         .map_err(|e| format!("Поиск недоступен · {e}"))?;
-    let report: serde_json::Value =
+    let mut report: serde_json::Value =
         serde_json::from_slice(&out.stdout).map_err(|_| "Не удалось прочитать отчёт сканера")?;
     if !out.status.success() || report["ok"] != true {
         return Err(report["error"]
@@ -179,30 +266,43 @@ fn run(job: Job, prefix: &Path) -> Result<(String, bool), String> {
         return Err("Префикс сканера изменился. Повторите поиск.".into());
     }
     let count = report["candidates"].as_u64().unwrap_or(0);
+    let quarantined = report["quarantined"].as_u64().unwrap_or(0);
+    let files = serde_json::from_value(report["files"].take())
+        .map_err(|_| "Не удалось прочитать список VST")?;
     if sync {
         if report["activated"] != true {
             return Err("Профиль не активирован. Повторите поиск.".into());
         }
         let problem = report["errors"][0].as_str().unwrap_or("");
-        Ok((
-            format!(
-                "В каталоге Windows VST · {}. Пропущено · {}. {problem}",
+        Ok(ScanResult {
+            note: format!(
+                "В каталоге Windows VST · {}. Пропущено · {}. В карантине · {quarantined}. {problem}",
                 report["count"], report["skipped"]
             ),
-            false,
-        ))
+            files,
+            ..Default::default()
+        })
     } else if count == 0 {
-        Ok((
-            "В этом префиксе плагины не найдены. Проверьте путь или выберите установщик.".into(),
-            false,
-        ))
+        Ok(ScanResult {
+            note: "В этом префиксе плагины не найдены. Проверьте путь или выберите установщик."
+                .into(),
+            ..Default::default()
+        })
     } else {
-        Ok((
-            format!(
-                "Найдено файлов VST · {count}. Активируйте только доверенные плагины. Выбор сохранится после проверки."
+        Ok(ScanResult {
+            note: format!(
+                "Файлов VST · {count}. В прошлом сканировании в карантине · {quarantined}. Активируйте только доверенные плагины."
             ),
-            true,
-        ))
+            can_sync: true,
+            quarantined,
+            files,
+            review: Some(
+                report["review"]
+                    .as_str()
+                    .ok_or("Повторите поиск VST")?
+                    .to_owned(),
+            ),
+        })
     }
 }
 const PENDING_NOTE: &str = "Префикс сохранён для следующего открытия сессии. Текущая сессия продолжает работать с прежним.";
@@ -306,7 +406,11 @@ impl Live {
     }
     fn start_installer(&mut self, job: Job, cx: &mut Context<Self>) {
         let d = &mut self.installer;
-        if !d.open || d.busy || matches!(job, Job::Sync) && !d.can_sync {
+        if !d.open
+            || d.busy
+            || matches!(job, Job::Sync | Job::Retry) && !d.can_sync
+            || matches!(job, Job::Retry) && d.quarantined == 0
+        {
             return;
         }
         if self.arming
@@ -323,18 +427,20 @@ impl Live {
             return;
         };
         d.busy = true;
+        let review = d.review.take();
         d.clear_choice();
         d.note = match job {
             Job::Install(_) => "Подготовка Wine и запуск EXE…",
             Job::Discover => "Параллельный поиск LV2, VST3 и Windows VST…",
             Job::Sync => "Проверка VST в отдельных процессах Wine…",
+            Job::Retry => "Повторная проверка VST, включая карантин…",
         }
         .into();
-        let sync = matches!(job, Job::Sync);
+        let sync = matches!(job, Job::Sync | Job::Retry);
         let search = matches!(job, Job::Discover);
         let task = cx.background_spawn(async move {
             let native = (!matches!(job, Job::Install(_))).then(|| std::thread::spawn(scan_native));
-            let result = run(job, &prefix);
+            let result = run(job, &prefix, review);
             let scan = native.map(|t| {
                 t.join()
                     .unwrap_or_else(|_| Err("Сбой нативного сканера".into()))
@@ -344,7 +450,16 @@ impl Live {
         cx.spawn(async move |this, cx| {
             let (prefix, result, scan) = task.await;
             let refresh = sync && result.is_ok();
-            let (mut note, can_sync) = result.unwrap_or_else(|e| (e, false));
+            let ScanResult {
+                mut note,
+                can_sync,
+                quarantined,
+                files,
+                review,
+            } = result.unwrap_or_else(|note| ScanResult {
+                note,
+                ..Default::default()
+            });
             let _ = this.update(cx, |v, cx| {
                 if let Some(scan) = scan {
                     match scan {
@@ -370,7 +485,12 @@ impl Live {
                 }
                 v.installer.busy = false;
                 v.installer.note = note.clone();
-                v.installer.can_sync = can_sync;
+                if v.installer.open {
+                    v.installer.can_sync = can_sync;
+                    v.installer.quarantined = quarantined;
+                    v.installer.files = files;
+                    v.installer.review = review;
+                }
                 v.status = note;
                 if refresh && !pending {
                     v.send(Action::Console(json!({"op":"console.windows_refresh"})));
@@ -385,6 +505,9 @@ impl Live {
             return self.host_panel(cx);
         }
         let d = &self.installer;
+        if d.report {
+            return self.scan_report(cx);
+        }
         let note = if d.note.is_empty() && d.pending.is_some() && d.pending == d.prefix {
             PENDING_NOTE.to_owned()
         } else {
@@ -483,8 +606,18 @@ impl Live {
                     v.choose_chain(route.clone(), false, "Windows".into());
                     cx.notify();
                 }))
+            }).child(div().flex_1()).when(!d.files.is_empty(), |row| {
+                row.child(tool(cx, "win-report", "Файлы и ошибки…", false, |v, _, cx| {
+                    v.installer.report = true;
+                    cx.notify();
+                }))
             }))
-            .child(label("Для открытия окна дважды щёлкните по вставке Windows в микшере.", INK))
+            .child(pack().h(px(20.)).when(d.can_sync && d.quarantined > 0, |panel| {
+                panel.child(tool(cx, "win-retry", "Активировать с перепроверкой карантина", true,
+                    |v, _, cx| v.start_installer(Job::Retry, cx)))
+            }).when(!d.can_sync || d.quarantined == 0, |panel| {
+                panel.child(label("Для открытия окна дважды щёлкните по вставке Windows в микшере.", INK))
+            }))
             .child(pack().h(px(20.))
                 .child(label(if self.host.settings.thumbnails {
                     "Для миниатюр при поиске откроются окна нативных плагинов."
@@ -507,10 +640,104 @@ impl Live {
             .bg(dialog_style::scrim(0x00000060))
             .child(panel)
     }
+
+    fn scan_report(&self, cx: &Context<Self>) -> Div {
+        let count = self.installer.files.len();
+        let list = uniform_list(
+            "scan-files",
+            count,
+            cx.processor(move |v, range: std::ops::Range<usize>, _, _| {
+                range
+                    .filter_map(|i| {
+                        let f = v.installer.files.get(i)?;
+                        let path = SharedString::from(f.path.clone());
+                        Some(
+                            stack()
+                                .h(px(44.))
+                                .min_w_0()
+                                .px_2()
+                                .justify_center()
+                                .child(
+                                    label(f.title.clone(), if f.failed { GOLD } else { INK })
+                                        .truncate(),
+                                )
+                                .child(
+                                    label(path.clone(), MUTED)
+                                        .text_size(px(12.))
+                                        .truncate()
+                                        .id(("scan-path", i))
+                                        .tooltip(move |_, cx| {
+                                            cx.new(|_| icons::Hint(path.clone())).into()
+                                        }),
+                                ),
+                        )
+                    })
+                    .collect::<Vec<Div>>()
+            }),
+        )
+        .flex_1()
+        .min_h_0()
+        .bg(rgb(surface(BLACK)));
+        let panel = stack()
+            .w(px(655.))
+            .h(px(389.))
+            .p_3()
+            .gap_2()
+            .bg(rgb(surface(BAR)))
+            .shadow_lg()
+            .child(self.dialog_title(cx, "Файлы Windows VST", Live::hide_installer))
+            .child(label(
+                format!("Найдено {count}  ·  Данные последней проверки  ·  Пути от диска C"),
+                MUTED,
+            ))
+            .child(list)
+            .child(pack().child(tool(
+                cx,
+                "scan-back",
+                "Вернуться к поиску",
+                true,
+                |v, _, cx| {
+                    v.installer.report = false;
+                    cx.notify();
+                },
+            )));
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .occlude()
+            .bg(dialog_style::scrim(0x00000060))
+            .child(panel)
+    }
 }
 #[cfg(test)]
 mod tests {
     use super::{Arc, Installer, Job, Path, helper, kit};
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn bound_native_scanner_time_output_and_exit() {
+        use super::{Command, native_output};
+        use std::time::{Duration, Instant};
+        let budget = Duration::from_secs(3);
+        let data = native_output(Command::new("/usr/bin/printf").arg("[]"), budget, 2);
+        assert_eq!(data.unwrap(), b"[]");
+        assert!(native_output(&mut Command::new("/usr/bin/false"), budget, 16).is_err());
+        assert!(
+            native_output(&mut Command::new("/usr/bin/yes"), budget, 32)
+                .unwrap_err()
+                .contains("большой ответ")
+        );
+        let start = Instant::now();
+        let result = native_output(
+            Command::new("/usr/bin/sleep").arg("10"),
+            Duration::from_millis(100),
+            32,
+        );
+        assert!(result.unwrap_err().contains("вовремя"));
+        assert!(start.elapsed() < budget);
+    }
     #[test]
     fn external_install_never_prepares_or_replaces_the_runtime() {
         let p = Path::new("/prefix with spaces");
@@ -541,6 +768,15 @@ mod tests {
             ["--prefix", "/prefix with spaces", "--sync"]
         );
         assert_eq!(
+            args(&Job::Retry, false),
+            [
+                "--prefix",
+                "/prefix with spaces",
+                "--sync",
+                "--retry-failed"
+            ]
+        );
+        assert_eq!(
             args(&Job::Discover, false),
             ["--prefix", "/prefix with spaces"]
         );
@@ -551,11 +787,15 @@ mod tests {
             token: Some(Arc::new(())),
             exe: Some("/setup.exe".into()),
             can_sync: true,
+            quarantined: 1,
+            review: Some("old".into()),
             prefix: Some("/old".into()),
             ..Installer::default()
         };
         d.select_prefix(Some(Path::new("/")));
         assert!(d.prefix.is_none() && d.token.is_none() && d.exe.is_none() && !d.can_sync);
+        assert_eq!(d.quarantined, 0);
+        assert!(d.review.is_none());
     }
     #[test]
     fn bundled_windows_helper_is_in_gpui() {

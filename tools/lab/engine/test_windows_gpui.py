@@ -430,6 +430,10 @@ def private():
     assert active["prefix"] == str(prefix)
     if external:
         assert initial["keys"].items() <= active["keys"].items()
+    input_at(1094, 613)
+    shot("scan-files")
+    input_at(580, 696)
+    assert json.loads(selection.read_bytes()) == active
     input_at(582, 613)
     shot("choose")
     if inline:
