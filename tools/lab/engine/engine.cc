@@ -312,7 +312,12 @@ void verify_region_fx (ExpectedRegionFx const& expected) {
 	require (count == expected.size (), "missing_plugin");
 }
 
-void inspect (XMLNode const& node, fs::path const& media, bool native, unsigned& plugins, ExpectedRegionFx& expected, std::set<std::string>& required_vst, bool in_insert = false) {
+struct PluginRequirements {
+	std::set<std::string> vst;
+	bool ace_reverb = false;
+};
+
+void inspect (XMLNode const& node, fs::path const& media, bool native, unsigned& plugins, ExpectedRegionFx& expected, PluginRequirements& required, bool in_insert = false) {
 	auto const& tag = node.name ();
 	if (tag == "Session") {
 		// Session::state preserves opaque Extra XML, but would discard unknown siblings.
@@ -358,8 +363,9 @@ void inspect (XMLNode const& node, fs::path const& media, bool native, unsigned&
 			auto type = attr (node,"type");
 			if (native && (type=="vst3" || type=="lxvst")) {
 				require ((type=="vst3" && studio_vst (uri)) || windows_class (uri,type),"missing_vst");
-				required_vst.insert (uri);
+				required.vst.insert (uri);
 			} else {
+				if (uri == "urn:ardour:a-reverb") required.ace_reverb = true;
 				if (uri == fluid_uri) check_sf2_state (node, media.parent_path ().parent_path ());
 				require (native && type=="lv2" && (admitted_insert (uri) || (uri==fluid_uri && has_fluid ()) ||
 				         uri == "https://community.ardour.org/node/7596" || uri == "urn:dawlab:octet"), "unsupported_processor");
@@ -416,7 +422,7 @@ void inspect (XMLNode const& node, fs::path const& media, bool native, unsigned&
 			         [&] (auto const& p) {return p.first == slot;}), "unsupported_plugin");
 			slots.emplace_back (slot,attr (*child,"unique-id"));
 		}
-		inspect (*child, media, native, plugins, expected, required_vst, tag=="Processor" && (attr (node,"type")=="lv2" || attr (node,"type")=="vst3" || attr (node,"type")=="lxvst"));
+		inspect (*child, media, native, plugins, expected, required, tag=="Processor" && (attr (node,"type")=="lv2" || attr (node,"type")=="vst3" || attr (node,"type")=="lxvst"));
 	}
 }
 
@@ -438,7 +444,7 @@ void detach_hardware (XMLNode& node, bool io = false) {
 	for (auto child : node.children ()) detach_hardware (*child,node.name ()=="IO");
 }
 
-float check_copy (fs::path const& file, bool live, bool verify, bool render_copy, unsigned& io_count, unsigned& plugins, ExpectedRegionFx& expected, std::set<std::string>& required_vst) {
+float check_copy (fs::path const& file, bool live, bool verify, bool render_copy, unsigned& io_count, unsigned& plugins, ExpectedRegionFx& expected, PluginRequirements& required) {
 	auto dir = file.parent_path ();
 	require (fs::is_regular_file (dir / ".dawlab-copy-v1"), "copy_required");
 	std::string marker;
@@ -466,7 +472,7 @@ float check_copy (fs::path const& file, bool live, bool verify, bool render_copy
 	         attr (*tree.root (), "version") == std::to_string (CURRENT_SESSION_FILE_VERSION), "session_format");
 	require (!media.empty () && !fs::exists (dir / "sounds"), "unsupported_media_layout");
 	require (!fs::exists (dir / ".dawlab-recording.json"), "recovery_required");
-	inspect (*tree.root (), media, live || verify, plugins, expected, required_vst);
+	inspect (*tree.root (), media, live || verify, plugins, expected, required);
 	if (auto io=tree.root ()->child ("IOPlugins")) io_count=io->children ().size ();
 	if (live || render_copy) {
 		if (live) remember_ports (*tree.root ());
@@ -1658,7 +1664,7 @@ public:
 		Owner ui;
 		unsigned plugins = 0;
 		ExpectedRegionFx expected;
-		std::set<std::string> required_vst;
+		PluginRequirements required;
 		if (verify || live) {
 			scan_native (profile);
 			load_windows_catalog ();
@@ -1666,9 +1672,9 @@ public:
 			require (PluginManager::instance ().load_studio_catalog ({}), "plugin_catalog");
 		}
 		unsigned io_count=0;
-		auto rate = check_copy (file, live, verify, render_copy, io_count, plugins, expected, required_vst);
+		auto rate = check_copy (file, live, verify, render_copy, io_count, plugins, expected, required);
 		SnapshotFile snapshot (file);
-		for (auto const& id:required_vst) {
+		for (auto const& id:required.vst) {
 			require (admitted_strip (id),"missing_plugin");
 			if (windows_classes.count (id)) windows_used=true;
 		}
@@ -1697,8 +1703,12 @@ public:
 		// after the engine's cache warmup, four settle cycles and two
 		// callbacks while start_audio_export waits for the butler.
 		// Do not let the 20x driver or client RPC delays add idle cycles.
-		const uint32_t settle = render_copy && !required_vst.empty () ? 6 : 4;
-		if (render_copy && !required_vst.empty ()) {
+		// The ACE reverb feedback path retains its denormal protection
+		// signal across silent cycles. Direct and isolated LV2 instances
+		// must see the same number of them, including on an LV2-only bus.
+		bool const cold = render_copy && (!required.vst.empty () || required.ace_reverb);
+		const uint32_t settle = cold ? 6 : 4;
+		if (cold) {
 			require (ARDOUR::prepare_cold_export (*engine, settle), "dummy");
 		}
 		if (offline) {
