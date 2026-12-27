@@ -1738,6 +1738,19 @@ impl Engine {
         self.state(Some(v), "cue.edit", &[params])
     }
     pub fn music_edit(&mut self, v: &Version, edit: Value) -> Result<Snapshot> {
+        if edit["op"] == "transport.record_mode"
+            && edit["mode"] == "replace"
+            && !self
+                .hello()
+                .ops
+                .iter()
+                .any(|op| op == "transport.midi_replace")
+        {
+            return Err(Error::Rejected {
+                code: "unsupported_midi_event".into(),
+                version: self.version.clone(),
+            });
+        }
         if let Some(
             op @ ("location.midi_scene"
             | "music.expression"

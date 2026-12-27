@@ -709,7 +709,7 @@ Playlist::add_region (std::shared_ptr<Region> region, timepos_t const & position
 	timepos_t pos = position;
 
 	if (times == 1 && auto_partition) {
-		partition_internal (pos.decrement(), (pos + region->length ()), true, rlock.thawlist);
+		partition_internal (_type == DataType::MIDI ? pos : pos.decrement(), (pos + region->length ()), true, rlock.thawlist);
 		for (auto const & r : rlock.thawlist) {
 			_session.add_command (new StatefulDiffCommand (r));
 		}
@@ -1015,6 +1015,12 @@ Playlist::partition_internal (timepos_t start, timepos_t end, bool cutting, Thaw
 		 */
 
 		RegionList copy = regions.rlist ();
+		/* MIDI events and clip lengths use [position, end_position).
+		 * At punch-out the event at end belongs to the right fragment.
+		 * Using nt_last() as its exclusive end loses a tick. Similarly,
+		 * decrementing start here and in add_region cuts two ticks early.
+		 * Keep audio and non-cut partitions on their existing path. */
+		const bool midi_cut = cutting && _type == DataType::MIDI;
 
 		for (RegionList::iterator i = copy.begin (); i != copy.end (); i = tmp) {
 			tmp = i;
@@ -1022,32 +1028,33 @@ Playlist::partition_internal (timepos_t start, timepos_t end, bool cutting, Thaw
 
 			current = *i;
 
-			if (start < current->position() && end >= current->nt_last()) {
-
-				if (cutting) {
-					remove_region_internal (current, thawlist);
-				}
-
-				continue;
-			}
-
-			/* coverage will return OverlapStart if the start coincides
-			 * with the end point. we do not partition such a region,
-			 * so catch this special case.
-			 */
-
-			if (end < current->position()) {
-				continue;
-			}
-
-			if ((overlap = current->coverage (start, end)) == Temporal::OverlapNone) {
-				continue;
-			}
-
-			pos1 = current->position();
+			pos1 = current->position ();
 			pos2 = start;
 			pos3 = end;
-			pos4 = current->nt_last ();
+			pos4 = midi_cut ? current->end_position () : current->nt_last ();
+
+			if (midi_cut) {
+				if (end <= start || end <= pos1 || start >= pos4) {
+					continue;
+				}
+				if (start <= pos1) {
+					overlap = end < pos4 ? Temporal::OverlapStart : Temporal::OverlapExternal;
+				} else {
+					overlap = end < pos4 ? Temporal::OverlapInternal : Temporal::OverlapEnd;
+				}
+			} else {
+				if (start < pos1 && end >= pos4) {
+					if (cutting) {
+						remove_region_internal (current, thawlist);
+					}
+					continue;
+				}
+
+				/* coverage also returns OverlapStart for a touching end. */
+				if (end < pos1 || (overlap = current->coverage (start, end)) == Temporal::OverlapNone) {
+					continue;
+				}
+			}
 
 			if (overlap == Temporal::OverlapInternal) {
 				/* split: we need 3 new regions, the front, middle and end.
@@ -1108,7 +1115,7 @@ Playlist::partition_internal (timepos_t start, timepos_t end, bool cutting, Thaw
 				current->clear_changes ();
 				thawlist.add (current);
 
-				current->modify_end_unchecked (pos2.decrement(), true);
+				current->modify_end_unchecked (midi_cut ? pos2 : pos2.decrement(), true);
 
 			} else if (overlap == Temporal::OverlapEnd) {
 
@@ -1146,7 +1153,7 @@ Playlist::partition_internal (timepos_t start, timepos_t end, bool cutting, Thaw
 				current->clear_changes ();
 				thawlist.add (current);
 
-				current->modify_end_unchecked (pos2.decrement(), true);
+				current->modify_end_unchecked (midi_cut ? pos2 : pos2.decrement(), true);
 
 			} else if (overlap == Temporal::OverlapStart) {
 

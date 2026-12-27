@@ -499,6 +499,7 @@ class SnapshotFile {
 	struct stat original;
 	fs::path history;
 	bool restored = false;
+	struct stat loaded_history {};
 	// A named save gets its own on-disk UUID. libardour restores the
 	// previous in-memory UUID on return from Session::save_state().
 	std::string saved_uuid;
@@ -507,6 +508,56 @@ class SnapshotFile {
 		struct stat st;
 		require (!lstat (file.c_str (), &st) && S_ISREG (st.st_mode) && st.st_nlink == 1, "changed_on_disk");
 		return st;
+	}
+
+	struct stat history_stamp () const {
+		struct stat st;
+		require (!lstat (history.c_str (), &st) && S_ISREG (st.st_mode) && st.st_nlink == 1, "unsupported_history");
+		return st;
+	}
+
+	static bool unchanged (struct stat const& a, struct stat const& b) {
+		return a.st_dev == b.st_dev && a.st_ino == b.st_ino && a.st_size == b.st_size &&
+		       a.st_ctim.tv_sec == b.st_ctim.tv_sec && a.st_ctim.tv_nsec == b.st_ctim.tv_nsec;
+	}
+
+	// SequenceProperty::clone_from_xml inserts region references into two
+	// std::sets of shared_ptrs. Their iteration order depends on this process's
+	// addresses, not on the XML. Compare only these sets by ID. Keep the order
+	// of transactions, commands, groups and the Add/Remove boundary intact.
+	static bool order_midi_ids (XMLNode& root) {
+		if (root.name () != "UndoHistory") return false;
+		for (auto tx : root.children ("UndoTransaction")) {
+			for (auto cmd : tx->children ("StatefulDiffCommand")) {
+				if (attr (*cmd, "type-name") != "ARDOUR::MidiPlaylist") continue;
+				for (auto changes : cmd->children ("Changes")) {
+					for (auto list : changes->children ("Regions")) {
+						std::set<std::string> added, removed;
+						for (auto row : list->children ()) {
+							auto id = row->property ("id");
+							if (!id || id->value ().empty () || row->properties ().size () != 1 ||
+							    !row->children ().empty ()) return false;
+							if (row->name () == "Add") {
+								if (!removed.empty () || !added.insert (id->value ()).second) return false;
+							} else if (row->name () == "Remove") {
+								if (added.count (id->value ()) || !removed.insert (id->value ()).second) return false;
+							} else return false;
+						}
+						auto row = list->children ().begin ();
+						for (auto const& id : added) (*row++)->property ("id")->set_value (id);
+						for (auto const& id : removed) (*row++)->property ("id")->set_value (id);
+					}
+				}
+			}
+		}
+		return true;
+	}
+
+	static bool same_history (XMLNode& disk, XMLNode const& expected) {
+		if (disk == expected) return true;
+		// Never change the native snapshot used for strict post-save verification.
+		XMLNode copy (expected);
+		return order_midi_ids (disk) && order_midi_ids (copy) && disk == copy;
 	}
 public:
 	fs::path const& path () const { return file; }
@@ -520,6 +571,7 @@ public:
 		if (fs::exists (history)) {
 			// A headless Session does not restore GTK's history automatically.
 			// save_state would otherwise rotate the .history away even on a fader-only edit.
+			loaded_history = history_stamp ();
 			require (session.restore_history ("") == 0, "unsupported_history");
 			restored = true;
 		}
@@ -527,10 +579,7 @@ public:
 
 	std::unique_ptr<XMLNode> validate (Session& session, bool capture = false) {
 		require (session.snap_name () == file.stem (), "changed_on_disk");
-		auto now = stamp ();
-		require (now.st_dev == original.st_dev && now.st_ino == original.st_ino &&
-		         now.st_size == original.st_size && now.st_ctim.tv_sec == original.st_ctim.tv_sec &&
-		         now.st_ctim.tv_nsec == original.st_ctim.tv_nsec, "changed_on_disk");
+		require (unchanged (stamp (), original), "changed_on_disk");
 		for (auto ext : {".pending", ".reclog", ".tmp"}) {
 			if (capture && std::string (ext) != ".tmp") continue;
 			auto path = file;
@@ -539,13 +588,14 @@ public:
 		// Refuse a lossy restore (e.g. commands only registered by the GUI).
 		require (restored == fs::exists (history), "changed_on_disk");
 		std::unique_ptr<XMLNode> expected;
+		if (restored) require (unchanged (history_stamp (), loaded_history), "unsupported_history");
 		if (capture && session.undo_depth ()) {
 			expected.reset (&session.history ().get_state (-1));
 		} else if (restored) {
 			XMLTree before;
 			expected.reset (&session.history ().get_state (-1));
 			require (session.undo_depth () && before.read (history) && before.root () &&
-			         *before.root () == *expected, "unsupported_history");
+			         same_history (*before.root (), *expected), "unsupported_history");
 		}
 		return expected;
 	}
@@ -578,6 +628,7 @@ public:
 		SnapshotFile candidate (next);
 		candidate.saved_uuid = attr (*tree.root (),"uuid");
 		candidate.restored = fs::is_regular_file (candidate.history);
+		if (candidate.restored) candidate.loaded_history = candidate.history_stamp ();
 		if (expected) {
 			XMLTree after;
 			if (!after.read (candidate.history) || !after.root () || !(*after.root () == *expected))
@@ -605,6 +656,7 @@ public:
 		saved_uuid.clear ();
 		if (expected) {
 			restored = true;
+			loaded_history = history_stamp ();
 			XMLTree after;
 			// save_state does not propagate a save_history I/O error.
 			if (!after.read (history) || !after.root () || !(*after.root () == *expected)) {
@@ -634,6 +686,7 @@ class Surface {
 	bool verify_mode;
 	std::shared_ptr<Track> capture;
 	static constexpr char const* midi_take = "@MIDI";
+#include "midi_replace.inc.h"
 	// REC-02/03. All destinations are validated before touching the first
 	// writer. A take is one transport start, one recovery journal, one edit.
 	struct TakeLane {
@@ -643,6 +696,7 @@ class Surface {
 		std::string old_group, new_group;
 		std::vector<std::shared_ptr<Region>> layers;
 		std::vector<std::string> ports;
+		std::shared_ptr<MidiReplacement> replacement;
 		std::weak_ptr<DiskWriter> writer;
 		MeterPoint meter;
 		MonitorChoice monitor;
@@ -1478,6 +1532,7 @@ public:
 			ops.push_back ("music.mpe_quantize");
 			ops.push_back ("music.program");
 			ops.push_back ("music.midnam");
+			ops.push_back ("transport.midi_replace");
 			ops.push_back ("music.scene");
 			ops.push_back ("music.frame");
 			ops.push_back ("console.edit");

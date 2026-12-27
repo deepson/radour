@@ -342,6 +342,75 @@ struct Desk {
     last_capture_xruns: u32,
     capture_xruns_total: u64,
 }
+// Ardour may trim a MIDI region, remove it or make a right fragment.
+// Only a fresh source counts as the actual take. Other tracks and the
+// source-relative timing of surviving clips must remain identical.
+fn midi_replacement<'a>(
+    before: &[engine::Clip],
+    now: &'a [engine::Clip],
+    target: &str,
+    discard: bool,
+) -> DawResult<Vec<&'a engine::Clip>> {
+    if before == now {
+        return Ok(Vec::new());
+    }
+    if discard
+        || !before
+            .iter()
+            .filter(|c| c.track != target)
+            .eq(now.iter().filter(|c| c.track != target))
+    {
+        return Err(
+            "Проверьте исходные MIDI-регионы. Изменились другие дорожки или отменённая запись"
+                .into(),
+        );
+    }
+    let old: Vec<_> = before.iter().filter(|c| c.track == target).collect();
+    let mut takes = vec![];
+    for clip in now.iter().filter(|c| c.track == target) {
+        if clip.length <= 0 {
+            return Err("Пустая область MIDI после замены".into());
+        }
+        let mut originals = old.iter().filter(|c| c.source == clip.source).peekable();
+        if originals.peek().is_none() {
+            if old.iter().any(|c| c.id == clip.id) || !takes.is_empty() {
+                return Err("Не удалось определить источник MIDI-дубля".into());
+            }
+            takes.push(clip);
+        } else if !originals.any(|c| {
+            c.start <= clip.start
+                && c.start + c.length >= clip.start + clip.length
+                && clip.start - c.start == clip.offset - c.offset
+                && c.opaque == clip.opaque
+                && c.muted == clip.muted
+        }) {
+            return Err("После замены сместился фрагмент MIDI".into());
+        }
+    }
+    let Some(take) = takes.first() else {
+        return Err("Проверьте плейлист. Нет нового MIDI-дубля".into());
+    };
+    for prior in old {
+        if (prior.start + prior.length < take.start - 1
+            || prior.start > take.start + take.length + 1)
+            && !now.iter().any(|c| {
+                c.id == prior.id
+                    && c.source == prior.source
+                    && c.start == prior.start
+                    && c.length == prior.length
+                    && c.offset == prior.offset
+                    && c.notes == prior.notes
+                    && c.cc == prior.cc
+                    && c.expression == prior.expression
+                    && c.programs == prior.programs
+            })
+        {
+            return Err("Изменился исходный MIDI-регион за границей замены".into());
+        }
+    }
+    Ok(takes)
+}
+
 fn capture_write_failed(error: &engine::Error) -> bool {
     matches!(error, engine::Error::Rejected { code, .. } if code == "capture_write_failed")
 }
@@ -529,26 +598,39 @@ impl Desk {
         let group = std::mem::take(&mut self.state.group_take);
         let mut midi_notes = 0;
         if let Some(target) = self.state.midi_take.take() {
-            let mut old: std::collections::HashMap<_, _> =
-                before_music.clips.iter().map(|c| (&c.id, c)).collect();
-            let now = &self.state.music.clips;
-            let mut new = Vec::new();
-            for clip in now {
-                if let Some(previous) = old.remove(&clip.id) {
-                    if previous != clip {
-                        return Err("Исходная MIDI-область изменилась во время записи".into());
-                    }
-                } else {
-                    new.push(clip);
+            let new = if group.is_empty() && before_music.record_mode == "replace" {
+                if before.as_ref() != after.as_ref() {
+                    return Err("Изменились аудиорегионы при замене MIDI".into());
                 }
-            }
-            if (group.is_empty() && before.as_ref() != after.as_ref())
-                || !old.is_empty()
-                || (discard && !new.is_empty())
-                || new.iter().any(|c| c.track != target || c.length <= 0)
-            {
-                return Err("Проверьте MIDI-дубль и исходные области в рабочей копии".into());
-            }
+                midi_replacement(
+                    &before_music.clips,
+                    &self.state.music.clips,
+                    &target,
+                    discard,
+                )?
+            } else {
+                let mut old: std::collections::HashMap<_, _> =
+                    before_music.clips.iter().map(|c| (&c.id, c)).collect();
+                let now = &self.state.music.clips;
+                let mut new = Vec::new();
+                for clip in now {
+                    if let Some(previous) = old.remove(&clip.id) {
+                        if previous != clip {
+                            return Err("Исходная MIDI-область изменилась во время записи".into());
+                        }
+                    } else {
+                        new.push(clip);
+                    }
+                }
+                if (group.is_empty() && before.as_ref() != after.as_ref())
+                    || !old.is_empty()
+                    || (discard && !new.is_empty())
+                    || new.iter().any(|c| c.track != target || c.length <= 0)
+                {
+                    return Err("Проверьте MIDI-дубль и исходные области в рабочей копии".into());
+                }
+                new
+            };
             midi_notes = new.iter().map(|c| c.notes.len()).sum::<usize>();
             if group.is_empty() {
                 self.loop_capture = false;
@@ -878,6 +960,11 @@ impl Desk {
                 msg = "Максимумы сброшены".into();
             }
             Action::Record(input, target, loops, lead, group) => {
+                if self.state.music.record_mode == "replace"
+                    && (loops || input != "@MIDI" || !group.is_empty())
+                {
+                    return Err("Для замены выберите одну MIDI-дорожку без петли. Для групп и аудио включите наложение".into());
+                }
                 if loops && snap.session.transport.rolling {
                     snap.session.transport = self.engine.stop()?;
                 } else if snap.session.transport.rolling
@@ -1848,6 +1935,10 @@ fn edit_hint(code: &str) -> Option<&'static str> {
         "port_unavailable" => "Порт недоступен. Нажмите F5 и проверьте всю группу",
         "disarm_filter" => "Перед сменой каналов MIDI снимите готовность к записи",
         "release_keys" => "Сначала отпустите все клавиши MIDI",
+        "midi_replace_only" => "Для замены выберите одну MIDI-дорожку без петли",
+        "protected_clip" => "В области правки есть защищённый MIDI-регион",
+        "take_conflict" => "Плейлист изменился. Отмена дубля остановлена",
+        "protected_take" => "Остановите запись и выберите исходный плейлист",
         "unsupported_midi_event" => "Для этих событий MIDI требуется новая версия движка",
         "invalid_mpe" => "Выберите нижнюю или верхнюю зону MPE",
         "mpe_interpolation" => "У кривых разная интерполяция. Выберите свободный канал MPE",

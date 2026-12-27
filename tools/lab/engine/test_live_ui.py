@@ -8284,6 +8284,12 @@ def test_window():
                     start=120000
                     call("transport.seek",frame=start)
                     old=instrument()["monitor"]
+                    if os.getenv("MIDI_REPLACE")=="1":
+                        from runpy import run_path
+                        run_path("/midi_replace.py")["exercise"](
+                            call,invoke,key,control,wait_view,wait_for,children,click,width,app,launch,references,shot,
+                            view,focus,play,save,set_note,instrument,clips,tid,before,original)
+                        return
                     if os.getenv("MIDI_LAPS")=="1":
                         focus(1020,144)
                         call("transport.set_loop",start=start,end=start+72000)
@@ -14282,7 +14288,7 @@ def test_window():
                     assert invoke("workspace.record_target",route=master)["isError"]
                     assert invoke("workspace.record_target",route="absent")["isError"]
                     assert call("music.snapshot")["record_mode"]=="layered"
-                    assert invoke("transport.record_mode",mode="replace")["isError"]
+                    assert invoke("transport.record_mode",mode="destructive")["isError"]
                     assert invoke("console.record_safe",route=master,enabled=True)["isError"]
                     call("console.record_safe",route=second,enabled=True)
                     protected=next(r for r in console() if r["id"]==second)
@@ -17410,10 +17416,11 @@ def run():
     parser.add_argument("--midi-grid",action="store_true")
     parser.add_argument("--midi-return",action="store_true")
     parser.add_argument("--midnam",action="store_true",help="MIDI-06 named device programs, controllers and drum notes via private JACK")
+    parser.add_argument("--midi-replace",action="store_true",help="MIDI-03 native layers, overdub and non-layered punch with Undo/Redo")
     parser.add_argument("--midi-scenes",action="store_true",help="MIDI-08 marker editing, locate and native Scene out")
     parser.add_argument("--midi-sysex",action="store_true",help="MIDI-07 private SysEx capture, wire replay and trace filters")
     parser.add_argument("--midi-chase",action="store_true",help="MIDI-04 locate with active notes, sustain and Panic")
-    parser.add_argument("--midi-gtk",type=Path,help="Studio test prefix for an independent GTK replay of --midi-ensemble, --midi-sysex or --midi-scenes")
+    parser.add_argument("--midi-gtk",type=Path,help="Studio test prefix for an independent GTK replay of --midi-ensemble, --midi-sysex, --midi-replace or --midi-scenes")
     parser.add_argument("--note-inspector",action="store_true",help="ROLL-04/05/07 note list, velocity ramp, strum and transforms")
     parser.add_argument("--mpe",action="store_true",help="MPE voice editing, channel picker, SMF and Lua")
     parser.add_argument("--midi-ensemble",action="store_true",help="MIDI-01/02 three JACK inputs, native channel filters and replay")
@@ -17537,13 +17544,13 @@ def run():
         if not args.workspace or not args.launcher or args.dpi!=2:
             parser.error("--key-ports requires --workspace --launcher --dpi 2")
         args.parity=True
-    wire_cases=[name for name in ("midi_sysex","midi_chase","midi_ensemble","midi_scenes","midnam") if getattr(args,name)]
+    wire_cases=[name for name in ("midi_sysex","midi_chase","midi_ensemble","midi_scenes","midnam","midi_replace") if getattr(args,name)]
     if wire_cases:
         if not (args.workspace and args.launcher and args.dpi==2) or args.capture_run or len(wire_cases)>1:
             parser.error("Choose one MIDI wire test and --workspace --launcher --dpi 2")
         args.parity=True
-    if args.midi_gtk and not (args.midi_ensemble or args.midi_sysex or args.midi_scenes):
-        parser.error("--midi-gtk requires --midi-ensemble, --midi-sysex or --midi-scenes")
+    if args.midi_gtk and not (args.midi_ensemble or args.midi_sysex or args.midi_scenes or args.midi_replace):
+        parser.error("--midi-gtk requires --midi-ensemble, --midi-sysex, --midi-replace or --midi-scenes")
     if args.note_inspector:
         if not (args.workspace and args.launcher and args.dpi==2) or args.capture_run:
             parser.error("--note-inspector requires independent --workspace --launcher --dpi 2")
@@ -17662,7 +17669,7 @@ def run():
                     "--ro-bind",Path(__file__).with_name("test_"+scenario+".py").resolve(),"/"+scenario+".py",
                     "--setenv",scenario.upper(),"1"]
             if args.midi_gtk:
-                if args.midi_sysex or args.midi_scenes:
+                if args.midi_sysex or args.midi_scenes or args.midi_replace:
                     cmd+=["--ro-bind",Path(__file__).with_name("test_midi_ensemble.py").resolve(),"/midi_ensemble.py"]
                 studio=args.midi_gtk.resolve(strict=True)
                 backends="lib/ardour9/backends"
@@ -17864,7 +17871,7 @@ def run():
                 "--setenv","LOCATIONS","1" if args.locations else "0",
                 "--setenv","PLUGIN_LOAD","1" if args.plugin_load else "0",
                 "--setenv","VIRTUAL_KEYS","1" if args.virtual_keys else "0",
-                "--setenv","MIDI_TAKE","1" if args.midi_take or args.midi_laps else "0",
+                "--setenv","MIDI_TAKE","1" if args.midi_take or args.midi_laps or args.midi_replace else "0",
                 "--setenv","MIDI_LAPS","1" if args.midi_laps else "0",
                 "--setenv","MIDI_REGIONS","1" if args.midi_regions else "0",
                 "--setenv","FX_WAVES","1" if args.fx_waves else "0",
