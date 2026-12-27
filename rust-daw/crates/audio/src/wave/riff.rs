@@ -100,6 +100,57 @@ pub(super) fn inspect(
     end: u64,
     rf64: bool,
 ) -> io::Result<WaveLayout> {
+    let riff = chunks(input, end, rf64, |input, len| format(input, len, false))?;
+    let mut layout = riff.fmt.layout(riff.offset, riff.bytes, riff.count)?;
+    layout.bext = riff.bext;
+    Ok(layout)
+}
+
+// The catalog also supports formats outside WaveLayout (8-bit WAV, low
+// sample rates). Its demuxer rounds an incomplete last frame down. Check the
+// physical block alignment before accepting the decoded frame count.
+#[cfg(unix)]
+pub(crate) fn catalog_wave_frames(input: &mut (impl Read + Seek)) -> io::Result<Option<u64>> {
+    let end = input.seek(SeekFrom::End(0))?;
+    input.seek(SeekFrom::Start(4))?;
+    let riff = chunks(input, end, false, |input, len| {
+        if len < 16 {
+            return Err(invalid());
+        }
+        let tag = word(input)?;
+        if !matches!(tag, 1 | 3 | 0xfffe) {
+            return Ok(None);
+        }
+        let channels = u32::from(word(input)?);
+        read::<8>(input)?;
+        let align = u32::from(word(input)?);
+        let bits = u32::from(word(input)?);
+        if align == 0 || !bits.is_multiple_of(8) || align != channels * (bits / 8) {
+            return Err(invalid());
+        }
+        Ok(Some(u64::from(align)))
+    })?;
+    match riff.fmt {
+        Some(align) if riff.bytes.is_multiple_of(align) => Ok(Some(riff.bytes / align)),
+        Some(_) => Err(invalid()),
+        None => Ok(None),
+    }
+}
+
+struct Chunks<F> {
+    fmt: F,
+    offset: u64,
+    bytes: u64,
+    count: Option<u64>,
+    bext: Bext,
+}
+
+fn chunks<R: Read + Seek, F>(
+    input: &mut R,
+    end: u64,
+    rf64: bool,
+    parse_fmt: impl Fn(&mut R, u64) -> io::Result<F>,
+) -> io::Result<Chunks<F>> {
     let len = dword(input)?;
     if read::<4>(input)? != *b"WAVE" {
         return Err(invalid());
@@ -137,7 +188,14 @@ pub(super) fn inspect(
             (b"data", Some(_), _) | (_, _, u32::MAX) => return Err(invalid()),
             _ => u64::from(raw),
         };
-        cursor = chunk_end(start, bytes, 2, end)?;
+        // Hound can end an odd-sized mono PCM payload exactly at the RIFF
+        // boundary, without a final pad. Require both declared lengths to
+        // match EOF. Intermediate chunks always need their alignment.
+        cursor = if !rf64 && key == *b"data" && bytes == end - start {
+            end
+        } else {
+            chunk_end(start, bytes, 2, end)?
+        };
         match &key {
             b"bext" => {
                 bext = match bext {
@@ -148,7 +206,7 @@ pub(super) fn inspect(
                     _ => Bext::Invalid,
                 }
             }
-            b"fmt " if fmt.is_none() => fmt = Some(format(input, bytes, false)?),
+            b"fmt " if fmt.is_none() => fmt = Some(parse_fmt(input, bytes)?),
             b"data" if data.is_none() && fmt.is_some() => data = Some((start, bytes)),
             b"fmt " | b"data" | b"ds64" | b"wavl" => return Err(invalid()),
             b"LIST" if bytes >= 4 && read::<4>(input)? == *b"wavl" => return Err(invalid()),
@@ -160,9 +218,13 @@ pub(super) fn inspect(
     }
     let (offset, bytes) = data.ok_or_else(invalid)?;
     let count = rf.map(|(_, samples)| samples).filter(|&n| n != 0);
-    let mut layout = fmt.ok_or_else(invalid)?.layout(offset, bytes, count)?;
-    layout.bext = bext;
-    Ok(layout)
+    Ok(Chunks {
+        fmt: fmt.ok_or_else(invalid)?,
+        offset,
+        bytes,
+        count,
+        bext,
+    })
 }
 
 pub(super) const RIFF_GUID: [u8; 12] = [

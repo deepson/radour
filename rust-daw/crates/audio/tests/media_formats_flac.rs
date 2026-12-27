@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Synthetic fixtures encoded by the local flac CLI, independent of Symphonia.
 #![cfg(unix)]
+use daw_lab_audio::library::{Library, MinMax, Query, WaveCache};
 use daw_lab_audio::wave::flac::{FlacReader, MAX_BLOCK_FRAMES};
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{Seek, SeekFrom, Write};
 use std::os::unix::fs::FileExt;
 use std::process::Command;
@@ -241,4 +242,100 @@ fn flac_worker_cost() {
         60. / stream.as_secs_f64(),
         seek / 500
     );
+}
+
+#[test]
+fn short_flac_last_and_partial_frames() {
+    for size in [
+        1, 2, 3, 5, 15, 16, 17, 127, 128, 191, 192, 193, 194, 383, 384, 385,
+    ] {
+        let file = fixture(192, size);
+        let mut reader = FlacReader::open(&file).unwrap_or_else(|e| panic!("size {size}: {e}"));
+        for at in [size - 1, 0, size / 2, size, size - 1] {
+            let mut out = vec![0.; (size - at) * 2];
+            reader.read_interleaved(at as u64, &mut out).unwrap();
+            for (i, &x) in out.iter().enumerate() {
+                assert_eq!(x, expected(at * 2 + i));
+            }
+        }
+        let mut data = bytes(&file);
+        data.pop();
+        assert!(FlacReader::open(&input(&data)).is_err(), "size {size}");
+    }
+}
+
+#[test]
+fn catalog_rejects_missing_or_extra_flac_packets() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bank = tmp.path().join("bank");
+    fs::create_dir(&bank).unwrap();
+    let original = bytes(&fixture(1024, 4096));
+    for n in [1024u32, 2048, 3072, 4095, 4096, 4097] {
+        let mut data = original.clone();
+        data[22..26].copy_from_slice(&n.to_be_bytes());
+        fs::write(bank.join(format!("{n}.flac")), data).unwrap();
+    }
+    fs::write(bank.join("short.flac"), &original[..original.len() - 1]).unwrap();
+    let mut lib = Library::open(&tmp.path().join("index")).unwrap();
+    let job = lib.start_scan(vec![bank.clone()]).unwrap();
+    let report = lib.apply(job).unwrap();
+    assert_eq!(report.failed, 6, "{report:?}");
+    assert_eq!(report.indexed, 1, "{report:?}");
+    assert_eq!(
+        lib.search(Query::default()).next().unwrap().path,
+        bank.join("4096.flac")
+    );
+}
+
+#[test]
+fn catalog_preview_and_zoom_in_large_final_flac_packets() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bank = tmp.path().join("bank");
+    let waves = tmp.path().join("waves");
+    fs::create_dir(&bank).unwrap();
+    fs::create_dir(&waves).unwrap();
+    for size in [16384, 32767, 65535] {
+        fs::write(
+            bank.join(format!("{size}.flac")),
+            bytes(&fixture(16384, size)),
+        )
+        .unwrap();
+    }
+    let mut lib = Library::open(&tmp.path().join("index")).unwrap();
+    let job = lib.start_scan(vec![bank]).unwrap();
+    let report = lib.apply(job).unwrap();
+    assert_eq!(report.failed, 0, "{report:?}");
+    assert_eq!(report.indexed, 3);
+    let cache = WaveCache::new(&waves, 4_000_000).unwrap();
+    for hit in lib.search(Query::default()) {
+        let end = hit.metadata.frames;
+        for at in [end - 1, 0, 16383, 1, end - 811, end / 2] {
+            let pcm = lib.preview(hit.path, hit.id, at, 1253, -12.).unwrap();
+            let n = 1253.min(end - at) as usize;
+            assert_eq!(pcm.interleaved.len(), 2 * n);
+            for (i, &x) in pcm.interleaved.iter().enumerate() {
+                assert_eq!(x, expected(at as usize * 2 + i) * daw_lab_audio::amp(-12.));
+            }
+        }
+        let (wave, _) = cache.prepare(&lib, hit.path, hit.id, &|| false).unwrap();
+        // Hundreds of short uncached edges with gaps. Some ends lie in the
+        // final packet and a byte-based seek there has no next sync marker.
+        let range = 1..end - 1;
+        let width = 769;
+        let columns = lib
+            .wave_columns(hit.path, &wave, range.clone(), width, &|| false)
+            .unwrap();
+        let mut at = range.start;
+        for c in columns {
+            assert_eq!(c.range, at..(at + width).min(range.end));
+            for ch in 0..2 {
+                let samples = c.range.clone().map(|i| expected(2 * i as usize + ch));
+                let min = samples.clone().fold(f32::INFINITY, f32::min);
+                let max = samples.fold(f32::NEG_INFINITY, f32::max);
+                assert_eq!(c.channels[ch], MinMax { min, max });
+            }
+            at = c.range.end;
+        }
+        assert_eq!(at, range.end);
+    }
 }

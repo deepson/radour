@@ -2,7 +2,7 @@
 //! Native FLAC on an already-open local file. This allocates, seeks and performs
 //! disk I/O. Use a worker, never the audio callback.
 use super::{Encoding, MAX_CHUNKS};
-use crate::library::{Format, LibraryReader};
+use crate::library::LibraryReader;
 use std::fs::File;
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
 use std::os::unix::fs::FileExt;
@@ -21,7 +21,7 @@ fn invalid(message: &'static str) -> io::Error {
 /// Skip ancillary blocks by offset, so pictures cannot exhaust memory and
 /// untrusted seek table entries cannot redirect a read. No shared OS cursor.
 #[derive(Clone)]
-struct Source {
+pub(crate) struct Source {
     file: Arc<File>,
     prefix: [u8; PREFIX],
     skipped: u64,
@@ -30,7 +30,7 @@ struct Source {
 }
 
 impl Source {
-    fn new(file: &File) -> io::Result<Self> {
+    pub(crate) fn new(file: &File) -> io::Result<Self> {
         let metadata = file.metadata()?;
         if !metadata.is_file() {
             return Err(ErrorKind::InvalidInput.into());
@@ -75,9 +75,12 @@ impl Source {
         })
     }
 
-    fn reader(&self) -> io::Result<LibraryReader> {
-        let stream = MediaSourceStream::new(Box::new(self.clone()), Default::default());
-        LibraryReader::from_stream(stream, Format::Flac)
+    pub(crate) fn stream(&self) -> MediaSourceStream<'static> {
+        MediaSourceStream::new(Box::new(self.clone()), Default::default())
+    }
+
+    pub(crate) fn max_block(&self) -> u64 {
+        u64::from(u16::from_be_bytes([self.prefix[10], self.prefix[11]])).max(1)
     }
 }
 
@@ -122,12 +125,8 @@ impl MediaSource for Source {
 /// Keep one decoded packet across adjacent and overlapping reads, independently
 /// of the caller's block size. Positions and lengths are in source sample frames.
 pub struct FlacReader {
-    source: Source,
     reader: LibraryReader,
     encoding: Encoding,
-    first: u64,
-    next: u64,
-    packet: Vec<f32>,
     scratch: Vec<f32>,
 }
 
@@ -136,8 +135,7 @@ impl FlacReader {
     /// validate packet continuity as ranges are decoded. The file must remain
     /// unchanged for the reader's lifetime. Its external position is untouched.
     pub fn open(file: &File) -> io::Result<Self> {
-        let source = Source::new(file)?;
-        let reader = source.reader()?;
+        let mut reader = LibraryReader::flac(file)?;
         let info = reader.info();
         if !(8000..=384000).contains(&info.rate) || info.channels > 8 {
             return Err(invalid("unsupported FLAC format"));
@@ -147,18 +145,14 @@ impl FlacReader {
             Some(24) => Encoding::I24,
             _ => return Err(invalid("expected 16 or 24 bit FLAC")),
         };
-        let mut result = Self {
-            source,
+        let last = info.frames - 1;
+        reader.packet_from(0)?;
+        reader.packet_from(last)?;
+        Ok(Self {
             reader,
             encoding,
-            first: 0,
-            next: 0,
-            packet: Vec::new(),
             scratch: Vec::new(),
-        };
-        result.fetch(0)?;
-        result.fetch(result.frames() - 1)?;
-        Ok(result)
+        })
     }
 
     pub fn rate(&self) -> u32 {
@@ -190,7 +184,7 @@ impl FlacReader {
         self.read(at, out, None)
     }
 
-    fn read(&mut self, mut at: u64, out: &mut [f32], channel: Option<usize>) -> io::Result<()> {
+    fn read(&mut self, at: u64, out: &mut [f32], channel: Option<usize>) -> io::Result<()> {
         let channels = usize::from(self.channels());
         let stride = if channel.is_some() { 1 } else { channels };
         let frames = out.len() / stride;
@@ -202,71 +196,16 @@ impl FlacReader {
             return Err(ErrorKind::InvalidInput.into());
         }
         self.scratch.clear();
-        let end = at + frames as u64;
-        while at < end {
-            self.fetch(at)?;
-            let stop = end.min(self.next);
-            let start = (at - self.first) as usize * channels;
-            let limit = (stop - self.first) as usize * channels;
-            let pcm = &self.packet[start..limit];
+        self.reader.read(at, at + frames as u64, |pcm| {
             if let Some(ch) = channel {
                 self.scratch
                     .extend(pcm.chunks_exact(channels).map(|frame| frame[ch]));
             } else {
                 self.scratch.extend_from_slice(pcm);
             }
-            at = stop;
-        }
+            Ok(())
+        })?;
         out.copy_from_slice(&self.scratch);
         Ok(())
-    }
-
-    fn fetch(&mut self, at: u64) -> io::Result<()> {
-        if (self.first..self.next).contains(&at) {
-            return Ok(());
-        }
-        let mut pos = self.next;
-        // An interrupted packet cannot be reused. Force reposition on retry.
-        self.first = u64::MAX;
-        self.next = u64::MAX;
-        if pos != at {
-            pos = self.seek(at)?;
-        }
-        loop {
-            let n = self.reader.packet(pos, &mut self.packet)?;
-            if pos + n == self.frames() {
-                self.reader.check_end()?;
-            }
-            if at < pos + n {
-                self.first = pos;
-                self.next = pos + n;
-                return Ok(());
-            }
-            pos += n;
-        }
-    }
-
-    fn seek(&mut self, at: u64) -> io::Result<u64> {
-        // Start each discontinuous seek with a clean FLAC parser. In 0.6.1
-        // landing exactly on a sync marker may leave the preceding packet's
-        // sequence number in the parser, notably on backward seeks to zero.
-        self.reader = self.source.reader()?;
-        // A byte bisection can land inside a large final packet with no
-        // following sync marker. Retry further back, then decode forward.
-        let mut target = at;
-        let mut back = u64::from(u16::from_be_bytes([
-            self.source.prefix[10],
-            self.source.prefix[11],
-        ]))
-        .max(1);
-        while target > 0 {
-            if let Ok(pos) = self.reader.seek(target) {
-                return Ok(pos);
-            }
-            self.reader = self.source.reader()?;
-            target = target.saturating_sub(back);
-            back *= 2;
-        }
-        Ok(0)
     }
 }
