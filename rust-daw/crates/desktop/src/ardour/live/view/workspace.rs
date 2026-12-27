@@ -1586,6 +1586,13 @@ impl Live {
             "workspace.selection_action" => {
                 self.select_lanes(a["action"].as_str().ok_or("Нет действия")?)?
             }
+            "workspace.select_xrun" => {
+                let forward = a["forward"].as_bool().ok_or("Направление перехода")?;
+                let frame = self.select_xrun(forward)?;
+                return Ok(
+                    json!({"revision":revision, "frame":frame, "regions":self.edit.objects()}),
+                );
+            }
             "workspace.select_objects" => {
                 let ids = serde_json::from_value(a["regions"].clone())
                     .map_err(|_| "Нужны ID регионов")?;
@@ -1725,6 +1732,11 @@ impl Live {
         info["ui_frames"] = self.frames.status();
         info["plugin_host"] = self.host.status();
         info["plugin_picker"] = json!(self.plugin_picker_status());
+        info["xrun_regions"] = json!(
+            self.state
+                .as_ref()
+                .map_or(0, |s| s.region_index.marked().len())
+        );
         info["selection"]["timeline"] = json!(self.edit.selection.timeline);
         info["busy"] = json!(self.waiting);
         info["notice"] = json!(self.status);

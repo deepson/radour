@@ -452,21 +452,19 @@ impl Live {
                     // Paint the upper playlist layer last. A later source
                     // position is not necessarily the upper region.
                     let stacked = view.views.tracks.stacked(id);
-                    let mut count = 1;
-                    let mut visible: Vec<_> = track
-                        .regions
-                        .clone()
-                        .filter_map(|j| {
+                    let (layers, rows) = s.region_index.visible(
+                        id,
+                        track.regions.clone(),
+                        wave_scale.start,
+                        wave_scale.start.saturating_add(wave_scale.span),
+                        view.edit.selected_ids(),
+                    );
+                    let count = if stacked { layers } else { 1 };
+                    let mut visible: Vec<_> = rows
+                        .into_iter()
+                        .map(|j| {
                             let r = &s.model.regions[j];
-                            let layer = s.shapes.get(&r.id).map_or(0, |h| h.layer);
-                            if stacked {
-                                count = count.max(layer.saturating_add(1));
-                            }
-                            let a = s.model.start(r) as i64;
-                            ((a < wave_scale.start + wave_scale.span
-                                && a + r.frames as i64 > wave_scale.start)
-                                || view.edit.selected(&r.id))
-                            .then_some((layer, j))
+                            (s.shapes.get(&r.id).map_or(0, |h| h.layer), j)
                         })
                         .collect();
                     if let Some(drag) = view.moving_target() {
@@ -641,7 +639,10 @@ impl Live {
                                         } else {
                                             ""
                                         };
-                                        let mut text = format!("{prefix}{}", info.name);
+                                        let mut text = match target.xrun_count() {
+                                            0 => format!("{prefix}{}", info.name),
+                                            n => format!("[XRUN ×{n}] {prefix}{}", info.name),
+                                        };
                                         if info.effects > 0 {
                                             text.push_str(if after_fx {
                                                 " (Fx ✓)"

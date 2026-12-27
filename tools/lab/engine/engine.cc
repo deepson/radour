@@ -185,9 +185,24 @@ static void close_windows ();
 static bool editor_active (std::string const&);
 static void show_windows (std::shared_ptr<PluginInsert> const&,std::string const&,bool,float);
 
+// Developer hosts use the matching Waf tree. The installed host has no
+// checkout fallback, even if an old build happens to exist on this system.
+static fs::path engine_resources ()
+{
+#ifdef LAB_TREE
+	return fs::path (LAB_TREE);
+#else
+	auto base = fs::canonical ("/proc/self/exe").parent_path () / "ardour";
+	require (fs::is_regular_file (base / "system_config") && base.string ().find (':') == std::string::npos, "runtime_directory");
+	return base;
+#endif
+}
+
 struct Profile {
 	std::string dir;
 	Profile (bool live) {
+		const auto root = engine_resources ();
+		const auto libs = root / "build/libs";
 		std::string runtime = live && getenv ("XDG_RUNTIME_DIR") ? getenv ("XDG_RUNTIME_DIR") : "";
 		capture_windows_env (live);
 		std::map<std::string,std::string> screen;
@@ -206,16 +221,17 @@ struct Profile {
 		require (!chdir (dir.c_str ()), "profile");
 		// Only expose Ardour's own EBU R128 and dBTP analyzers to Vamp.
 		fs::create_directory (dir + "/vamp");
-		fs::create_symlink (LAB_TREE "/build/libs/vamp-plugins/libardourvampplugins.so", dir + "/vamp/libardourvampplugins.so");
+		fs::create_symlink (libs / "vamp-plugins/libardourvampplugins.so", dir + "/vamp/libardourvampplugins.so");
 		require (!setenv ("VAMP_PATH", (dir + "/vamp").c_str (), 1), "profile");
 		fs::create_directory (dir + "/lv2");
 		setenv ("LV2_PATH", (dir + "/lv2").c_str (), 1);
 		setenv ("PATH", "/usr/bin:/bin", 1);
 		setenv ("LC_ALL", "C", 1);
 		setenv ("ARDOUR_NO_PATCHFILES", "1", 1);
-		setenv ("ARDOUR_CONFIG_PATH", LAB_TREE ":" LAB_TREE "/build:" LAB_TREE "/build/gtk2_ardour", 1);
-		setenv ("ARDOUR_DATA_PATH", LAB_TREE "/share:" LAB_TREE "/build:" LAB_TREE "/build/gtk2_ardour", 1);
-		setenv ("ARDOUR_BACKEND_PATH", LAB_TREE "/build/libs/backends/dummy", 1);
+		const auto extra = ":" + (root / "build").string () + ":" + (root / "build/gtk2_ardour").string ();
+		setenv ("ARDOUR_CONFIG_PATH", (root.string () + extra).c_str (), 1);
+		setenv ("ARDOUR_DATA_PATH", ((root / "share").string () + extra).c_str (), 1);
+		setenv ("ARDOUR_BACKEND_PATH", (libs / "backends/dummy").c_str (), 1);
 		if (live) {
 			require (fs::path (runtime).is_absolute () && fs::is_directory (runtime), "runtime_dir");
 			setenv ("XDG_RUNTIME_DIR", runtime.c_str (), 1);
@@ -227,9 +243,9 @@ struct Profile {
 			out << "jack.properties = { jack.max-client-ports = 2048 jack.locked-process = false }\n";
 			out.close ();
 			require (out.good (), "profile");
-			setenv ("ARDOUR_BACKEND_PATH", LAB_TREE "/build/libs/backends/jack", 1);
+			setenv ("ARDOUR_BACKEND_PATH", (libs / "backends/jack").c_str (), 1);
 		}
-		setenv ("ARDOUR_PANNER_PATH", LAB_TREE "/build/libs/panners", 1);
+		setenv ("ARDOUR_PANNER_PATH", (libs / "panners").c_str (), 1);
 	}
 	~Profile () {
 		std::error_code ec;
@@ -580,7 +596,7 @@ public:
 
 	void save (Session& session, bool capture = false) {
 		auto expected = validate (session, capture);
-		require (session.save_state ("") == 0 && !session.dirty (), "save_failed");
+		require ((capture ? session.save_capture_state () : session.save_state ("")) == 0 && !session.dirty (), "save_failed");
 		original = stamp ();
 		saved_uuid.clear ();
 		if (expected) {
@@ -727,10 +743,15 @@ class Surface {
 					continue;
 				}
 				require (rows.size () < 16384, "region_limit");
-				rows.push_back ({{"track_id", route->id ().to_s ()}, {"id", r->id ().to_s ()},
-				                 {"start", r->position_sample ()}, {"length", r->length_samples ()},
-				                 {"offset", r->start_sample ()}, {"gain", r->scale_amplitude ()},
-				                 {"muted", r->muted ()}});
+				Json row = Json::object ();
+				row["track_id"] = route->id ().to_s ();
+				row["id"] = r->id ().to_s ();
+				row["start"] = r->position_sample ();
+				row["length"] = r->length_samples ();
+				row["offset"] = r->start_sample ();
+				row["gain"] = r->scale_amplitude ();
+				row["muted"] = r->muted ();
+				rows.push_back (std::move (row));
 			}
 		}
 		return rows;
@@ -1135,8 +1156,9 @@ public:
 				return snapshot ();
 			}
 			if (capture && (op == "take.finish" || op == "take.abort" || op == "session.close" || op == "transport.stop")) {
-				finish_take (op=="take.abort");
+				bool const complete = finish_take (op=="take.abort");
 				++revision;
+				require (complete, "capture_write_failed");
 				if (op == "take.finish" || op == "take.abort") return snapshot ();
 			}
 			if (capture) {
@@ -1326,7 +1348,7 @@ public:
 
 // Shared by the scanner and the live engine. Only expose the studio catalog.
 static void scan_native (Profile const& profile) {
-	auto paths = std::string (LAB_TREE "/build/libs/LV2");
+	auto paths = (engine_resources () / "build/libs/LV2").string ();
 	auto bank = fs::canonical ("/proc/self/exe").parent_path () / "lv2";
 	if (fs::is_directory (bank)) paths += ":" + bank.string ();
 	include_box_effects (bank.parent_path (),fs::path (profile.dir) / "lv2",paths);
@@ -1584,7 +1606,9 @@ public:
 				auto request = parse (raw);
 				auto op = request[4].get<std::string> ();
 				require (!offline || op != "transport.play", "offline");
-				send ({{"result", surface.execute (op, request, revision)}});
+				Json reply = Json::object ();
+				reply["result"] = surface.execute (op, request, revision);
+				send (std::move (reply));
 				if (op == "session.close") {
 					return;
 				}

@@ -24,6 +24,8 @@ mod export;
 mod import_audio;
 mod presets;
 mod recovery;
+pub(crate) use recovery::extract as extract_take;
+mod region_index;
 mod startup;
 pub(crate) use startup::{Source, valid_name};
 mod versions;
@@ -97,6 +99,7 @@ enum Event {
     Meter(engine::LiveMeter, std::time::Instant),
     Offline(String),
     Done(String),
+    TakeSaved(String),
     Preset(Value),
     Inputs(Value),
     Load(Value),
@@ -239,6 +242,7 @@ impl PreparedFader {
     }
 }
 struct State {
+    region_index: Arc<region_index::Index>,
     pending_fader: Option<PreparedFader>,
     presets: Arc<presets::Bank>,
     versions: Arc<[String]>,
@@ -264,13 +268,58 @@ fn readback(
 ) -> DawResult<(Arc<Session>, Arc<[AudioRegion]>)> {
     let s = Session::read_session(file, true)?;
     let rows = engine.regions(&snap.version)?;
-    take::check(&s, &rows)?;
+    validate_readback(&s, &rows, snap)?;
+    Ok((Arc::new(s), rows.into()))
+}
+
+fn validate_readback(s: &Session, rows: &[AudioRegion], snap: &Snapshot) -> DawResult<()> {
+    take::check(s, rows)?;
     if s.recovery || s.rate != snap.session.rate || snap.session.transport.record_enabled {
         return Err(
             "Не подтверждены частота, остановка записи или очистка данных восстановления".into(),
         );
     }
-    Ok((Arc::new(s), rows.into()))
+    Ok(())
+}
+
+struct SavedView {
+    model: Arc<Session>,
+    regions: Arc<[AudioRegion]>,
+    shapes: Arc<clips::Map>,
+}
+
+/// Only a closed, committed snapshot is eligible. XML and media validation
+/// are independent of paging native region metadata. Never move the engine
+/// off its owner thread, or publish a partial view when either read fails.
+fn saved_view(file: &Path, engine: &mut Engine, snap: &Snapshot) -> DawResult<SavedView> {
+    if file.metadata()?.len() >= 8 * 1024 * 1024 {
+        let result = std::thread::scope(|scope| -> DawResult<Option<SavedView>> {
+            let Ok(reader) = std::thread::Builder::new()
+                .name("radour-session-reader".into())
+                .spawn_scoped(scope, || Session::read_session(file, true))
+            else {
+                return Ok(None);
+            };
+            let rows = engine.regions(&snap.version)?;
+            let shapes = clips::load(engine, &snap.version)?;
+            let model = reader.join().map_err(|_| "Ошибка чтения снимка сессии")??;
+            validate_readback(&model, &rows, snap)?;
+            Ok(Some(SavedView {
+                model: Arc::new(model),
+                regions: rows.into(),
+                shapes,
+            }))
+        })?;
+        if let Some(view) = result {
+            return Ok(view);
+        }
+    }
+    let (model, regions) = readback(file, engine, snap)?;
+    Ok(SavedView {
+        model,
+        regions,
+        shapes: clips::load(engine, &snap.version)?,
+    })
 }
 
 struct Desk {
@@ -287,7 +336,43 @@ struct Desk {
     lead_capture: Option<i64>,
     changed: bool,
     xruns: u32,
+    failed_takes: u64,
+    last_capture_xruns: u32,
+    capture_xruns_total: u64,
 }
+fn capture_write_failed(error: &engine::Error) -> bool {
+    matches!(error, engine::Error::Rejected { code, .. } if code == "capture_write_failed")
+}
+
+// Only local notifications convert this rejection to text. Remote requests
+// and close still receive an error instead of a successful take.
+fn capture_notice(result: DawResult<String>) -> DawResult<String> {
+    match result {
+        Err(err) if err.downcast_ref::<engine::Error>().is_some_and(capture_write_failed) => {
+            Ok("Ошибка записи на диск. Проверьте свободное место и каналы в failed-take-*/capture.json в папке сессии".into())
+        }
+        other => other,
+    }
+}
+
+#[test]
+fn only_the_local_capture_notice_handles_a_partial_commit() {
+    let rejected = |code: &str| {
+        Err(engine::Error::Rejected {
+            code: code.into(),
+            version: engine::Version {
+                instance: "test".into(),
+                revision: 3,
+            },
+        }
+        .into())
+    };
+    let msg = capture_notice(rejected("capture_write_failed")).unwrap();
+    assert!(msg.contains("Ошибка записи") && msg.contains("capture.json"));
+    assert!(capture_notice(rejected("save_failed")).is_err());
+    assert!(capture_notice(Err("host lost".into())).is_err());
+}
+
 impl Desk {
     fn open(host: &Path, file: &Path, residual: u32, options: &CueOptions) -> DawResult<Self> {
         let mut engine = Engine::open_live(host, file)?;
@@ -295,8 +380,11 @@ impl Desk {
         let snap = engine.snapshot()?;
         let music = Arc::new(engine.music(&snap.version)?);
         let inline = previews(&mut engine, &snap)?;
-        let (model, regions) = readback(file, &mut engine, &snap)?;
-        let shapes = clips::load(&mut engine, &snap.version)?;
+        let SavedView {
+            model,
+            regions,
+            shapes,
+        } = saved_view(file, &mut engine, &snap)?;
         if residual > snap.session.rate / 2 {
             return Err("Поправка задержки больше половины секунды".into());
         }
@@ -309,6 +397,7 @@ impl Desk {
             cue_versions: Default::default(),
             engine,
             state: State {
+                region_index: Arc::default(),
                 pending_fader: None,
                 versions: versions::scan(file)?,
                 presets: Arc::new(presets::Bank::load()),
@@ -330,6 +419,9 @@ impl Desk {
             lead_capture: None,
             changed: false,
             xruns: 0,
+            failed_takes: 0,
+            last_capture_xruns: 0,
+            capture_xruns_total: 0,
         })
     }
     fn publish(&mut self, tx: &SyncSender<Event>) -> DawResult<()> {
@@ -337,7 +429,13 @@ impl Desk {
         if let Some(a) = snap.session.transport.analysis.as_mut() {
             a.export = self.report.clone();
         }
+        region_index::Index::refresh(
+            &mut self.state.region_index,
+            &self.state.model,
+            &self.state.shapes,
+        );
         tx.send(Event::State(Box::new(State {
+            region_index: self.state.region_index.clone(),
             pending_fader: self.state.pending_fader.clone(),
             versions: self.state.versions.clone(),
             presets: self.state.presets.clone(),
@@ -359,10 +457,10 @@ impl Desk {
     }
     fn update_disk(&mut self) -> DawResult<()> {
         let state = &mut self.state;
-        let (model, regions) = readback(&state.model.file, &mut self.engine, &state.snap)?;
-        state.model = model;
-        state.shapes = clips::load(&mut self.engine, &state.snap.version)?;
-        state.regions = regions;
+        let view = saved_view(&state.model.file, &mut self.engine, &state.snap)?;
+        state.model = view.model;
+        state.shapes = view.shapes;
+        state.regions = view.regions;
         self.changed = false;
         Ok(())
     }
@@ -370,6 +468,17 @@ impl Desk {
         self.finish_capture(false)
     }
     fn finish_capture(&mut self, discard: bool) -> DawResult<String> {
+        let message = self.commit_capture(discard)?;
+        if !discard && self.last_capture_xruns > 0 {
+            Ok(format!(
+                "XRUN при записи ×{}. Проверьте дубль на пропуски. {message}",
+                self.last_capture_xruns
+            ))
+        } else {
+            Ok(message)
+        }
+    }
+    fn commit_capture(&mut self, discard: bool) -> DawResult<String> {
         let at = self.state.punch.ok_or("Запись не запущена")?;
         let before = self.state.regions.clone();
         let before_music = self.state.music.clone();
@@ -379,12 +488,37 @@ impl Desk {
             .as_ref()
             .filter(|_| music.punch_in)
             .map_or(at, |m| m.frame);
-        let snap = if discard {
-            self.engine.abort_record()?
+        let result = if discard {
+            self.engine.abort_record()
         } else {
-            self.engine.finish_record()?
+            self.engine.finish_record()
         };
-        self.state.snap = snap;
+        self.state.snap = match result {
+            Ok(snap) => {
+                self.xruns = snap.session.transport.xruns;
+                if !discard {
+                    self.last_capture_xruns = snap.session.transport.capture_xruns;
+                    self.capture_xruns_total += u64::from(self.last_capture_xruns);
+                }
+                snap
+            }
+            Err(e @ engine::Error::Rejected { .. }) if capture_write_failed(&e) => {
+                // A failed lane and its intact partners share one revision. Resync
+                // before accepting another command, even when the stop was automatic.
+                self.failed_takes = self.failed_takes.saturating_add(1);
+                self.state.snap = self.engine.snapshot()?;
+                self.state.punch = None;
+                self.lead_capture = None;
+                self.loop_capture = false;
+                self.state.group_take.clear();
+                self.state.midi_take = None;
+                self.update_disk()?;
+                self.state.music = Arc::new(self.engine.music(&self.state.snap.version)?);
+                self.state.ports = self.engine.live_ports()?;
+                return Err(e.into());
+            }
+            Err(e) => return Err(e.into()),
+        };
         self.state.punch = None;
         self.update_disk()?;
         self.state.music = Arc::new(self.engine.music(&self.state.snap.version)?);
@@ -1258,7 +1392,15 @@ impl Desk {
                 .iter()
                 .find(|r| r.id == id)
                 .ok_or("Нет региона")?;
-            return Ok(self.state.shapes.get(id).ok_or("Нет кривой")?.snapshot(row));
+            let shape = self.state.shapes.get(id).ok_or("Нет кривой")?;
+            let mut snapshot = shape.snapshot(row);
+            let marks = self.state.model.capture_marks(&shape.sources);
+            snapshot["xrun_frames"] = json!(
+                marks
+                    .frames(row.offset, row.length, row.start)
+                    .collect::<Vec<_>>()
+            );
+            return Ok(snapshot);
         }
         if id == "session.regions" {
             return Ok(Value::Array(self.state.regions.iter().map(|r|json!({"id":r.id,"track":r.track_id,"start":r.start,"length":r.length,"offset":r.offset,"gain":r.gain,"muted":r.muted})).collect()));
@@ -1428,7 +1570,8 @@ impl Desk {
         let s = &self.state.snap.session;
         Ok(
             json!({"revision":self.state.snap.version.revision,"name":s.name,"snapshot":self.state.active_version(),"rate":s.rate,"frame":s.transport.sample,"end":s.end,"tick":s.transport.tick,"analysis":s.transport.analysis,"export":s.transport.export(),"playing":s.transport.rolling,"stopped":s.transport.stopped,"speed":s.transport.analysis.as_ref().map(|a|a.speed),
-            "pending_fader":self.state.pending_fader,"follow_regions":s.follow_regions,"adjusting":s.transport.adjusting,"auto_play":s.transport.auto_play,"auto_input":self.state.music.auto_input,"session_monitor":self.state.music.session_monitor,"selected_cue":self.state.cues.as_ref().and_then(|sheet|sheet.selected),"recording":self.state.punch.is_some(),"capturing":s.transport.recording && !s.transport.analysis.as_ref().is_some_and(|a|a.count_in_remaining>0),"xruns":self.xruns,"backend":"JACK","block_size":s.block_size,"plugins":self.state.ports.plugins,
+            "pending_fader":self.state.pending_fader,"follow_regions":s.follow_regions,"adjusting":s.transport.adjusting,"auto_play":s.transport.auto_play,"auto_input":self.state.music.auto_input,"session_monitor":self.state.music.session_monitor,"selected_cue":self.state.cues.as_ref().and_then(|sheet|sheet.selected),"recording":self.state.punch.is_some(),"capturing":s.transport.recording && !s.transport.analysis.as_ref().is_some_and(|a|a.count_in_remaining>0),"xruns":self.xruns,"failed_takes":self.failed_takes,
+            "last_capture_xruns":self.last_capture_xruns,"capture_xruns_total":self.capture_xruns_total,"backend":"JACK","block_size":s.block_size,"plugins":self.state.ports.plugins,
             "tracks":s.tracks.iter().map(|t|json!({"name":t.name,"id":t.id,"gain":t.gain,"max_gain":t.max_gain,"writable":t.writable,"muted":t.muted,"mute_writable":t.mute_writable})).collect::<Vec<_>>()}),
         )
     }
@@ -2008,7 +2151,12 @@ impl Job {
                             | Action::Step(_)
                             | Action::Visible(_)
                     );
-                    let msg = match d.execute(cmd) {
+                    // Only an acknowledged local Stop may unlock one deferred cue.
+                    // Disconnects, cancellation, short writes and XRUNs keep their warning.
+                    let stopping = recording && matches!(cmd, Action::Stop);
+                    let result = d.execute(cmd);
+                    let saved = stopping && result.is_ok() && d.last_capture_xruns == 0;
+                    let msg = match capture_notice(result) {
                         Ok(msg) => {
                             if let Some(edit)=preset {self.tx.send(Event::Preset(edit)).map_err(|_|"Окно закрыто")?;}
                             msg
@@ -2042,7 +2190,13 @@ impl Job {
                         Err(err) => return Err(err),
                     };
                     d.publish(&self.tx)?;
-                    self.tx.send(Event::Done(msg)).map_err(|_| "Окно закрыто")?;
+                    self.tx
+                        .send(if saved {
+                            Event::TakeSaved(msg)
+                        } else {
+                            Event::Done(msg)
+                        })
+                        .map_err(|_| "Окно закрыто")?;
                 }
                 Err(RecvTimeoutError::Timeout) => (),
             }
@@ -2056,7 +2210,7 @@ impl Job {
                 Err(engine::Error::Rejected { code, .. })
                     if code == "input_lost" && d.state.punch.is_some() =>
                 {
-                    let saved = d.finish()?;
+                    let saved = capture_notice(d.finish())?;
                     d.publish(&self.tx)?;
                     self.tx
                         .send(Event::Done(format!(
@@ -2094,7 +2248,7 @@ impl Job {
                 d.publish(&self.tx)?;
             }
             let meter = &mut levels.transport;
-            d.xruns = levels.xruns;
+            d.xruns = meter.xruns;
             let punching = d.state.music.punch_in || d.state.music.punch_out;
             if meter.fader_pass().is_some() && meter.stopped && !meter.rolling {
                 let saved = d.finish_fader(false)?;
@@ -2112,7 +2266,7 @@ impl Job {
                 continue;
             }
             if d.state.punch.is_some() && !meter.recording && !(punching && meter.rolling) {
-                let saved = d.finish()?;
+                let saved = capture_notice(d.finish())?;
                 d.publish(&self.tx)?;
                 self.tx
                     .send(Event::Done(format!("Запись прервана. {saved}")))

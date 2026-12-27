@@ -18,6 +18,8 @@ sh -n rust-daw/dev.sh
 python3 -B rust-daw/tools/verify.py
 python3 -B tools/lab/distribution/test_audit.py
 python3 -B tools/release/linux/test_music_template.py
+python3 -B tools/release/linux/test_wine_kit.py
+python3 -B tools/release/linux/test_engine_runtime.py
 bash tools/lab/test_cuebook.sh --core
 (
     cd rust-daw
@@ -35,6 +37,12 @@ if [[ ${1:-} == --quick ]]; then exit 0; fi
 for cmd in ffmpeg ffprobe flac; do
     command -v "$cmd" >/dev/null || { echo "Missing test dependency: $cmd" >&2; exit 1; }
 done
+(
+    scratch=$(mktemp -d)
+    trap 'rm -rf -- "$scratch"' EXIT
+    g++ -std=c++17 -Wall -Wextra -Werror tools/lab/engine/test_cycle_clock.cc -o "$scratch/test-cycle-clock"
+    "$scratch/test-cycle-clock"
+)
 cd rust-daw
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings

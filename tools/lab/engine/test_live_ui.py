@@ -101,6 +101,7 @@ def test_window():
     workspace = os.getenv("WORKSPACE") == "1"
     dpi = float(os.getenv("GPUI_X11_SCALE_FACTOR", "1"))
     width = int(os.getenv("VIEW_WIDTH","1260"))
+    height = int(os.getenv("VIEW_HEIGHT","776"))
     music = os.getenv("MUSIC") == "1"
     base = Path("Music/Music.ardour" if music else "Base/Base.ardour").resolve()
     launch = ["/app/bin/daw-lab", "--ardour", base, "--live", "--out", "/test/exports",
@@ -160,15 +161,32 @@ def test_window():
         return wiring[wiring.index("DAW Lab:Master/audio_out 1")+1].strip()
 
     children = []
+    tap = None
 
     def serve():
+        nonlocal tap
         server = []
         for program in ("pipewire", "wireplumber"):
             child = sp.Popen([program])
             children.append(child)
             server.append(child)
             time.sleep(.7)
-        if os.getenv("STEREO_TAKE")=="1" or os.getenv("GROUP_TAKE")=="1":
+        if Path("capture.json").is_file():
+            probe = sp.Popen(["/test/ramp"], stdout=sp.PIPE, text=True)
+            children.append(probe)
+            server.append(probe)
+            port = probe.stdout.readline().strip()
+            assert port == "RadourRamp:ramp", port
+            sp.run(["pw-link", port, "synthetic-input:input_MONO"], check=True, timeout=5)
+            tap = sp.Popen(["/test/ramp", "tap"], stdin=sp.PIPE, stdout=sp.PIPE, text=True)
+            children.append(tap)
+            server.append(tap)
+            assert tap.stdout.readline().strip() == "RadourTap:tap"
+            ports = sp.check_output(["pw-link", "-o"], text=True, timeout=5).splitlines()
+            microphone, = [name for name in ports if name.startswith("synthetic-input:")]
+            sp.run(["pw-link", microphone, "RadourTap:tap"], check=True, timeout=5)
+            time.sleep(.15)
+        elif os.getenv("STEREO_TAKE")=="1" or os.getenv("GROUP_TAKE")=="1":
             layout="FL FR FC LFE RL RR SL SR".split() if os.getenv("EIGHT_INPUTS")=="1" else ["FL","FR"]
             for i,ch in enumerate(layout):
                 sp.run(["pw-link","null-output:monitor_"+("FL" if i%2==0 else "FR"),"synthetic-input:input_"+ch],check=True,timeout=5)
@@ -189,7 +207,7 @@ def test_window():
             assert not Path("home/.config/daw-lab/live-v1.json").exists()
             print("PASS GPUI --edits lesson and clean verification",flush=True)
             return
-        if parity:
+        if parity and not Path("capture.json").is_file():
             script=sp.Popen(launch[:2]+["--reference"],stdout=sp.PIPE,text=True)
             children.append(script)
             assert float(script.stdout.readline())==120000
@@ -199,6 +217,8 @@ def test_window():
             assert not Path("home/.config/daw-lab/live-v1.json").exists()
             references=set(Path("exports").glob("dawlab-*/Studio/Studio.ardour"))
             print("PASS GPUI --reference, isolated profile",flush=True)
+        if Path("capture.json").is_file() and json.loads(Path("capture.json").read_text())[0].endswith("jump"):
+            launch += ["--subs", "/workspace/local/GPUI/examples/Studio.ass", "--lead-ms", "250"]
         app = sp.Popen(launch + ["--mcp"], stdin=sp.PIPE, stdout=sp.PIPE, text=True)
         children.append(app)
         rpc("initialize", dict(protocolVersion="2025-11-25", capabilities={},
@@ -264,6 +284,24 @@ def test_window():
                 return next(r for r in console() if r["name"]=="Ника")
             def effects():
                 return [p for p in voice()["slots"] if p["kind"]=="fx"]
+            if Path("capture.json").is_file():
+                import runpy
+                def send_record(shift):
+                    # No fixed sleeps on the measured path. Local shortcuts only.
+                    keys = ([b"Shift_L"] if shift else []) + [b"space"]
+                    if shift == "loop":
+                        keys = [b"Alt_L", b"Shift_L", b"r"]
+                    if shift == "next":
+                        keys = [b"Alt_L", b"Right"]
+                    if shift == "cancel":
+                        keys = [b"Escape"]
+                    for down in (1, 0):
+                        for name in keys if down else reversed(keys):
+                            code = x.XKeysymToKeycode(display, x.XStringToKeysym(name))
+                            xt.XTestFakeKeyEvent(display, code, down, 0)
+                    x.XFlush(display)
+                runpy.run_path("/capture_ui.py")["run"](call, app, voice, send_record, lambda: click(width-17,14), tap)
+                return
             if os.getenv("FILMSTRIP")=="1":
                 # Studio.mkv has saturated bars across the ruler. Check its
                 # actual pixels, including intermediate frames of a moving pan.
@@ -3412,6 +3450,10 @@ def test_window():
                     drag(654,283,629,283)
                     assert snap()["length"]==40800,snap()
                     call("edit.undo")
+                    assert snap() == original
+                    call("edit.redo")
+                    assert snap()["start"] == 110400 and snap()["length"] == 40800
+                    call("session.save")
                     print("PASS resize body, title, both sides, smart, object and head on cut",flush=True)
                     click(width-17,14)
                     assert app.wait(timeout=12)==0
@@ -4138,7 +4180,35 @@ def test_window():
                         time.sleep(.95)
                         assert call("session.status")["snapshot"]=="Studio"
                     chord("o")
-                    modal("open");shot("open-dialog");key("Escape")
+                    modal("open");shot("open-dialog")
+                    # Exercise the actual file manager drop, GPUI event dispatch and
+                    # background extraction without a desktop portal or system files.
+                    import wave
+                    session = Path("Прерванная запись")
+                    channel = "interchange/Studio/audiofiles/take.wav"
+                    mono = session/channel
+                    mono.parent.mkdir(parents=True)
+                    with wave.open(str(mono), "wb") as w:
+                        w.setparams((1,2,48000,0,"NONE","not compressed"))
+                        w.writeframes(bytes.fromhex("00200040"))
+                    journal = session/"failed-take-abcdef/capture.json"
+                    journal.parent.mkdir()
+                    body = json.dumps(dict(track="a",path=channel,paths=[channel,channel+".missing"],
+                                          residual=0,rate=48000,start=11217))
+                    journal.write_text(body)
+                    drop_lane(journal,"rescue",x1=round(width/2),y1=round(height/2))
+                    assert modal("open")["journal"]
+                    assert not list(Path("exports").glob("recovered-*"))
+                    key("Return")
+                    state=wait_view(lambda v: (v["session_dialog"] or {}).get("extracted"))
+                    assert state["session_dialog"]["extracted"]=={"saved":1,"total":2}
+                    shot("rescue-result")
+                    report,=Path("exports").glob("recovered-*/report.json")
+                    left,right=json.loads(report.read_text())["channels"]
+                    assert left["frames"]==2 and (report.parent/left["output"]).is_file() and "error" in right
+                    assert journal.read_text()==body and snapshot==saved.read_bytes()
+                    print("PASS GPUI drop a failed take, local extraction on Enter, incomplete pair and unchanged inputs",flush=True)
+                    key("Escape")
                     click(22,14);shot("session-menu")
                     key("Home");key("Return")
                     modal("new");shot("new-dialog")
@@ -16699,7 +16769,7 @@ def test_window():
         x.XCloseDisplay(display)
 
 
-def check_workspace(root, report, edits=False, plugins=False, sends=False, lanes=False, levels=False, pins=False, strokes=False, exports=False, dense=False, region_fx=False, region_line=False, fx_slices=False, vcas=False, loudness=False, insert_pass=False, insert_bank=False, gain_strip=False, import_midi=False, insert_chain=False, vst_bank=False, host=None, track_freeze=False, lsp_vst=False, io_plug=False):
+def check_workspace(root, report, edits=False, plugins=False, sends=False, lanes=False, levels=False, pins=False, strokes=False, exports=False, dense=False, region_fx=False, region_line=False, fx_slices=False, vcas=False, loudness=False, insert_pass=False, insert_bank=False, gain_strip=False, import_midi=False, insert_chain=False, vst_bank=False, host=None, track_freeze=False, lsp_vst=False, grips=False, io_plug=False):
     """Match the edited copy to stock Ardour, then isolate the audible effect of order."""
     import hashlib
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
@@ -16809,6 +16879,17 @@ def check_workspace(root, report, edits=False, plugins=False, sends=False, lanes
             "Routes/Route[@name='Ян']/Processor[@unique-id='http://eq10q.sourceforge.net/eq/eq10qs']") is not None]
         assert len(matches)==2
         edited=matches[0]
+    elif grips:
+        # The reference and edited copies have identical insert order. Pick
+        # by the final mouse edit, never by file timestamp or enumeration.
+        def grip_length(path):
+            rows = ET.parse(path).findall("Playlists/Playlist/Region[@name='Ника · 01']")
+            row, = rows
+            return row.get("length")
+        assert len(files) == 2, files
+        edited, = [p for p in files if grip_length(p) == f"a{40800 * 5880}@a{110400 * 5880}"]
+        original, = [p for p in files if p != edited]
+        assert grip_length(original) == f"a{52800 * 5880}@a{110400 * 5880}"
     elif edits:
         assert len(files)==2
         edited=files[0]
@@ -17063,6 +17144,13 @@ def check_workspace(root, report, edits=False, plugins=False, sends=False, lanes
             print("PASS LSP, Calf, EQ10Q and native automation with separate bypass controls",flush=True)
             return
         assert data==stock
+        if grips:
+            edited = original
+            before = reference("before-drag")
+            delta = max(abs(a - b) for a, b in zip(array.array("f", data), array.array("f", before), strict=True))
+            assert delta > .00001, delta
+            print("PASS 768000 stereo frames equal to Ardour after edge drag, undo, redo and reopen. Peak difference from original", delta, flush=True)
+            return
         if track_freeze:
             edited=matches[1]
             assert reference("retained")==stock
@@ -17373,7 +17461,23 @@ def run():
     parser.add_argument("--pin-routing", action="store_true", help="Exercise instrument pins on isolated impulses with --music --launcher --dpi 2")
     parser.add_argument("--report",type=Path)
     parser.add_argument("--trim", action="store_true", help="compensate one period of the test graph")
+    parser.add_argument("--capture-run", choices=("rearm", "seekroll", "fail", "fail-only", "fail-short", "jump", "fail-jump", "play-jump", "cancel-jump", "series", "gap", "loop-gap"))
+    parser.add_argument("--mesa-threads", type=int, help="limit Mesa software rendering in the private fixture")
+    parser.add_argument("--capture-takes", type=int, default=100)
+    parser.add_argument("--capture-regions", type=int, default=10000)
+    parser.add_argument("--capture-csv", type=Path)
     args = parser.parse_args()
+    if args.mesa_threads is not None and not 1 <= args.mesa_threads <= 64:
+        parser.error("--mesa-threads must be between 1 and 64")
+    if args.capture_run:
+        if (args.midi_return or args.audio_return or args.port_groups or args.ace_ducking or args.key_ports
+                or args.pin_routing or args.stereo_take or args.group_take):
+            parser.error("--capture-run needs an independent mono project")
+        if not (args.workspace and args.launcher and args.dpi == 2 and 1 <= args.capture_takes <= 250):
+            parser.error("--capture-run requires --workspace --launcher --dpi 2 and 1..250 takes")
+        args.parity = True
+    if args.capture_csv and (args.capture_run != "series" or args.capture_csv.exists()):
+        parser.error("--capture-csv requires series and a new file")
     if args.audio_return:
         if not args.workspace or not args.launcher or args.dpi!=2:
             parser.error("--audio-return requires --workspace --launcher --dpi 2")
@@ -17418,7 +17522,7 @@ def run():
         (root / "exports").mkdir()
         config = root / "home/.config/pipewire/pipewire.conf.d"
         config.mkdir(parents=True)
-        settings=two_sinks(CONFIG).replace("QUANTUM", "1024" if args.fx_waves or args.midi_return or args.port_insert else "512")
+        settings=two_sinks(CONFIG).replace("QUANTUM", "1024" if args.fx_waves or args.capture_run or args.midi_return or args.port_insert else "512")
         if args.stereo_take or args.group_take: settings=settings.replace("[ MONO ]","[ FL FR FC LFE RL RR SL SR ]" if args.eight_inputs or args.group_take else "[ FL FR ]")
         (config / "90-test.conf").write_text(settings)
         if args.montage:
@@ -17439,7 +17543,10 @@ def run():
             original = (root / "Base/Base.ardour").read_bytes()
         cmd = ["bwrap", "--die-with-parent", "--unshare-net", "--unshare-pid", "--clearenv",
                "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/run"]
-        for path in ("/usr", "/bin", "/lib", "/lib64", "/etc", args.tree.resolve()/"build", args.tree.resolve()/"share"):
+        mounts = ["/usr", "/bin", "/lib", "/lib64", "/etc"]
+        if not (args.host.resolve().parent / "ardour/system_config").is_file():
+            mounts.extend([args.tree.resolve()/"build", args.tree.resolve()/"share"])
+        for path in mounts:
             if Path(path).exists():
                 cmd += ["--ro-bind", path, path]
         for name in ("Xvfb", "xvfb-run"):
@@ -17565,6 +17672,13 @@ def run():
             for name in ("A.mp4", "B.mp4"):
                 cmd += ["--ro-bind",root/name,root/name]
             cmd += ["--setenv","MEDIA",root]
+        if args.capture_run:
+            import capture_ui
+            if args.capture_run.endswith("jump"):
+                cmd += ["--ro-bind", args.fixture.resolve()/"Studio.ass", "/workspace/local/GPUI/examples/Studio.ass"]
+            cmd += capture_ui.prepare(root, args.capture_run, args.capture_takes, args.capture_regions)
+        if args.mesa_threads:
+            cmd += ["--setenv", "LP_NUM_THREADS", str(args.mesa_threads)]
         if args.lavapipe:
             cmd += ["--ro-bind", args.lavapipe.resolve(), "/mesa", "--setenv", "LD_LIBRARY_PATH", "/mesa/usr/lib",
                     "--setenv", "VK_DRIVER_FILES", "/mesa/usr/share/vulkan/icd.d/lvp_icd.json"]
@@ -17585,6 +17699,7 @@ def run():
                 # Exercise the default combined titlebar in the desktop workflows.
                 "--setenv", "DAWLAB_EXPANDED_HEADER", "0" if args.startup or args.channels or args.import_audio else "1",
                 "--setenv", "VIEW_WIDTH",str(width),
+                "--setenv", "VIEW_HEIGHT",str(height),
                 "--setenv","RIPPLE","1" if args.ripple else "0",
                 "--setenv","PLAYLISTS","1" if args.playlists else "0",
                 "--setenv","STRIP_LANES","1" if args.strip_lanes else "0",
@@ -17710,6 +17825,8 @@ def run():
                 "dbus-run-session", "--", "python3", "-IB", "/check.py", "--private"]
         try:
             timeout=330 if args.lsp_vst or args.native_ui or args.response_bank else 210 if args.parity or args.plugins else (150 if args.workspace else 75)
+            if args.capture_run == "series":
+                timeout += 30 * args.capture_takes
             if args.pin_routing or args.pin_channels:
                 timeout = 150
             if args.midi_export or args.ducking:
@@ -17719,14 +17836,26 @@ def run():
                 proc.check_returncode()
                 assert b"DummyMidiBuffer: it's too late" not in proc.stdout,"out-of-order MIDI events during offline export"
             else:
-                sp.run(cmd, check=True, timeout=timeout)
+                try:
+                    sp.run(cmd, check=True, timeout=timeout)
+                except (sp.CalledProcessError, sp.TimeoutExpired):
+                    if args.capture_csv and (root/"timings.csv").is_file():
+                        failed = args.capture_csv.with_suffix(".failed.csv")
+                        if not failed.exists():
+                            with failed.open("xb") as dest:
+                                dest.write((root/"timings.csv").read_bytes())
+                            print("FAILED series, diagnostic timings only", failed, flush=True)
+                    raise
+            if args.capture_csv:
+                with args.capture_csv.open("xb") as dest:
+                    dest.write((root/"timings.csv").read_bytes())
             if args.pin_routing:
                 test_pin_routes.verify(root / "exports", args.host.resolve().parent)
             if args.montage:
                 from video_test import verify
                 verify(args.tree.resolve(), args.fixture.resolve().parent/"bin/daw-video", root)
             if args.pcm:
-                check_workspace(args.tree.resolve(),root/"exports",args.edits,args.plugins,args.sends,args.strip_lanes or args.strip_pass,args.levels,args.pins,args.strokes,args.exports,args.dense,args.region_fx,args.region_line,args.fx_slices,args.vcas,args.loudness,args.insert_pass,args.insert_bank,args.gain_strip,args.import_midi,args.insert_chain,args.vst_bank,args.host.resolve(),args.track_freeze,args.lsp_vst,args.io_plug)
+                check_workspace(args.tree.resolve(),root/"exports",args.edits,args.plugins,args.sends,args.strip_lanes or args.strip_pass,args.levels,args.pins,args.strokes,args.exports,args.dense,args.region_fx,args.region_line,args.fx_slices,args.vcas,args.loudness,args.insert_pass,args.insert_bank,args.gain_strip,args.import_midi,args.insert_chain,args.vst_bank,args.host.resolve(),args.track_freeze,args.lsp_vst,grips=args.grips,io_plug=args.io_plug)
         finally:
             if args.report:
                 shutil.copytree(root/"exports",args.report)

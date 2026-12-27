@@ -3,6 +3,8 @@
 //! session snapshot, Ardour pending state or record log during salvage.
 use super::{DawResult, Path, PathBuf, Value, take};
 use std::fs;
+mod manual;
+pub(crate) use manual::extract;
 
 pub(super) const JOURNAL: &str = ".dawlab-recording.json";
 
@@ -49,12 +51,7 @@ pub(super) fn salvage(file: &Path) -> DawResult<Option<PathBuf>> {
     fs::rename(journal, folder.keep().join("capture.json"))?;
     Ok(Some(saved))
 }
-fn recover_lane(
-    dir: &Path,
-    info: &Value,
-    dest: &Path,
-    sources: &mut std::collections::HashSet<PathBuf>,
-) -> DawResult<PathBuf> {
+fn channels(info: &Value) -> DawResult<&[Value]> {
     let midi = info["midi"] == true;
     let paths = match info.get("paths") {
         Some(Value::Array(paths))
@@ -66,6 +63,16 @@ fn recover_lane(
         None => std::slice::from_ref(&info["path"]),
         _ => return Err("Проверьте перечень каналов в журнале записи".into()),
     };
+    Ok(paths)
+}
+fn recover_lane(
+    dir: &Path,
+    info: &Value,
+    dest: &Path,
+    sources: &mut std::collections::HashSet<PathBuf>,
+) -> DawResult<PathBuf> {
+    let midi = info["midi"] == true;
+    let paths = channels(info)?;
     let mut files = Vec::new();
     for entry in paths {
         let path = Path::new(entry.as_str().ok_or("Нет имени входного дубля")?);

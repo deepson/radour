@@ -1,6 +1,7 @@
 #ifndef _ardour_transport_fsm_h_
 #define _ardour_transport_fsm_h_
 
+#include <atomic>
 #include <list>
 #include <queue>
 
@@ -120,10 +121,13 @@ struct TransportFSM
 	}
 
 	void stop () {
-		/* should we do anything here? this method is modelled on the
-		   boost::msm design, but its not clear that we ever need to
-		   do anything like this.
-		*/
+		/* A halted engine cannot deliver another cycle to the drain.
+		 * start() only calls init(), which does not reset Rolling. */
+		if (_punch_stop.phase == PunchStop::Draining) {
+			hard_stop ();
+		}
+		_punch_stop = {};
+		request_rearm (false);
 	}
 
 	enum MotionState {
@@ -213,6 +217,40 @@ struct TransportFSM
 	mutable double most_recently_requested_speed;
 	mutable double _default_speed;
 	int _reverse_after_declick;
+
+  public:
+	/* One value slot, owned by the process thread. It never keeps
+	 * a SessionEvent, a pool pointer, or a reference to a track. */
+	struct PunchStop {
+		enum Phase { Idle, AfterPunch, Draining, Stopping };
+		Phase phase { Idle };
+		uint32_t xruns { 0 };
+		uint32_t write_errors { 0 };
+		samplecnt_t left { 0 };
+		samplepos_t target { -1 };
+		LocateTransportDisposition disposition { MustStop };
+		bool abort { false };
+		bool force { false };
+		bool clear { false };
+	};
+	PunchStop& punch_stop () { return _punch_stop; }
+
+	/* A plain play command must never re-arm a new take. Only an explicit
+	 * control-thread record request since the last punch-out can do so. */
+	void request_rearm (bool enabled) { _punch_rearm.store (enabled, std::memory_order_relaxed); }
+	bool take_rearm () { return _punch_rearm.exchange (false, std::memory_order_relaxed); }
+	void note_capture_failure () { _capture_failures.fetch_add (1, std::memory_order_release); }
+	uint32_t capture_failures () const { return _capture_failures.load (std::memory_order_acquire); }
+	void note_xrun () { _punch_xruns.fetch_add (1, std::memory_order_relaxed); }
+	uint32_t punch_xruns () const { return _punch_xruns.load (std::memory_order_relaxed); }
+
+  private:
+	PunchStop _punch_stop;
+	static_assert (std::atomic<uint32_t>::is_always_lock_free, "RT xrun counter");
+	std::atomic<uint32_t> _punch_xruns { 0 };
+	std::atomic<uint32_t> _capture_failures { 0 };
+	static_assert (std::atomic<bool>::is_always_lock_free, "RT record request");
+	std::atomic<bool> _punch_rearm { false };
 
 	void defer (Event& ev);
 	void bad_transition (Event const &);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Saved Ardour 7003 audio playlists. Never serialize a lossy model back over
 //! a session. Only patch the numeric attributes of explicitly edited regions.
+mod xruns;
 use daw_lab_audio::media::Result;
 use roxmltree::{Document, Node};
 use std::{
@@ -11,6 +12,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+pub(crate) use xruns::CaptureMarks;
 
 const MAX_XML: u64 = 64 * 1024 * 1024;
 type Span = Range<usize>;
@@ -71,6 +73,7 @@ pub struct Session {
     pub tracks: Vec<Track>,
     pub regions: Vec<Region>,
     sources: HashMap<String, Source>,
+    source_xruns: HashMap<String, CaptureMarks>,
     audio_dir: PathBuf,
     pub recovery: bool,
     pub file: PathBuf,
@@ -194,6 +197,7 @@ impl Session {
             }
         }
         let mut sources = HashMap::new();
+        let mut source_xruns = HashMap::new();
         for src in child(session, "Sources")?
             .children()
             .filter(|n| n.has_tag_name("Source"))
@@ -216,7 +220,18 @@ impl Session {
                     channel: src.attribute("channel").unwrap_or("0").parse()?,
                     gain: gain(src.attribute("gain").unwrap_or("1"))?,
                 };
-                if sources.insert(attr(src, "id")?, s).is_some() {
+                let id = attr(src, "id")?;
+                if let Some(text) = src
+                    .children()
+                    .find(|n| n.has_tag_name("xruns"))
+                    .and_then(|n| n.text())
+                {
+                    let marks = CaptureMarks::read(text);
+                    if !marks.is_empty() {
+                        source_xruns.insert(id.to_owned(), marks);
+                    }
+                }
+                if sources.insert(id, s).is_some() {
                     return Err("Повтор ID источника".into());
                 }
             }
@@ -331,6 +346,7 @@ impl Session {
             clock,
             tracks,
             regions,
+            source_xruns,
             audio_dir: media.join("audiofiles"),
             sources: sources
                 .into_iter()
@@ -463,6 +479,10 @@ impl Session {
         self.regions = regions;
         Ok(())
     }
+    pub(super) fn capture_marks(&self, ids: &[String]) -> CaptureMarks {
+        CaptureMarks::channels(&self.source_xruns, ids)
+    }
+
     pub fn start(&self, r: &Region) -> u64 {
         samples(r.state.ticks, self.clock, self.rate)
     }

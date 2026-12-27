@@ -4,6 +4,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd -P)
 umask 077
 case "${1:-}" in
+    --recover-take) exec "$here/bin/daw-lab" "$@" ;;
     --session)
         [[ $# == 1 ]] || { echo '--session only opens the bundled Base example' >&2; exit 2; }
         mkdir -p "$here/copies"
@@ -13,5 +14,10 @@ case "${1:-}" in
         shift
         set -- --video "$here/examples/grid.mp4" --srt "$here/examples/grid.srt" "$@" ;;
 esac
+# On GPU-less hosts keep Mesa's CPU renderer from saturating the cores
+# needed for recording. Leave desktop GPU setups and explicit choices alone.
+if [[ ! -e /dev/dri && ! -v LP_NUM_THREADS ]]; then
+    export LP_NUM_THREADS=2
+fi
 mkdir -p "$here/exports"
 exec "$here/bin/daw-lab" --samples "$here/examples" --out "$here/exports" "$@"

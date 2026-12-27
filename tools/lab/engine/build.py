@@ -13,6 +13,7 @@ HERE = Path(__file__).resolve().parent
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("out", type=Path, help="private output directory for the host and its lib/ links")
 parser.add_argument("--tree", type=Path, default=HERE.parents[2], help="matching configured Ardour source tree")
+parser.add_argument("--installed", action="store_true", help="load Waf runtime relative to the installed engine")
 parser.add_argument("--check-read-mask", action="store_true", help="compare audio playlist reads with native range subtraction")
 parser.add_argument("--check-vst3-display", action="store_true", help="check the LSP VST3 meter and mesh protocol")
 parser.add_argument("--winhost-sources", type=Path, help="directory with the pinned VST host source archives")
@@ -53,9 +54,13 @@ for path in libs.rglob("lib*.so"):
     elif not link.samefile(path):
         parser.error(f"{link} belongs to another build, use a fresh directory")
 
-cmd = cache["CXX"] + cache["CXXFLAGS"] + ["-O0", "-fno-fast-math", "-Wno-deprecated-declarations", "-pthread"]
+# The owner also pages region shapes and automation to the desktop.
+# Unoptimized JSON templates dominate Stop on large sessions.
+cmd = cache["CXX"] + cache["CXXFLAGS"] + ["-O1", "-fno-fast-math", "-Wno-deprecated-declarations", "-pthread"]
 cmd += ["-D" + d for d in cache["DEFINES"]] + ["-I" + str(p) for p in dict.fromkeys(includes)]
-cmd += ["-DLAB_TREE=" + json.dumps(str(root), ensure_ascii=False), HERE / "engine.cc"]
+if not args.installed:
+    cmd.append("-DLAB_TREE=" + json.dumps(str(root), ensure_ascii=False))
+cmd.append(HERE / "engine.cc")
 if any(d.startswith("LXVST_SUPPORT") for d in cache["DEFINES"]):
     # libardour provides the actual loader. Only the GTK lifecycle hooks are ours.
     cmd.append(HERE / "vst_lifecycle.cc")

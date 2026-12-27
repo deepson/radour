@@ -29,6 +29,16 @@ Json processor_ports (Proc const& s,std::shared_ptr<IO> const& io,bool input) co
     return {{"connected",linked},{"remembered",saved}};
 }
 
+// Removing the last IO reference only queues the backend unregistration.
+// An immediate Undo recreates the exact same JACK names. Serialize with
+// Session::auto_connect_thread_run just as session teardown does. This
+// is only reached on the control worker with the transport stopped.
+void settle_removed_io () {
+    auto& engine=session.engine ();
+    PBD::Mutex::Lock lock (engine.process_lock ());
+    engine.clear_pending_port_deletions ();
+}
+
 void external_history (Strip const& r,bool post,std::string id,uint64_t& revision) {
     bool adding=id.empty ();
     if (adding) require (visible_chain (r).size ()<128,"insert_limit");
@@ -50,6 +60,7 @@ void external_history (Strip const& r,bool post,std::string id,uint64_t& revisio
             require (!r->n_inputs ().n_midi () && !inputs.n_midi () &&
                      inputs.n_audio ()>=1 && inputs.n_audio ()<=2,"invalid_sender");
             std::shared_ptr<Send> s;
+            if (xml) settle_removed_io ();
             bool clean=!session.dirty ();
             try {
                 {

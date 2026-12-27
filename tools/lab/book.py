@@ -13,7 +13,8 @@ root = Path(__file__).resolve().parents[2]
 docs = 'rust-daw/docs/'
 chapters = [
     ('В студии', [
-        ('start','Radour 0.1','README.md'),
+        ('start','Radour '+(root/'VERSION').read_text().strip(),'README.md'),
+        ('release','Изменения версии','docs/release/0.2.md'),
         ('quick','Первая сессия','docs/START.md'),
         ('legacy','Архив DAW Lab','HANDBOOK.md'),
         ('checked','Что проверено','doc/lab/verification.md'),

@@ -325,6 +325,8 @@ public:
 
 	samplecnt_t capture_duration () const { return _capture_duration; }
 	unsigned int capture_xruns () const { return _capture_xruns; }
+	/** Monotonic count of failed per-track capture commits in this session. */
+	uint32_t capture_write_errors () const;
 	unsigned int export_xruns () const { return _export_xruns; }
 
 	void refill_all_track_buffers ();
@@ -624,6 +626,9 @@ public:
 	                bool template_only = false,
 	                bool for_archive = false,
 	                bool only_used_assets = false);
+
+	/** Save the current snapshot including history after a live recording. */
+	int save_capture_state ();
 
 	enum ArchiveEncode {
 		NO_ENCODE,
@@ -1502,6 +1507,12 @@ private:
 	Location*               _session_range_location; ///< session range, or 0 if there is nothing in the session yet
 	bool                    _session_range_is_free;
 	bool                    _silent;
+	friend class DiskWriter;
+	void report_capture_write_error ();
+	int save_state_internal (std::string snapshot_name, bool pending, bool switch_to_snapshot,
+	                         bool template_only, bool for_archive, bool only_used_assets, bool capture);
+	samplecnt_t punch_tail_frames () const;
+	void finish_punch_stop (bool complete);
 	samplecnt_t             _remaining_latency_preroll;
 	size_t                  _last_touched_mixer_scene_idx;
 

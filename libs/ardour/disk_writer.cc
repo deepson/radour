@@ -1041,6 +1041,7 @@ DiskWriter::do_flush (RunContext ctxt, bool force_flush)
 {
 	uint32_t to_write;
 	int32_t ret = 0;
+	bool failed = false;
 	RingBufferNPT<Sample>::rw_vector vector;
 	samplecnt_t total;
 
@@ -1050,12 +1051,17 @@ DiskWriter::do_flush (RunContext ctxt, bool force_flush)
 	std::shared_ptr<ChannelList const> c = channels.reader();
 	for (auto const& chan : *c) {
 
+		auto& channel = *static_cast<WriterChannelInfo*> (chan);
+		if (channel.write_failed) {
+			failed = true;
+			continue;
+		}
 		chan->wbuf->get_read_vector (&vector);
 
 		total = vector.len[0] + vector.len[1];
 
 		if (total == 0 || (total < _chunk_samples && !force_flush && _was_recording)) {
-			goto out;
+			continue;
 		}
 
 		/* if there are 2+ chunks of disk i/o possible for
@@ -1077,7 +1083,8 @@ DiskWriter::do_flush (RunContext ctxt, bool force_flush)
 
 		if ((!chan->write_source) || chan->write_source->write (vector.buf[0], to_write) != to_write) {
 			error << string_compose(_("AudioDiskstream %1: cannot write to disk"), id()) << endmsg;
-			return -1;
+			channel.write_failed = failed = true;
+			continue;
 		}
 
 		chan->wbuf->increment_read_ptr (to_write);
@@ -1096,7 +1103,8 @@ DiskWriter::do_flush (RunContext ctxt, bool force_flush)
 
 			if (chan->write_source->write (vector.buf[1], to_write) != to_write) {
 				error << string_compose(_("AudioDiskstream %1: cannot write to disk"), id()) << endmsg;
-				return -1;
+				channel.write_failed = failed = true;
+				continue;
 			}
 
 			chan->wbuf->increment_read_ptr (to_write);
@@ -1156,7 +1164,9 @@ DiskWriter::do_flush (RunContext ctxt, bool force_flush)
 	}
 
   out:
-	return ret;
+	/* A final flush can span several chunks. Give surviving
+	 * channels all their data before reporting the failed track. */
+	return failed && !(force_flush && ret > 0) ? -1 : ret;
 
 }
 
@@ -1175,6 +1185,7 @@ DiskWriter::reset_write_sources (bool mark_write_complete)
 
 	for (auto const chan : *c) {
 
+		static_cast<WriterChannelInfo*> (chan)->write_failed = false;
 		if (mark_write_complete) {
 			Source::WriterLock lock(chan->write_source->mutex());
 			/* we're iterating over channels, so we know this is an
@@ -1272,6 +1283,7 @@ DiskWriter::transport_stopped_wallclock (struct tm& when, time_t twhen, bool abo
 	int err = 0;
 	SourceList audio_srcs;
 	SourceList midi_srcs;
+	XrunPositions source_xruns;
 	ChannelList::const_iterator chan;
 	std::shared_ptr<ChannelList const> c = channels.reader();
 	bool mark_write_completed = false;
@@ -1300,7 +1312,27 @@ DiskWriter::transport_stopped_wallclock (struct tm& when, time_t twhen, bool abo
 		}
 	}
 
-	/* XXX is there anything we can do if err != 0 ? */
+	if (err && !abort_capture) {
+		/* The playlist must never refer to a missing channel. Preserve
+		 * whatever reached disk, even when libsndfile reported a short
+		 * write before updating the logical length of the source. */
+		_session.report_capture_write_error ();
+		for (auto const& ch : *c) {
+			auto& src = ch->write_source;
+			if (!src) {
+				continue;
+			}
+			if (!capture_info.empty ()) {
+				src->update_header (capture_info.front ()->start, when, twhen);
+			}
+			src->mark_immutable ();
+			src->done_with_peakfile_writes ();
+			src->drop_references ();
+			src.reset ();
+		}
+		_xruns.clear ();
+		goto out;
+	}
 
 	if (capture_info.empty()) {
 		return;
@@ -1328,6 +1360,20 @@ DiskWriter::transport_stopped_wallclock (struct tm& when, time_t twhen, bool abo
 		}
 
 		goto out;
+	}
+
+	/* Each lap of a loop starts its own capture counter. The audio
+	 * file, however, stores all laps consecutively. Convert once on
+	 * the butler thread, with the same offsets as Track uses for the
+	 * individual regions. Do not include gaps on the timeline. */
+	if (!c->empty ()) {
+		samplecnt_t offset = c->front ()->write_source->last_capture_start_sample ();
+		for (auto const* part : capture_info) {
+			for (auto const xrun : part->xruns) {
+				source_xruns.push_back (offset + xrun);
+			}
+			offset += part->samples;
+		}
 	}
 
 	/* figure out the name for this take */
@@ -1358,7 +1404,7 @@ DiskWriter::transport_stopped_wallclock (struct tm& when, time_t twhen, bool abo
 		}
 
 		(*chan)->write_source->stamp (twhen);
-		(*chan)->write_source->set_captured_xruns (capture_info.front()->xruns);
+		(*chan)->write_source->set_captured_xruns (source_xruns);
 		(*chan)->write_source->set_captured_marks (_session.pending_source_markers);
 	}
 

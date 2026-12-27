@@ -6,6 +6,7 @@
 #include <thread>
 #include <vector>
 #include "src/common/communication/dawlab_frame.h"
+#include "src/plugin/bridges/supervision.h"
 
 int main() {
     using Socket=asio::local::stream_protocol::socket;
@@ -41,4 +42,92 @@ int main() {
     try { dawlab::receive(rx,v); } catch(const std::runtime_error&) { rejected=true; }
     assert(rejected);
     writer.join();
+
+    // Exercise both the stream reader and the bounded native DSP exchange.
+    for (auto size : {dawlab::maximum + 1, dawlab::initial + uint64_t(2)}) {
+        Socket a(ctx), b(ctx);
+        asio::local::connect_pair(a,b);
+        dawlab::Header head{dawlab::magic,size};
+        std::array<unsigned char,192> bytes{};
+        std::memcpy(bytes.data(),&head,sizeof(head));
+        asio::write(a,asio::buffer(bytes));
+        a.close();
+        rejected=false;
+        try {
+            dawlab::Deadline timeout(50000000);
+            dawlab::receive(b,v);
+        } catch (const std::runtime_error&) { rejected=true; }
+        assert(rejected);
+    }
+    for (int scenario=0; scenario<5; ++scenario) {
+        Socket a(ctx), b(ctx);
+        asio::local::connect_pair(a,b);
+        std::array<unsigned char,192> bytes{};
+        dawlab::Header head{dawlab::magic,uint64_t(scenario==1)};
+        if (scenario==2) head[0]^=1;
+        std::memcpy(bytes.data(),&head,sizeof(head));
+        if (scenario==3) b.close();
+        else if (scenario==4) asio::write(b,asio::buffer(bytes,17)); // peer stalls mid-frame
+        else for (auto& byte:bytes) asio::write(b,asio::buffer(&byte,1));
+        uint8_t sample=23;
+        dawlab::Deadline timeout(5000000);
+        const auto start=dawlab::monotonic_ns();
+        assert(dawlab::exchange_ack(a.native_handle(),&sample,1)==(scenario==0));
+        if (!scenario) assert(dawlab::receive(b,v)==1 && v[0]==sample);
+        if (scenario==4) assert(dawlab::monotonic_ns()-start>=4000000);
+    }
+    {
+        dawlab::Health first, second;
+        first.fail();
+        first.fail();
+        assert(first.failed && !second.failed && dawlab::failed_instances==1);
+    }
+    assert(dawlab::failed_instances==0);
+
+    // A completely late ACK may be drained exactly once before reusing
+    // SHM. Neither a partial frame nor a broken peer is recoverable.
+    for (int scenario=0; scenario<4; ++scenario) {
+        Socket a(ctx), b(ctx);
+        asio::local::connect_pair(a,b);
+        std::array<unsigned char,192> bytes{};
+        dawlab::Header head{dawlab::magic,0};
+        std::memcpy(bytes.data(),&head,sizeof(head));
+        if (scenario==1) asio::write(b,asio::buffer(bytes,17));
+        if (scenario==2) b.close();
+        bool pending=true;
+        uint8_t sample=1;
+        {
+            dawlab::Deadline timeout(1000000);
+            assert(!dawlab::exchange_ack(a.native_handle(),&sample,1,&pending));
+            assert(pending==(scenario==0 || scenario==3));
+        }
+        if (!pending) continue;
+        if (!scenario) asio::write(b,asio::buffer(bytes));
+        dawlab::Deadline immediate(0);
+        assert(dawlab::read_ack(a.native_handle())==(scenario==0));
+        assert(!dawlab::read_ack(a.native_handle()));
+    }
+    {
+        dawlab::ClientHealth a("mix","prefix"), b("mix","prefix"), c("mix","other");
+        dawlab::ClientHealth d("other","prefix"), e(std::nullopt,"prefix");
+        a.late(1000000000);
+        assert(b.defer() && !c.defer() && !d.defer() && !e.defer());
+        assert(!b.lost());
+        a.fail();
+        assert(b.lost() && !c.lost() && !d.lost() && !e.lost());
+        assert(dawlab::failed_instances==2);
+    }
+    assert(!dawlab::ClientHealth("mix","prefix").lost() && dawlab::failed_instances==0);
+    // Budget the actual configured quantum. Verify uses a separate worker.
+    setenv("DAWLAB_HOST_LIVE", "1", 1);
+    dawlab::Budget audio;
+    for (auto block : {64, 128, 512, 1024, 2048}) {
+        audio.configure(48000, block);
+        const auto limit = int64_t(block)*900000000/48000;
+        assert(audio.audio_ns()==limit && audio.audio_ns(true)==audio.offline_ns);
+    }
+    audio.configure(96000,0);
+    assert(audio.audio_ns()==19200000);
+    unsetenv("DAWLAB_HOST_LIVE");
+    assert(dawlab::Budget{}.audio_ns()==dawlab::Budget::offline_ns);
 }

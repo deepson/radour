@@ -1994,7 +1994,7 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
 name = "daw-browser"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "daw-collab",
  "daw-cues",
@@ -2002,14 +2002,14 @@ dependencies = [
 
 [[package]]
 name = "daw-collab"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blake3",
 ]
 
 [[package]]
 name = "daw-control"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "mlua",
  "serde",
@@ -2019,14 +2019,14 @@ dependencies = [
 
 [[package]]
 name = "daw-cues"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "regex",
 ]
 
 [[package]]
 name = "daw-lab"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64",
  "daw-control",
@@ -2049,7 +2049,7 @@ dependencies = [
 
 [[package]]
 name = "daw-lab-audio"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "cpal",
@@ -2065,7 +2065,7 @@ dependencies = [
 
 [[package]]
 name = "daw-lab-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "midly",
@@ -2075,11 +2075,11 @@ dependencies = [
 
 [[package]]
 name = "daw-lab-octet"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "daw-video"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "daw-cues",
  "filmcraft-codecs",

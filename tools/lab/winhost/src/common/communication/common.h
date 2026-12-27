@@ -406,6 +406,22 @@ class SocketHandler {
         write_object(socket_, object, buffer);
     }
 
+#ifndef __WINE__
+    template <typename T>
+    bool exchange_ack(const T& object, bool* pending) noexcept {
+        SerializationBuffer<256> storage;
+        SerializationBufferBase& buffer = storage;
+        const auto size = bitsery::quickSerialization<OutputAdapter<SerializationBufferBase>>(
+            buffer, object);
+        return dawlab::exchange_ack(socket_.native_handle(), buffer.data(), size, pending);
+    }
+
+    bool drain_ack(bool& untouched) noexcept {
+        dawlab::Deadline immediate(0);
+        return dawlab::read_ack(socket_.native_handle(), &untouched);
+    }
+#endif
+
     /**
      * `SocketHandler::send()` with a small default buffer for convenience.
      *

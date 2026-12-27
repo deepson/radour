@@ -229,8 +229,24 @@ void Process::Handle::detach() noexcept {
 }
 
 void Process::Handle::terminate() const noexcept {
+    // A stopped child cannot handle SIGINT. Only signal our own unreaped
+    // child, including on the second call from the handle destructor.
+    if (pid_ <= 0) return;
+    auto alive = [this]() {
+        pid_t status;
+        do { status = waitpid(pid_, nullptr, WNOHANG); } while (status < 0 && errno == EINTR);
+        return status == 0;
+    };
+    if (!alive()) return;
     kill(pid_, SIGINT);
-    wait();
+    for (int i = 0; i < 20; ++i) {
+        if (!alive()) return;
+        usleep(5000);
+    }
+    if (alive()) {
+        kill(pid_, SIGKILL);
+        wait();
+    }
 }
 
 std::optional<int> Process::Handle::wait() const noexcept {

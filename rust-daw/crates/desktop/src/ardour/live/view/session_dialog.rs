@@ -15,6 +15,47 @@ pub(super) struct Dialog {
     file: Option<PathBuf>,
     error: String,
     scanning: bool,
+    rescue: Rescue,
+}
+
+#[derive(Default)]
+struct Rescue {
+    working: bool,
+    done: Option<(PathBuf, usize, usize)>,
+    out: Option<PathBuf>,
+}
+
+fn is_journal(file: &std::path::Path) -> bool {
+    matches!(
+        file.file_name().and_then(|f| f.to_str()),
+        Some("capture.json" | ".dawlab-recording.json")
+    )
+}
+
+impl Dialog {
+    fn journal(&self) -> Option<&PathBuf> {
+        self.file
+            .as_ref()
+            .filter(|p| self.tab == 1 && is_journal(p))
+    }
+    fn rescue_label(&self) -> &'static str {
+        if self.rescue.working {
+            "Извлекаю…"
+        } else if self.rescue.done.is_some() {
+            "Показать отчёт"
+        } else {
+            "Извлечь каналы"
+        }
+    }
+    fn action_label(&self) -> &'static str {
+        if self.tab == 2 {
+            "Создать"
+        } else if self.journal().is_some() {
+            self.rescue_label()
+        } else {
+            "Открыть"
+        }
+    }
 }
 
 fn age(modified: u64) -> String {
@@ -37,7 +78,7 @@ impl Dialog {
     }
     pub fn status(&self) -> Value {
         json!({"page":(["recent","open","new"][self.tab]),"name":self.name,"count":self.rows.len(),"scanning":self.scanning,
-        "recent":self.rows.get(self.cursor).map(|r|r.key.as_str()),"chosen":self.file.is_some()})
+        "recent":self.rows.get(self.cursor).map(|r|r.key.as_str()),"chosen":self.file.is_some(), "journal":self.journal().is_some(), "extracting":self.rescue.working, "extracted":self.rescue.done.as_ref().map(|(_,saved,total)| json!({"saved":saved,"total":total}))})
     }
     fn step(&mut self, by: isize) {
         self.cursor = self
@@ -48,6 +89,7 @@ impl Dialog {
     fn source(&self) -> Option<Source> {
         match self.tab {
             0 => Some(Source::Existing(self.rows.get(self.cursor)?.file.clone())),
+            1 if self.journal().is_some() => None,
             1 => self.file.clone().map(Source::Existing),
             _ => startup::valid_name(&self.name).then(|| Source::Empty(self.name.clone())),
         }
@@ -151,6 +193,21 @@ impl Dialog {
                     .and_then(|p| p.file_name())
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or("Снимок Ardour (.ardour)".into());
+                let journal = self.journal().is_some();
+                let destination = self
+                    .rescue
+                    .out
+                    .as_deref()
+                    .or_else(|| v.path.as_deref().and_then(|p| startup::output(p).ok()));
+                let details = match &self.rescue.done {
+                    Some((_, saved, total)) => {
+                        format!("Сохранено каналов {saved} из {total}. Проверьте длину файлов.")
+                    }
+                    None if journal => {
+                        "Для закрытой копии сессии. Каналы сохранятся отдельно.".into()
+                    }
+                    _ => "Или перетащите сюда .ardour либо журнал capture.json".into(),
+                };
                 stack()
                     .h(px(213.))
                     .gap_2()
@@ -165,7 +222,33 @@ impl Dialog {
                         false,
                         |v, _, cx| v.pick_session(cx),
                     ))
-                    .child(label("Или перетащите файл .ardour сюда", MUTED))
+                    .child(label(details, if journal { INK } else { MUTED }).text_size(px(12.)))
+                    .when(journal, |b| {
+                        b.child(
+                            pack()
+                                .gap_1()
+                                .max_w(px(417.))
+                                .child(tool(
+                                    cx,
+                                    "rescue-folder",
+                                    "Куда…",
+                                    false,
+                                    |v, _, cx| v.pick_rescue_folder(cx),
+                                ))
+                                .child(
+                                    label(
+                                        destination
+                                            .map(|p| p.display().to_string())
+                                            .unwrap_or_default(),
+                                        MUTED,
+                                    )
+                                    .truncate()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .text_size(px(11.)),
+                                ),
+                        )
+                    })
                     .child(
                         label(
                             "Открывайте сохранённые сессии из доверенного источника",
@@ -236,6 +319,14 @@ impl Dialog {
         };
         let notice = if !self.error.is_empty() {
             self.error.as_str()
+        } else if self.journal().is_some() {
+            if self.rescue.working {
+                "Извлекаю каналы в фоне. Дождитесь отчёта."
+            } else if self.rescue.done.is_some() {
+                "Проверьте report.json. Сверьте каналы с исходным дублем перед импортом."
+            } else {
+                "До извлечения закройте исходную сессию. Журнал и исходники сохранятся."
+            }
         } else if self.tab == 2 && !startup::valid_name(&self.name) {
             "Укажите имя до 80 символов без расширения и разделителей пути"
         } else if self.tab == 2 {
@@ -243,6 +334,7 @@ impl Dialog {
         } else {
             "Рабочая копия откроется в отдельном окне. Исходная сессия сохранится."
         };
+        let can_run = self.source().is_some() || (self.journal().is_some() && !self.rescue.working);
         let offset = v.dialog_offset(586., 286., true);
         let panel = stack()
             .relative()
@@ -282,7 +374,13 @@ impl Dialog {
                     .child(tool(
                         cx,
                         "startup-cancel",
-                        "Отменить",
+                        if self.rescue.working {
+                            "В фон"
+                        } else if self.rescue.done.is_some() {
+                            "Закрыть"
+                        } else {
+                            "Отменить"
+                        },
                         false,
                         |v, _, _| v.session_dialog = None,
                     ))
@@ -290,15 +388,11 @@ impl Dialog {
                         tool(
                             cx,
                             "startup-open",
-                            if self.tab == 2 {
-                                "Создать"
-                            } else {
-                                "Открыть"
-                            },
-                            self.source().is_some(),
+                            self.action_label(),
+                            can_run,
                             |v, _, cx| v.launch_session(cx),
                         )
-                        .when(self.source().is_some(), dialog_style::primary),
+                        .when(can_run, dialog_style::primary),
                     ),
             )
             .drag_over::<ExternalPaths>(|b, _, _, _| b.border_color(dialog_style::accent(GOLD)))
@@ -320,15 +414,19 @@ impl Dialog {
             .child(panel)
     }
     fn select_file(&mut self, files: &[PathBuf]) {
+        if self.rescue.working {
+            return;
+        }
+        self.rescue.done = None;
         self.tab = 1;
         self.error.clear();
         self.file = None;
         if let [file] = files
-            && file.extension().is_some_and(|x| x == "ardour")
+            && (file.extension().is_some_and(|x| x == "ardour") || is_journal(file))
         {
             self.file = Some(file.clone())
         } else {
-            self.error = "Нужен один файл с расширением .ardour".into()
+            self.error = "Выберите один снимок .ardour или журнал записи".into()
         }
     }
 }
@@ -366,6 +464,7 @@ impl Live {
             file: None,
             error: String::new(),
             scanning: true,
+            rescue: Rescue::default(),
         });
         let scan =
             cx.background_spawn(async move { startup::recent(&out).map_err(|e| e.to_string()) });
@@ -396,7 +495,7 @@ impl Live {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Выбрать снимок".into()),
+            prompt: Some("Выбрать снимок или журнал записи".into()),
         });
         cx.spawn(async move |this, cx| {
             let result = choice.await;
@@ -415,6 +514,43 @@ impl Live {
         })
         .detach();
     }
+    fn pick_rescue_folder(&mut self, cx: &mut Context<Self>) {
+        let Some(d) = &self.session_dialog else {
+            return;
+        };
+        let Some(file) = d.journal().cloned().filter(|_| !d.rescue.working) else {
+            return;
+        };
+        let token = d.token.clone();
+        let choice = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Сохранить каналы здесь".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let picked = choice.await;
+            let _ = this.update(cx, |v, cx| {
+                if let Some(d) = &mut v.session_dialog
+                    && Arc::ptr_eq(&token, &d.token)
+                    && d.journal() == Some(&file)
+                    && !d.rescue.working
+                {
+                    match picked {
+                        Ok(Ok(Some(files))) if files.len() == 1 => {
+                            d.error.clear();
+                            d.rescue.out = files.into_iter().next();
+                            d.rescue.done = None;
+                        }
+                        Ok(Ok(None)) => (),
+                        _ => d.error = "Окно выбора папки недоступно".into(),
+                    }
+                    cx.notify()
+                }
+            });
+        })
+        .detach();
+    }
     fn launch_session(&mut self, cx: &mut Context<Self>) {
         if !self.can_startup() {
             return;
@@ -422,6 +558,58 @@ impl Live {
         let Some(d) = &mut self.session_dialog else {
             return;
         };
+        if let Some(log) = d.journal().cloned() {
+            if d.rescue.working {
+                return;
+            }
+            if let Some((file, _, _)) = &d.rescue.done {
+                cx.reveal_path(file);
+                return;
+            }
+            let Some(out) = d.rescue.out.clone().or_else(|| {
+                self.path
+                    .as_deref()
+                    .and_then(|p| startup::output(p).ok())
+                    .map(PathBuf::from)
+            }) else {
+                return;
+            };
+            d.error.clear();
+            d.rescue.working = true;
+            let token = d.token.clone();
+            let worker = cx.background_spawn(async move {
+                super::super::recovery::extract(&log, &out).map_err(|e| e.to_string())
+            });
+            cx.spawn(async move |this, cx| {
+                let result = worker.await;
+                let _ = this.update(cx, |v, cx| {
+                    if let Some(d) = &mut v.session_dialog
+                        && Arc::ptr_eq(&token, &d.token)
+                    {
+                        d.rescue.working = false;
+                        match result {
+                            Ok((dir, saved, total)) => {
+                                d.rescue.done = Some((dir.join("report.json"), saved, total))
+                            }
+                            Err(message) => d.error = message,
+                        }
+                        cx.notify();
+                    } else {
+                        v.status = match result {
+                            Ok((dir, saved, total)) => format!(
+                                "Каналы {saved} из {total} · отчёт в {}",
+                                dir.join("report.json").display()
+                            ),
+                            Err(e) => format!("Ошибка извлечения · {e}"),
+                        };
+                        cx.notify()
+                    }
+                });
+            })
+            .detach();
+            cx.notify();
+            return;
+        }
         let Some(source) = d.source() else {
             if d.tab == 1 {
                 self.pick_session(cx)

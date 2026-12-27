@@ -24,6 +24,7 @@
 #include "../../common/communication/vst2.h"
 #include "../../common/logging/vst2.h"
 #include "common.h"
+#include "supervision.h"
 
 /**
  * This handles the communication between the Linux native VST2 plugin and the
@@ -133,6 +134,16 @@ class Vst2PluginBridge : PluginBridge<Vst2Sockets<std::jthread>> {
      * native VST host from the Linux VST plugin's entry point.
      */
     AEffect plugin_;
+    dawlab::ClientHealth health_{config_.group, info_.normalize_wine_prefix().string()};
+    dawlab::Budget budget_;
+    int64_t pending_until_ = 0;
+    bool pending_ack_ = false; // DSP thread only, no outstanding SHM writes allowed
+    std::unique_ptr<std::atomic<float>[]> parameters_;
+    int parameter_count_ = 0;
+    std::array<std::vector<uint8_t>, 2> saved_chunks_;
+    std::atomic<intptr_t> program_{0};
+    std::atomic<uint64_t> copies_{0};
+    intptr_t disconnected(int opcode, int index, void* data) noexcept;
 
    private:
     /**

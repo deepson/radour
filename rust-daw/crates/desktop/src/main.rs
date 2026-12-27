@@ -22,6 +22,7 @@ struct Setup {
 const VERSION: &str = include_str!("../../../../VERSION");
 const USAGE: &str = "Radour · Rust / GPUI
   daw-lab --version
+  daw-lab --recover-take JOURNAL --out DIR
   daw-lab --new NAME [--out DIR] [--mcp | --lua SCRIPT.lua]
   daw-lab --ardour FILE.ardour --live [--video VIDEO [--montage] [--append-video VIDEO [--append-subs FILE]]...] [--subs FILE.ass|FILE.srt] [--speaker REGEX] [--lead-ms N] [--latency-frames N] [--out DIR] [--mcp | --lua SCRIPT.lua]
   daw-lab --ardour FILE.ardour [--out DIR] [--backend NAME] [--render DRY.wav | --take MONO_OR_STEREO.wav | --mic [--bwf] | --overdub [--bwf] [--latency-frames N]]
@@ -46,7 +47,23 @@ fn text(p: &Path) -> media::Result<String> {
     Ok(std::fs::read_to_string(p)?)
 }
 fn run() -> media::Result<()> {
-    let mut args = std::env::args_os().skip(1);
+    let mut args = std::env::args_os().skip(1).peekable();
+    if args.peek().is_some_and(|s| s == "--recover-take") {
+        args.next();
+        let log = next(&mut args)?;
+        if args.len() != 2 || args.next().as_deref() != Some(std::ffi::OsStr::new("--out")) {
+            return Err("Для восстановления укажите --out и существующую папку вне сессии".into());
+        }
+        let (dir, saved, total) = ardour::live::extract_take(&log, &next(&mut args)?)?;
+        println!(
+            "Извлечено каналов {saved} из {total}. Проверьте длительность и позицию каждого файла. Отчёт в {}",
+            dir.join("report.json").display()
+        );
+        if saved != total {
+            return Err("Часть каналов недоступна. Исходная сессия сохранена без изменений".into());
+        }
+        return Ok(());
+    }
     let (mut wav, mut srt, mut state, mut render) = (None, None, None, None);
     let mut backend = if cfg!(target_os = "linux") {
         "pipewire"

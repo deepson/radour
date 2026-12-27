@@ -141,3 +141,13 @@ extern "C" YABRIDGE_EXPORT AEffect* dawlab_v1_plugin_init(
 extern "C" YABRIDGE_EXPORT const char* dawlab_v1_version() {
     return yabridge_git_version;
 }
+
+// Radour. Optional v1 extension, for owner-thread checks before publication.
+extern "C" YABRIDGE_EXPORT unsigned dawlab_v1_failed_instances() noexcept {
+    return dawlab::failed_instances.load();
+}
+
+// Cumulative successful SHM channel copies, queried outside the audio callback.
+extern "C" YABRIDGE_EXPORT uint64_t dawlab_v1_channel_copies(AEffect* fx) noexcept {
+    return static_cast<Vst2PluginBridge*>(fx->ptr3)->copies_.load(std::memory_order_relaxed);
+}

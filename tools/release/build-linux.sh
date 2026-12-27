@@ -5,8 +5,8 @@ set -euo pipefail
 
 usage() {
     cat <<'HELP'
-Radour 0.1 · Linux x86-64
-  tools/release/build-linux.sh [--output DIR]
+Radour 0.2 · Linux x86-64
+  tools/release/build-linux.sh [--output DIR] [--winhost-sources DIR]
   tools/release/build-linux.sh --tree DIR [--studio DIR] [--output DIR]
   tools/release/build-linux.sh --check
   tools/release/build-linux.sh --smoke [--output DIR]
@@ -15,6 +15,9 @@ Default: build Waf + Rust and install to a NEW local/GPUI directory.
   --tree DIR    Reuse a matching, previously built Waf tree (skip Waf).
   --studio DIR  CLI installation to use with --tree (default TREE/local/Studio).
   --output DIR  GPUI installation directory (default CHECKOUT/local/GPUI).
+  --xvfb FILE   Install a trusted local Xvfb for embedded plugin editors.
+  --winhost-sources DIR  Build Windows VST support from pinned local archives.
+                Requires an adjacent Wine kit. See doc/lab/build-linux.md.
   --check       Check build prerequisites without downloading or installing.
   --smoke       Check an existing installation without a GUI or audio device.
   JOBS          Parallel build jobs (default 2).
@@ -30,18 +33,22 @@ mode=build
 output="$root/local/GPUI"
 tree=
 studio=
+winhost=
+xvfb=
 while (( $# )); do
     case "$1" in
         -h|--help) usage; exit 0 ;;
         --check|--smoke)
             [[ "$mode" == build ]] || fail 'choose only one mode'
             mode="${1#--}" ;;
-        --output|--tree|--studio)
+        --output|--tree|--studio|--winhost-sources|--xvfb)
             (( $# >= 2 )) && [[ -n "$2" && "$2" != --* ]] || fail "missing path after $1"
             case "$1" in
                 --output)
                     [[ ! -L "$2" ]] || fail 'refusing an output symlink'
                     output=$(realpath -m "$2") ;;
+                --xvfb) xvfb=$(realpath -e "$2") ;;
+                --winhost-sources) winhost=$(realpath -e "$2") ;;
                 --tree) tree=$(realpath -e "$2") ;;
                 --studio) studio=$(realpath -e "$2") ;;
             esac
@@ -54,6 +61,24 @@ done
 [[ -z "$studio" || -n "$tree" ]] || fail '--studio requires --tree'
 [[ "$mode" == build || -z "$tree" ]] || fail '--tree is a build option'
 [[ $(uname -sm) == 'Linux x86_64' ]] || fail 'this script targets Linux x86-64'
+if [[ -n "$xvfb" ]]; then
+    [[ "$mode" != smoke && -f "$xvfb" && -x "$xvfb" ]] || fail '--xvfb needs an executable file in build or check mode'
+    readelf -h "$xvfb" >/dev/null || fail '--xvfb needs an ELF binary'
+elif [[ "$mode" != smoke && ! -x /usr/bin/Xvfb ]]; then
+    echo 'Without Xvfb embedded editors are unavailable. Install Xvfb or use --xvfb FILE.' >&2
+fi
+if [[ -n "$winhost" ]]; then
+    [[ "$mode" != smoke ]] || fail '--winhost-sources is a build option'
+    [[ -d "$winhost" ]] || fail 'expected a directory of winhost archives'
+    [[ "$(basename "$output")" == GPUI ]] || fail 'the Windows host requires a GPUI installation directory'
+    python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))' || fail 'winhost needs Python 3.12+'
+    for tool in wineg++ patch ninja; do
+        command -v "$tool" >/dev/null || fail "missing winhost tool $tool"
+    done
+    pkg-config --exists dbus-1 libsystemd xcb || fail 'missing winhost development libraries'
+    python3 -B "$root/tools/lab/winhost/inputs.py" "$winhost"
+    python3 -B "$helpers/wine_kit.py" --parent "$(dirname "$output")"
+fi
 if [[ "$mode" == smoke ]]; then
     exec python3 -B "$helpers/smoke.py" "$output"
 fi
@@ -127,11 +152,34 @@ release="$CARGO_TARGET_DIR/release"
 install -m 755 "$release"/{daw-lab,daw-control,daw-video} "$release"/examples/{engine,ardour_session} "$stage/bin/"
 install -m 755 "$helpers/start.sh" "$stage/start.sh"
 install -m 644 rust-daw/examples/{Etude.wav,Studio.ass,grid.mp4,grid.srt,pattern.lua} "$stage/examples/"
-python3 -B tools/lab/engine/build.py "$stage/host" --tree "$tree"
+engine_options=(--tree "$tree" --installed)
+if [[ -n "$winhost" ]]; then
+    # Keep object files outside the installation. Windows clients and the
+    # worker are checked together before the directory is made visible.
+    engine_options+=(--winhost-sources "$winhost" --winhost-build "$(dirname "$output")/build-winhost"
+                     --winhost-jobs "$jobs")
+fi
+python3 -B tools/lab/engine/build.py "$stage/host" "${engine_options[@]}"
+if [[ -n "$xvfb" ]]; then
+    install -m 755 "$xvfb" "$stage/host/Xvfb"
+fi
+if [[ -n "$winhost" ]]; then
+    "$stage/host/dawlab-windows" --help >/dev/null
+    for part in dawlab-vst2.so dawlab-vst3.so dawlab-wine.exe dawlab-wine.exe.so; do
+        [[ -s "$stage/host/$part" ]] || fail "missing Windows host component $part"
+    done
+fi
+python3 -B "$helpers/engine_runtime.py" "$tree" "$stage/host"
 python3 -B tools/lab/music/kit.py "$stage/host" "$release/libdaw_lab_octet.a"
 python3 -B tools/lab/make_demo.py --bin "$studio/bin" --workspace "$stage/examples/Studio"
 python3 -B "$helpers/fixtures.py" "$studio/bin" "$stage"
 python3 -B "$helpers/smoke.py" "$stage"
+# Cover only the newly staged payload. User copies and exports are mutable.
+(
+    cd "$stage"
+    find bin examples host start.sh -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
+    sha256sum --quiet --strict -c SHA256SUMS
+)
 mv -Tn "$stage" "$output"
 [[ ! -e "$stage" ]] || fail "could not install to $output"
 trap - EXIT

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Bounded two-role Dummy controls for the private Locate proposal at 78570f5."""
+"""Check the running engine against an isolated two-track Stop/Locate and disk failure fixture."""
 import argparse
 import hashlib
 import importlib.util
+import re
 from pathlib import Path
 import resource
 import shutil
@@ -17,9 +18,10 @@ HERE = Path(__file__).resolve().parent
 ORIGINAL = ("pair", "instant", "cancel", "xrun", "halt")
 SAFE = ORIGINAL + ("slow", "slow-abort", "redirect", "serial")
 BURSTS = ("rearm", "seekroll")
+PLAYBACK = ("autoplay", "play")
 FAULTS = ("fail", "fail-only")
-SUITES = {"safe": SAFE, "burst": BURSTS, "fault": FAULTS, "baseline": ("fail-only",),
-          "all": SAFE + BURSTS + FAULTS}
+SUITES = {"safe": SAFE, "burst": BURSTS + PLAYBACK, "fault": FAULTS, "baseline": ("fail-only",),
+          "all": SAFE + BURSTS + PLAYBACK + FAULTS}
 
 
 def fixture(root, work):
@@ -41,7 +43,7 @@ def fixture(root, work):
     atomic<bool> restarted {false}, parked {false};
     bool armed = false;
     samplepos_t restart = -1;""")
-    src = once(src, 'bool const halt = punch', '''bool const burst = punch && (mode == "seekroll" || mode == "rearm");
+    src = once(src, 'bool const halt = punch', '''bool const burst = punch && (mode == "seekroll" || mode == "rearm" || mode == "autoplay" || mode == "play");
     bool const serial = punch && mode == "serial";
     bool const delayed = punch && (mode == "slow" || mode == "slow-abort" || mode == "redirect");
     bool const failed = punch && (mode == "fail" || mode == "fail-only");
@@ -72,9 +74,11 @@ def fixture(root, work):
     src = once(src, 'if (mode == "instant")', '''if (burst) {
             // Explicit API commands in one dispatch window, not GTK gestures.
             check (s.get_record_enabled (), "Expected Enabled after punch-out");
-            s.maybe_enable_record ();
-            check (s.get_record_enabled (), "Rearm request rejected");
-            if (mode == "rearm") s.request_roll ();
+            if (mode == "seekroll" || mode == "rearm") {
+                s.maybe_enable_record ();
+                check (s.get_record_enabled (), "Rearm request rejected");
+            }
+            if (mode == "rearm" || mode == "play") s.request_roll ();
             else s.request_locate (second, true, MustRoll);
         }
         if (mode == "instant")''')
@@ -107,6 +111,28 @@ def fixture(root, work):
              << ' ' << p->restart << ' ' << p->armed << endl;
         if (delayed || failed) check (ProbeDisk::state == ProbeDisk::Done, "No synthetic flush");
     }""")
+    # A rejected track must not occupy a layer. The healthy partner still
+    # owns the first history entry. Verify both together on the next take.
+    # For injected faults Python verifies the exact signal count for both the
+    # legacy failure (1) and the successful recovery (0) after reading the log.
+    src = once(src, 'check (p->pass == !plan.abort', 'check ((failed ? p->pass <= 1 : p->pass == !plan.abort)')
+    src = once(src, 'check (clips.size () == s.undo_depth ()', """if (failed && !p->pass && r == 0) {
+            check (clips.empty () && p->copied[0] == 12503, "Partial channel attached");
+            ofstream ref ("surviving.f32", ios::binary);
+            ref.write (reinterpret_cast<const char*> (p->reference[0][1].data ()), p->copied[0] * sizeof (Sample));
+            check (!!ref, "Writing recovery reference");
+            continue;
+        }
+        bool const prior_failed = !punch && !r && (mode == "fail" || mode == "fail-only");
+        check (clips.size () + prior_failed == s.undo_depth ()""")
+    src = once(src, 'clips.at (depth)', 'clips.at (depth - prior_failed)')
+    src = once(src, 'if (stage) {', """if (stage) {
+        string scenario;
+        ifstream ("scenario.txt") >> scenario;
+        bool const partial = scenario == "fail" || scenario == "fail-only";""")
+    src = once(src, 'check (full[r].size () == count', """unsigned const layers = n - (n && !r && partial);
+                check (full[r].size () == count - (!r && partial)""")
+    src = once(src, 'full[r].lower_bound (n)', 'full[r].lower_bound (layers)')
     header.write_text(src)
     return loc
 
@@ -152,7 +178,25 @@ def check_flush_failure(case, mode, exc):
     return "failed flush still emitted pass/save and committed history, Voice L=0 R=absent"
 
 
-def verify_capture(case, lines, initial, final):
+def verified_fault(case, mode, exc):
+    """The native guard checks for zero errors by default. Accept only the injected pair."""
+    if "stage=0 exit=0 log=" not in str(exc):
+        return None
+    lines = (case / "profile-0/log.txt").read_text().splitlines()
+    errors = [s.split("[ERROR]: ")[-1] for s in lines if "[ERROR]" in s]
+    require(lines.count("PASS 0") == 1 and not any("[FATAL]" in s for s in lines)
+            and len(errors) == 2 and re.fullmatch(r"AudioDiskstream [0-9]+: cannot write to disk", errors[0])
+            and errors[1] == 'AudioDiskstream "recorder:Voice": cannot flush captured data to disk!',
+            f"unexpected fault log {errors}")
+    require(values(lines, f"PROBE {mode} ") == [(5, 0, -1, 0)], "write fault not injected")
+    require(values(lines, "DEST ") == [(12013, 0, 0, 0, 0), (42019, 0, 0, 0, 0)], "stale seek")
+    target = 24557 if mode == "fail" else 25069
+    require(values(lines, "STOP ") == [(12013, target, 25069, 25069, 0, 1, 0, 1),
+                                       (42019, 50211, 50211, 50211, 1, 1, 1, 2)], "false completion")
+    return lines
+
+
+def verify_capture(case, lines, initial, final, recovery):
     # Compare the real clips and files even in a failing transport case.
     clips, hashes = {}, {}
     for line in lines:
@@ -171,7 +215,7 @@ def verify_capture(case, lines, initial, final):
     first = tail.manifest(case / "punch.xml", clips, punch=True)
     require(first == {sid: rows[sid] for (start, _), clip in clips.items() if start == tail.START
                       for sid in clip[2:]}, "first take changed")
-    ids = tail.verify_files(case, rows, hashes)
+    ids = tail.verify_files(case, rows, hashes, recovery=recovery)
     require(rows == tail.manifest(case / "Base/Base.ardour", clips), "save mismatch")
     return clips, hashes, rows, ids
 
@@ -193,9 +237,9 @@ def outcome(mode, lines, lengths, initial, final):
         require((restart, armed) == (target, 0) and dest[0] == (12013, 0, 2 * int(mode == "seekroll"), 0, 0)
                 and stops[0] == (12013, 24557, 24557, target, 1, 1, 0, 1), f"changed collision {probe} {dest} {stops}")
         return "short punch, losses 240/257 and record disabled on restart"
-    target = {"slow-abort": 25069, "redirect": 9091, "seekroll": 9091}.get(mode, 7317)
-    roll = mode == "serial" or collision
-    require((restart, armed) == ((target, 1) if roll else (-1, 0)), f"restart {probe}")
+    target = {"slow-abort": 25069, "redirect": 9091, "seekroll": 9091, "autoplay": 9091}.get(mode, 7317)
+    roll = mode == "serial" or collision or mode in PLAYBACK
+    require((restart, armed) == ((target, int(mode not in PLAYBACK)) if roll else (-1, 0)), f"restart {probe}")
     require(stops[0] == (12013, 24557, 25069, target, 1, 1, 0, 1), f"stop {stops}")
     # A new Stop at the same sample can emit Located again. The native
     # serial checkpoint checks the first arrival before requesting Roll.
@@ -219,13 +263,32 @@ def trial(work, prefix, mode):
     except RuntimeError as exc:
         if mode not in FAULTS:
             raise
-        return check_flush_failure(case, mode, exc)
-    require(mode not in FAULTS, "write failure was not surfaced")
-    clips, hashes, rows, ids = verify_capture(case, lines, initial, final)
+        lines = verified_fault(case, mode, exc)
+        if lines is None:
+            return check_flush_failure(case, mode, exc)
+    else:
+        require(mode not in FAULTS, "write failure was not surfaced")
+    recovery = {}
+    if mode in FAULTS:
+        audio = case / "Base/interchange/Base/audiofiles"
+        for side, frames in (("L", 0), ("R", 12503)):
+            path = audio / f"Voice-1%{side}.wav"
+            require(path.is_file() and not path.is_symlink(), "recovery file missing")
+            data = guard.wave_data(path.read_bytes(), frames)
+            if frames:
+                tail.samples(data, (case / "surviving.f32").read_bytes(), path)
+            recovery[path] = hashlib.sha256(path.read_bytes()).digest()
+    clips, hashes, rows, ids = verify_capture(case, lines, initial, final, recovery)
     guard.run_stage(work, prefix, case, 256, 1)
     require(rows == tail.manifest(case / "reopened.xml", clips) == tail.manifest(case / "Base/Base.ardour", clips),
             "reload mismatch")
-    require(tail.verify_files(case, rows, hashes) == ids, "media replaced on reload")
+    require(tail.verify_files(case, rows, hashes, recovery=recovery) == ids, "media replaced on reload")
+    if mode in FAULTS:
+        expected = tail.durations(25069, initial, final, False)
+        del expected[tail.START, "Voice"]
+        require({k: v[0] for k, v in clips.items()} == expected, "damaged healthy track or next take")
+        print(f"CHECKED {mode} partial write, recovery PCM, history, reload, next take", flush=True)
+        return None
     result = outcome(mode, lines, {k: v[0] for k, v in clips.items()}, initial, final)
     print(f"CHECKED {mode} PCM, history, reload, {len(rows)} WAV", flush=True)
     return result
@@ -249,6 +312,8 @@ def main():
     print("libardour SHA256", hashlib.sha256((work / "libardour.so.3").read_bytes()).hexdigest(), flush=True)
     failures = []
     for mode in SUITES[args.suite]:
+        if args.expect_defects and mode in PLAYBACK:
+            continue  # These controls were not in the original characterization.
         try:
             if mode in ORIGINAL:
                 loc.inspect(work, prefix, mode, 256)

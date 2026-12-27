@@ -23,29 +23,60 @@ bool clip_locked (std::shared_ptr<AudioTrack> const& track, AudioClip const& r, 
         (!preserve_fx && r->has_region_fx ()) || r->time_domain () != Temporal::AudioTime;
 }
 
-Json clip_curve (CurveList const& list) const {
-    Evoral::ControlList local (*list);
-    Json pts = Json::array ();
-    for (auto const* e : local.events ()) pts.push_back ({e->when.samples (), e->value});
-    const char* mode = "linear";
-    switch (list->interpolation ()) {
-        case Evoral::ControlList::Exponential: mode = "gain"; break;
-        case Evoral::ControlList::Curved: mode = "spline"; break;
-        case Evoral::ControlList::Discrete: mode = "step"; break;
-        case Evoral::ControlList::Logarithmic: mode = "log"; break;
-        default: break;
+// A page can contain thousands of regions with identical default fades.
+// Build JSON only once per distinct curve. The key is private to one page,
+// contains all scalar values (no padding) and is never persisted or hashed
+// as an identity. In particular, two different sub-sample knots must not
+// collapse just because they round to the same sample.
+struct ClipCurveSnapshot {
+    struct Point { samplepos_t sample; double value; double knot; };
+    std::vector<Point> points;
+    std::string key;
+    char const* mode = "linear";
+    double upper;
+    bool knots;
+    template<class T> void scalar (T v) {
+        key.append (reinterpret_cast<char const*> (&v), sizeof v);
     }
-    Json result = {{"points", std::move (pts)}, {"mode", mode}, {"upper", list->descriptor ().upper}};
-    // A resized fade can have knots BETWEEN samples. Preserve the
-    // superclock positions for the display worker, including at sample zoom.
-    if (list->interpolation () == Evoral::ControlList::Curved && list->time_domain () == Temporal::AudioTime) {
-        double const ticks = Temporal::timepos_t (samplepos_t (1)).val ();
-        Json knots = Json::array ();
-        for (auto const* e : local.events ()) knots.push_back (e->when.val () / ticks);
-        result["knots"] = std::move (knots);
+
+    explicit ClipCurveSnapshot (CurveList const& list) {
+        auto const ticks = Temporal::timepos_t (samplepos_t (1)).val ();
+        PBD::RWLock::ReaderLock lock (list->lock ());
+        auto const interpolation = list->interpolation ();
+        switch (interpolation) {
+            case Evoral::ControlList::Exponential: mode = "gain"; break;
+            case Evoral::ControlList::Curved: mode = "spline"; break;
+            case Evoral::ControlList::Discrete: mode = "step"; break;
+            case Evoral::ControlList::Logarithmic: mode = "log"; break;
+            default: break;
+        }
+        upper = list->descriptor ().upper;
+        knots = interpolation == Evoral::ControlList::Curved && list->time_domain () == Temporal::AudioTime;
+        points.reserve (list->events ().size ());
+        key.reserve (16 + list->events ().size () * sizeof (Point));
+        scalar (interpolation);
+        scalar (upper);
+        scalar (knots);
+        for (auto const* e : list->events ()) {
+            Point const p {e->when.samples (), e->value, knots ? e->when.val () / double (ticks) : 0.};
+            points.push_back (p);
+            scalar (p.sample);
+            scalar (p.value);
+            if (knots) scalar (p.knot);
+        }
     }
-    return result;
-}
+
+    Json json () const {
+        Json pts = Json::array (), positions = Json::array ();
+        for (auto const& p : points) {
+            pts.push_back ({p.sample, p.value});
+            if (knots) positions.push_back (p.knot);
+        }
+        Json result = {{"points", std::move (pts)}, {"mode", mode}, {"upper", upper}};
+        if (knots) result["knots"] = std::move (positions);
+        return result;
+    }
+};
 
 // Deduplicate the default fades and other repeated curves per page. Never
 // transmit audio files, filenames or AudioRegion XML to the control client.
@@ -82,11 +113,11 @@ Json clip_shapes (Json const& first) const {
     size_t index = 0, bytes = 0;
     auto film = film_route ();
     auto use = [&] (CurveList const& list) {
-        auto c = clip_curve (list);
-        auto key = c.dump ();
-        auto pair = indices.emplace (key, curves.size ());
+        ClipCurveSnapshot snapshot (list);
+        auto pair = indices.try_emplace (std::move (snapshot.key), curves.size ());
         if (pair.second) {
-            bytes += key.size ();
+            auto c = snapshot.json ();
+            bytes += c.dump ().size ();
             curves.push_back (std::move (c));
         }
         return pair.first->second;
@@ -105,9 +136,11 @@ Json clip_shapes (Json const& first) const {
         auto track = std::dynamic_pointer_cast<AudioTrack> (route);
         if (!track || !track->playlist ()) continue;
         auto list = track->playlist ()->region_list ();
+        auto const route_id = track->id ().to_s ();
+        auto const skip = first.get<size_t> ();
         for (auto const& region : *list) {
             auto r = std::dynamic_pointer_cast<AudioRegion> (region);
-            if (!r || index++ < first.get<size_t> ()) continue;
+            if (!r || index++ < skip) continue;
             if (bytes > 1600000 || rows.size () >= 2048) { more = true; break; }
             Json ids = Json::array ();
             auto available = r->source_length (0).samples ();
@@ -121,13 +154,29 @@ Json clip_shapes (Json const& first) const {
                 }
                 available = std::min (available, r->source_length (i).samples ());
             }
-            Json item = {{"track",track->id ().to_s ()},{"start",r->position_sample ()},{"id",r->id ().to_s ()}, {"name",r->name ()}, {"sources", ids},
-                         {"tags",r->tags ()},{"rgroup",r->region_group ()},{"effects",r->n_region_fx ()},{"limit",available}, {"locked",clip_locked (track,r,film,true)},
-                         {"layer",r->layer ()},{"opaque",r->opaque ()},{"position_locked",r->position_locked ()},
-                         {"sync",r->sync_marked () ? Json (r->sync_position ().samples ()) : Json (nullptr)},
-                         {"fade_in",use (r->fade_in ())}, {"fade_out",use (r->fade_out ())},
-                         {"in_on",r->fade_in_active ()}, {"out_on",r->fade_out_active ()},
-                         {"env",use (r->envelope ())}, {"enabled",r->envelope_active ()}};
+            // Construct the final object directly. JSON initializer lists first
+            // build a separate heap-allocated array for every key/value pair.
+            Json item = Json::object ();
+            item["track"] = route_id;
+            item["start"] = r->position_sample ();
+            item["id"] = r->id ().to_s ();
+            item["name"] = r->name ();
+            item["sources"] = std::move (ids);
+            item["tags"] = r->tags ();
+            item["rgroup"] = r->region_group ();
+            item["effects"] = r->n_region_fx ();
+            item["limit"] = available;
+            item["locked"] = clip_locked (track,r,film,true);
+            item["layer"] = r->layer ();
+            item["opaque"] = r->opaque ();
+            item["position_locked"] = r->position_locked ();
+            item["sync"] = r->sync_marked () ? Json (r->sync_position ().samples ()) : Json (nullptr);
+            item["fade_in"] = use (r->fade_in ());
+            item["fade_out"] = use (r->fade_out ());
+            item["in_on"] = r->fade_in_active ();
+            item["out_on"] = r->fade_out_active ();
+            item["env"] = use (r->envelope ());
+            item["enabled"] = r->envelope_active ();
             // AudioRegionView also draws the partner on layer zero. This
             // metadata is for display, not a change to opaque playback.
             if (r->inverse_fade_in ()) item["inverse_in"] = use (r->inverse_fade_in ());
@@ -138,7 +187,15 @@ Json clip_shapes (Json const& first) const {
         if (more) break;
     }
     require (bytes < 3900000,"curve_limit");
-    return {{"lanes",lanes},{"rows",rows},{"rendered",rendered}, {"curves",curves}, {"more",more}, {"show_fades",session.config.get_show_region_fades ()}, {"fades",session.config.get_use_region_fades ()}};
+    Json page = Json::object ();
+    page["lanes"] = std::move (lanes);
+    page["rows"] = std::move (rows);
+    page["rendered"] = std::move (rendered);
+    page["curves"] = std::move (curves);
+    page["more"] = more;
+    page["show_fades"] = session.config.get_show_region_fades ();
+    page["fades"] = session.config.get_use_region_fades ();
+    return page;
 }
 
 // REG-07. Native lists created by RegionFxPlugin::set_default_automation

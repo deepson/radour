@@ -42,6 +42,11 @@ pub(super) struct Editor {
     ramp: usize,
 }
 impl Editor {
+    pub(super) fn selected_ids(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.id.as_str())
+            .chain(self.others.iter().map(String::as_str))
+            .filter(|id| !self.track && !id.is_empty())
+    }
     pub fn selected(&self, id: &str) -> bool {
         !self.track && (self.id == id || self.others.iter().any(|k| k == id))
     }
@@ -227,6 +232,7 @@ pub(super) struct Target {
     len: i64,
     offset: i64,
     gain: f32,
+    marks: crate::ardour::model::CaptureMarks,
     shape: Arc<clips::Shape>,
     scale: Scale,
 }
@@ -816,6 +822,7 @@ impl Live {
             len: r.frames as i64,
             offset: r.offset as i64,
             gain: r.state.gain,
+            marks: s.model.capture_marks(&shape.sources),
             shape,
             scale,
         })
@@ -1277,13 +1284,16 @@ impl Target {
             visible.retain(|(_, idx)| s.model.regions[*idx].id != self.id);
         }
         if self.track == track
-            && let Some(i) = s.model.regions.iter().position(|r| r.id == self.id)
+            && let Some(i) = s.region_index.row(&self.id)
         {
             visible.push((u32::MAX, i))
         }
     }
     pub(super) fn start(&self) -> i64 {
         self.start
+    }
+    pub(super) fn xrun_count(&self) -> usize {
+        self.marks.visible(self.offset, self.len).len()
     }
     pub(super) fn shape(&self) -> Arc<clips::Shape> {
         self.shape.clone()
@@ -1404,6 +1414,31 @@ impl Target {
                                 rect(w, l, 0., 0.5, h, 0xffcb70bd);
                                 rect(w, r - 0.5, 0., 0.5, h, 0xffcb70bd);
                             }
+                        }
+                    }
+                    // Source positions survive trimming, slip, copies and drag previews.
+                    // Paint one warning per physical column, including with raw waves.
+                    let mut last = None;
+                    for at in src.marks.frames(src.offset, src.len, src.start) {
+                        let sx = x(at);
+                        if sx < -4. || sx > width + 4. {
+                            continue;
+                        }
+                        let column = (sx / pixel).round() as i32;
+                        if last == Some(column) {
+                            continue;
+                        }
+                        last = Some(column);
+                        rect(w, sx, HEADER, pixel, h - HEADER, 0xff694fc9);
+                        for i in 0..5 {
+                            rect(
+                                w,
+                                sx - (4 - i) as f32,
+                                HEADER + i as f32,
+                                (9 - 2 * i) as f32,
+                                1.,
+                                0xff8a59ff,
+                            );
                         }
                     }
                     if let Some(mark) = sh.sync
@@ -2737,6 +2772,7 @@ impl Live {
                 offset: 0,
                 gain: 1.,
                 scale,
+                marks: Default::default(),
                 shape: Arc::new(clips::Shape {
                     rgroup: 0,
                     inverse: [None, None],

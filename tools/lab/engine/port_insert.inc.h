@@ -41,6 +41,7 @@ void insert_loop_history (Strip const& r,bool post,std::string id,uint64_t& revi
             auto width=r->amp ()->input_streams ();
             require (!r->is_singleton () && !r->is_foldbackbus () && !r->n_inputs ().n_midi () &&
                      !width.n_midi () && width.n_audio ()>=1 && width.n_audio ()<=2,"invalid_sender");
+            if (xml) settle_removed_io ();
             bool clean=!session.dirty ();
             try {
                 auto pi=std::make_shared<PortInsert> (session,r->pannable (),r->mute_master ());
@@ -137,8 +138,8 @@ void edit_loop (Strip const& r,Json const& a,uint64_t& revision) {
     }
     require (a.contains ("slot") && a["slot"].is_string ());
     auto id=a["slot"].get<std::string> ();
-    auto pi=port_insert (r,id);
     if (a["op"]=="console.port_remove") return insert_loop_history (r,false,id,revision);
+    auto pi=port_insert (r,id);
     require (live,"insert_wiring");
     if (a["op"]=="device.insert_measure") {
         measure_loop (pi);

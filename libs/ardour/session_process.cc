@@ -38,6 +38,7 @@
 #include "ardour/butler.h"
 #include "ardour/debug.h"
 #include "ardour/disk_reader.h"
+#include "ardour/disk_writer.h"
 #include "ardour/graph.h"
 #include "ardour/io_plug.h"
 #include "ardour/port.h"
@@ -383,6 +384,66 @@ take_immediate_event (list<SessionEvent*>& immediate, list<SessionEvent*>& sched
 	return ev;
 }
 
+/* Only a local, uninterrupted audio punch with a
+ * verified finite tail. Never infer the tail from current input latency. */
+samplecnt_t
+Session::punch_tail_frames () const
+{
+	if (_transport_fsm->punch_stop ().xruns != _transport_fsm->punch_xruns () ||
+	    process_function != &Session::process_with_events ||
+	    !config.get_punch_in () || !config.get_punch_out () || record_status () != Enabled ||
+	    get_play_loop () || get_play_range () || _exporting || config.get_external_sync () ||
+	    !_transport_fsm->rolling () || actual_speed () != 1.0 || _count_in_samples ||
+	    _remaining_latency_preroll || _transport_sample < 0) {
+		return -1;
+	}
+
+	samplecnt_t remaining = 0;
+	bool armed = false;
+	auto const rl = routes.reader ();
+	for (auto const& route : *rl) {
+		auto const& writer = route->_disk_writer;
+		if (!writer || !writer->record_enabled ()) {
+			continue;
+		}
+		if (route->data_type () != DataType::AUDIO) {
+			return -1;
+		}
+		auto const left = writer->pending_punch_audio (_transport_sample);
+		if (!left) {
+			continue;
+		}
+		armed = true;
+		if (*left < 0 || *left > nominal_sample_rate () / 10) {
+			return -1; // bound the drain to 100 ms plus block rounding
+		}
+		remaining = std::max (remaining, *left);
+	}
+	if (next_event != events.end () && (*next_event)->action_sample >= _transport_sample &&
+	    (*next_event)->action_sample - _transport_sample < remaining + get_block_size ()) {
+		return -1; // do not roll through an unrelated scheduled action
+	}
+	return armed ? remaining : -1;
+}
+
+void
+Session::finish_punch_stop (bool complete)
+{
+	auto const saved = _transport_fsm->punch_stop ();
+	_transport_fsm->punch_stop () = {};
+	if (!_transport_fsm->rolling ()) {
+		return;
+	}
+	/* Synchronous dispatch calls realtime_stop(), which also clears
+	 * the slot on all other paths (including abort and engine halt). */
+	TFSM_STOP (saved.abort, saved.clear);
+	if (complete && !saved.abort && (_transport_fsm->stopping () || _transport_fsm->stopped ())) {
+		auto& p = _transport_fsm->punch_stop ();
+		p = saved;
+		p.phase = TransportFSM::PunchStop::Stopping;
+	}
+}
+
 /** Process callback used when the auditioner is not active */
 void
 Session::process_with_events (pframes_t nframes)
@@ -401,6 +462,10 @@ Session::process_with_events (pframes_t nframes)
 		auditioner->silence (nframes);
 	}
 
+	using Punch = TransportFSM::PunchStop;
+	auto& punch = _transport_fsm->punch_stop ();
+	bool const waiting_for_tail = punch.phase == Punch::Draining;
+
 	/* handle any pending events */
 
 	while (pending_events.read (&ev, 1) == 1) {
@@ -417,12 +482,45 @@ Session::process_with_events (pframes_t nframes)
 		process_event (ev);
 	}
 
+	/* A queued Abort preempts the tail. A stalled writer or an xrun
+	 * stops now and cancels the follow-up locate. */
+	if ((waiting_for_tail || punch.abort) && punch.phase == Punch::Draining && !non_realtime_work_pending ()) {
+		samplecnt_t const left = punch.abort ? -1 : punch_tail_frames ();
+		if (left <= 0 || left >= punch.left) {
+			finish_punch_stop (left == 0);
+		} else {
+			punch.left = left;
+		}
+	}
+
+	/* Wait for BOTH DeclickDone and ButlerDone. Clear before the
+	 * synchronous FSM call, including the same-position shortcut. */
+	if (punch.phase == Punch::Stopping && _transport_fsm->stopped () &&
+	    !_transport_fsm->waiting_for_butler () && !non_realtime_work_pending ()) {
+		auto const next = punch;
+		punch = {};
+		bool const rearm = _transport_fsm->take_rearm ();
+		if (!next.abort && next.xruns == _transport_fsm->punch_xruns () &&
+		    next.write_errors == capture_write_errors () && !config.get_external_sync () &&
+		    !_exporting && !deletion_in_progress ()) {
+			if (next.disposition == MustRoll && rearm && !get_record_enabled ()) {
+				maybe_enable_record (true);
+			}
+			if (next.target >= 0) {
+				TFSM_LOCATE (next.target, next.disposition, false, next.force);
+				_send_timecode_update = true;
+			} else if (next.disposition == MustRoll) {
+				TFSM_ROLL ();
+			}
+		}
+	}
+
 	/* Playlist edits may arrive much faster than the event queue drains.
 	 * Take them only when we can hand the buffers to the butler. In
 	 * particular, keep edits made during capture until recording ends.
 	 * As with OverwriteAll, snapshot all offsets before waking the butler.
 	 */
-	if (!non_realtime_work_pending () && !actively_recording () && _butler->take_playlist_scan ()) {
+	if (punch.phase != Punch::Draining && !non_realtime_work_pending () && !actively_recording () && _butler->take_playlist_scan ()) {
 		/* Clear before the snapshot, never after it. An edit published
 		 * while scanning can request another pass. */
 		bool overwrite = false;
@@ -953,7 +1051,35 @@ Session::process_event (SessionEvent* ev)
 	   event for a time when the change is complete.
 	*/
 
-	bool const postpone = non_realtime_work_pending () && ev->type != SessionEvent::Locate && ev->type != SessionEvent::AutoLoop;
+	using Punch = TransportFSM::PunchStop;
+	auto& punch = _transport_fsm->punch_stop ();
+	bool const immediate = ev->action_sample == SessionEvent::Immediate;
+	bool const in_tail = punch.phase == Punch::Draining || punch.phase == Punch::Stopping;
+	bool const hold_locate = in_tail && immediate && ev->target_sample >= 0 &&
+	                         (ev->type == SessionEvent::Locate || ev->type == SessionEvent::LocateRoll);
+	bool const hold_roll = in_tail && immediate && ev->type == SessionEvent::StartRoll;
+	bool const stop_in_progress = in_tail && immediate && ev->type == SessionEvent::EndRoll;
+	if (in_tail && immediate && !hold_locate && !hold_roll) {
+		switch (ev->type) {
+		case SessionEvent::LocateRollLocate:
+		case SessionEvent::SetTransportSpeed:
+		case SessionEvent::SetTransportMaster:
+		case SessionEvent::SetLoop:
+		case SessionEvent::SetPlayAudioRange:
+		case SessionEvent::Audition:
+			if (punch.phase == Punch::Draining && !non_realtime_work_pending ()) {
+				finish_punch_stop (false);
+			} else {
+				punch.target = -1;
+				punch.disposition = MustStop;
+			}
+			break;
+		default:
+			break;
+		}
+	}
+	bool const postpone = !stop_in_progress && !hold_locate && !hold_roll && non_realtime_work_pending () &&
+	                      ev->type != SessionEvent::Locate && ev->type != SessionEvent::AutoLoop;
 	if (postpone || ev->type == SessionEvent::RealTimeOperation) {
 		/* Transfer ownership before queuing a postponed event or invoking
 		 * an RT operation whose return can delete it synchronously.
@@ -1007,15 +1133,19 @@ Session::process_event (SessionEvent* ev)
 		break;
 
 	case SessionEvent::Locate:
-		/* args: do not roll after locate, clear state, not for loop, force */
-		DEBUG_TRACE (DEBUG::Transport, string_compose ("sending locate to %1 to tfsm\n", ev->target_sample));
-		TFSM_LOCATE (ev->target_sample, ev->locate_transport_disposition, false, ev->yes_or_no);
-		_send_timecode_update = true;
-		break;
-
 	case SessionEvent::LocateRoll:
-		/* args: roll after locate, clear state if not looping, not for loop, force */
-		TFSM_LOCATE (ev->target_sample, MustRoll, false, ev->yes_or_no);
+		if (hold_locate) {
+			/* Same rule as merge_event(): last explicit destination wins.
+			 * Let normal event cleanup return the original to its pool. */
+			if (!punch.abort) {
+				punch.target = ev->target_sample;
+				punch.disposition = ev->type == SessionEvent::LocateRoll ? MustRoll : ev->locate_transport_disposition;
+				punch.force = ev->yes_or_no;
+			}
+			break;
+		}
+		DEBUG_TRACE (DEBUG::Transport, string_compose ("sending locate to %1 to tfsm\n", ev->target_sample));
+		TFSM_LOCATE (ev->target_sample, ev->type == SessionEvent::LocateRoll ? MustRoll : ev->locate_transport_disposition, false, ev->yes_or_no);
 		_send_timecode_update = true;
 		break;
 
@@ -1045,10 +1175,51 @@ Session::process_event (SessionEvent* ev)
 		break;
 
 	case SessionEvent::StartRoll:
+		if (hold_roll) {
+			if (!punch.abort) {
+				punch.disposition = MustRoll;
+			}
+			break;
+		}
 		TFSM_ROLL ();
 		break;
 
 	case SessionEvent::EndRoll:
+		if (stop_in_progress) {
+			/* A second explicit Stop supersedes a queued restart. */
+			punch.disposition = MustStop;
+		}
+		if (stop_in_progress && punch.phase == Punch::Stopping) {
+			/* Stop already committed. An abort cannot undo that capture,
+			 * but can still cancel a queued destination. */
+			if (ev->yes_or_no) {
+				punch.target = -1;
+				punch.abort = true;
+			}
+			break;
+		}
+		if (stop_in_progress) {
+			punch.clear = punch.clear || ev->second_yes_or_no;
+			if (ev->yes_or_no) {
+				punch.target = -1;
+				punch.abort = true;
+			}
+			break;
+		}
+		if (immediate && !ev->yes_or_no && punch.phase == Punch::AfterPunch) {
+			punch.left = punch_tail_frames ();
+			punch.clear = ev->second_yes_or_no;
+			if (punch.left > 0) {
+				punch.phase = Punch::Draining;
+				break;
+			}
+			if (punch.left == 0) {
+				/* No extra roll. A following Locate still needs to wait
+				 * for this stop to commit before entering the FSM. */
+				finish_punch_stop (true);
+				break;
+			}
+		}
 		TFSM_STOP (ev->yes_or_no, ev->second_yes_or_no);
 		break;
 
@@ -1062,6 +1233,7 @@ Session::process_event (SessionEvent* ev)
 		break;
 
 	case SessionEvent::PunchIn:
+		punch = {};
 		// cerr << "PunchIN at " << transport_sample() << endl;
 		if (config.get_punch_in() && record_status() == Enabled) {
 			enable_record ();
@@ -1073,6 +1245,13 @@ Session::process_event (SessionEvent* ev)
 	case SessionEvent::PunchOut:
 		// cerr << "PunchOUT at " << transport_sample() << endl;
 		if (config.get_punch_out()) {
+			if (actively_recording () && config.get_punch_in ()) {
+				punch = {};
+				punch.phase = Punch::AfterPunch;
+				punch.xruns = _transport_fsm->punch_xruns ();
+				punch.write_errors = capture_write_errors ();
+				_transport_fsm->request_rearm (false);
+			}
 			step_back_from_record ();
 		}
 		remove = false;

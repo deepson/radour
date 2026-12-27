@@ -186,6 +186,7 @@ uint32 PLUGIN_API Vst3PluginProxyImpl::getLatencySamples() {
 
 tresult PLUGIN_API
 Vst3PluginProxyImpl::setupProcessing(Steinberg::Vst::ProcessSetup& setup) {
+    budget_.configure(setup.sampleRate, setup.maxSamplesPerBlock);
     return bridge_.send_audio_processor_message(
         YaAudioProcessor::SetupProcessing{.instance_id = instance_id(),
                                           .setup = setup});
@@ -212,6 +213,26 @@ tresult PLUGIN_API Vst3PluginProxyImpl::setProcessing(TBool state) {
 
 tresult PLUGIN_API
 Vst3PluginProxyImpl::process(Steinberg::Vst::ProcessData& data) {
+    auto bypass = [&] {
+        for (int bus = 0; bus < data.numOutputs; ++bus) {
+            auto& out = data.outputs[bus];
+            out.silenceFlags = 0;
+            for (int ch = 0; ch < out.numChannels; ++ch) {
+                const bool present = bus < data.numInputs && data.inputs[bus].numChannels > ch;
+                auto pass = [&](auto* dest, auto* src) {
+                    if (!dest) return;
+                    if (!src) std::fill_n(dest, data.numSamples, 0);
+                    else if (dest != src) std::copy_n(src, data.numSamples, dest);
+                };
+                if (data.symbolicSampleSize == Steinberg::Vst::kSample64)
+                    pass(out.channelBuffers64[ch], present ? data.inputs[bus].channelBuffers64[ch] : nullptr);
+                else
+                    pass(out.channelBuffers32[ch], present ? data.inputs[bus].channelBuffers32[ch] : nullptr);
+            }
+        }
+        return Steinberg::kResultOk;
+    };
+    if (bridge_.health_.lost() || bridge_.health_.defer()) return bypass();
     // We'll synchronize the scheduling priority of the audio thread on the Wine
     // plugin host with that of the host's audio thread every once in a while
     std::optional<int> new_realtime_priority = std::nullopt;
@@ -246,9 +267,15 @@ Vst3PluginProxyImpl::process(Steinberg::Vst::ProcessData& data) {
 
     // We'll also receive the response into an existing object so we can also
     // avoid heap allocations there
-    bridge_.receive_audio_processor_message_into(
-        MessageReference<YaAudioProcessor::Process>(process_request_),
-        process_response_);
+    try {
+        dawlab::Deadline timeout(budget_.audio_ns(data.processMode == Steinberg::Vst::kOffline));
+        bridge_.receive_audio_processor_message_into(
+            MessageReference<YaAudioProcessor::Process>(process_request_),
+            process_response_);
+    } catch (const std::exception&) {
+        bridge_.health_.fail();
+        return bypass();
+    }
 
     // At this point the shared audio buffers should contain the output audio,
     // so we'll write that back to the host along with any metadata (which in
@@ -441,9 +468,10 @@ tresult PLUGIN_API Vst3PluginProxyImpl::setState(Steinberg::IBStream* state) {
         //       GUI thread. So if the GUI is active, we'll use the mutual
         //       recursion mechanism to allow this resize call to also be
         //       performed from the GUI thread.
-        return bridge_.send_mutually_recursive_message(
-            Vst3PluginProxy::SetState{.instance_id = instance_id(),
-                                      .state = state});
+        Vst3PluginProxy::SetState request{.instance_id = instance_id(), .state = state};
+        const tresult result = bridge_.send_mutually_recursive_message(request);
+        if (result == Steinberg::kResultOk) saved_state_ = request.state.bytes();
+        return result;
     } else {
         bridge_.logger_.log(
             "WARNING: Null pointer passed to "
@@ -467,8 +495,16 @@ tresult PLUGIN_API Vst3PluginProxyImpl::getState(Steinberg::IBStream* state) {
             bridge_.send_mutually_recursive_message(Vst3PluginProxy::GetState{
                 .instance_id = instance_id(), .state = state});
 
-        assert(response.state.write_back(state) == Steinberg::kResultOk);
-
+        if (bridge_.health_.lost() && saved_state_) {
+            int32 written = 0;
+            if (saved_state_->size() > INT32_MAX) return Steinberg::kResultFalse;
+            const auto size = static_cast<int32>(saved_state_->size());
+            return state->write(saved_state_->data(), size, &written) == Steinberg::kResultOk &&
+                   written == size ? Steinberg::kResultOk : Steinberg::kResultFalse;
+        }
+        if (response.result != Steinberg::kResultOk) return response.result;
+        if (response.state.write_back(state) != Steinberg::kResultOk) return Steinberg::kResultFalse;
+        saved_state_ = response.state.bytes();
         return response.result;
     } else {
         bridge_.logger_.log(
@@ -665,6 +701,11 @@ tresult PLUGIN_API Vst3PluginProxyImpl::getParamStringByValue(
     Steinberg::Vst::ParamValue valueNormalized /*in*/,
     Steinberg::Vst::String128 string /*out*/) {
     if (string) {
+        if (bridge_.health_.lost()) {
+            constexpr char16_t message[] = u"VST ERR";
+            std::copy(std::begin(message), std::end(message), string);
+            return Steinberg::kResultOk;
+        }
         const GetParamStringByValueResponse response =
             bridge_.send_message(YaEditController::GetParamStringByValue{
                 .instance_id = instance_id(),

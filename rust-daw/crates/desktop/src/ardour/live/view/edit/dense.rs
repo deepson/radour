@@ -21,6 +21,7 @@ impl Run {
             && target.shape.opaque
             && !target.shape.enabled
             && target.shape.sync.is_none()
+            && target.xrun_count() == 0
             && !target.copy
             && !target.fader
             && px <= 4.01

@@ -23,6 +23,7 @@
 #include "../../common/logging/vst3.h"
 #include "../../common/mutual-recursion.h"
 #include "common.h"
+#include "supervision.h"
 #include "vst3-impls/plugin-factory-proxy.h"
 
 // Forward declarations
@@ -48,6 +49,31 @@ class Vst3PluginProxyImpl;
  */
 class Vst3PluginBridge : PluginBridge<Vst3Sockets<std::jthread>> {
    public:
+    dawlab::ClientHealth health_{config_.group, info_.normalize_wine_prefix().string()};
+
+    // Control traffic has a longer deadline than live DSP. No exceptions may
+    // escape an ABI callback or a proxy destructor after peer loss.
+    template <typename Fn>
+    auto guarded(Fn send) -> decltype(send()) {
+        if (!health_.lost()) {
+            try {
+                dawlab::Deadline timeout(5000000000);
+                return send();
+            } catch (const std::system_error&) {
+                health_.fail();
+            } catch (const std::runtime_error&) {
+                health_.fail();
+            }
+        }
+        // UniversalTResult defaults to kResultFalse. A createInstance reply
+        // is a variant whose first alternative would indicate success.
+        using Response = decltype(send());
+        if constexpr (std::is_constructible_v<Response, UniversalTResult>)
+            return Response(UniversalTResult{});
+        else
+            return Response{};
+    }
+
     /**
      * Initializes the VST3 module by starting and setting up communicating with
      * the Wine plugin host.
@@ -125,8 +151,10 @@ class Vst3PluginBridge : PluginBridge<Vst3Sockets<std::jthread>> {
      */
     template <typename T>
     typename T::Response send_message(const T& object) {
-        return sockets_.host_plugin_control_.send_message(
-            object, std::pair<Vst3Logger&, bool>(logger_, true));
+        return guarded([&] {
+            return sockets_.host_plugin_control_.send_message(
+                object, std::pair<Vst3Logger&, bool>(logger_, true));
+        });
     }
 
     /**
@@ -137,8 +165,10 @@ class Vst3PluginBridge : PluginBridge<Vst3Sockets<std::jthread>> {
      */
     template <typename T>
     typename T::Response send_audio_processor_message(const T& object) {
-        return sockets_.send_audio_processor_message(
-            object, std::pair<Vst3Logger&, bool>(logger_, true));
+        return guarded([&] {
+            return sockets_.send_audio_processor_message(
+                object, std::pair<Vst3Logger&, bool>(logger_, true));
+        });
     }
 
     /**

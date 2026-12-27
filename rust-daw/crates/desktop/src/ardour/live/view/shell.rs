@@ -342,16 +342,7 @@ impl Live {
                     ),
                     INK,
                 ))
-                .child(label(
-                    format!("XRUN  {}    Запись  {}   ", self.xruns, self.recorded),
-                    if self.recorded > 0 {
-                        RED
-                    } else if self.xruns > 0 {
-                        GOLD
-                    } else {
-                        INK
-                    },
-                ))
+                .child(self.xrun_readout(cx, s, false))
             });
         frame.child(menu.when_some(compact_controls, |m, b| m.child(b)))
     }
@@ -497,6 +488,8 @@ impl Live {
                 ("До начала следующей области", "Ctrl+K"),
                 ("Спектральный анализ…", ""),
                 ("Анализ громкости…", ""),
+                ("К предыдущему XRUN", ""),
+                ("К следующему XRUN", ""),
             ],
             3 => &[
                 ("Увеличить высоту", ""),
@@ -1006,7 +999,7 @@ impl Live {
             (7, 31) => self.open_properties(self.menu_at),
             (7, 32 | 33) => self.nudge_target(j == 33, false),
             (7, 34 | 35) => self.nudge_objects(if j == 34 { -1 } else { 1 }),
-            (7, 36..=43) => self.arrange_region(j),
+            (7, 36..=43 | 54 | 55) => self.arrange_region(j),
             (7, 44 | 45) => self.link_regions(j == 44),
             (7, 48..=51) => self.trim_selected(j - 48),
             (7, 12 | 46 | 47) => {
@@ -2284,12 +2277,7 @@ impl Render for Live {
                                 c.mint()
                             })))
                             .child(label(if self.offline { "Нет JACK" } else { "JACK" }, c.sub))
-                            .when(width >= 1090., |b| {
-                                b.child(label(
-                                    format!("XRUN  {}", self.xruns),
-                                    if self.xruns > 0 { c.alert() } else { c.sub },
-                                ))
-                            })
+                            .when(width >= 1090., |b| b.child(self.xrun_readout(cx, s, true)))
                             .when(self.recorded > 0, |b| {
                                 b.child(label(format!("REC  {}", self.recorded), c.alert()))
                             })

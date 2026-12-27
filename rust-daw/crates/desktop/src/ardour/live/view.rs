@@ -97,6 +97,7 @@ mod vertical_summary;
 mod waves;
 mod windows_vst;
 mod workspace;
+mod xrun_review;
 use daw_control::engine::{Slot, Strip};
 use serde_json::{Value, json};
 use std::time::Instant;
@@ -272,6 +273,8 @@ pub(super) fn run(
                         arming: false,
                         record_targets: Vec::new(),
                         stop_after_arm: None,
+                        saving_take: SavingTake::Idle,
+                        play_start: PlayStart::Idle,
                         closing: false,
                         failed: false,
                         status: "Подготовка рабочей копии и графа JACK…".into(),
@@ -379,6 +382,96 @@ pub(super) fn run(
         cx.activate(true)
     })
 }
+// Single local navigation intent while finishing a take. Never buffer Record.
+#[derive(Default)]
+enum SavingTake {
+    #[default]
+    Idle,
+    Waiting,
+    Navigate(i8),
+}
+impl SavingTake {
+    fn defer(&mut self, step: i8) -> bool {
+        if matches!(self, Self::Idle) {
+            return false;
+        }
+        *self = Self::Navigate(step);
+        true
+    }
+    fn cancel(&mut self) -> bool {
+        if !matches!(self, Self::Navigate(_)) {
+            return false;
+        }
+        *self = Self::Waiting;
+        true
+    }
+    fn finish(&mut self, saved: bool) -> Option<i8> {
+        match std::mem::take(self) {
+            Self::Navigate(step) if saved => Some(step),
+            _ => None,
+        }
+    }
+}
+
+// Playback can begin before GPUI receives the seek/play result. In that gap
+// the displayed transport is stale. Retain one stop, never another play or arm.
+#[derive(Default)]
+enum PlayStart {
+    #[default]
+    Idle,
+    Waiting,
+    Stop,
+}
+impl PlayStart {
+    fn active(&self) -> bool {
+        !matches!(self, Self::Idle)
+    }
+    fn request_stop(&mut self) -> bool {
+        if !self.active() {
+            return false;
+        }
+        *self = Self::Stop;
+        true
+    }
+    fn finish(&mut self) -> bool {
+        matches!(std::mem::take(self), Self::Stop)
+    }
+}
+
+#[cfg(test)]
+mod deferred_tests {
+    use super::{PlayStart, SavingTake};
+    #[test]
+    fn stop_during_cue_start_is_consumed_once() {
+        let mut start = PlayStart::Idle;
+        assert!(!start.request_stop());
+        start = PlayStart::Waiting;
+        assert!(!start.finish());
+        start = PlayStart::Waiting;
+        assert!(start.request_stop() && start.request_stop());
+        assert!(start.finish());
+        assert!(!start.active() && !start.finish());
+    }
+
+    #[test]
+    fn one_cue_after_acknowledged_stop_only() {
+        let mut pending = SavingTake::Idle;
+        assert!(!pending.defer(1));
+        pending = SavingTake::Waiting;
+        assert!(pending.defer(1) && pending.defer(-1));
+        assert_eq!(pending.finish(true), Some(-1));
+        assert_eq!(pending.finish(true), None);
+        pending = SavingTake::Waiting;
+        assert!(pending.defer(0));
+        assert!(pending.cancel());
+        assert_eq!(pending.finish(true), None);
+        pending = SavingTake::Waiting;
+        assert!(pending.defer(1));
+        assert_eq!(pending.finish(false), None);
+        assert!(!pending.defer(1));
+    }
+}
+
 struct Live {
     focus: FocusHandle,
     tx: Arc<SyncSender<Action>>,
@@ -402,6 +495,8 @@ struct Live {
     arming: bool,
     record_targets: Vec<String>,
     stop_after_arm: Option<Action>,
+    saving_take: SavingTake,
+    play_start: PlayStart,
     closing: bool,
     failed: bool,
     status: String,
@@ -588,6 +683,20 @@ impl Live {
             self.status = "Идёт запись автоматизации  ·  пробел завершает, Esc отменяет".into();
             return;
         }
+        if let Action::Step(step) = cmd
+            && self.saving_take.defer(step)
+        {
+            self.status = "Перейду к реплике после сохранения дубля · Esc отменяет переход".into();
+            return;
+        }
+        if matches!(cmd, Action::Stop | Action::AbortCapture) && self.saving_take.cancel() {
+            self.status = "Переход отменён · сохраняю дубль".into();
+            return;
+        }
+        if matches!(cmd, Action::Stop | Action::Play(false)) && self.play_start.request_stop() {
+            self.status = "Остановлю воспроизведение сразу после запуска".into();
+            return;
+        }
         if self.arming && matches!(cmd, Action::Stop | Action::AbortCapture) {
             if self.stop_after_arm.is_none() {
                 self.stop_after_arm = Some(cmd);
@@ -693,7 +802,22 @@ impl Live {
             Action::Seek(t) => Some(*t),
             _ => None,
         };
+        let stopping =
+            matches!(cmd, Action::Stop) && self.state.as_ref().is_some_and(|s| s.punch.is_some());
+        let starts = matches!(cmd, Action::Play(true))
+            || matches!(cmd, Action::Cue(_) | Action::Step(_))
+                && self
+                    .state
+                    .as_ref()
+                    .is_some_and(|s| s.snap.session.transport.auto_play);
         if self.tx.try_send(cmd).is_ok() {
+            if starts {
+                self.play_start = PlayStart::Waiting;
+            }
+            if stopping {
+                self.saving_take = SavingTake::Waiting;
+                self.status = "Сохраняю дубль…".into();
+            }
             self.seeking = seek;
             if seek.is_some() {
                 self.play_clock = play_clock::PlayClock::default();
@@ -852,6 +976,7 @@ impl Live {
                 }
                 Err(mpsc::TryRecvError::Empty) => return true,
             };
+            let take_saved = matches!(event, Event::TakeSaved(_));
             match event {
                 Event::Workspace((op, args, reply)) => {
                     if op == "workspace.status" {
@@ -1135,6 +1260,8 @@ impl Live {
                     self.offline = true;
                     self.arming = false;
                     self.stop_after_arm = None;
+                    self.play_start = PlayStart::Idle;
+                    self.saving_take = SavingTake::Idle;
                     self.input = None;
                     self.status = message;
                 }
@@ -1203,14 +1330,14 @@ impl Live {
                             cx.notify();
                         }
                     }
-                    self.recorded = levels.capture_xruns;
+                    self.recorded = levels.transport.capture_xruns;
                     self.input_peak = levels.input_peak_db;
                     let t = levels.transport;
                     self.knobs.trails.update(&t, self.state.as_deref());
                     if let Some(pass) = t.fader_pass() {
                         self.follow_pass(pass);
                     }
-                    let x = levels.xruns;
+                    let x = t.xruns;
                     if self.state.as_ref().is_some_and(|s| s.midi_take.is_some()) {
                         self.midi_preview.append(
                             t.analysis.as_ref().map_or(0, |a| a.pass),
@@ -1284,7 +1411,8 @@ impl Live {
                         panel.accept_preset(&edit);
                     }
                 }
-                Event::Done(msg) => {
+                Event::Done(msg) | Event::TakeSaved(msg) => {
+                    let step = self.saving_take.finish(take_saved);
                     self.finish_queue(&msg);
                     if let Some(line) = self.region_line.as_mut() {
                         line.preview = None;
@@ -1300,6 +1428,17 @@ impl Live {
                     self.ungrouping = None;
                     self.waiting = false;
                     self.arming = false;
+                    if self.play_start.finish()
+                        && !self.closing
+                        && !self.offline
+                        && self
+                            .state
+                            .as_ref()
+                            .is_some_and(|s| s.punch.is_none() && !s.snap.session.transport.stopped)
+                    {
+                        self.send(Action::Stop);
+                        continue;
+                    }
                     if let Some(cmd) = self.stop_after_arm.take()
                         && self.state.as_ref().is_some_and(|s| s.punch.is_some())
                     {
@@ -1309,12 +1448,20 @@ impl Live {
                     if !msg.is_empty() {
                         self.status = msg;
                     }
+                    if let Some(step) = step
+                        && !self.closing
+                        && !self.offline
+                    {
+                        self.send(Action::Step(step));
+                    }
                 }
                 Event::Verified => {
                     cx.quit();
                     return false;
                 }
                 Event::Failed(msg) => {
+                    self.saving_take = SavingTake::Idle;
+                    self.play_start = PlayStart::Idle;
                     self.failed = true;
                     self.state = None;
                     self.status = if msg.contains("missing_vst") {
@@ -1371,7 +1518,7 @@ impl Live {
         }
     }
     fn toggle(&mut self) {
-        if self.arming {
+        if self.arming || self.play_start.active() {
             self.send(Action::Stop);
             return;
         }
@@ -1527,6 +1674,10 @@ impl Live {
                 self.end_shuttle();
                 self.shuttle_to(0.);
             }
+            return;
+        }
+        if k.keystroke.key == "escape" && self.saving_take.cancel() {
+            self.status = "Переход отменён · сохраняю дубль".into();
             return;
         }
         if k.keystroke.key == "escape" && cx.stop_active_drag(w) {

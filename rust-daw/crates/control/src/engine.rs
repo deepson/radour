@@ -157,6 +157,12 @@ pub struct Transport {
     pub auto_play: bool,
     /// Highest audio channel on the master meter in dBFS, None on silence or without a master.
     pub master_peak_db: Option<f32>,
+    // Also carried by take.finish. A short recording can end between two
+    // meter polls and the next take may reset both counters.
+    #[serde(default)]
+    pub xruns: u32,
+    #[serde(default)]
+    pub capture_xruns: u32,
     pub record_enabled: bool,
     pub recording: bool,
 }
@@ -198,9 +204,7 @@ pub struct LiveMeter {
     pub editors: Vec<EditorLevels>,
     #[serde(flatten)]
     pub transport: Transport,
-    pub xruns: u32,
     pub input_peak_db: Option<f32>,
-    pub capture_xruns: u32,
     pub trace: Option<CaptureTrace>,
     #[serde(default)]
     pub trace_channels: Vec<Option<CaptureTrace>>,

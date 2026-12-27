@@ -99,12 +99,17 @@ def manifest(path, clips, punch=False):
     return rows
 
 
-def verify_files(case, rows, hashes):
+def verify_files(case, rows, hashes, *, recovery=None):
     session = case / "Base"
     audio = session / "interchange/Base/audiofiles"
     require(not list(session.rglob("*.pending")) and not list((session / "dead").iterdir()), "unclean stop")
     paths = {audio / row[0] for row in rows.values()}
-    require(len(paths) == len(rows) and paths == set(audio.iterdir()) == set(session.rglob("*.wav")), "WAV inventory")
+    recovery = recovery or {}
+    for path, digest in recovery.items():
+        require(path.parent == audio and path not in paths and not path.is_symlink()
+                and hashlib.sha256(path.read_bytes()).digest() == digest, "changed recovery WAV")
+    require(len(paths) == len(rows) and paths | set(recovery) == set(audio.iterdir()) == set(session.rglob("*.wav")),
+            "WAV inventory")
     require(set(rows) == set(hashes), "unmatched SHA256")
     identities = {}
     for sid, (name, length, *_) in rows.items():
