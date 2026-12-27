@@ -12,12 +12,8 @@ pub(super) fn timing(line: &str) -> Option<(i64, i64)> {
 // SRT has no speaker field. Keep a visible "Name: ..." prefix intact in the
 // dialogue even when we can also offer it to the speaker filter.
 fn speaker<'a>(raw: &'a str, text: &'a str) -> &'a str {
-    if let Some((actor, _)) = raw
-        .trim_start()
-        .strip_prefix("<v ")
-        .and_then(|s| s.split_once('>'))
-    {
-        return actor.trim();
+    if let Some(actor) = markup::voice(raw) {
+        return actor;
     }
     let Some((label, rest)) = text.split_once(':') else {
         return "";

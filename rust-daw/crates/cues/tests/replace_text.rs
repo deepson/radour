@@ -227,3 +227,37 @@ fn edit_last_tied_event_in_a_full_book_with_a_skipped_row_and_an_earlier_tail() 
         format!("{}{tail}", row.replace("тут", "здесь")).as_bytes()
     );
 }
+
+#[test]
+fn quoted_srt_attributes_are_not_part_of_the_editable_text() {
+    for attr in [
+        r#"title="2 > 1""#,
+        "title = 'цифра > знака'",
+        "title='1 < 2 < 3'",
+    ] {
+        let source =
+            format!("00:00:00,000 --> 00:00:00,001\n<font {attr} color=\"red\"><b>Ёж</b></font>");
+        let report = parse(source.as_bytes()).unwrap();
+        assert_eq!(report.cues[0].text, "Ёж");
+        let (raw, _) = replace_text(source.as_bytes(), 0, "Ёж", "Лис").unwrap();
+        assert_eq!(String::from_utf8(raw).unwrap(), source.replace("Ёж", "Лис"));
+    }
+}
+
+#[test]
+fn srt_voice_before_the_first_visible_character_survives_nested_markup() {
+    let source = concat!(
+        "00:00:00,000 --> 00:00:00,001\n",
+        "{\\an8}<i><font color='red'> <V\tД'Артаньян><b>Голос: тут</b></v></font></i>\n\n",
+        "00:00:00,001 --> 00:00:00,002\nЧужая <v Ника>роль</v>",
+    );
+    let report = parse(source.as_bytes()).unwrap();
+    assert_eq!(report.cues[0].actor, "Д'Артаньян");
+    assert_eq!(report.cues[1].actor, "");
+    let (raw, after) = replace_text(source.as_bytes(), 0, "Голос: тут", "Снова здесь").unwrap();
+    assert_eq!(after.cues[0].actor, "Д'Артаньян");
+    assert_eq!(
+        String::from_utf8(raw).unwrap(),
+        source.replace("Голос: тут", "Снова здесь")
+    );
+}
