@@ -5,6 +5,8 @@ mod capture;
 mod overview;
 mod prepared;
 #[cfg(test)]
+mod probe_test;
+#[cfg(test)]
 mod projection_test;
 mod tiles;
 use super::*;
@@ -434,7 +436,8 @@ struct Hover {
     key: (String, usize),
     grid: Grid,
     point: Point<Pixels>,
-    data: Probe,
+    scale: Scale,
+    gain: f32,
 }
 pub(super) struct Pool {
     generation: u64,
@@ -453,7 +456,29 @@ impl Pool {
     pub fn probe(&self) -> Option<Probe> {
         let h = self.hover.as_ref()?;
         let e = self.entries.get(&h.key)?;
-        (e.grid == h.grid && self.tick <= e.last + 1).then_some(h.data)
+        if e.grid != h.grid || self.tick > e.last + 1 {
+            return None;
+        }
+        // Never report a placeholder's amplitudes. Re-read the active column
+        // after a same-grid curve change, even if the pointer didn't move.
+        let columns = e.result.as_ref()?.as_ref().ok()?;
+        h.grid.probe(columns, h.key.1, h.gain, h.scale, h.point.x)
+    }
+    fn refresh_hover(&mut self, id: &str, grid: Grid, scale: Scale, gain: f32, dragging: bool) {
+        if let Some(h) = &mut self.hover
+            && h.key.0 == id
+        {
+            if dragging
+                || h.grid != grid
+                || h.scale.start != scale.start
+                || h.scale.width != scale.width
+                || h.scale.left != scale.left
+            {
+                self.hover = None;
+            } else {
+                h.gain = gain;
+            }
+        }
     }
     pub fn leave(&mut self, point: Point<Pixels>) -> bool {
         if self.hover.as_ref().is_some_and(|h| h.point != point) {
@@ -609,13 +634,14 @@ impl Pool {
         style: Style,
         cx: &Context<Live>,
     ) -> Div {
-        let plot = |g, d, s, p| plot(g, d, s, p, Some(self.tiles.clone()));
         let original = (region.id.clone(), channel);
         let key = if style.copy {
             (format!("copy:{}", region.id), channel)
         } else {
             original.clone()
         };
+        self.refresh_hover(&key.0, grid, style.scale, style.gain, style.dragging);
+        let plot = |g, d, s, p| plot(g, d, s, p, Some(self.tiles.clone()));
         let preview_key = if style.copy && !self.entries.contains_key(&key) {
             &original
         } else {
@@ -751,25 +777,21 @@ impl Pool {
         e.last = self.tick;
         let lane = lane();
         match &e.result {
-            Some(Ok(data)) => {
-                let samples = data.clone();
-                lane.child(plot(grid, data.clone(), style, None))
-                    .cursor_crosshair()
-                    .on_mouse_move(cx.listener(move |v, e: &MouseMoveEvent, _, cx| {
-                        if !e.dragging()
-                            && let Some(data) =
-                                grid.probe(&samples, channel, style.gain, style.scale, e.position.x)
-                        {
-                            v.waves.hover = Some(Hover {
-                                key: key.clone(),
-                                grid,
-                                point: e.position,
-                                data,
-                            });
-                            cx.notify();
-                        }
-                    }))
-            }
+            Some(Ok(data)) => lane
+                .child(plot(grid, data.clone(), style, None))
+                .cursor_crosshair()
+                .on_mouse_move(cx.listener(move |v, e: &MouseMoveEvent, _, cx| {
+                    if !e.dragging() {
+                        v.waves.hover = Some(Hover {
+                            key: key.clone(),
+                            grid,
+                            point: e.position,
+                            scale: style.scale,
+                            gain: style.gain,
+                        });
+                        cx.notify();
+                    }
+                })),
             Some(Err(_)) => lane.child(label("Нет PCM", RED).text_size(px(10.))),
             None => {
                 if let Some((old, data)) = &e.preview {
@@ -1038,6 +1060,7 @@ impl Pool {
             columns.push(e.result.as_ref()?.as_ref().ok()?.clone());
             e.last = self.tick;
         }
+        self.refresh_hover(&r.id, grid, style.scale, style.gain, false);
         self.compact += 1;
         Some(MiniWave {
             tiles: self.tiles.clone(),
@@ -1118,21 +1141,13 @@ impl MiniWave {
     pub(super) fn hover(&self, v: &mut Live, id: &str, b: Bounds<Pixels>, at: Point<Pixels>) {
         let y = f32::from(at.y - b.top()) / f32::from(b.size.height).max(1.);
         let ch = ((y * self.columns.len() as f32) as usize).min(self.columns.len() - 1);
-        let grid = self.grid;
-        if let Some(data) = grid.probe(
-            &self.columns[ch],
-            ch,
-            self.style.gain,
-            self.style.scale,
-            at.x,
-        ) {
-            v.waves.hover = Some(Hover {
-                key: (id.to_owned(), ch),
-                grid,
-                point: at,
-                data,
-            });
-        }
+        v.waves.hover = Some(Hover {
+            key: (id.to_owned(), ch),
+            grid: self.grid,
+            point: at,
+            scale: self.style.scale,
+            gain: self.style.gain,
+        });
     }
 }
 
