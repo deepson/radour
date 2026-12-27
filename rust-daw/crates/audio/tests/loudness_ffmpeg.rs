@@ -5,7 +5,7 @@ use std::f64::consts::TAU;
 use std::io::{BufWriter, Seek, Write};
 use std::process::Command;
 
-fn reference(rate: u32, layout: &str, data: &[f32]) -> Vec<(String, f64)> {
+fn metadata(rate: u32, layout: &str, data: &[f32], graph: &str) -> String {
     let mut file = tempfile::tempfile().unwrap();
     {
         let mut bytes = BufWriter::new(&mut file);
@@ -26,7 +26,7 @@ fn reference(rate: u32, layout: &str, data: &[f32]) -> Vec<(String, f64)> {
             &rate.to_string(),
         ])
         .args(["-channel_layout", layout, "-i", "pipe:0", "-af"])
-        .arg("ebur128=peak=sample+true:metadata=1,ametadata=mode=print:file=-")
+        .arg(format!("{graph},ametadata=mode=print:file=-"))
         .args(["-f", "null", "-"])
         .stdin(file)
         .output()
@@ -36,8 +36,11 @@ fn reference(rate: u32, layout: &str, data: &[f32]) -> Vec<(String, f64)> {
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    String::from_utf8(result.stdout)
-        .unwrap()
+    String::from_utf8(result.stdout).unwrap()
+}
+
+fn reference(rate: u32, layout: &str, data: &[f32]) -> Vec<(String, f64)> {
+    metadata(rate, layout, data, "ebur128=peak=sample+true:metadata=1")
         .lines()
         .filter_map(|line| line.strip_prefix("lavfi.r128.")?.split_once('='))
         .map(|(key, value)| (key.to_owned(), value.parse().unwrap()))
@@ -234,4 +237,80 @@ fn audition_gain_is_checked_on_rendered_samples_with_both_meters() {
     stepped.extend(tone(96000, 0.2));
     let gated = test(tone(192000, 0.0006), stepped, None);
     assert!(gated.residual_lu > 1.0);
+}
+
+#[test]
+#[ignore = "requires FFmpeg with ebur128, asetnsamples, astats and ametadata"]
+fn every_profile_window_and_the_short_final_peak() {
+    use daw_lab_audio::loudness::profile::LoudnessProfile;
+    for rate in [44100, 48000, 96000] {
+        let hop = rate as usize / 10;
+        let full = 60 * hop;
+        let mut data = Vec::with_capacity((full + 17) * 2);
+        for i in 0..full + 17 {
+            let phase = TAU * i as f64 / f64::from(rate);
+            let scale = [0.8, 0.1, 0.004, 0.3, 0.015][(i / hop) % 5];
+            data.push((scale * (991.0 * phase).sin()) as f32);
+            data.push((-0.9 * scale * (2077.0 * phase).cos()) as f32);
+        }
+        data[4 * hop] = -1.05;
+        *data.last_mut().unwrap() = 1.25;
+        let mut meter = LoudnessProfile::new(rate, 2, 900).unwrap();
+        let mut points = Vec::new();
+        for block in data.chunks(257 * 2) {
+            meter
+                .push_interleaved(block, |point| points.push(point))
+                .unwrap();
+        }
+        let total = meter.finish(|point| points.push(point));
+        assert_eq!(total.points, 61);
+        assert_eq!(total.full_scale_samples, 2);
+        assert_eq!(total.peak_frame, Some(900 + full as u64 + 16));
+        assert_eq!(total.peak_channel, Some(1));
+        assert_eq!(points[60].end - points[60].start, 17);
+        assert!(points[60].partial);
+        assert_eq!(points[60].momentary_lufs, None);
+        assert_eq!(points[60].short_term_lufs, None);
+
+        let readings = reference(rate, "stereo", &data[..full * 2]);
+        let mut max_lu = 0.0_f64;
+        for (key, width) in [("M", 4), ("S", 30)] {
+            let expected = readings.iter().filter(|(k, _)| k == key);
+            assert_eq!(expected.clone().count(), 60);
+            for (i, (point, (_, value))) in points.iter().zip(expected).enumerate() {
+                let actual = if key == "M" {
+                    point.momentary_lufs
+                } else {
+                    point.short_term_lufs
+                };
+                if i + 1 < width {
+                    assert_eq!(actual, None);
+                } else {
+                    max_lu = max_lu.max((actual.unwrap() - value).abs());
+                }
+            }
+        }
+
+        // ebur128 reports a running peak. Use astats reset per interval to
+        // get independent sample peaks, preserving the unpadded 17-frame tail.
+        let graph = format!(
+            "asetnsamples=n={hop}:p=0,astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=Peak_level"
+        );
+        let peaks = metadata(rate, "stereo", &data, &graph);
+        let peaks: Vec<f64> = peaks
+            .lines()
+            .filter_map(|line| line.strip_prefix("lavfi.astats.Overall.Peak_level="))
+            .map(|s| s.parse().unwrap())
+            .collect();
+        assert_eq!(peaks.len(), points.len());
+        let max_db = points
+            .iter()
+            .zip(peaks)
+            .map(|(p, peak)| (p.sample_peak_dbfs.unwrap() - peak).abs())
+            .fold(0.0_f64, f64::max);
+        println!(
+            "Profile at {rate} Hz, 57 M + 31 S windows and 61 peaks. Max error {max_lu:.8} LU, {max_db:.8} dB"
+        );
+        assert!(max_lu <= 0.002 && max_db <= 0.000002);
+    }
 }
