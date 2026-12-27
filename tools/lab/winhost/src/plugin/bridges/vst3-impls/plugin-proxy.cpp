@@ -249,8 +249,6 @@ Vst3PluginProxyImpl::process(Steinberg::Vst::ProcessData& data) {
     // audio buffers, so they're not stored within the request object itself.
     assert(process_buffers_);
     process_request_.instance_id = instance_id();
-    process_request_.data.repopulate(data, *process_buffers_);
-    process_request_.new_realtime_priority = new_realtime_priority;
 
     // HACK: This is a bit ugly. This `YaProcessData::Response` object actually
     //       contains pointers to the corresponding `YaProcessData` fields in
@@ -264,7 +262,11 @@ Vst3PluginProxyImpl::process(Steinberg::Vst::ProcessData& data) {
     //
     //       `YaProcessData::Response::serialize()` should make this a lot
     //       clearer.
-    process_response_.output_data = process_request_.data.create_response();
+    auto prepare = [&] {
+        process_request_.data.repopulate(data, *process_buffers_);
+        process_request_.new_realtime_priority = new_realtime_priority;
+        process_response_.output_data = process_request_.data.create_response();
+    };
 
     // We'll also receive the response into an existing object so we can also
     // avoid heap allocations there
@@ -273,9 +275,17 @@ Vst3PluginProxyImpl::process(Steinberg::Vst::ProcessData& data) {
         const auto flags = data.processContext ? data.processContext->state : 0;
         dawlab::AudioDeadline timeout({budget_, data.processMode == Steinberg::Vst::kOffline,
                                        bool(flags & Context::kPlaying), bool(flags & Context::kRecording)});
-        bridge_.receive_audio_processor_message_into(
+        auto result = bridge_.receive_audio_processor_message_into(
             MessageReference<YaAudioProcessor::Process>(process_request_),
-            process_response_);
+            process_response_, prepare);
+        if (result != dawlab::ProcessResult::complete) {
+            if (result == dawlab::ProcessResult::broken || !budget_.live ||
+                data.processMode == Steinberg::Vst::kOffline)
+                bridge_.health_.fail();
+            else if (result == dawlab::ProcessResult::pending)
+                bridge_.health_.late(budget_.audio_ns());
+            return bypass();
+        }
         timeout.received();
     } catch (const std::exception&) {
         bridge_.health_.fail();

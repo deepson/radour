@@ -107,6 +107,51 @@ int main() {
         assert(dawlab::read_ack(a.native_handle())==(scenario==0));
         assert(!dawlab::read_ack(a.native_handle()));
     }
+    // VST3 true timeouts may leave one unread, short response. Discard
+    // precisely that frame, never a partial frame or the next reply.
+    for (int scenario=0; scenario<7; ++scenario) {
+        using Result=dawlab::ProcessResult;
+        Socket a(ctx), b(ctx);
+        asio::local::connect_pair(a,b);
+        const int fd=a.native_handle();
+        dawlab::ProcessGate gate;
+        assert(gate.ready(fd,true)==Result::complete);
+        bool late=false;
+        {
+            dawlab::Deadline timeout(1000000);
+            assert(!dawlab::receive(a,v,&late) && late);
+        }
+        gate.sent(Result::pending);
+        assert(gate.ready(fd,true)==Result::pending);
+        std::array<unsigned char,192> bytes{};
+        dawlab::Header head{dawlab::magic,12};
+        if (scenario==2) head[0]^=1;
+        if (scenario==3) head[1]=0;
+        if (scenario==4) head[1]=dawlab::initial+1;
+        std::memcpy(bytes.data(),&head,sizeof(head));
+        if (scenario==5) asio::write(b,asio::buffer(bytes,17));
+        else if (scenario==6) b.close();
+        else asio::write(b,asio::buffer(bytes));
+        if (scenario<=1) {
+            std::vector<uint8_t> next(13,123);
+            dawlab::send(b,next,next.size());
+            assert(gate.ready(fd,scenario==0)==Result::complete);
+            assert(gate.ready(fd,true)==Result::complete);
+            dawlab::Deadline timeout(5000000);
+            assert(dawlab::receive(a,v,&late)==next.size() && v==next && !late);
+        } else {
+            assert(gate.ready(fd,true)==Result::broken);
+            assert(gate.ready(fd,false)==Result::broken);
+        }
+    }
+    {
+        dawlab::ProcessGate gate;
+        Socket a(ctx), b(ctx);
+        asio::local::connect_pair(a,b);
+        gate.sent(dawlab::ProcessResult::pending);
+        std::this_thread::sleep_for(std::chrono::milliseconds(52));
+        assert(gate.ready(a.native_handle(),true)==dawlab::ProcessResult::broken);
+    }
     {
         dawlab::ClientHealth a("mix","prefix"), b("mix","prefix"), c("mix","other");
         dawlab::ClientHealth d("other","prefix"), e(std::nullopt,"prefix");

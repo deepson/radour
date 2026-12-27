@@ -614,6 +614,24 @@ class AdHocSocketHandler {
     }
 
    protected:
+#ifndef __WINE__
+    // A process request uses its dedicated primary socket or bypasses.
+    // Never open a secondary socket from the DSP or reuse outstanding SHM.
+    template <typename F>
+    dawlab::ProcessResult exchange_process(F&& fn) {
+        std::unique_lock lock(write_mutex_, std::try_to_lock);
+        if (!lock.owns_lock()) return dawlab::ProcessResult::busy;
+        const auto ready = audio_gate_.ready(socket_.native_handle(), true);
+        if (ready != dawlab::ProcessResult::complete) return ready;
+        sent_first_event_ = true;
+        try {
+            return audio_gate_.sent(fn(socket_));
+        } catch (const std::exception&) {
+            return audio_gate_.sent(dawlab::ProcessResult::broken);
+        }
+    }
+#endif
+
     /**
      * Serialize and send an event over a socket. This is used for both the host
      * -> plugin 'dispatch' events and the plugin -> host 'audioMaster' host
@@ -644,6 +662,10 @@ class AdHocSocketHandler {
         //      we might be able to do some optimizations there.
         std::unique_lock lock(write_mutex_, std::try_to_lock);
         if (lock.owns_lock()) {
+#ifndef __WINE__
+            if (audio_gate_.ready(socket_.native_handle(), false) != dawlab::ProcessResult::complete)
+                throw std::system_error(std::make_error_code(std::errc::connection_aborted));
+#endif
             // This was used to always block when sending the first message,
             // because the other side may not be listening for additional
             // connections yet
@@ -887,6 +909,9 @@ class AdHocSocketHandler {
      * events will be sent over a new socket instead.
      */
     std::mutex write_mutex_;
+#ifndef __WINE__
+    dawlab::ProcessGate audio_gate_; // accessed with write_mutex_ held
+#endif
 
     /**
      * Indicates whether or not the remove has processed an event we sent from
@@ -937,6 +962,29 @@ class TypedMessageHandler : public AdHocSocketHandler<Thread> {
                         asio::local::stream_protocol::endpoint endpoint,
                         bool listen)
         : AdHocSocketHandler<Thread>(io_context, endpoint, listen) {}
+
+#ifndef __WINE__
+    template <typename T, typename Prepare>
+    dawlab::ProcessResult process_into(const T& object, typename T::Response& response,
+                                      LoggerImpl& logger, SerializationBufferBase& buffer,
+                                      Prepare&& prepare) {
+        return this->exchange_process([&](auto& socket) {
+            prepare();
+            const bool log = logger.log_request(true, object);
+            write_object(socket, Request(object), buffer);
+            bool late = false;
+            const auto size = dawlab::receive(socket, buffer, &late);
+            if (late) return dawlab::ProcessResult::pending;
+            if (!size) return dawlab::ProcessResult::broken;
+            auto [_, success] =
+                bitsery::quickDeserialization<InputAdapter<SerializationBufferBase>>(
+                    {buffer.begin(), size}, response);
+            if (!success) return dawlab::ProcessResult::broken;
+            if (log) logger.log_response(false, response);
+            return dawlab::ProcessResult::complete;
+        });
+    }
+#endif
 
     /**
      * Serialize and send an event over a socket and return the appropriate

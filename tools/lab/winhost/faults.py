@@ -208,7 +208,7 @@ def position(source):
     return xruns, frames
 
 
-def record(session, fault, grouped, source):
+def record(session, fault, grouped, source, resume=False):
     native = bool(fault and fault[0] == "ACE")
     field = "native_audio" if native else "windows_audio"
     if fault:
@@ -237,13 +237,22 @@ def record(session, fault, grouped, source):
     mid_xruns, mid_frame = position(source)
     if fault:
         inject(hosts[module], sig)
+        if resume:
+            assert sig == signal.SIGSTOP and not grouped and module == MODULES[1]
+            time.sleep(.025)
+            inject(hosts[module], signal.SIGCONT)
+            time.sleep(.14)
+            recovered = p.call("transport.status")[field]
+            assert recovered["failed"] == 0 and recovered["skipped"] > counts["skipped"], recovered
     time.sleep(.45)
     end = p.call("transport.status")
     assert end["recording"] and end["sample"] > middle["sample"] + 12000
     if fault:
         after = end[field]
-        assert after["failed"] == (2 if grouped else 1), after
+        assert after["failed"] == (0 if resume else 2 if grouped else 1), after
         assert after["skipped"] > counts["skipped"] and after["late"] >= counts["late"], after
+        if resume:
+            assert recovered["skipped"] == after["skipped"], (recovered, after)
         print("PASS visible during recording", after, flush=True)
     result = p.call("take.finish")
     last_xruns, last_frame = position(source)
@@ -266,8 +275,11 @@ def record(session, fault, grouped, source):
     elif fault:
         displays = [s["controls"][0]["display"] for s in slots(p)]
         failed = [d == "VST ERR" for d in displays]
-        assert failed == [grouped or m == module for m in MODULES], displays
+        assert failed == [not resume and (grouped or m == module) for m in MODULES], displays
         print("PASS failed slots visible", failed, flush=True)
+        if resume:
+            set_gain(p, 1, .625)
+            set_gain(p, 1, LEVELS[1])
     if fault and not grouped and not native:
         neighbor = 1-MODULES.index(module)
         assert Path("/proc", str(hosts[MODULES[neighbor]]), "maps").exists()
@@ -318,6 +330,8 @@ def exercise(directory, mode):
         raise RuntimeError("private fixture only")
     quantum = os.environ["TEST_QUANTUM"]
     assert int(quantum) in (64, 128, 256, 512, 1024)
+    if mode == "v3-late":
+        assert int(quantum) <= 512, "25 ms test pulse needs a sufficiently short quantum"
     print("Private JACK quantum", quantum, flush=True)
     if mode == "dry":
         session = duplicate(Path("/examples/Studio/Studio.ardour"))
@@ -345,6 +359,11 @@ def exercise(directory, mode):
         try:
             if mode == "dry":
                 record(session, None, False, source)
+                return
+            if mode == "v3-late":
+                saved = record(session, (MODULES[1], signal.SIGSTOP), False, source, resume=True)
+                assert render(saved) == reference, "late VST3 changed the recovered mix"
+                print("PASS VST3 resumed during capture, controls, dry WAV and exact render", flush=True)
                 return
             if mode == "native":
                 for sig in (signal.SIGKILL, signal.SIGSTOP):

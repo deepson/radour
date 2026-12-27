@@ -177,13 +177,12 @@ class Vst3PluginBridge : PluginBridge<Vst3Sockets<std::jthread>> {
      * similar to the `send_audio_processor_message()` above, but this lets us
      * avoid allocations in response objects that contain heap data.
      */
-    template <typename T>
-    typename T::Response& receive_audio_processor_message_into(
+    template <typename T, typename Prepare>
+    dawlab::ProcessResult receive_audio_processor_message_into(
         const T& object,
-        typename T::Response& response_object) {
+        typename T::Response& response_object, Prepare&& prepare) {
         return sockets_.receive_audio_processor_message_into(
-            object, response_object,
-            std::pair<Vst3Logger&, bool>(logger_, true));
+            object, response_object, logger_, std::forward<Prepare>(prepare));
     }
 
     /**

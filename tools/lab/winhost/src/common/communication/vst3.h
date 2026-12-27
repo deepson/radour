@@ -216,22 +216,19 @@ class Vst3Sockets final : public Sockets {
                           audio_processor_buffer());
     }
 
-    /**
-     * Alternative to `send_audio_processor_message()` for use with
-     * `MessageReference<T>`, where we also want deserialize into an existing
-     * object to prevent allocations. Used during audio processing.
-     *
-     * TODO: Think of a better name for this
-     */
-    template <typename T>
-    typename T::Response& receive_audio_processor_message_into(
+#ifndef __WINE__
+    // Per-instance DSP. The prepare callback must acquire the right to
+    // reuse the old SHM before populating it with a new block.
+    template <typename T, typename Prepare>
+    dawlab::ProcessResult receive_audio_processor_message_into(
         const MessageReference<T>& request_ref,
         typename T::Response& response_ref,
-        std::optional<std::pair<Vst3Logger&, bool>> logging) {
+        Vst3Logger& logger, Prepare&& prepare) {
         return audio_processor_sockets_.at(request_ref.get().instance_id)
-            .receive_into(request_ref, response_ref, logging,
-                          audio_processor_buffer());
+            .process_into(request_ref, response_ref, logger,
+                          audio_processor_buffer(), std::forward<Prepare>(prepare));
     }
+#endif
 
     /**
      * For sending messages from the host to the plugin. After we have a better
