@@ -10,9 +10,10 @@
 
 ## Проверки из корня Git
 
-После сборки Waf используйте отдельный выходной каталог. Два режима `--check-*` компилируют и запускают разные тесты, каждый отдельным вызовом.
+После сборки Waf используйте отдельный выходной каталог. Проверьте пути заголовков хоста до сборки. Остальные режимы `--check-*` компилируют и запускают тесты отдельными вызовами.
 
 ```sh
+python3 -B tools/lab/engine/build.py local/check-host --check-headers
 python3 -B tools/lab/engine/build.py local/check-host
 python3 -B tools/lab/engine/build.py local/check-host --check-read-mask
 python3 -B tools/lab/engine/build.py local/check-host --check-vst3-display

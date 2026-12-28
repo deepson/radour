@@ -139,6 +139,8 @@ for tool in ardour9-lua dawlab9-new_session; do
     [[ -x "$studio/bin/$tool" ]] || fail "missing $studio/bin/$tool"
 done
 
+python3 -B tools/lab/engine/build.py "$output/host" --tree "$tree" --installed --check-headers
+
 # A single feature graph avoids rebuilding the audio, core and desktop
 # libraries just for the two installed example clients.
 cargo build --locked --manifest-path rust-daw/Cargo.toml --release --workspace \
