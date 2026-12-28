@@ -22,10 +22,10 @@ impl Dial {
     }
     fn title(self) -> &'static str {
         match self {
-            Self::Volume => "Монитор",
-            Self::Dim => "Тише",
-            Self::Boost => "Усиление соло",
-            Self::Background => "SiP Обр.",
+            Self::Volume => crate::tr("Монитор"),
+            Self::Dim => crate::tr("Тише"),
+            Self::Boost => crate::tr("Усиление соло"),
+            Self::Background => crate::tr("SiP Обр."),
         }
     }
     fn range(self, room: &ControlRoom) -> (f64, f64) {
@@ -74,9 +74,10 @@ fn gain(db: f64, range: (f64, f64)) -> f64 {
 }
 fn caption(value: f64) -> String {
     if value <= 0. {
-        "−∞ дБ".into()
+        crate::tr("−∞ дБ").into()
     } else {
-        format!("{:.1} дБ", 20. * value.log10()).replace('.', ",")
+        crate::i18n::message("{:.1} дБ", &[format_args!("{:.1}", 20. * value.log10())])
+            .replace('.', ",")
     }
 }
 impl Knob {
@@ -291,9 +292,15 @@ impl Live {
         let statuses = stack()
             .gap(px(2.))
             .flex_1()
-            .child(lamp("Солирование", playing_solo && room.listen == "sip"))
-            .child(lamp("Изолировано", isolated))
-            .child(lamp("Прослушивание", playing_solo && room.listen != "sip"));
+            .child(lamp(
+                crate::tr("Солирование"),
+                playing_solo && room.listen == "sip",
+            ))
+            .child(lamp(crate::tr("Изолировано"), isolated))
+            .child(lamp(
+                crate::tr("Прослушивание"),
+                playing_solo && room.listen != "sip",
+            ));
         let mut controls = stack()
             .flex_none()
             .w_full()
@@ -311,9 +318,14 @@ impl Live {
                     .pt(px(if compact { 1. } else { 14. }))
                     .child(div().w(px(20.)))
                     .children(
-                        ["Молча", "Тише", "Соло", "Инв."]
-                            .into_iter()
-                            .map(|n| label(n, INK).text_size(px(10.)).text_center().flex_1()),
+                        [
+                            crate::tr("Молча"),
+                            crate::tr("Тише"),
+                            crate::tr("Соло"),
+                            crate::tr("Инв."),
+                        ]
+                        .into_iter()
+                        .map(|n| label(n, INK).text_size(px(10.)).text_center().flex_1()),
                     ),
             );
         for (i, ch) in room.channels.iter().enumerate() {
@@ -330,10 +342,10 @@ impl Live {
             .child(
                 pack()
                     .pt(px(6.))
-                    .child(toggle("mono", 0, room.mono, "Моно").h(px(25.)))
-                    .child(toggle("dim", 0, room.dim, "Тише").h(px(25.))),
+                    .child(toggle("mono", 0, room.mono, crate::tr("Моно")).h(px(25.)))
+                    .child(toggle("dim", 0, room.dim, crate::tr("Тише")).h(px(25.))),
             )
-            .child(pack().child(toggle("cut", 0, room.cut, "Молча").h(px(30.))));
+            .child(pack().child(toggle("cut", 0, room.cut, crate::tr("Молча")).h(px(30.))));
         let mut dock = stack()
             .w(px(186.))
             .h_full()
@@ -371,7 +383,11 @@ impl Live {
                 .collect::<Vec<_>>()
                 .join(" / ");
             dock = dock
-                .child(label("Выход", INK).text_size(px(10.5)).text_center())
+                .child(
+                    label(crate::tr("Выход"), INK)
+                        .text_size(px(10.5))
+                        .text_center(),
+                )
                 .child(self.port_button(
                     cx,
                     &master.id,

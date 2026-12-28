@@ -4,7 +4,8 @@ use super::*;
 
 pub(super) fn scan(file: &Path) -> DawResult<Arc<[String]>> {
     let mut names = vec![];
-    for child in std::fs::read_dir(file.parent().ok_or("Нет папки сессии")?)? {
+    for child in std::fs::read_dir(file.parent().ok_or(crate::tr("Нет папки сессии"))?)?
+    {
         let child = child?;
         let path = child.path();
         if path.extension().is_some_and(|s| s == "ardour")
@@ -27,16 +28,20 @@ impl State {
     }
     pub fn check_name(&self, name: &str) -> Result<(), &'static str> {
         if !valid(name) {
-            return Err("Укажите имя до 80 символов без расширения и разделителей пути");
+            return Err(crate::tr(
+                "Укажите имя до 80 символов без расширения и разделителей пути",
+            ));
         }
         if self.versions.iter().any(|other| other == name) {
-            return Err("Снимок уже существует");
+            return Err(crate::tr("Снимок уже существует"));
         }
         if !self.snap.session.transport.stopped
             || self.snap.session.transport.adjusting
             || self.punch.is_some()
         {
-            return Err("Сначала завершите воспроизведение, запись и правки");
+            return Err(crate::tr(
+                "Сначала завершите воспроизведение, запись и правки",
+            ));
         }
         Ok(())
     }
@@ -63,7 +68,7 @@ impl Desk {
             .iter()
             .any(|op| op == "session.branch")
         {
-            return Err("Обновите движок для сохранения снимков".into());
+            return Err(crate::tr("Обновите движок для сохранения снимков").into());
         }
         let target = self
             .state
@@ -83,11 +88,14 @@ impl Desk {
         }
         self.state.versions = scan(&target)?;
         Ok(if activate {
-            format!("Рабочий снимок · {name}")
+            crate::i18n::message("Рабочий снимок · {name}", &[format_args!("{name}")])
         } else {
-            format!(
+            crate::i18n::message(
                 "Снимок сохранён · {name}   ·   Продолжаем в {}",
-                self.state.active_version()
+                &[
+                    format_args!("{name}"),
+                    format_args!("{}", self.state.active_version()),
+                ],
             )
         })
     }

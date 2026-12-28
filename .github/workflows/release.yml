@@ -42,6 +42,9 @@ jobs:
         run: |
           version=$(cat VERSION)
           test "v$version" = "$GITHUB_REF_NAME"
+          # The GitHub release page has no repository-relative language links.
+          sed "s|]($version.ru.md)|]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/release/$version.ru.md)|g" \
+            "docs/release/$version.md" > "$RUNNER_TEMP/notes.md"
           gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease \
-            --title "Radour $version" --notes-file "docs/release/$version.md" \
+            --title "Radour $version" --notes-file "$RUNNER_TEMP/notes.md" \
             "dist/radour-$version-source.tar.gz" "dist/radour-$version-source.tar.gz.sha256"

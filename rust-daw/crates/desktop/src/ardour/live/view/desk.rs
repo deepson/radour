@@ -100,19 +100,27 @@ impl<const CLOCK: bool> Desk<CLOCK> {
         let once = a.is_some_and(|a| a.range_play);
         let mut strip = pack().flex_1().h_full().min_w_0();
         for (index, (icon, caption, on)) in [
-            (Icon::Panic, "Остановить зависшие MIDI-ноты", false),
-            (Icon::Metronome, "Метроном", a.is_some_and(|a| a.click)),
-            (Icon::Start, "В начало сессии", false),
-            (Icon::End, "В конец сессии", false),
-            (Icon::Loop, "Петля", looping),
-            (Icon::PlayRange, "Воспроизвести выделение", once),
+            (
+                Icon::Panic,
+                crate::tr("Остановить зависшие MIDI-ноты"),
+                false,
+            ),
+            (
+                Icon::Metronome,
+                crate::tr("Метроном"),
+                a.is_some_and(|a| a.click),
+            ),
+            (Icon::Start, crate::tr("В начало сессии"), false),
+            (Icon::End, crate::tr("В конец сессии"), false),
+            (Icon::Loop, crate::tr("Петля"), looping),
+            (Icon::PlayRange, crate::tr("Воспроизвести выделение"), once),
             (
                 Icon::Play,
-                "Воспроизведение",
+                crate::tr("Воспроизведение"),
                 t.rolling && !looping && !once,
             ),
-            (Icon::Stop, "Стоп", t.stopped),
-            (Icon::Record, "Запись", s.punch.is_some()),
+            (Icon::Stop, crate::tr("Стоп"), t.stopped),
+            (Icon::Record, crate::tr("Запись"), s.punch.is_some()),
         ]
         .into_iter()
         .enumerate()
@@ -249,9 +257,11 @@ impl<const CLOCK: bool> Desk<CLOCK> {
             for row in 0..3 {
                 let mut line = pack().h(px(21.));
                 for col in 0..2 {
-                    let entry = CLOCKS.get(row + col * 3).copied();
+                    let entry = CLOCKS
+                        .get(row + col * 3)
+                        .map(|&(id, name)| (id, crate::tr(name)));
                     let copy = copy.clone();
-                    let caption = entry.map_or("Копировать", |e| e.1);
+                    let caption = entry.map_or(crate::tr("Копировать"), |e| e.1);
                     line = line.child(
                         label(
                             caption,

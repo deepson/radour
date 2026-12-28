@@ -187,7 +187,7 @@ impl Sweep {
             v.send(Action::Seek(t));
         } else {
             v.status =
-                "Автоматизация   ·   Ctrl+C / Ctrl+X / Ctrl+V   ·   ↕ уровень   ·   Shift+↔ по точке — сдвиг группы".into();
+                crate::tr("Автоматизация   ·   Ctrl+C / Ctrl+X / Ctrl+V   ·   ↕ уровень   ·   Shift+↔ по точке — сдвиг группы").into();
         }
     }
 }
@@ -258,7 +258,7 @@ impl Live {
         }
         if self.selected != target.route || !self.shown_lanes(&target.route).contains(&target.key) {
             self.edit.curve = None;
-            self.status = "Полоса автоматизации скрыта".into();
+            self.status = crate::tr("Полоса автоматизации скрыта").into();
             return true;
         }
         let t = at
@@ -267,7 +267,7 @@ impl Live {
         if let Some(cmd) = target.edit(mode, t, 0.) {
             self.send(cmd);
         } else {
-            self.status = "Выберите участок автоматизации инструментом R".into();
+            self.status = crate::tr("Выберите участок автоматизации инструментом R").into();
         }
         true
     }

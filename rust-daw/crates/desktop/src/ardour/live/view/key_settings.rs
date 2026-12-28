@@ -12,40 +12,40 @@ const PAGE: usize = 10;
 // Display text only. Never resolve a scale by the UI translation.
 fn caption(name: &str) -> &str {
     match name {
-        "Major" => "Мажор",
-        "Minor" => "Минор",
-        "Dorian" => "Дорийский",
-        "Harmonic Minor" => "Гармонический минор",
-        "Blues Scale" => "Блюзовая гамма",
-        "Melodic Minor Ascending" => "Мелодический минор ↑",
-        "Phrygian" => "Фригийский",
-        "Lydian" => "Лидийский",
-        "Mixolydian" => "Миксолидийский",
-        "Locrian" => "Локрийский",
-        "Pentatonic Major" => "Мажорная пентатоника",
-        "Pentatonic Minor" => "Минорная пентатоника",
-        "Chromatic" => "Хроматическая",
-        "Neapolitan Minor" => "Неаполитанский минор",
-        "Neapolitan Major" => "Неаполитанский мажор",
-        "Oriental" => "Восточная",
-        "Double Harmonic" => "Дважды гармонический",
-        "Enigmatic" => "Загадочная",
-        "Hirajoshi" => "Хирадзёси",
-        "Hungarian Minor" => "Венгерский минор",
-        "Hungarian Major" => "Венгерский мажор",
-        "Kumoi" => "Кумои",
-        "Iwato" => "Ивато",
-        "Hindu" => "Индийская",
-        "Spanish 8 Tone" => "Испанская восьмитоновая",
-        "Pelog" => "Пелог",
-        "Hungarian Gypsy" => "Венгерская цыганская",
-        "Overtone" => "Обертоны",
-        "Leading Whole Tone" => "Целотонная с вводным тоном",
-        "Arabian" => "Арабская",
-        "Balinese" => "Балийская",
-        "Mohammedan" => "Магометанская",
-        "Javanese" => "Яванская",
-        "Persian" => "Персидская",
+        "Major" => crate::tr("Мажор"),
+        "Minor" => crate::tr("Минор"),
+        "Dorian" => crate::tr("Дорийский"),
+        "Harmonic Minor" => crate::tr("Гармонический минор"),
+        "Blues Scale" => crate::tr("Блюзовая гамма"),
+        "Melodic Minor Ascending" => crate::tr("Мелодический минор ↑"),
+        "Phrygian" => crate::tr("Фригийский"),
+        "Lydian" => crate::tr("Лидийский"),
+        "Mixolydian" => crate::tr("Миксолидийский"),
+        "Locrian" => crate::tr("Локрийский"),
+        "Pentatonic Major" => crate::tr("Мажорная пентатоника"),
+        "Pentatonic Minor" => crate::tr("Минорная пентатоника"),
+        "Chromatic" => crate::tr("Хроматическая"),
+        "Neapolitan Minor" => crate::tr("Неаполитанский минор"),
+        "Neapolitan Major" => crate::tr("Неаполитанский мажор"),
+        "Oriental" => crate::tr("Восточная"),
+        "Double Harmonic" => crate::tr("Дважды гармонический"),
+        "Enigmatic" => crate::tr("Загадочная"),
+        "Hirajoshi" => crate::tr("Хирадзёси"),
+        "Hungarian Minor" => crate::tr("Венгерский минор"),
+        "Hungarian Major" => crate::tr("Венгерский мажор"),
+        "Kumoi" => crate::tr("Кумои"),
+        "Iwato" => crate::tr("Ивато"),
+        "Hindu" => crate::tr("Индийская"),
+        "Spanish 8 Tone" => crate::tr("Испанская восьмитоновая"),
+        "Pelog" => crate::tr("Пелог"),
+        "Hungarian Gypsy" => crate::tr("Венгерская цыганская"),
+        "Overtone" => crate::tr("Обертоны"),
+        "Leading Whole Tone" => crate::tr("Целотонная с вводным тоном"),
+        "Arabian" => crate::tr("Арабская"),
+        "Balinese" => crate::tr("Балийская"),
+        "Mohammedan" => crate::tr("Магометанская"),
+        "Javanese" => crate::tr("Яванская"),
+        "Persian" => crate::tr("Персидская"),
         _ => name,
     }
 }
@@ -238,7 +238,7 @@ impl Editor {
             .join("  ");
         stack()
             .child(
-                label("Двенадцатитоновый строй", INK)
+                label(crate::tr("Двенадцатитоновый строй"), INK)
                     .text_size(px(12.))
                     .font_weight(FontWeight::BOLD)
                     .h(px(22.)),
@@ -260,15 +260,28 @@ impl Editor {
                                     .h(px(20.)),
                             )
                             .child(
-                                tool(cx, "apply-session-key", "Применить гамму", dirty, change)
-                                    .w_full()
-                                    .h(px(23.)),
+                                tool(
+                                    cx,
+                                    "apply-session-key",
+                                    crate::tr("Применить гамму"),
+                                    dirty,
+                                    change,
+                                )
+                                .w_full()
+                                .h(px(23.)),
                             ),
                     )
                     .child(
                         stack().w(px(width - 372.)).gap(px(2.)).child(modes).child(
                             label(
-                                format!("{}–{} из {}", start + 1, (start + PAGE).min(count), count),
+                                crate::i18n::message(
+                                    "{}–{} из {}",
+                                    &[
+                                        format_args!("{}", start + 1),
+                                        format_args!("{}", (start + PAGE).min(count)),
+                                        format_args!("{}", count),
+                                    ],
+                                ),
                                 MUTED,
                             )
                             .text_size(px(10.)),
@@ -277,9 +290,12 @@ impl Editor {
             )
             .child(label(signature, INK).h(px(20.)).text_size(px(12.)))
             .child(
-                label("← →  тоника     ↑ ↓  лад     Enter  применить", MUTED)
-                    .text_size(px(11.))
-                    .truncate(),
+                label(
+                    crate::tr("← →  тоника     ↑ ↓  лад     Enter  применить"),
+                    MUTED,
+                )
+                .text_size(px(11.))
+                .truncate(),
             )
     }
 }

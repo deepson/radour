@@ -32,6 +32,10 @@ The [0.2 release notes](docs/release/0.2.md) cover completed changes and limitat
 - IO and PIN. Connection types are now distinct. The interface offers external port hints and lets you select or replace Octet. Expand testing of live reconnection, pin restoration, and external detectors.
 - HOST. Windows VST plugins can run in separate processes, and export has safeguards for host failures. Before enabling process grouping by default, compare stability and overhead on target systems. Repeat measurements on real hardware after a separate hardware acceptance test.
 
+## 0.4.1 · Interface language
+
+[GPUI language selection](docs/release/0.4.1.md) supports 21 languages and a system setting. OPS-03 is partially complete. Remaining work includes native-speaker review, narrow controls, Thai line breaks, mixed-script paths and input method editors. Test key bindings, search, numeric formats and names in reopened projects.
+
 ## 0.4 release candidate
 
 [0.4 changes and limitations](docs/release/0.4.md). Tests from earlier releases retain their original parameters and build numbers.

@@ -159,12 +159,14 @@ impl Panel {
     pub(super) fn render(&self, v: &Live, cx: &Context<Live>, f: &Floating) -> Div {
         let number = self.number();
         let info = number.map_or_else(
-            || "Введите положительный шаг".to_owned(),
+            || crate::tr("Введите положительный шаг").to_owned(),
             |n| {
-                format!(
+                crate::i18n::message(
                     "{} сэмп.   ·   {:.3} мс",
-                    n,
-                    1000. * f64::from(n) / self.axis.rate as f64
+                    &[
+                        format_args!("{}", n),
+                        format_args!("{:.3}", 1000. * f64::from(n) / self.axis.rate as f64),
+                    ],
                 )
                 .replace('.', ",")
             },
@@ -175,7 +177,7 @@ impl Panel {
                 btn(
                     cx,
                     ("nudge-unit", i),
-                    name,
+                    crate::tr(name),
                     self.unit == unit,
                     move |v, _, _| {
                         if let Some(p) = v.nudge_edit() {
@@ -189,10 +191,10 @@ impl Panel {
         }
         let mut presets = row().h(px(24.)).gap(px(2.));
         for (i, (name, n)) in [
-            ("1 сэмп.", 1),
-            ("10 мс", (self.axis.rate / 100) as u32),
-            ("5 с", self.axis.rate as u32 * 5),
-            ("Задержка", self.latency),
+            (crate::tr("1 сэмп."), 1),
+            (crate::tr("10 мс"), (self.axis.rate / 100) as u32),
+            (crate::tr("5 с"), self.axis.rate as u32 * 5),
+            (crate::tr("Задержка"), self.latency),
         ]
         .into_iter()
         .enumerate()
@@ -236,7 +238,7 @@ impl Panel {
                 v.floating = None;
                 cx.notify();
             }))
-            .child(label("Шаг сдвига    ·    Alt+N", INK).h(px(20.)))
+            .child(label(crate::tr("Шаг сдвига    ·    Alt+N"), INK).h(px(20.)))
             .child(units)
             .child(
                 label(text, if number.is_some() { GREEN } else { RED })
@@ -265,16 +267,20 @@ impl Panel {
                     .justify_end()
                     .h(px(25.))
                     .child(
-                        btn(cx, "cancel-nudge", "Отмена", false, |v, _, _| {
-                            v.floating = None
-                        })
+                        btn(
+                            cx,
+                            "cancel-nudge",
+                            crate::tr("Отмена"),
+                            false,
+                            |v, _, _| v.floating = None,
+                        )
                         .h(px(21.)),
                     )
                     .child(
                         btn(
                             cx,
                             "accept-nudge",
-                            "Применить",
+                            crate::tr("Применить"),
                             false,
                             |v, _, _| v.apply_nudge(),
                         )
@@ -329,10 +335,10 @@ impl Live {
         let value = t.nudge_unit.text(t.nudge_samples(s.model.rate), axis);
         let unit = match t.nudge_unit {
             Unit::Timecode => "",
-            Unit::Frames => " к",
-            Unit::Samples => " сэмп.",
-            Unit::Milliseconds => " мс",
-            Unit::Seconds => " с",
+            Unit::Frames => crate::tr(" к"),
+            Unit::Samples => crate::tr(" сэмп."),
+            Unit::Milliseconds => crate::tr(" мс"),
+            Unit::Seconds => crate::tr(" с"),
         };
         let mut clock = label(format!("{value}{unit}"), GREEN)
             .text_size(px(11.))

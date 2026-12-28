@@ -128,7 +128,7 @@ impl Editor {
         let mut cache = Cache::default();
         let render = cache.render(&pcm, &p.pcm, p.rate, &p.edit);
         let mut status =
-            "Пробел — запуск и пауза    ·    Протяни по волне для выделения".to_string();
+            crate::tr("Пробел — запуск и пауза    ·    Протяни по волне для выделения").to_string();
         let device = if backend == "silent" {
             None
         } else {
@@ -136,7 +136,7 @@ impl Editor {
                 Ok(d) => Some(d),
                 Err(e) => {
                     eprintln!("Audio: {e}");
-                    status = format!("Нет звука · {e}");
+                    status = crate::i18n::message("Нет звука · {e}", &[format_args!("{e}")]);
                     backend = "silent".into();
                     None
                 }
@@ -274,7 +274,7 @@ impl Editor {
                 self.range = Some(Cue {
                     start: a.min(b),
                     end: a.max(b),
-                    text: "Выделение".into(),
+                    text: crate::tr("Выделение").into(),
                 });
                 self.t.seek(a.min(b));
                 self.update_loop()
@@ -297,13 +297,13 @@ impl Editor {
         // An external edit can arrive while a local fader is being previewed.
         if matches!(self.gesture, Some(Gesture::Fader { .. })) {
             self.gesture = None;
-            self.status = "Перетаскивание отменено · проект изменился".into();
+            self.status = crate::tr("Перетаскивание отменено · проект изменился").into();
         }
         self.revision += 1;
         self.t.set_gain(self.p.edit.output_db);
         self.pending = self.tx.send((self.revision, self.p.edit.clone())).is_ok();
         if !self.pending {
-            self.status = "Рабочий поток остановился".into()
+            self.status = crate::tr("Рабочий поток остановился").into()
         }
     }
     fn process(&mut self, w: &mut Window) {
@@ -375,7 +375,7 @@ impl Editor {
             return;
         }
         if self.pending && wav {
-            self.status = "Дождись пересчёта звука".into();
+            self.status = crate::tr("Дождись пересчёта звука").into();
             return;
         }
         let p = self.p.clone();
@@ -388,15 +388,21 @@ impl Editor {
         let path = self.out.join(&name);
         let (tx, rx) = mpsc::channel();
         self.file_rx = Some(rx);
-        self.status = "Запись файла…".into();
+        self.status = crate::tr("Запись файла…").into();
         std::thread::spawn(move || {
             let msg = if wav {
-                media::write(&path, &audio, p.rate, p.edit.output_db)
-                    .map(|n| format!("{name} · клиппинг {n} отсч."))
+                media::write(&path, &audio, p.rate, p.edit.output_db).map(|n| {
+                    crate::i18n::message(
+                        "{name} · клиппинг {n} отсч.",
+                        &[format_args!("{name}"), format_args!("{n}")],
+                    )
+                })
             } else {
                 media::save(&path, &p).map(|_| name)
             };
-            let _ = tx.send(msg.unwrap_or_else(|e| format!("Ошибка записи · {e}")));
+            let _ = tx.send(msg.unwrap_or_else(|e| {
+                crate::i18n::message("Ошибка записи · {e}", &[format_args!("{e}")])
+            }));
         });
     }
     fn act(&mut self, a: Action) {
@@ -437,7 +443,7 @@ impl Editor {
             }
             Level(n) => {
                 if e.spans.len() >= 10000 {
-                    self.status = "Достигнут предел правок".into();
+                    self.status = crate::tr("Достигнут предел правок").into();
                     return;
                 }
                 let c = self.range.as_ref().unwrap_or(&self.p.cues[self.selected]);
@@ -603,7 +609,7 @@ impl Editor {
         let search = if searching {
             format!("/   {}│", self.query)
         } else if self.query.is_empty() {
-            "/   Поиск регионов".into()
+            crate::tr("/   Поиск регионов").into()
         } else {
             format!("/   {}    × Esc", self.query)
         };
@@ -630,7 +636,7 @@ impl Editor {
                                 if gain == 0 {
                                     String::new()
                                 } else {
-                                    format!("{gain:+} дБ")
+                                    crate::i18n::message("{gain:+} дБ", &[format_args!("{gain:+}")])
                                 },
                                 AMBER,
                                 12.,
@@ -683,7 +689,7 @@ impl Editor {
                 row()
                     .p_3()
                     .justify_between()
-                    .child(label("Регионы", TEXT, 19.).font_weight(FontWeight::SEMIBOLD))
+                    .child(label(crate::tr("Регионы"), TEXT, 19.).font_weight(FontWeight::SEMIBOLD))
                     .child(label(format!("{:02}", n), MINT, 15.)),
             )
             .child(
@@ -696,7 +702,7 @@ impl Editor {
             )
             .child(list)
             .child(
-                label("↑ ↓   Переход       /   Поиск", FAINT, 12.)
+                label(crate::tr("↑ ↓   Переход       /   Поиск"), FAINT, 12.)
                     .px_2()
                     .py_2(),
             )
@@ -844,22 +850,22 @@ impl Editor {
         let e = &self.p.edit;
         let db = e.local_db(self.target(), self.param);
         let param = if self.param == Param::Gain {
-            "Уровень"
+            crate::tr("Уровень")
         } else {
-            "Насыщение"
+            crate::tr("Насыщение")
         };
         let header = row()
             .justify_between()
-            .child(label("Вставки аудио", TEXT, 15.).font_weight(FontWeight::SEMIBOLD))
+            .child(label(crate::tr("Вставки аудио"), TEXT, 15.).font_weight(FontWeight::SEMIBOLD))
             .child(
                 row()
                     .child(label(
                         if self.pending {
-                            "Расчёт…"
+                            crate::tr("Расчёт…")
                         } else if self.render.hit {
-                            "Из кэша"
+                            crate::tr("Из кэша")
                         } else {
-                            "В памяти"
+                            crate::tr("В памяти")
                         },
                         FAINT,
                         12.,
@@ -867,7 +873,11 @@ impl Editor {
                     .child(button(
                         cx,
                         "bypass",
-                        if e.bypass { "В обход" } else { "A/B" },
+                        if e.bypass {
+                            crate::tr("В обход")
+                        } else {
+                            "A/B"
+                        },
                         e.bypass,
                         Bypass,
                     ))
@@ -875,9 +885,9 @@ impl Editor {
                         cx,
                         "fold",
                         if self.collapsed {
-                            "Развернуть"
+                            crate::tr("Развернуть")
                         } else {
-                            "Свернуть"
+                            crate::tr("Свернуть")
                         },
                         false,
                         Collapse,
@@ -887,9 +897,13 @@ impl Editor {
         let names = if let Some(t) = &self.editing {
             row()
                 .child(
-                    label(format!("Новое имя   {t}│"), MINT, 15.)
-                        .truncate()
-                        .flex_1(),
+                    label(
+                        crate::i18n::message("Новое имя   {t}│", &[format_args!("{t}")]),
+                        MINT,
+                        15.,
+                    )
+                    .truncate()
+                    .flex_1(),
                 )
                 .child(label("Enter   /   Esc", FAINT, 13.))
         } else {
@@ -917,7 +931,7 @@ impl Editor {
                     .flex_1()
                     .overflow_hidden(),
                 )
-                .child(button(cx, "rename", "Имя  F2", false, Rename))
+                .child(button(cx, "rename", crate::tr("Имя  F2"), false, Rename))
         };
         let level = row()
             .gap(px(3.))
@@ -928,22 +942,30 @@ impl Editor {
                     .child(label(param, if mode == 0 { AMBER } else { LILAC }, 14.))
                     .child(button(cx, "minus", "−", false, Level(-1)))
                     .child(
-                        label(format!("{db:+} дБ"), TEXT, 15.)
-                            .w(px(57.))
-                            .text_center(),
+                        label(
+                            crate::i18n::message("{db:+} дБ", &[format_args!("{db:+}")]),
+                            TEXT,
+                            15.,
+                        )
+                        .w(px(57.))
+                        .text_center(),
                     )
                     .child(button(cx, "plus", "+", false, Level(1)))
-                    .child(button(cx, "lift", "+3 дБ", false, Level(3))),
+                    .child(button(cx, "lift", crate::tr("+3 дБ"), false, Level(3))),
             )
             .child(
                 row()
                     .gap(px(3.))
-                    .child(label("Выход", FAINT, 13.))
+                    .child(label(crate::tr("Выход"), FAINT, 13.))
                     .child(button(cx, "outminus", "−", false, Fader(-1)))
                     .child(
-                        label(format!("{:+} дБ", self.level(2)), TEXT, 14.)
-                            .w(px(52.))
-                            .text_center(),
+                        label(
+                            crate::i18n::message("{:+} дБ", &[format_args!("{:+}", self.level(2))]),
+                            TEXT,
+                            14.,
+                        )
+                        .w(px(52.))
+                        .text_center(),
                     )
                     .child(button(cx, "outplus", "+", false, Fader(1))),
             );

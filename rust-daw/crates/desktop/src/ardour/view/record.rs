@@ -42,7 +42,10 @@ impl Editor {
                     at,
                 })
             }
-            Err(e) => self.status = format!("Вход не запущен   ·   {e}"),
+            Err(e) => {
+                self.status =
+                    crate::i18n::message("Вход не запущен   ·   {e}", &[format_args!("{e}")])
+            }
         }
     }
 
@@ -62,13 +65,16 @@ impl Editor {
                 stream, path, at, ..
             } = task
             else {
-                self.status = "Подготовка отменена. Вход не включался".into();
+                self.status = crate::tr("Подготовка отменена. Вход не включался").into();
                 return;
             };
             self.seek(at);
             self.last_copy = Some(path.clone());
             let bwf = self.input.as_ref().is_some_and(Input::bwf);
-            self.status = format!("Проверяю WAV дубля   ·   {}", path.display());
+            self.status = crate::i18n::message(
+                "Проверяю WAV дубля   ·   {}",
+                &[format_args!("{}", path.display())],
+            );
             self.importing = Some(job(move || {
                 let result = stream.finish_take().and_then(|(raw, trim)| {
                     eprintln!("Вход {raw}   ·   пропуск {trim}   ·   начало {at}");
@@ -79,14 +85,20 @@ impl Editor {
                         .map(Box::new)
                         .map(Imported::Session)
                 });
-                result.map_err(|e| format!("{e}   ·   файл входа {}", path.display()).into())
+                result.map_err(|e| {
+                    crate::i18n::message(
+                        "{e}   ·   файл входа {}",
+                        &[format_args!("{e}"), format_args!("{}", path.display())],
+                    )
+                    .into()
+                })
             }));
             return;
         }
         match &self.input {
             Some(Input::File(path)) => {
                 let path = path.clone();
-                self.status = "Добавляю WAV на новую дорожку в рабочей копии…".into();
+                self.status = crate::tr("Добавляю WAV на новую дорожку в рабочей копии…").into();
                 self.importing = Some(job(move || {
                     take::append(s, at, &path, &output, &take::host()?)
                         .map(Box::new)
@@ -105,7 +117,9 @@ impl Editor {
                     mix: job(move || {
                         let pcm = audio.mix(&s, solo)?;
                         let at = usize::try_from(at)?;
-                        let data = pcm.get(at..).ok_or("После курсора нет фонограммы")?;
+                        let data = pcm
+                            .get(at..)
+                            .ok_or(crate::tr("После курсора нет фонограммы"))?;
                         let peaks = data[..data.len().min(180 * s.rate as usize)]
                             .chunks(peak_step(s.rate))
                             .map(|block| block.iter().fold(0f32, |peak, x| peak.max(x.abs())))
@@ -131,7 +145,9 @@ impl Editor {
                 let at = *at;
                 let result = match mix.try_recv() {
                     Ok(v) => v,
-                    Err(TryRecvError::Disconnected) => Err("Подготовка фонограммы прервана".into()),
+                    Err(TryRecvError::Disconnected) => {
+                        Err(crate::tr("Подготовка фонограммы прервана").into())
+                    }
                     Err(TryRecvError::Empty) => {
                         w.request_animation_frame();
                         return;
@@ -140,7 +156,12 @@ impl Editor {
                 self.recording = None;
                 match result {
                     Ok(prepared) => self.open_input(at, Some(prepared)),
-                    Err(e) => self.status = format!("Фонограмма не готова   ·   {e}"),
+                    Err(e) => {
+                        self.status = crate::i18n::message(
+                            "Фонограмма не готова   ·   {e}",
+                            &[format_args!("{e}")],
+                        )
+                    }
                 }
             }
             Some(Recording::Active { stream, at, .. }) => {
@@ -156,11 +177,15 @@ impl Editor {
         if let Some(result) = finished(&mut self.importing) {
             match result {
                 Err(e) => {
-                    self.status = format!("Дубль не добавлен   ·   {e}");
+                    self.status =
+                        crate::i18n::message("Дубль не добавлен   ·   {e}", &[format_args!("{e}")]);
                     eprintln!("{}", self.status);
                 }
                 Ok(Imported::Wav(path)) => {
-                    self.status = format!("WAV с меткой времени   ·   {}", path.display());
+                    self.status = crate::i18n::message(
+                        "WAV с меткой времени   ·   {}",
+                        &[format_args!("{}", path.display())],
+                    );
                     eprintln!("{}", self.status);
                     self.last_copy = Some(path);
                 }
@@ -176,7 +201,10 @@ impl Editor {
                     self.fit();
                     self.select(added.index);
                     let path = self.session.file.clone();
-                    self.status = format!("Открыта копия с новым дублем   ·   {}", path.display());
+                    self.status = crate::i18n::message(
+                        "Открыта копия с новым дублем   ·   {}",
+                        &[format_args!("{}", path.display())],
+                    );
                     eprintln!("{}", self.status);
                     self.last_copy = Some(path);
                 }

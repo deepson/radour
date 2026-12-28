@@ -119,7 +119,7 @@ impl State {
         index: Option<&FrameIndex<'_>>,
     ) -> Result<Location<'a>, &'static str> {
         if n.rate != self.snap.session.rate && !matches!(n.target, Target::Text {}) {
-            return Err("Частота сессии изменилась");
+            return Err(crate::tr("Частота сессии изменилась"));
         }
         self.target_location_with(&n.target, index)
     }
@@ -141,12 +141,17 @@ impl State {
             Target::Take { mark } => self
                 .take_position(mark)
                 .map(|(r, span)| Location::Take(r, span))
-                .ok_or("Дубль отсутствует, заменён или отмеченный фрагмент обрезан"),
+                .ok_or(crate::tr(
+                    "Дубль отсутствует, заменён или отмеченный фрагмент обрезан",
+                )),
             Target::Cue { mark } => {
-                let sheet = self.cues.as_ref().ok_or("В сессии нет субтитров")?;
-                let (index, changed) = sheet
-                    .marked(mark)
-                    .ok_or("Реплика скрыта фильтром или изменился документ субтитров")?;
+                let sheet = self
+                    .cues
+                    .as_ref()
+                    .ok_or(crate::tr("В сессии нет субтитров"))?;
+                let (index, changed) = sheet.marked(mark).ok_or(crate::tr(
+                    "Реплика скрыта фильтром или изменился документ субтитров",
+                ))?;
                 Ok(Location::Cue {
                     sheet,
                     index,
@@ -159,20 +164,22 @@ impl State {
                     |index| index.locate(mark, self.snap.session.rate),
                 )
                 .map(|pos| Location::Frame(mark, pos))
-                .ok_or("Кадр отсутствует, повторяется или исходник изменён"),
+                .ok_or(crate::tr(
+                    "Кадр отсутствует, повторяется или исходник изменён",
+                )),
             Target::Audio { start, end, track } => {
                 let session = &self.snap.session;
                 if u64::try_from(session.end)
                     .ok()
                     .is_none_or(|limit| *end > limit)
                 {
-                    return Err("Диапазон выходит за границы сессии");
+                    return Err(crate::tr("Диапазон выходит за границы сессии"));
                 }
                 if track
                     .as_ref()
                     .is_some_and(|id| !session.tracks.iter().any(|t| t.audio && &t.id == id))
                 {
-                    return Err("Исходная аудиодорожка недоступна");
+                    return Err(crate::tr("Исходная аудиодорожка недоступна"));
                 }
                 Ok(Location::Audio {
                     start: *start,
@@ -192,10 +199,12 @@ impl State {
             .notes()
             .iter()
             .find(|n| n.id == id)
-            .ok_or("Замечание не найдено")?;
+            .ok_or(crate::tr("Замечание не найдено"))?;
         Ok(transfer::copy(
             n,
-            self.film.as_deref().ok_or("Нет связанного монтажа")?,
+            self.film
+                .as_deref()
+                .ok_or(crate::tr("Нет связанного монтажа"))?,
             self.snap.session.rate,
         )?)
     }
@@ -214,7 +223,9 @@ impl State {
     pub(super) fn preview_frame_note(&self, packet: &str) -> DawResult<(Note, Position)> {
         self.transferred(
             packet,
-            self.film.as_deref().ok_or("Нет связанного монтажа")?,
+            self.film
+                .as_deref()
+                .ok_or(crate::tr("Нет связанного монтажа"))?,
         )
     }
 
@@ -266,26 +277,28 @@ impl Desk {
             || s.punch.is_some()
             || s.pending_fader.is_some()
         {
-            return Err("Остановите транспорт и завершите редактирование".into());
+            return Err(crate::tr("Остановите транспорт и завершите редактирование").into());
         }
         let doc = s.notes.as_deref().ok_or(UNAVAILABLE)?;
         if change["token"].as_str() != s.note_token().as_deref() {
-            return Err("Сессия изменилась. Сверьте замечания и выделение заново".into());
+            return Err(
+                crate::tr("Сессия изменилась. Сверьте замечания и выделение заново").into(),
+            );
         }
         let (next, before) = if let Some(payload) = change.get("packet") {
             let packet = payload.as_str().ok_or("packet")?;
             let preview = s.preview_frame_note(packet)?;
             if change["frame"] != preview.1.frame {
-                return Err("Подтвердите кадр в текущем монтаже".into());
+                return Err(crate::tr("Подтвердите кадр в текущем монтаже").into());
             }
             // Revalidate the actual media after the confirmation, off the UI thread.
             let (fresh, _) = self
                 .movie
                 .as_mut()
-                .ok_or("Нет связанного монтажа")?
+                .ok_or(crate::tr("Нет связанного монтажа"))?
                 .call(&json!({"op":"conform","edit":"status","rate":snap.session.rate}))?;
             if s.transferred(packet, &fresh)? != preview {
-                return Err("Монтаж изменился. Сверьте кадр заново".into());
+                return Err(crate::tr("Монтаж изменился. Сверьте кадр заново").into());
             }
             (preview.0, "")
         } else if let Some(id) = change["id"].as_str() {
@@ -302,38 +315,41 @@ impl Desk {
                 Target::Take {
                     mark: s
                         .take_mark(id.as_str().ok_or("region")?, Some(range))
-                        .ok_or("Выберите непустой участок внутри одного дубля")?,
+                        .ok_or(crate::tr("Выберите непустой участок внутри одного дубля"))?,
                 }
             } else if let Some(token) = change.get("cue_token") {
-                let c = s.cues.as_ref().ok_or("Нет субтитров")?;
+                let c = s.cues.as_ref().ok_or(crate::tr("Нет субтитров"))?;
                 let index = usize::try_from(change["index"].as_u64().ok_or("index")?)?;
                 let current = c
                     .token(index, &snap.version.instance, snap.session.cue_version)
-                    .ok_or("Сначала выберите встроенную реплику")?;
+                    .ok_or(crate::tr("Сначала выберите встроенную реплику"))?;
                 if token.as_str() != Some(current.as_str()) {
-                    return Err("Реплика или выборка изменилась. Выберите строку заново".into());
+                    return Err(crate::tr(
+                        "Реплика или выборка изменилась. Выберите строку заново",
+                    )
+                    .into());
                 }
                 Target::Cue {
-                    mark: c.mark(index).ok_or("Нет ссылки на реплику")?,
+                    mark: c.mark(index).ok_or(crate::tr("Нет ссылки на реплику"))?,
                 }
             } else if let Some(area) = change.get("area") {
                 let area = serde_json::from_value(area.clone())?;
                 let mark = s
                     .frame_mark(area)
-                    .ok_or("Недоступен исходный кадр или неверна область")?;
+                    .ok_or(crate::tr("Недоступен исходный кадр или неверна область"))?;
                 if change["frame"] != mark.original_frame {
-                    return Err("Позиция изменилась. Выберите кадр заново".into());
+                    return Err(crate::tr("Позиция изменилась. Выберите кадр заново").into());
                 }
                 // Validate the original again off the UI and audio threads.
                 let (fresh, _) = self
                     .movie
                     .as_mut()
-                    .ok_or("Откройте связанный монтаж")?
+                    .ok_or(crate::tr("Откройте связанный монтаж"))?
                     .call(&json!({"op":"conform","edit":"status","rate":snap.session.rate}))?;
                 if FrameMark::at(&fresh, transport.sample, snap.session.rate, area).as_ref()
                     != Some(&mark)
                 {
-                    return Err("Исходник изменился. Проверьте монтаж".into());
+                    return Err(crate::tr("Исходник изменился. Проверьте монтаж").into());
                 }
                 Target::Frame { mark }
             } else {
@@ -374,9 +390,9 @@ impl Desk {
             .as_ref()
             .is_some_and(|d| d.book.notes().contains(&next))
         {
-            return Err("Не удалось подтвердить замечание".into());
+            return Err(crate::tr("Не удалось подтвердить замечание").into());
         }
-        Ok("Замечание сохранено в текущей редакции".to_string())
+        Ok(crate::tr("Замечание сохранено в текущей редакции").to_string())
     }
 }
 #[cfg(test)]

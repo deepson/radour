@@ -61,7 +61,7 @@ impl Live {
             .iter()
             .any(|m| m.kind == kind && m.frame == at)
         {
-            self.status = "В этом месте уже есть такая метка".into();
+            self.status = crate::tr("В этом месте уже есть такая метка").into();
             return;
         }
         let name = if let Some(cue) = cue {

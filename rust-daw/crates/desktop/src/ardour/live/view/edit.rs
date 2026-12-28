@@ -143,7 +143,7 @@ impl Live {
             "draw" => Mode::Draw,
             "cut" => Mode::Cut,
             "stretch" => Mode::Stretch,
-            _ => return Err("Нет такого инструмента".into()),
+            _ => return Err(crate::tr("Нет такого инструмента").into()),
         });
         Ok(())
     }
@@ -630,18 +630,31 @@ impl Drag {
                 } else {
                     dst.place(at, copy, s.shape.fader.as_ref().map(|(_, f)| f.clone()));
                 }
-                self.note = format!(
+                self.note = crate::i18n::message(
                     "{}  {at}   ·   {:+} отсч.",
-                    if copy { "Копия" } else { "Начало" },
-                    at - s.start
+                    &[
+                        format_args!(
+                            "{}",
+                            if copy {
+                                crate::tr("Копия")
+                            } else {
+                                crate::tr("Начало")
+                            }
+                        ),
+                        format_args!("{at}"),
+                        format_args!("{:+}", at - s.start),
+                    ],
                 );
                 json!({"op":if copy{"clip.copy"}else{"clip.move"},"at":at})
             }
             Kind::Stretch(fixed_end) => {
                 let length = if fixed_end { s.end() - t } else { t - s.start };
-                self.note = format!(
+                self.note = crate::i18n::message(
                     "Длительность   {length} отсч.    {:.3}%",
-                    100. * length as f64 / s.len as f64
+                    &[
+                        format_args!("{length}"),
+                        format_args!("{:.3}", 100. * length as f64 / s.len as f64),
+                    ],
                 );
                 if length > 0 {
                     self.command = Some(json!({"length":length}));
@@ -654,7 +667,13 @@ impl Drag {
                 if let Some(sync) = &mut Arc::make_mut(&mut dst.shape).sync {
                     *sync += s.offset - offset;
                 }
-                self.note = format!("Источник   {offset}   ·   {:+} отсч.", offset - s.offset);
+                self.note = crate::i18n::message(
+                    "Источник   {offset}   ·   {:+} отсч.",
+                    &[
+                        format_args!("{offset}"),
+                        format_args!("{:+}", offset - s.offset),
+                    ],
+                );
                 json!({"op":"clip.slip","offset":offset})
             }
             Kind::Trim(left) | Kind::AnchoredTrim(left) => {
@@ -720,24 +739,37 @@ impl Drag {
                 pts.push((b - a, curve.at(right)));
                 Arc::make_mut(&mut sh.env).knots.clear();
                 Arc::make_mut(&mut sh.env).points = pts;
-                self.note = format!("{a} … {b}   ·   {} отсч.", b - a);
+                self.note = crate::i18n::message(
+                    "{a} … {b}   ·   {} отсч.",
+                    &[
+                        format_args!("{a}"),
+                        format_args!("{b}"),
+                        format_args!("{}", b - a),
+                    ],
+                );
                 json!({"op":if preserve{"clip.trim_fade"}else{"clip.trim"},"start":a,"end":b})
             }
             Kind::Fade(input) => {
                 let Some(len) = s.fade_length(input, t) else {
-                    self.note = "Недостаточно места для фейда".into();
+                    self.note = crate::tr("Недостаточно места для фейда").into();
                     return;
                 };
                 let sh = Arc::make_mut(&mut dst.shape);
                 let edge = if input { "in" } else { "out" };
                 fades::project(sh, input, len, PRESETS[edit.preset].0, s.clock, s.rate);
-                self.note = format!(
+                self.note = crate::i18n::message(
                     "{}   ·   {len} отсч.",
-                    if input {
-                        "Фейд входа"
-                    } else {
-                        "Фейд выхода"
-                    }
+                    &[
+                        format_args!(
+                            "{}",
+                            if input {
+                                crate::tr("Фейд входа")
+                            } else {
+                                crate::tr("Фейд выхода")
+                            }
+                        ),
+                        format_args!("{len}"),
+                    ],
                 );
                 json!({"op":"clip.fade","edge":edge,"shape":PRESETS[edit.preset].0,"length":len})
             }
@@ -752,7 +784,10 @@ impl Drag {
                     }
                 }
                 edit.range = (b.abs_diff(first) >= 2).then_some((first.min(b), first.max(b)));
-                self.note = format!("Выделено   ·   {} отсч.", b.abs_diff(first));
+                self.note = crate::i18n::message(
+                    "Выделено   ·   {} отсч.",
+                    &[format_args!("{}", b.abs_diff(first))],
+                );
                 return;
             }
             Kind::Level(start, end) => {
@@ -774,13 +809,17 @@ impl Drag {
                     f64::from(db),
                     if s.fader { s.len } else { curve.len() },
                 ));
-                self.note = format!("Диапазон    {db:+.1} dB");
+                self.note =
+                    crate::i18n::message("Диапазон    {db:+.1} dB", &[format_args!("{db:+.1}")]);
                 json!({"op":"clip.range","start":start,"end":end,"db":db,"ramp_ms":RAMPS[edit.ramp]})
             }
             Kind::Gain => {
                 let db = (f32::from(self.origin.y - self.at.y) * 2.).round() / 10.;
                 dst.gain = (s.gain * 10f32.powf(db / 20.)).clamp(-16., 16.);
-                self.note = format!("Регион   {:+.1} dB", 20. * dst.gain.abs().log10());
+                self.note = crate::i18n::message(
+                    "Регион   {:+.1} dB",
+                    &[format_args!("{:+.1}", 20. * dst.gain.abs().log10())],
+                );
                 json!({"op":"clip.gain","gain":dst.gain})
             }
             Kind::Point(index) => {
@@ -813,10 +852,12 @@ impl Drag {
                         self.stroke.preview(&mut curve.points, end, 64, |pair, at| {
                             fx_lane::eval(pair, at, false, 1.)
                         });
-                        self.note = format!(
+                        self.note = crate::i18n::message(
                             "Карандаш   ·   {} точек    {:+.1} dB",
-                            self.stroke.len(),
-                            20. * g.log10()
+                            &[
+                                format_args!("{}", self.stroke.len()),
+                                format_args!("{:+.1}", 20. * g.log10()),
+                            ],
                         );
                         if finish {
                             let mut cmd = self.stroke.command(if s.fader {
@@ -862,14 +903,26 @@ impl Drag {
                 if self.held && index.is_none() {
                     let base = points.first().map_or(g, |p| p.1);
                     fx_lane::hold(points, at, g, base);
-                    self.note = format!("Ступень   {at}    {:+.1} dB", 20. * g.log10());
+                    self.note = crate::i18n::message(
+                        "Ступень   {at}    {:+.1} dB",
+                        &[
+                            format_args!("{at}"),
+                            format_args!("{:+.1}", 20. * g.log10()),
+                        ],
+                    );
                     json!({"op":"clip.step","at":at,"gain":g})
                 } else {
                     match points.binary_search_by_key(&at, |p| p.0) {
                         Ok(i) => points[i].1 = g,
                         Err(i) => points.insert(i, (at, g)),
                     }
-                    self.note = format!("Точка    {at}    {:+.1} dB", 20. * g.log10());
+                    self.note = crate::i18n::message(
+                        "Точка    {at}    {:+.1} dB",
+                        &[
+                            format_args!("{at}"),
+                            format_args!("{:+.1}", 20. * g.log10()),
+                        ],
+                    );
                     json!({"op":"clip.point","from":from,"at":at,"gain":g})
                 }
             }
@@ -995,9 +1048,10 @@ impl Live {
         if self.edit.mode == Mode::Cut && e.button == MouseButton::Left && !src.fader {
             let at = self.snap_pointer(src.scale, e.position.x, e.modifiers.alt);
             if src.shape.locked {
-                self.status = "Регион защищён".into();
+                self.status = crate::tr("Регион защищён").into();
             } else if !(src.start + 64..=src.end() - 64).contains(&at) {
-                self.status = "Оставьте минимум 64 отсчёта по обе стороны разреза".into();
+                self.status =
+                    crate::tr("Оставьте минимум 64 отсчёта по обе стороны разреза").into();
             } else {
                 self.selected = src.track.clone();
                 self.edit.clear();
@@ -1058,7 +1112,7 @@ impl Live {
             if !in_set && previous.others.len() >= 255 {
                 self.selected = previous_route;
                 self.edit = previous;
-                self.status = "Выберите до 256 регионов".into();
+                self.status = crate::tr("Выберите до 256 регионов").into();
                 return;
             }
             self.edit.focus_member(&src.id);
@@ -1164,11 +1218,14 @@ impl Live {
         {
             let env = &src.shape.env;
             let (target, label) = if src.fader {
-                (json!({"op":"automation.points","track":src.id}), "Фейдер")
+                (
+                    json!({"op":"automation.points","track":src.id}),
+                    crate::tr("Фейдер"),
+                )
             } else {
                 (
                     json!({"op":"clip.points","region":src.id}),
-                    "Огибающая региона",
+                    crate::tr("Огибающая региона"),
                 )
             };
             let panel = rulers::points::Pending::new(
@@ -1304,7 +1361,7 @@ impl Live {
                 } else if let Some(len) = d.command.as_ref().and_then(|v| v["length"].as_i64()) {
                     self.open_timefx(false, Some((len, fixed_end)));
                 } else {
-                    self.status = "Длительность должна быть положительной".into();
+                    self.status = crate::tr("Длительность должна быть положительной").into();
                 }
             }
             return;
@@ -1315,7 +1372,7 @@ impl Live {
             let Some(s) = self.state.as_ref() else { return };
             let bounds = self.scroll.viewport_bounds();
             if finish && (at.y < bounds.top() || at.y >= bounds.bottom()) {
-                self.status = "Перенос отменён".into();
+                self.status = crate::tr("Перенос отменён").into();
                 return;
             }
             let y =
@@ -1333,7 +1390,7 @@ impl Live {
             let Some(id) = route.filter(|id| s.model.tracks.iter().any(|t| t.id == *id)) else {
                 d.command = None;
                 d.preview = d.src.clone();
-                self.status = "Перетащите регион на звуковую дорожку".into();
+                self.status = crate::tr("Перетащите регион на звуковую дорожку").into();
                 return;
             };
             if !copy && id == d.src.track && d.preview.start == d.src.start {
@@ -1349,7 +1406,9 @@ impl Live {
                     .and_then(|g| self.relocate_group(g, &mut d.preview, &id, delta, copy));
                 if d.command.is_none() {
                     d.preview = d.src.clone();
-                    self.status = "Вся группа должна поместиться на доступных аудиодорожках".into();
+                    self.status =
+                        crate::tr("Вся группа должна поместиться на доступных аудиодорожках")
+                            .into();
                     return;
                 }
             } else if id != d.src.track {
@@ -1877,7 +1936,7 @@ impl Live {
             || self.active_clip().is_none()
             || !matches!(self.views.current.page, Page::Editor | Page::Split)
         {
-            self.status = "Выберите аудиообласть в редакторе".into();
+            self.status = crate::tr("Выберите аудиообласть в редакторе").into();
             return;
         }
         match j {
@@ -1962,7 +2021,7 @@ impl Live {
         };
         let n = overlap(s, &r.track_id, h, r.start, r.length)[usize::from(!input)];
         if n < 64 {
-            self.status = "На этом краю нет подходящего перекрытия нижнего слоя".into();
+            self.status = crate::tr("На этом краю нет подходящего перекрытия нижнего слоя").into();
             return;
         }
         self.fade(input, Some(n));
@@ -1979,7 +2038,7 @@ impl Live {
         };
         let len = explicit.unwrap_or(n);
         if explicit.is_none() && !(64..=r.length).contains(&len) {
-            self.status = "Поставьте курсор внутри региона для фейда".into();
+            self.status = crate::tr("Поставьте курсор внутри региона для фейда").into();
             return;
         }
         if h.locked {
@@ -2037,14 +2096,17 @@ impl Live {
         };
         if h.locked || s.snap.session.transport.rolling {
             self.status =
-                "Для правки нужен разблокированный регион и остановленный транспорт".into();
+                crate::tr("Для правки нужен разблокированный регион и остановленный транспорт")
+                    .into();
             return;
         }
         let frame = self.edit_point(s);
         let mut cmd = match op {
             Op::Split => {
                 if frame < r.start + 64 || frame > r.start + r.length - 64 {
-                    self.status = "Для разреза оставьте с обеих сторон не менее 64 отсчётов".into();
+                    self.status =
+                        crate::tr("Для разреза оставьте с обеих сторон не менее 64 отсчётов")
+                            .into();
                     return;
                 }
                 json!({"op":"clip.split","at":frame})
@@ -2110,11 +2172,11 @@ impl Live {
             || spans.is_empty()
             || tracks.is_empty()
         {
-            self.status = "Выделите время на аудиодорожке".into();
+            self.status = crate::tr("Выделите время на аудиодорожке").into();
             return;
         }
         if mode == "insert" && spans.len() != 1 {
-            self.status = "Для вставки нужен один промежуток".into();
+            self.status = crate::tr("Для вставки нужен один промежуток").into();
             return;
         }
         if self.views.current.ripple == workspace::Ripple::Audio
@@ -2142,7 +2204,7 @@ impl Live {
         } else if let Some((tracks, regions)) = self.region_address() {
             json!({"op":"clip.repeat","tracks":tracks,"regions":regions})
         } else {
-            self.status = "Выберите аудиообласти или диапазон со звуком".into();
+            self.status = crate::tr("Выберите аудиообласти или диапазон со звуком").into();
             return;
         };
         let ripple = match self.views.current.ripple {
@@ -2204,7 +2266,7 @@ impl Live {
     }
     pub(super) fn range_fade(&mut self) {
         if self.audio_range().is_none() {
-            self.status = "Выделите диапазон с краями аудиообластей".into();
+            self.status = crate::tr("Выделите диапазон с краями аудиообластей").into();
             return;
         }
         self.send(Action::Clip(
@@ -2213,7 +2275,7 @@ impl Live {
     }
     pub(super) fn resize_edges(&mut self, input: bool) {
         let Some((tracks, regions)) = self.region_address() else {
-            self.status = "Выберите одну или несколько аудиообластей".into();
+            self.status = crate::tr("Выберите одну или несколько аудиообластей").into();
             return;
         };
         let Some((s, r, _)) = self.active_clip() else {
@@ -2221,7 +2283,7 @@ impl Live {
         };
         let here = self.edit_point(s);
         if !(r.start..r.start + r.length).contains(&here) {
-            self.status = "Точка правки должна быть внутри активной области".into();
+            self.status = crate::tr("Точка правки должна быть внутри активной области").into();
             return;
         }
         // Ardour measures the trailing fade from last_sample(), inclusive.
@@ -2231,7 +2293,7 @@ impl Live {
             r.start + r.length - 1 - here
         };
         if length < 64 {
-            self.status = "Минимальная длина фейда — 64 отсчёта".into();
+            self.status = crate::tr("Минимальная длина фейда — 64 отсчёта").into();
             return;
         }
         self.send(Action::Clip(json!({"op":"clip.fades","tracks":tracks,"regions":regions,"edge":if input {"in"}else{"out"},"length":length})));
@@ -2241,7 +2303,7 @@ impl Live {
             return self.time_edit(mode);
         }
         if self.audio_range().is_none() {
-            self.status = "В выделении нет аудио".into();
+            self.status = crate::tr("В выделении нет аудио").into();
             return;
         }
         let tracks = self.audio_lanes();
@@ -2309,7 +2371,7 @@ impl Live {
         } else if let Some(span) = self.edit.range {
             span
         } else {
-            self.status = "Выберите участок фейдера инструментом R".into();
+            self.status = crate::tr("Выберите участок фейдера инструментом R").into();
             return true;
         };
         self.send(Action::Clip(json!({"op":"automation.splice","track":self.edit.id,"start":a,"end":b,"mode":mode,"delta":0})));
@@ -2323,7 +2385,7 @@ impl Live {
             || self.edit.track
             || !matches!(self.views.current.page, Page::Editor | Page::Split)
         {
-            self.status = "Выберите аудио в редакторе".into();
+            self.status = crate::tr("Выберите аудио в редакторе").into();
             return;
         }
         if !self.edit.others.is_empty() {
@@ -2336,7 +2398,7 @@ impl Live {
         } else if self.edit.range.is_none() && self.active_clip().is_some() {
             json!({"op":"clip.stash","region":self.edit.id,"cut":cut})
         } else {
-            self.status = "Выделите область или диапазон со звуком".into();
+            self.status = crate::tr("Выделите область или диапазон со звуком").into();
             return;
         };
         self.send(Action::Clip(edit))
@@ -2364,7 +2426,7 @@ impl Live {
                 .collect();
         }
         if self.edit.track || self.gesture.is_some() || dests.is_empty() {
-            self.status = "Для вставки выберите аудиодорожку".into();
+            self.status = crate::tr("Для вставки выберите аудиодорожку").into();
             return;
         }
         self.send(Action::Clip(if ripple {
@@ -2377,11 +2439,12 @@ impl Live {
         let Some(s) = self.state.as_ref() else { return };
         let at = self.edit_point(s);
         let Some((tracks, regions)) = self.region_address() else {
-            self.status = "Выберите аудиообласти для подрезки".into();
+            self.status = crate::tr("Выберите аудиообласти для подрезки").into();
             return;
         };
         if self.ripple_active() {
-            self.status = "Для подрезки без сдвига соседей выберите режим «Слайд»".into();
+            self.status =
+                crate::tr("Для подрезки без сдвига соседей выберите режим «Слайд»").into();
             return;
         }
         let edge = ["front", "back", "previous", "next"][edge];
@@ -2587,7 +2650,11 @@ impl Live {
         let mut bar = pack().gap(px(1.)).child(tool(
             cx,
             "smart",
-            if full { "Универс." } else { "3" },
+            if full {
+                crate::tr("Универс.")
+            } else {
+                "3"
+            },
             self.edit.mode == Mode::Smart,
             |v, _, _| {
                 v.edit.mode(if v.edit.mode == Mode::Smart {
@@ -2603,22 +2670,37 @@ impl Live {
                 "objects",
                 Icon::Grab,
                 if lab {
-                    "Объекты  O"
+                    crate::tr("Объекты  O")
                 } else {
-                    "Объекты  G"
+                    crate::tr("Объекты  G")
                 },
             ),
-            (Mode::Range, "range", Icon::Range, "Выделение времени  R"),
-            (Mode::Cut, "cut", Icon::Cut, "Разрезать область  C"),
-            (Mode::Stretch, "stretch", Icon::Stretch, "Растяжение  T"),
+            (
+                Mode::Range,
+                "range",
+                Icon::Range,
+                crate::tr("Выделение времени  R"),
+            ),
+            (
+                Mode::Cut,
+                "cut",
+                Icon::Cut,
+                crate::tr("Разрезать область  C"),
+            ),
+            (
+                Mode::Stretch,
+                "stretch",
+                Icon::Stretch,
+                crate::tr("Растяжение  T"),
+            ),
             (
                 Mode::Draw,
                 "points",
                 Icon::Draw,
                 if lab {
-                    "Огибающая  G"
+                    crate::tr("Огибающая  G")
                 } else {
-                    "Огибающая  D"
+                    crate::tr("Огибающая  D")
                 },
             ),
         ] {
@@ -2635,7 +2717,7 @@ impl Live {
             cx,
             "track-auto",
             Icon::Content,
-            "Автоматизация фейдера  A",
+            crate::tr("Автоматизация фейдера  A"),
             self.edit.track,
             Live::toggle_lane,
         ))
@@ -2650,39 +2732,45 @@ impl Live {
                 .bg(rgb(0x303030))
                 .overflow_hidden()
                 .child(label(
-                    format!(
+                    crate::i18n::message(
                         "Диапазон    {a} … {b}    {:.3} с  ",
-                        (b - a) as f64 / f64::from(rate)
+                        &[
+                            format_args!("{a}"),
+                            format_args!("{b}"),
+                            format_args!("{:.3}", (b - a) as f64 / f64::from(rate)),
+                        ],
                     ),
                     GOLD,
                 ))
                 .child(tool(
                     cx,
                     "range-head",
-                    "В начало",
+                    crate::tr("В начало"),
                     false,
                     move |v, _, _| v.send(Action::Seek(a)),
                 ))
                 .child(tool(
                     cx,
                     "range-name",
-                    "Метка…",
+                    crate::tr("Метка…"),
                     false,
                     move |v, _, _| v.begin_add(a, true, point(px(336.), px(205.))),
                 ));
             if self.audio_range().is_some() {
                 bar = bar.child(label(
-                    format!(
+                    crate::i18n::message(
                         " {} дор. × {} инт. ",
-                        self.audio_lanes().len(),
-                        self.edit.spans().len()
+                        &[
+                            format_args!("{}", self.audio_lanes().len()),
+                            format_args!("{}", self.edit.spans().len()),
+                        ],
                     ),
                     MUTED,
                 ));
                 for (id, title, action) in [
-                    ("range-cut", "Разрез  S", "split"),
-                    ("range-mute", "М  Звук", "toggle"),
-                    ("range-erase", "Очистить  Del", "delete"),
+                    ("range-cut", crate::tr("Разрез  S"), "split"),
+                    ("range-mute", crate::tr("М  Звук"), "toggle"),
+                    ("range-erase", crate::tr("Очистить  Del"), "delete"),
                 ] {
                     bar = bar.child(tool(cx, id, title, false, move |v, _, _| {
                         v.interval(action)
@@ -2692,7 +2780,7 @@ impl Live {
             return bar.child(tool(
                 cx,
                 "range-cancel",
-                "Снять  Esc",
+                crate::tr("Снять  Esc"),
                 false,
                 |v, _, _| {
                     let _ = v.select_lanes("clear");
@@ -2717,12 +2805,12 @@ impl Live {
                     .truncate(),
             );
         if shape.locked {
-            return bar.child(label("Регион защищён", MUTED)).when(shape.position_locked, |b|b.child(tool(cx,"unlock-position","Снять фиксацию",true,|v,_,_|{
+            return bar.child(label(crate::tr("Регион защищён"), MUTED)).when(shape.position_locked, |b|b.child(tool(cx,"unlock-position",crate::tr("Снять фиксацию"),true,|v,_,_|{
                 if let Some((_,r,_))=v.active_clip(){v.send(Action::Clip(json!({"op":"clip.position_lock","region":r.id,"enabled":false})));}
             })));
         }
         if s.snap.session.transport.rolling {
-            return bar.child(label("Для правки остановите транспорт", MUTED));
+            return bar.child(label(crate::tr("Для правки остановите транспорт"), MUTED));
         }
         let e = &self.edit;
         let db = 20. * r.gain.abs().log10();
@@ -2750,7 +2838,7 @@ impl Live {
             .child(tool(
                 cx,
                 "cut-region",
-                "Разрез  S",
+                crate::tr("Разрез  S"),
                 false,
                 |v, _, _| v.operate(Op::Split),
             ))
@@ -2761,43 +2849,45 @@ impl Live {
                 bar.child(tool(
                     cx,
                     "copy-region",
-                    "Копия  D",
+                    crate::tr("Копия  D"),
                     false,
                     |v, _, _| v.operate(Op::Duplicate),
                 ))
             })
             .when(e.range.is_some(), |bar| {
-                bar.child(label(" Все слои ", GOLD))
+                bar.child(label(crate::tr(" Все слои "), GOLD))
             })
             .child(tool(
                 cx,
                 "del-region",
-                "Удалить",
+                crate::tr("Удалить"),
                 false,
                 |v, _, _| v.operate(Op::Erase),
             ));
         let help = match e.mode {
-            Mode::Stretch => {
-                "Тяните левую или правую половину   ·   Щелчок — ввести длительность   ·   Esc — отменить"
+            Mode::Stretch => crate::tr(
+                "Тяните левую или правую половину   ·   Щелчок — ввести длительность   ·   Esc — отменить",
+            ),
+            Mode::Cut => {
+                crate::tr("Щелчок для разреза   ·   Alt без прилипания   ·   Esc для выхода")
             }
-            Mode::Cut => "Щелчок для разреза   ·   Alt без прилипания   ·   Esc для выхода",
-            Mode::Smart if e.range.is_none() => {
-                "Сверху — диапазон    ·    Снизу — перенос    ·    У края — обрезка    ·    Квадрат — фейд"
-            }
+            Mode::Smart if e.range.is_none() => crate::tr(
+                "Сверху — диапазон    ·    Снизу — перенос    ·    У края — обрезка    ·    Квадрат — фейд",
+            ),
             Mode::Object => {
                 let ms = |active: bool, curve: &clips::Curve| {
                     if active {
                         format!("{:.1}", curve.len() as f64 * 1000. / s.model.rate as f64)
                     } else {
-                        "выкл".into()
+                        crate::tr("выкл").into()
                     }
                 };
                 bar = bar
-                    .child(label("  Фейды", MUTED))
+                    .child(label(crate::tr("  Фейды"), MUTED))
                     .child(tool(
                         cx,
                         "curve-shape",
-                        format!("{}  ▸", PRESETS[e.preset].1),
+                        format!("{}  ▸", crate::tr(PRESETS[e.preset].1)),
                         false,
                         |v, _, _| {
                             v.edit.preset = (v.edit.preset + 1) % PRESETS.len();
@@ -2806,60 +2896,78 @@ impl Live {
                     .child(tool(
                         cx,
                         "fade-i",
-                        format!("↗ I   {} мс", ms(shape.in_on, &shape.fade_in)),
+                        crate::i18n::message(
+                            "↗ I   {} мс",
+                            &[format_args!("{}", ms(shape.in_on, &shape.fade_in))],
+                        ),
                         false,
                         |v, _, _| v.fade(true, None),
                     ))
                     .child(tool(
                         cx,
                         "fade-u",
-                        format!("↘ U   {} мс", ms(shape.out_on, &shape.fade_out)),
+                        crate::i18n::message(
+                            "↘ U   {} мс",
+                            &[format_args!("{}", ms(shape.out_on, &shape.fade_out))],
+                        ),
                         false,
                         |v, _, _| v.fade(false, None),
                     ));
                 let pair = overlap(s, &r.track_id, shape, r.start, r.length);
                 if pair[0] >= 64 {
-                    bar = bar.child(tool(cx, "cross-in", "× Вход", false, |v, _, _| {
-                        v.crossfade(true)
-                    }));
+                    bar = bar.child(tool(
+                        cx,
+                        "cross-in",
+                        crate::tr("× Вход"),
+                        false,
+                        |v, _, _| v.crossfade(true),
+                    ));
                 }
                 if pair[1] >= 64 {
-                    bar = bar.child(tool(cx, "cross-out", "× Выход", false, |v, _, _| {
-                        v.crossfade(false)
-                    }));
+                    bar = bar.child(tool(
+                        cx,
+                        "cross-out",
+                        crate::tr("× Выход"),
+                        false,
+                        |v, _, _| v.crossfade(false),
+                    ));
                 }
-                "Край — обрезка    ·    Верхний квадрат — фейд    ·    Shift ↕ уровень    ·    Ctrl — копия"
+                crate::tr(
+                    "Край — обрезка    ·    Верхний квадрат — фейд    ·    Shift ↕ уровень    ·    Ctrl — копия",
+                )
             }
             Mode::Range | Mode::Smart => {
                 bar = bar.child(tool(
                     cx,
                     "ramp",
-                    format!("Переход  {} мс  ▸", RAMPS[e.ramp]),
+                    crate::i18n::message("Переход  {} мс  ▸", &[format_args!("{}", RAMPS[e.ramp])]),
                     false,
                     |v, _, _| v.edit.ramp = (v.edit.ramp + 1) % RAMPS.len(),
                 ));
                 if let Some((a, b)) = e.range {
                     bar = bar.child(field(format!(" {a} … {b} ")));
-                    "Тяните внутри выделения ↕    ·    Shift — новое выделение"
+                    crate::tr("Тяните внутри выделения ↕    ·    Shift — новое выделение")
                 } else {
-                    "Выделите фразу на волне и потяните её вверх или вниз"
+                    crate::tr("Выделите фразу на волне и потяните её вверх или вниз")
                 }
             }
             Mode::Draw => {
                 bar = bar.child(tool(
                     cx,
                     "clear-env",
-                    "Сброс точек",
+                    crate::tr("Сброс точек"),
                     false,
                     |v, _, _| v.operate(Op::Reset),
                 ));
-                "Щелчок — точка    ·    Тяните для рисования    ·    Ctrl — прямая    ·    ПКМ — меню"
+                crate::tr(
+                    "Щелчок — точка    ·    Тяните для рисования    ·    Ctrl — прямая    ·    ПКМ — меню",
+                )
             }
         };
         bar = bar.child(tool(
             cx,
             "env-on",
-            "Огибающая",
+            crate::tr("Огибающая"),
             shape.enabled,
             |v, _, _| v.operate(Op::Toggle),
         ));
@@ -2897,7 +3005,7 @@ impl Live {
         {
             self.show_gain_for_selected();
         } else {
-            self.status = "Выберите аудиодорожку для автоматизации фейдера".into();
+            self.status = crate::tr("Выберите аудиодорожку для автоматизации фейдера").into();
         }
     }
     pub(super) fn gain_overlay(
@@ -2997,7 +3105,9 @@ impl Live {
                     p.display.as_deref().unwrap_or(&param.display)
                 ))
             })
-            .unwrap_or_else(|| format!("Фейдер  ·  {name}  "));
+            .unwrap_or_else(|| {
+                crate::i18n::message("Фейдер  ·  {name}  ", &[format_args!("{name}")])
+            });
         let mut bar = pack()
             .px_1()
             .h(px(28.))
@@ -3012,9 +3122,9 @@ impl Live {
                         "{}   {}",
                         p.mode,
                         if p.writing {
-                            "● Запись"
+                            crate::tr("● Запись")
                         } else {
-                            "○ Ожидание"
+                            crate::tr("○ Ожидание")
                         }
                     ),
                     if p.writing { RED } else { INK },
@@ -3022,20 +3132,20 @@ impl Live {
                 .child(tool(
                     cx,
                     "end-pass",
-                    "Завершить",
+                    crate::tr("Завершить"),
                     true,
                     |v, _, _| v.end_fader(false),
                 ))
                 .child(tool(
                     cx,
                     "cancel-pass",
-                    "Отменить проход",
+                    crate::tr("Отменить проход"),
                     false,
                     |v, _, _| v.end_fader(true),
                 ));
         }
         if !lane.editable {
-            return bar.child(label("Защищённая автоматизация", MUTED));
+            return bar.child(label(crate::tr("Защищённая автоматизация"), MUTED));
         }
         let route = self.edit.id.clone();
         bar = bar
@@ -3044,9 +3154,9 @@ impl Live {
                     cx,
                     "auto-read",
                     if lane.enabled {
-                        "Чтение"
+                        crate::tr("Чтение")
                     } else {
-                        "Вручную"
+                        crate::tr("Вручную")
                     },
                     lane.enabled,
                     |v, _, _| v.operate(Op::Toggle),
@@ -3063,7 +3173,7 @@ impl Live {
             .child(tool(
                 cx,
                 "auto-clear",
-                "Сброс точек",
+                crate::tr("Сброс точек"),
                 false,
                 |v, _, _| v.operate(Op::Reset),
             ));
@@ -3078,7 +3188,10 @@ impl Live {
                 .child(tool(
                     cx,
                     "auto-ramp",
-                    format!("Переход  {} мс  ▸", RAMPS[self.edit.ramp]),
+                    crate::i18n::message(
+                        "Переход  {} мс  ▸",
+                        &[format_args!("{}", RAMPS[self.edit.ramp])],
+                    ),
                     false,
                     |v, _, _| v.edit.ramp = (v.edit.ramp + 1) % RAMPS.len(),
                 ));
@@ -3086,12 +3199,14 @@ impl Live {
                 bar = bar.child(field(format!(" {a} … {b} ")));
             }
             if self.views.current.lab_keys {
-                "Диапазон по всей дорожке   ·   Тяните выделение ↕    ·    G — точки"
+                crate::tr("Диапазон по всей дорожке   ·   Тяните выделение ↕    ·    G — точки")
             } else {
-                "Диапазон по всей дорожке   ·   Тяните выделение ↕    ·    D — карандаш"
+                crate::tr("Диапазон по всей дорожке   ·   Тяните выделение ↕    ·    D — карандаш")
             }
         } else {
-            "Тяните для рисования    ·    Ctrl — прямая    ·    ПКМ — меню точки    ·    R — диапазон"
+            crate::tr(
+                "Тяните для рисования    ·    Ctrl — прямая    ·    ПКМ — меню точки    ·    R — диапазон",
+            )
         };
         let note = if let Some(Gesture::Clip(d)) = &self.gesture {
             d.note.clone()

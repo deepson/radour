@@ -16,10 +16,10 @@ enum Kind {
 impl Kind {
     fn name(self) -> &'static str {
         match self {
-            Self::Audio => "Аудио",
-            Self::Bus | Self::MidiBus => "Шина",
+            Self::Audio => crate::tr("Аудио"),
+            Self::Bus | Self::MidiBus => crate::tr("Шина"),
             Self::Vca => "VCA %n",
-            Self::Foldback => "Сценический монитор",
+            Self::Foldback => crate::tr("Сценический монитор"),
             Self::Midi => "MIDI",
         }
     }
@@ -56,11 +56,11 @@ impl Menu {
             Self::Position => duplicate::POSITIONS[usize::from(n - 1)].1,
             Self::Instrument => {
                 if n == 3 {
-                    "Octet · 8 пар"
+                    crate::tr("Octet · 8 пар")
                 } else if n == 2 {
                     "ACE Reasonable Synth"
                 } else {
-                    "– нет –"
+                    crate::tr("– нет –")
                 }
             }
         }
@@ -85,14 +85,14 @@ pub(super) struct Dialog {
 
 fn format_name(width: u8) -> &'static str {
     match width {
-        1 => "Моно",
-        2 => "Стерео",
-        3 => "3 канала",
-        4 => "4 канала",
-        5 => "5 каналов",
-        6 => "6 каналов",
-        7 => "7 каналов",
-        _ => "8 каналов",
+        1 => crate::tr("Моно"),
+        2 => crate::tr("Стерео"),
+        3 => crate::tr("3 канала"),
+        4 => crate::tr("4 канала"),
+        5 => crate::tr("5 каналов"),
+        6 => crate::tr("6 каналов"),
+        7 => crate::tr("7 каналов"),
+        _ => crate::tr("8 каналов"),
     }
 }
 
@@ -149,13 +149,15 @@ impl Dialog {
             && matches!(self.placement, 2 | 3)
             && self.target().is_empty()
         {
-            Some("Сначала выделите дорожку или выберите другое место")
+            Some(crate::tr(
+                "Сначала выделите дорожку или выберите другое место",
+            ))
         } else if self.number().is_none() {
-            Some("Введите количество от 1 до 16")
+            Some(crate::tr("Введите количество от 1 до 16"))
         } else if name.is_empty() {
-            Some("Введите имя канала")
+            Some(crate::tr("Введите имя канала"))
         } else if name.len() > 128 || name.contains([':', '/', '\\']) {
-            Some("До 128 байт, без знаков : / и \\")
+            Some(crate::tr("До 128 байт, без знаков : / и \\"))
         } else {
             None
         }
@@ -335,17 +337,17 @@ impl Dialog {
             .w(px(193.))
             .h_full()
             .flex_none()
-            .child(label("Тип канала", MUTED).h(px(18.)))
+            .child(label(crate::tr("Тип канала"), MUTED).h(px(18.)))
             .child(
                 stack()
                     .bg(dialog_style::entry(BLACK))
                     .flex_1()
-                    .child(choice(Kind::Audio, "Звуковые дорожки"))
-                    .child(choice(Kind::Midi, "MIDI-дорожки"))
-                    .child(choice(Kind::Bus, "Звуковые шины"))
-                    .child(choice(Kind::MidiBus, "MIDI-шины"))
-                    .child(choice(Kind::Vca, "VCA-мастера"))
-                    .child(choice(Kind::Foldback, "Сценические мониторы")),
+                    .child(choice(Kind::Audio, crate::tr("Звуковые дорожки")))
+                    .child(choice(Kind::Midi, crate::tr("MIDI-дорожки")))
+                    .child(choice(Kind::Bus, crate::tr("Звуковые шины")))
+                    .child(choice(Kind::MidiBus, crate::tr("MIDI-шины")))
+                    .child(choice(Kind::Vca, crate::tr("VCA-мастера")))
+                    .child(choice(Kind::Foldback, crate::tr("Сценические мониторы"))),
             );
         let right = stack()
             .flex_1()
@@ -361,61 +363,63 @@ impl Dialog {
                     .border_color(dialog_style::edge(0x515151))
                     .child(label(
                         if self.kind == Kind::Foldback {
-                            "Независимый микс для наушников или сцены."
+                            crate::tr("Независимый микс для наушников или сцены.")
                         } else if self.kind == Kind::MidiBus {
-                            "Объедините MIDI нескольких дорожек на одной шине."
+                            crate::tr("Объедините MIDI нескольких дорожек на одной шине.")
                         } else if self.kind == Kind::Midi {
-                            "Создайте MIDI-дорожку с инструментом или без него."
+                            crate::tr("Создайте MIDI-дорожку с инструментом или без него.")
                         } else if self.kind == Kind::Vca {
-                            "VCA управляет уровнем, соло и заглушением группы."
+                            crate::tr("VCA управляет уровнем, соло и заглушением группы.")
                         } else if self.kind == Kind::Bus {
-                            "Шина принимает звук с других дорожек и шин."
+                            crate::tr("Шина принимает звук с других дорожек и шин.")
                         } else {
-                            "Создайте одну или несколько звуковых дорожек."
+                            crate::tr("Создайте одну или несколько звуковых дорожек.")
                         },
                         INK,
                     ))
                     .child(label(
                         if self.kind == Kind::Vca {
-                            "%n в имени заменяется номером VCA."
+                            crate::tr("%n в имени заменяется номером VCA.")
                         } else {
-                            "Если каналов несколько, к имени добавится номер."
+                            crate::tr("Если каналов несколько, к имени добавится номер.")
                         },
                         MUTED,
                     ))
                     .child(label(
                         if self.kind == Kind::Vca {
-                            "Назначайте каналы в микшере под фейдером."
+                            crate::tr("Назначайте каналы в микшере под фейдером.")
                         } else if self.kind == Kind::Foldback {
-                            "В микшере выберите посылы и выход монитора."
+                            crate::tr("В микшере выберите посылы и выход монитора.")
                         } else if self.midi() && self.instrument == 3 {
-                            "Восемь стереопар. Выход на мастер суммирует все пары."
+                            crate::tr("Восемь стереопар. Выход на мастер суммирует все пары.")
                         } else if self.midi() {
-                            "Без инструмента выход передаёт MIDI в шину или приложение."
+                            crate::tr("Без инструмента выход передаёт MIDI в шину или приложение.")
                         } else {
-                            "Физические входы выбираются на полосе микшера."
+                            crate::tr("Физические входы выбираются на полосе микшера.")
                         },
                         MUTED,
                     ))
                     .child(label(
-                        "Tab — поля ввода     Enter — добавить и закрыть     Esc — отмена",
+                        crate::tr(
+                            "Tab — поля ввода     Enter — добавить и закрыть     Esc — отмена",
+                        ),
                         MUTED,
                     )),
             )
-            .child(label("Конфигурация", MUTED))
+            .child(label(crate::tr("Конфигурация"), MUTED))
             .child(
                 pack()
-                    .child(caption("Количество"))
+                    .child(caption(crate::tr("Количество")))
                     .child(entry(false))
                     .child(button("channel-down", "−", |d| d.bump(-1)))
                     .child(button("channel-up", "+", |d| d.bump(1))),
             )
             .child(
                 pack()
-                    .child(caption("Имя"))
+                    .child(caption(crate::tr("Имя")))
                     .child(entry(true))
                     .when(self.midi(), |p| {
-                        p.child(label("Инструмент", INK).w(px(76.)).text_right())
+                        p.child(label(crate::tr("Инструмент"), INK).w(px(76.)).text_right())
                             .child(
                                 tool(
                                     cx,
@@ -438,21 +442,26 @@ impl Dialog {
                     .when(
                         matches!(self.kind, Kind::Audio | Kind::Bus | Kind::Foldback),
                         |p| {
-                            p.child(label("Каналы", INK).pr_1().w(px(72.)).text_right())
-                                .child(
-                                    tool(
-                                        cx,
-                                        "channel-width",
-                                        format!("{}  ▾", format_name(self.width)),
-                                        matches!(self.choosing, Some((Menu::Width, _))),
-                                        |v, _, _| {
-                                            if let Some(d) = v.channels.as_mut() {
-                                                d.open(Menu::Width)
-                                            }
-                                        },
-                                    )
-                                    .w(px(118.)),
+                            p.child(
+                                label(crate::tr("Каналы"), INK)
+                                    .pr_1()
+                                    .w(px(72.))
+                                    .text_right(),
+                            )
+                            .child(
+                                tool(
+                                    cx,
+                                    "channel-width",
+                                    format!("{}  ▾", format_name(self.width)),
+                                    matches!(self.choosing, Some((Menu::Width, _))),
+                                    |v, _, _| {
+                                        if let Some(d) = v.channels.as_mut() {
+                                            d.open(Menu::Width)
+                                        }
+                                    },
                                 )
+                                .w(px(118.)),
+                            )
                         },
                     ),
             )
@@ -460,8 +469,8 @@ impl Dialog {
                 p.child(
                     pack()
                         .h(px(21.))
-                        .child(caption("Выход"))
-                        .child(label("MIDI  ·  подключите в микшере", MUTED).pl_1()),
+                        .child(caption(crate::tr("Выход")))
+                        .child(label(crate::tr("MIDI  ·  подключите в микшере"), MUTED).pl_1()),
                 )
             })
             .when(
@@ -470,16 +479,16 @@ impl Dialog {
                 |p| {
                     p.child(
                         pack()
-                            .child(caption("Выход"))
+                            .child(caption(crate::tr("Выход")))
                             .child(
                                 button(
                                     "channel-patch",
                                     if self.pair.is_some() {
-                                        "Пара JACK  ▾"
+                                        crate::tr("Пара JACK  ▾")
                                     } else if self.to_master() {
-                                        "Мастер L+R  ▾"
+                                        crate::tr("Мастер L+R  ▾")
                                     } else {
-                                        "Не подключать  ▾"
+                                        crate::tr("Не подключать  ▾")
                                     },
                                     |d| {
                                         if d.pair.take().is_some() {
@@ -497,7 +506,7 @@ impl Dialog {
                                 matches!(self.kind, Kind::Audio | Kind::Bus) && self.width <= 2,
                                 |p| {
                                     let name = self.pair.as_ref().map_or_else(
-                                        || "Выбрать пару JACK →".to_string(),
+                                        || crate::tr("Выбрать пару JACK →").to_string(),
                                         |pair| {
                                             format!(
                                                 "{} / {}",
@@ -530,7 +539,8 @@ impl Dialog {
                                                 d.pair = pairs.get(next).cloned();
                                                 d.master = false;
                                                 if pairs.is_empty() {
-                                                    v.status = "Нет доступной пары JACK".into()
+                                                    v.status =
+                                                        crate::tr("Нет доступной пары JACK").into()
                                                 }
                                             },
                                         )
@@ -544,7 +554,11 @@ impl Dialog {
             )
             .child(label(self.error().unwrap_or(""), GOLD));
         let dialog = stack()
-            .child(v.dialog_title(cx, "Добавить дорожку, шину или VCA", |v| v.channels = None))
+            .child(v.dialog_title(
+                cx,
+                crate::tr("Добавить дорожку, шину или VCA"),
+                |v| v.channels = None,
+            ))
             .absolute()
             .left(px(x))
             .top(px(y))
@@ -569,10 +583,10 @@ impl Dialog {
             .child(
                 pack()
                     .when(self.kind == Kind::Foldback, |b| {
-                        b.child(label("Позиция    В конце", MUTED))
+                        b.child(label(crate::tr("Позиция    В конце"), MUTED))
                     })
                     .when(!matches!(self.kind, Kind::Vca | Kind::Foldback), |b| {
-                        b.child(label("Позиция", INK).mr_1()).child(
+                        b.child(label(crate::tr("Позиция"), INK).mr_1()).child(
                             tool(
                                 cx,
                                 "channel-placement",
@@ -591,7 +605,7 @@ impl Dialog {
                     .child(tool(
                         cx,
                         "channel-more",
-                        "Добавить и не закрывать диалог",
+                        crate::tr("Добавить и не закрывать диалог"),
                         false,
                         |v, _, _| v.submit_channels(true),
                     )),
@@ -602,7 +616,7 @@ impl Dialog {
                     .child(tool(
                         cx,
                         "channel-cancel",
-                        "Отмена",
+                        crate::tr("Отмена"),
                         false,
                         |v, _, _| v.channels = None,
                     ))
@@ -610,7 +624,7 @@ impl Dialog {
                         tool(
                             cx,
                             "channel-apply",
-                            "Добавить и закрыть",
+                            crate::tr("Добавить и закрыть"),
                             false,
                             |v, _, _| v.submit_channels(false),
                         )
@@ -728,10 +742,10 @@ impl Live {
                     ));
                 }
                 for (i, s) in [
-                    "Двойной щелчок",
-                    "или правая кнопка мыши",
-                    "добавят дорожку,",
-                    "шину или VCA",
+                    crate::tr("Двойной щелчок"),
+                    crate::tr("или правая кнопка мыши"),
+                    crate::tr("добавят дорожку,"),
+                    crate::tr("шину или VCA"),
                 ]
                 .into_iter()
                 .enumerate()
@@ -776,7 +790,7 @@ impl Live {
                 .as_ref()
                 .is_none_or(|s| s.punch.is_some() || s.snap.session.transport.rolling)
         {
-            self.status = "Остановите транспорт перед добавлением каналов".into();
+            self.status = crate::tr("Остановите транспорт перед добавлением каналов").into();
             return;
         }
         self.menu = None;
@@ -798,7 +812,7 @@ impl Live {
             placement: 4,
             instrument: 2,
             at,
-            name: "Аудио".into(),
+            name: crate::tr("Аудио").into(),
             count: "1".into(),
             edit_name: false,
             replace: true,

@@ -124,10 +124,10 @@ impl Live {
         status
     }
     pub(super) fn set_meter_options(&mut self, args: Value) -> Result<(), String> {
-        let options: Settings =
-            serde_json::from_value(args).map_err(|_| "Неверные параметры индикаторов")?;
+        let options: Settings = serde_json::from_value(args)
+            .map_err(|_| crate::tr("Неверные параметры индикаторов"))?;
         if !options.valid() {
-            return Err("Проверьте параметры индикаторов".into());
+            return Err(crate::tr("Проверьте параметры индикаторов").into());
         }
         self.change(|p| p.metering = options);
         self.meter_watch.picker = None;
@@ -194,9 +194,9 @@ fn choices(i: usize) -> usize {
 }
 fn name(i: usize, n: usize) -> &'static str {
     if i >= 6 {
-        meters::NAMES[n].1
+        crate::tr(meters::NAMES[n].1)
     } else {
-        entries(i)[n]
+        crate::tr(entries(i)[n])
     }
 }
 fn index<T: Copy + PartialEq>(values: &[T], value: T) -> usize {
@@ -239,13 +239,17 @@ impl Live {
         let settings = self.views.current.metering;
         for (i, title) in OPTIONS.iter().enumerate() {
             if i == 6 {
-                body = body.child(label("Индикаторы по умолчанию", GOLD).mt_2().flex_none());
+                body = body.child(
+                    label(crate::tr("Индикаторы по умолчанию"), GOLD)
+                        .mt_2()
+                        .flex_none(),
+                );
             }
             let mut line = pack()
                 .w_full()
                 .h(px(26.))
                 .flex_none()
-                .child(label(*title, INK).flex_1().min_w_0().truncate());
+                .child(label(crate::tr(title), INK).flex_1().min_w_0().truncate());
             if i == 5 {
                 for (n, (delta, glyph)) in
                     [(-10, "−1"), (-1, "−0,1"), (0, ""), (1, "+0,1"), (10, "+1")]
@@ -292,11 +296,11 @@ impl Live {
             body = body.child(line);
         }
         let status = if self.meter_watch.failed {
-            "Ошибка применения"
+            crate::tr("Ошибка применения")
         } else if self.meter_watch.pending {
-            "Применяю…"
+            crate::tr("Применяю…")
         } else {
-            "Параметры профиля"
+            crate::tr("Параметры профиля")
         };
         body.child(
             pack()
@@ -310,7 +314,7 @@ impl Live {
                 .child(tool(
                     cx,
                     "meter-factory",
-                    "Сбросить замер",
+                    crate::tr("Сбросить замер"),
                     false,
                     |v, _, _| v.change(|p| p.metering = Settings::default()),
                 )),
@@ -329,7 +333,7 @@ impl Live {
             .border_color(dialog_style::edge(BLACK))
             .when_some(dialog_style::current(), |b, _| b.rounded(px(7.)))
             .shadow_lg()
-            .child(label(OPTIONS[i], GOLD).px_1().h(px(22.)));
+            .child(label(crate::tr(OPTIONS[i]), GOLD).px_1().h(px(22.)));
         for n in 0..choices(i) {
             menu = menu.child(
                 label(

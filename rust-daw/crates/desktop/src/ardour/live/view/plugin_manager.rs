@@ -108,7 +108,7 @@ impl Live {
         self.manager = Some(Manager::default());
     }
     pub(super) fn configure_manager(&mut self, a: &Value) -> Result<(), String> {
-        if !a["enabled"].as_bool().ok_or("Состояние")? {
+        if !a["enabled"].as_bool().ok_or(crate::tr("Состояние"))? {
             self.manager = None;
             return Ok(());
         }
@@ -128,16 +128,16 @@ impl Live {
             || self.floating.is_some()
             || self.preferences.is_some()
         {
-            return Err("Сначала завершите действие или закройте диалог".into());
+            return Err(crate::tr("Сначала завершите действие или закройте диалог").into());
         }
         let filter = FILTERS
             .iter()
             .position(|(id, _)| a["filter"] == *id)
-            .ok_or("Фильтр плагинов")?;
+            .ok_or(crate::tr("Фильтр плагинов"))?;
         let query = a["query"]
             .as_str()
             .filter(|q| q.chars().count() <= 96 && !q.chars().any(char::is_control))
-            .ok_or("Поиск по плагинам")?
+            .ok_or(crate::tr("Поиск по плагинам"))?
             .to_owned();
         self.dismiss_menu();
         self.reset_modal();
@@ -254,15 +254,15 @@ impl Manager {
     fn header(&self, cx: &Context<Live>, width: f32, format_width: f32) -> Div {
         let mut line = pack().h(px(25.)).flex_none().bg(rgb(surface(BAR)));
         for (i, t, w) in [
-            (1, "Избр.", 40.),
-            (2, "Скрыт", 40.),
-            (0, "Тип", format_width),
-            (3, "Имя", 0.),
-            (4, "Создатель", 140.),
-            (5, "Вх/Вых", 58.),
-            (6, "Редактор", 103.),
-            (7, "В каналах", 79.),
-            (8, "Категория", 126.),
+            (1, crate::tr("Избр."), 40.),
+            (2, crate::tr("Скрыт"), 40.),
+            (0, crate::tr("Тип"), format_width),
+            (3, crate::tr("Имя"), 0.),
+            (4, crate::tr("Создатель"), 140.),
+            (5, crate::tr("Вх/Вых"), 58.),
+            (6, crate::tr("Редактор"), 103.),
+            (7, crate::tr("В каналах"), 79.),
+            (8, crate::tr("Категория"), 126.),
         ] {
             if !column(i, width) {
                 continue;
@@ -317,9 +317,15 @@ impl Manager {
             .child(
                 label(
                     if cinema {
-                        format!("Найдено  {} из {}", rows.len(), s.music.effects.len())
+                        crate::i18n::message(
+                            "Найдено  {} из {}",
+                            &[
+                                format_args!("{}", rows.len()),
+                                format_args!("{}", s.music.effects.len()),
+                            ],
+                        )
                     } else {
-                        "Искать".into()
+                        crate::tr("Искать").into()
                     },
                     INK,
                 )
@@ -332,7 +338,7 @@ impl Manager {
                     .child(
                         label(
                             if self.query.is_empty() {
-                                "Имя, автор, метки…".into()
+                                crate::tr("Имя, автор, метки…").into()
                             } else {
                                 self.query.clone()
                             },
@@ -379,7 +385,7 @@ impl Manager {
                 tool(
                     cx,
                     ("mgr-filter", i),
-                    *t,
+                    crate::tr(t),
                     self.filter == i,
                     move |v, _, _| {
                         if let Some(m) = &mut v.manager {
@@ -391,7 +397,7 @@ impl Manager {
             );
         }
         nav = nav.child(div().flex_1()).child(
-            label("Статистика плагинов", INK)
+            label(crate::tr("Статистика плагинов"), INK)
                 .text_size(px(12.))
                 .flex_none(),
         );
@@ -411,9 +417,9 @@ impl Manager {
             .into_iter()
             .chain(cinema.then_some(("Windows VST", windows)))
             .chain([
-                ("Избранные", favorites),
-                ("Скрытые", hidden),
-                ("Своё окно", own_window),
+                (crate::tr("Избранные"), favorites),
+                (crate::tr("Скрытые"), hidden),
+                (crate::tr("Своё окно"), own_window),
             ]);
         for (title, num) in stats {
             nav = nav.child(
@@ -427,9 +433,9 @@ impl Manager {
             cx,
             "mgr-prefs",
             if cinema {
-                "Параметры плагинов"
+                crate::tr("Параметры плагинов")
             } else {
-                "Настройки для плагинов"
+                crate::tr("Настройки для плагинов")
             },
             false,
             |v, _, _| {
@@ -441,7 +447,7 @@ impl Manager {
             cx,
             "mgr-windows",
             if cinema {
-                "Хост и Windows VST…"
+                crate::tr("Хост и Windows VST…")
             } else {
                 "Windows VST…"
             },
@@ -494,9 +500,13 @@ impl Manager {
                 })
                 .when(column(6, width), |b| {
                     b.child(if native(e) {
-                        cell(format!("Окно {}", e.format), 103., GREEN)
+                        cell(
+                            crate::i18n::message("Окно {}", &[format_args!("{}", e.format)]),
+                            103.,
+                            GREEN,
+                        )
                     } else {
-                        cell("Регуляторы".into(), 103., MUTED)
+                        cell(crate::tr("Регуляторы").into(), 103., MUTED)
                     })
                 })
                 .when(column(7, width), |b| {
@@ -547,7 +557,11 @@ impl Manager {
                         cx,
                         ("mgr-mode", i),
                         if cinema && width < 510. {
-                            ["Авто", "Окно", "Регуляторы"][i]
+                            [
+                                crate::tr("Авто"),
+                                crate::tr("Окно"),
+                                crate::tr("Регуляторы"),
+                            ][i]
                         } else {
                             mode.label()
                         },
@@ -556,9 +570,10 @@ impl Manager {
                     ));
                 }
             }
-            let channels = usage
-                .get(e.uri.as_str())
-                .map_or_else(|| "Нет вставок в каналах".into(), |r| r.join("   ·   "));
+            let channels = usage.get(e.uri.as_str()).map_or_else(
+                || crate::tr("Нет вставок в каналах").into(),
+                |r| r.join("   ·   "),
+            );
             info = info
                 .child(editor)
                 .child(
@@ -569,7 +584,7 @@ impl Manager {
                 .child(label(e.uri.clone(), MUTED).text_size(px(12.)).truncate())
                 .child(label(channels, INK).text_size(px(12.)).truncate());
         } else {
-            info = info.child(label("Совпадений нет", MUTED));
+            info = info.child(label(crate::tr("Совпадений нет"), MUTED));
         }
         let content = div()
             .flex()
@@ -585,9 +600,11 @@ impl Manager {
                     .child(info),
             );
         let shortcuts = if width >= 735. {
-            "Ctrl+F  Поиск     Tab  Фильтр     Enter  Избранное     Delete  Скрыть     Ctrl+Z  Отменить     Esc  Закрыть"
+            crate::tr(
+                "Ctrl+F  Поиск     Tab  Фильтр     Enter  Избранное     Delete  Скрыть     Ctrl+Z  Отменить     Esc  Закрыть",
+            )
         } else {
-            "Ctrl+F  Поиск     Enter  Избранное     Delete  Скрыть     Esc  Закрыть"
+            crate::tr("Ctrl+F  Поиск     Enter  Избранное     Delete  Скрыть     Esc  Закрыть")
         };
         let offset = v.dialog_offset(width, height, false);
         let body = stack()
@@ -605,9 +622,11 @@ impl Manager {
                     .bg(rgb(c.panel))
                     .border_color(rgb(c.edge))
                     .rounded_b(px(6.))
-                    .child(v.dialog_title(cx, "Управление плагинами", |v| {
-                        v.manager = None
-                    }))
+                    .child(v.dialog_title(
+                        cx,
+                        crate::tr("Управление плагинами"),
+                        |v| v.manager = None,
+                    ))
             })
             .when(!cinema, |b| {
                 b.overflow_hidden()
@@ -619,13 +638,19 @@ impl Manager {
                             .h(px(30.))
                             .flex_none()
                             .bg(rgb(0x252527))
-                            .child(label("Управление плагинами", INK).flex_1().truncate())
+                            .child(
+                                label(crate::tr("Управление плагинами"), INK)
+                                    .flex_1()
+                                    .truncate(),
+                            )
                             .child(
                                 label(
-                                    format!(
+                                    crate::i18n::message(
                                         "Эффекты   ·   {} из {}",
-                                        rows.len(),
-                                        s.music.effects.len()
+                                        &[
+                                            format_args!("{}", rows.len()),
+                                            format_args!("{}", s.music.effects.len()),
+                                        ],
                                     ),
                                     MUTED,
                                 )
@@ -634,7 +659,7 @@ impl Manager {
                             .child(tool(
                                 cx,
                                 "mgr-search",
-                                "Поиск и хост…",
+                                crate::tr("Поиск и хост…"),
                                 false,
                                 |v, _, _| v.windows_vst(),
                             ))

@@ -104,34 +104,36 @@ impl Inputs {
     }
     pub(super) fn reset(&mut self, page: Page) -> Result<(), String> {
         if page != Page::Recorder {
-            return Err("Откройте рекордер клавишей F9".into());
+            return Err(crate::tr("Откройте рекордер клавишей F9").into());
         }
         self.reset = true;
         Ok(())
     }
     pub(super) fn configure(&mut self, s: &State, page: Page, a: &Value) -> Result<(), String> {
         if page != Page::Recorder {
-            return Err("Откройте рекордер клавишей F9".into());
+            return Err(crate::tr("Откройте рекордер клавишей F9").into());
         }
-        let n = a["index"].as_u64().ok_or("Индекс входа")? as usize;
-        let compact = a["compact"].as_bool().ok_or("Компактный режим")?;
+        let n = a["index"].as_u64().ok_or(crate::tr("Индекс входа"))? as usize;
+        let compact = a["compact"]
+            .as_bool()
+            .ok_or(crate::tr("Компактный режим"))?;
         self.spill = match a["filter"].as_str() {
             Some("all") if n == 0 => None,
             Some("audio") => Some(
                 s.ports
                     .inputs
                     .get(n)
-                    .ok_or("Нет такого аудиовхода")?
+                    .ok_or(crate::tr("Нет такого аудиовхода"))?
                     .clone(),
             ),
             Some("midi") => Some(
                 s.ports
                     .midi_inputs
                     .get(n)
-                    .ok_or("Нет такого MIDI-входа")?
+                    .ok_or(crate::tr("Нет такого MIDI-входа"))?
                     .clone(),
             ),
-            _ => return Err("Проверьте фильтр входов".into()),
+            _ => return Err(crate::tr("Проверьте фильтр входов").into()),
         };
         self.narrow = compact;
         self.journal = a["journal"].as_bool().unwrap_or(false);
@@ -158,7 +160,7 @@ impl Inputs {
     }
     pub(super) fn frame(&self, s: &State, page: Page, target: &[String]) -> Result<Value, String> {
         if page != Page::Recorder {
-            return Err("Откройте рекордер клавишей F9".into());
+            return Err(crate::tr("Откройте рекордер клавишей F9").into());
         }
         let ports = |names: &[String], midi: bool| {
             names.iter().enumerate().map(|(i,name)|{
@@ -335,7 +337,11 @@ impl Live {
         let addr = port.to_owned();
         let select = !midi && self.input.as_deref() == Some(port);
         let title = if compact {
-            format!("{} {}", if midi { "MIDI" } else { "Вх." }, index + 1)
+            format!(
+                "{} {}",
+                if midi { "MIDI" } else { crate::tr("Вх.") },
+                index + 1
+            )
         } else {
             port.split_once(':')
                 .map_or(port.to_owned(), |(device, ch)| {
@@ -357,7 +363,10 @@ impl Live {
                     cx.listener(move |v, _, _, cx| {
                         if !v.arming && v.state.as_ref().is_some_and(|s| s.punch.is_none()) {
                             v.input = Some(addr.clone());
-                            v.status = format!("Монофонический вход записи · {addr}");
+                            v.status = crate::i18n::message(
+                                "Монофонический вход записи · {addr}",
+                                &[format_args!("{addr}")],
+                            );
                         }
                         cx.notify()
                     }),
@@ -404,7 +413,7 @@ impl Live {
                     v.send(Action::Ports);
                     return;
                 }
-                if v.arming||v.state.as_ref().is_none_or(|s|s.punch.is_some()||s.snap.session.transport.rolling){v.status="Остановите транспорт для подключения".into();return}
+                if v.arming||v.state.as_ref().is_none_or(|s|s.punch.is_some()||s.snap.session.transport.rolling){v.status=crate::tr("Остановите транспорт для подключения").into();return}
                 if !midi&&!on{v.input=Some(link.clone());}
                 v.send(Action::Console(json!({"op":if midi{"device.midi_patch"}else{"device.patch"},"route":id,"channel":0,"input":true,"port":link,"enabled":!on})));
             }).px_0().h_full().w(px(if compact{58.}else{77.})).truncate().flex_none());
@@ -413,9 +422,9 @@ impl Live {
             detail = detail.child(
                 label(
                     if n == 0 {
-                        "Нет связи"
+                        crate::tr("Нет связи")
                     } else {
-                        "Нет замера"
+                        crate::tr("Нет замера")
                     },
                     MUTED,
                 )
@@ -469,9 +478,9 @@ impl Live {
                         format!(
                             "{} {}",
                             if midi {
-                                "MIDI-вход"
+                                crate::tr("MIDI-вход")
                             } else {
-                                "Аудиовход"
+                                crate::tr("Аудиовход")
                             },
                             index + 1
                         ),
@@ -515,7 +524,7 @@ impl Live {
             .p_1();
         if all.is_empty() {
             body = body.child(label(
-                "Входы JACK не найдены. Обновите список кнопкой ↻",
+                crate::tr("Входы JACK не найдены. Обновите список кнопкой ↻"),
                 MUTED,
             ))
         }
@@ -723,14 +732,19 @@ impl Live {
             .child(self.arm_button(cx, r, false))
             .child(self.switch(cx, r, false, true).w(px(20.)))
             .child(self.port_button(cx, &id, true, field(patch).w(px(72.)).truncate()))
-            .child(field("П").w(px(19.)).cursor_pointer().on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |v, e: &MouseDownEvent, _, cx| {
-                    v.playlists_at(&p, e.position);
-                    cx.stop_propagation();
-                    cx.notify()
-                }),
-            ))
+            .child(
+                field(crate::tr("П"))
+                    .w(px(19.))
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |v, e: &MouseDownEvent, _, cx| {
+                            v.playlists_at(&p, e.position);
+                            cx.stop_propagation();
+                            cx.notify()
+                        }),
+                    ),
+            )
             .child(
                 label(r.name.clone(), INK)
                     .h_full()
@@ -809,11 +823,14 @@ impl Live {
             .record_targets
             .first()
             .and_then(|id| s.music.console.iter().find(|r| &r.id == id))
-            .map_or("Новая дорожка", |r| r.name.as_str());
+            .map_or(crate::tr("Новая дорожка"), |r| r.name.as_str());
         let target = s.punch.map_or_else(
             || {
                 if self.record_targets.len() > 1 {
-                    format!("Дорожек · {}", self.record_targets.len())
+                    crate::i18n::message(
+                        "Дорожек · {}",
+                        &[format_args!("{}", self.record_targets.len())],
+                    )
                 } else {
                     name.to_owned()
                 }
@@ -830,9 +847,13 @@ impl Live {
             .flex_none()
             .child(
                 pack().child(field(target).flex_1().truncate()).child(
-                    tool(cx, "rec-arm-connected", "Все", false, |v, _, _| {
-                        v.arm_connected()
-                    })
+                    tool(
+                        cx,
+                        "rec-arm-connected",
+                        crate::tr("Все"),
+                        false,
+                        |v, _, _| v.arm_connected(),
+                    )
                     .w(px(42.))
                     .px_0(),
                 ),
@@ -844,9 +865,9 @@ impl Live {
                             cx,
                             "rec-do",
                             if rec {
-                                "■ Стоп"
+                                crate::tr("■ Стоп")
                             } else {
-                                "● Запись"
+                                crate::tr("● Запись")
                             },
                             rec,
                             |v, _, _| v.record(),
@@ -855,11 +876,17 @@ impl Live {
                         .bg(rgb(0x863738)),
                     )
                     .child(
-                        tool(cx, "rec-disarm", "Снять", false, |v, _, _| {
-                            if let Err(msg) = v.set_take_target("") {
-                                v.status = msg;
-                            }
-                        })
+                        tool(
+                            cx,
+                            "rec-disarm",
+                            crate::tr("Снять"),
+                            false,
+                            |v, _, _| {
+                                if let Err(msg) = v.set_take_target("") {
+                                    v.status = msg;
+                                }
+                            },
+                        )
                         .w(px(62.)),
                     ),
             );
@@ -869,31 +896,31 @@ impl Live {
                 tool(
                     cx,
                     "rec-auto",
-                    "Автовход",
+                    crate::tr("Автовход"),
                     s.music.auto_input,
                     |v, _, _| v.transport_switch(9),
                 )
                 .w_full(),
             )
-            .child(pack().child(mode("rec-in", "Все со входа", 1)).child(mode(
-                "rec-out",
-                "Все с диска",
-                2,
-            )));
+            .child(
+                pack()
+                    .child(mode("rec-in", crate::tr("Все со входа"), 1))
+                    .child(mode("rec-out", crate::tr("Все с диска"), 2)),
+            );
         let lists = stack()
             .w(px(235.))
             .flex_none()
             .child(tool(
                 cx,
                 "rec-all",
-                "Создать плейлист для всех дорожек",
+                crate::tr("Создать плейлист для всех дорожек"),
                 false,
                 |v, _, _| v.start_set("all", "new"),
             ))
             .child(tool(
                 cx,
                 "rec-armed",
-                "Плейлист для готовой к записи",
+                crate::tr("Плейлист для готовой к записи"),
                 false,
                 |v, _, _| v.start_set("armed", "new"),
             ));
@@ -902,7 +929,7 @@ impl Live {
             .child(tool(
                 cx,
                 "rec-reset",
-                "Сбросить пики",
+                crate::tr("Сбросить пики"),
                 false,
                 |v, _, _| {
                     let _ = v.recorder.reset(Page::Recorder);
@@ -913,7 +940,7 @@ impl Live {
                     .child(tool(
                         cx,
                         "rec-size",
-                        "Компактно",
+                        crate::tr("Компактно"),
                         self.recorder.narrow,
                         |v, _, _| v.recorder.narrow = !v.recorder.narrow,
                     ))
@@ -925,19 +952,27 @@ impl Live {
         if self.dimensions.0 > 875. {
             center = center.child(self.port_button_local(cx)).child(
                 pack()
-                    .child(tool(cx, "rec-add", "+ Дорожка", false, |v, _, _| {
-                        v.add_channels(None)
-                    }))
+                    .child(tool(
+                        cx,
+                        "rec-add",
+                        crate::tr("+ Дорожка"),
+                        false,
+                        |v, _, _| v.add_channels(None),
+                    ))
                     .when(self.recorder.spill.is_some(), |b| {
-                        b.child(tool(cx, "rec-every", "Все", true, |v, _, _| {
-                            v.recorder.spill = None
-                        }))
+                        b.child(tool(
+                            cx,
+                            "rec-every",
+                            crate::tr("Все"),
+                            true,
+                            |v, _, _| v.recorder.spill = None,
+                        ))
                     })
                     .when(s.cues.is_some(), |b| {
                         b.child(tool(
                             cx,
                             "rec-log",
-                            "Реплики",
+                            crate::tr("Реплики"),
                             self.recorder.journal,
                             |v, _, _| v.recorder.journal = !v.recorder.journal,
                         ))
@@ -946,7 +981,7 @@ impl Live {
         }
         let available = self.recorder.remaining(s, &self.record_targets);
         let duration = match available {
-            Some(seconds) if seconds > 86400 => ">24 ч".to_owned(),
+            Some(seconds) if seconds > 86400 => crate::tr(">24 ч").to_owned(),
             Some(seconds) => format!(
                 "{:02}:{:02}:{:02}",
                 seconds / 3600,
@@ -970,7 +1005,7 @@ impl Live {
                         .flex_none()
                         .items_center()
                         .w(px(100.))
-                        .child(label("Место на диске", MUTED))
+                        .child(label(crate::tr("Место на диске"), MUTED))
                         .child(label(
                             duration,
                             if available.is_some_and(|s| s < 300) {
@@ -984,19 +1019,22 @@ impl Live {
             .child(right)
     }
     fn port_button_local(&self, cx: &Context<Self>) -> Div {
-        let input = self.input.as_deref().unwrap_or("Выбрать");
-        field(format!("Моно   ·   {input}    ▾"))
-            .max_w(px(280.))
-            .truncate()
-            .cursor_pointer()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|v, e: &MouseDownEvent, _, cx| {
-                    v.transport_ports(true, e.position);
-                    cx.stop_propagation();
-                    cx.notify()
-                }),
-            )
+        let input = self.input.as_deref().unwrap_or(crate::tr("Выбрать"));
+        field(crate::i18n::message(
+            "Моно   ·   {input}    ▾",
+            &[format_args!("{input}")],
+        ))
+        .max_w(px(280.))
+        .truncate()
+        .cursor_pointer()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|v, e: &MouseDownEvent, _, cx| {
+                v.transport_ports(true, e.position);
+                cx.stop_propagation();
+                cx.notify()
+            }),
+        )
     }
     pub(super) fn recorder(&self, cx: &Context<Self>, s: &State) -> Div {
         let span = Span::new(s, self.visible_head(self.display_sample));
@@ -1055,7 +1093,7 @@ impl Live {
                 )
                 .child(label("+", 0x656565).text_size(px(40.)).h(px(44.)))
                 .child(label(
-                    "Двойной щелчок или правая кнопка — добавить дорожку",
+                    crate::tr("Двойной щелчок или правая кнопка — добавить дорожку"),
                     0x8e8e8e,
                 )),
         );

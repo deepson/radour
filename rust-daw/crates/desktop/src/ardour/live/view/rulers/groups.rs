@@ -8,7 +8,10 @@ use daw_control::engine::RouteGroup;
 struct GroupStart(String);
 impl Render for GroupStart {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        label("↔  Группа", INK).px_2().bg(rgb(BAR)).shadow_md()
+        label(crate::tr("↔  Группа"), INK)
+            .px_2()
+            .bg(rgb(BAR))
+            .shadow_md()
     }
 }
 fn command(g: &RouteGroup) -> Action {
@@ -80,7 +83,7 @@ impl Live {
                             g.active = !g.active;
                             v.send(command(&g));
                         } else {
-                            v.status = "Группа с VCA или подгруппой защищена".into()
+                            v.status = crate::tr("Группа с VCA или подгруппой защищена").into()
                         }
                         cx.notify()
                     })),
@@ -130,11 +133,11 @@ impl Live {
                     || s.music.groups.iter().any(|g| g.tracks.contains(id))
             })
         {
-            self.status = "Выберите до 256 свободных дорожек или шин без мастера".into();
+            self.status = crate::tr("Выберите до 256 свободных дорожек или шин без мастера").into();
             return;
         }
         let name = (1..)
-            .map(|i| format!("Группа {i}"))
+            .map(|i| crate::i18n::message("Группа {i}", &[format_args!("{i}")]))
             .find(|n| !s.music.groups.iter().any(|g| g.name == *n))
             .unwrap();
         let g = RouteGroup {
@@ -161,7 +164,7 @@ impl Live {
                 .find(|g| g.tracks.iter().any(|k| k == id))
         }) {
             if g.protected {
-                self.status = "Группа с VCA или подгруппой защищена".into();
+                self.status = crate::tr("Группа с VCA или подгруппой защищена").into();
                 return;
             }
             self.float_at(Popup::Group(Box::new(g.clone())), at, g.name.clone());
@@ -182,7 +185,7 @@ impl Live {
             || g.name.contains([':', '/', '\\'])
             || g.tracks.is_empty()
         {
-            self.status = "Укажите имя и хотя бы одну дорожку".into();
+            self.status = crate::tr("Укажите имя и хотя бы одну дорожку").into();
             self.floating = Some(f);
             return;
         }
@@ -235,13 +238,13 @@ impl Live {
         let height = 264.;
         let mut toggles = stack().w(px(167.)).flex_none().gap(px(2.));
         for (i, (caption, on)) in [
-            ("Активно", g.active),
-            ("Усиление", g.gain),
-            ("   Относительное", g.relative),
-            ("Приглушение", g.mute),
-            ("Солирование", g.solo),
-            ("Выделение", g.select),
-            ("Общий цвет", g.color),
+            (crate::tr("Активно"), g.active),
+            (crate::tr("Усиление"), g.gain),
+            (crate::tr("   Относительное"), g.relative),
+            (crate::tr("Приглушение"), g.mute),
+            (crate::tr("Солирование"), g.solo),
+            (crate::tr("Выделение"), g.select),
+            (crate::tr("Общий цвет"), g.color),
         ]
         .into_iter()
         .enumerate()
@@ -344,7 +347,7 @@ impl Live {
                 cx.notify();
             }))
             .child(
-                pack().child(label("Имя", INK).w(px(32.))).child(
+                pack().child(label(crate::tr("Имя"), INK).w(px(32.))).child(
                     label(format!("{}▏", f.text), INK)
                         .px_1()
                         .flex_1()
@@ -358,8 +361,11 @@ impl Live {
             )
             .child(
                 pack()
-                    .child(label("Разделяются", MUTED).w(px(167.)))
-                    .child(label(format!("Каналы · {}", g.tracks.len()), MUTED)),
+                    .child(label(crate::tr("Разделяются"), MUTED).w(px(167.)))
+                    .child(label(
+                        crate::i18n::message("Каналы · {}", &[format_args!("{}", g.tracks.len())]),
+                        MUTED,
+                    )),
             )
             .child(
                 pack()
@@ -412,7 +418,7 @@ impl Live {
                             tool(
                                 cx,
                                 "ungroup",
-                                "Разгруппировать",
+                                crate::tr("Разгруппировать"),
                                 false,
                                 move |v, _, _| {
                                     v.floating = None;
@@ -427,7 +433,7 @@ impl Live {
                     .child(tool(
                         cx,
                         "cancel-group",
-                        "Отмена",
+                        crate::tr("Отмена"),
                         false,
                         |v, _, _| v.floating = None,
                     ))
@@ -435,9 +441,9 @@ impl Live {
                         cx,
                         "apply-group",
                         if g.id.is_empty() {
-                            "Создать"
+                            crate::tr("Создать")
                         } else {
-                            "Применить"
+                            crate::tr("Применить")
                         },
                         true,
                         |v, _, _| {

@@ -103,10 +103,12 @@ pub(super) fn endpoints(
                 && !connections::external_ports(s, input, false, page != 2).contains(&p.hint)
             {
                 rows.push(Row {
-                    label: format!(
+                    label: crate::i18n::message(
                         "Нет порта EQ {} · {}",
-                        p.channel + 1,
-                        keyboard::caption(&p.hint)
+                        &[
+                            format_args!("{}", p.channel + 1),
+                            format_args!("{}", keyboard::caption(&p.hint)),
+                        ],
                     ),
                     cells: Vec::new(),
                     forget: None,
@@ -121,11 +123,7 @@ pub(super) fn endpoints(
                 && !connections::external_ports(s, input, midi, page != 2).contains(&h.name)
             {
                 rows.push(Row {
-                    label: format!(
-                        "Нет порта {} · {}",
-                        h.channel + 1,
-                        keyboard::caption(&h.name)
-                    ),
+                    label: crate::i18n::message("Нет порта {} · {}", &[format_args!("{}",h.channel + 1),format_args!("{}",keyboard::caption(&h.name))]),
                     cells: Vec::new(),
                     forget: Some(json!({"op":"device.forget","route":r.id,"input":input,"type":if midi {"midi"}else{"audio"},"channel":h.channel,"port":h.name})),
                 });
@@ -157,11 +155,15 @@ impl Live {
             .min(self.dimensions.1 - 20.);
         let mut tabs = pack().h(px(27.)).flex_none();
         let names: &[&str] = if paired {
-            &["Стереопара JACK"]
+            &[crate::tr("Стереопара JACK")]
         } else if r.master {
-            &["Каналы"]
+            &[crate::tr("Каналы")]
         } else {
-            &["Каналы", "Устройства", "Приложения"]
+            &[
+                crate::tr("Каналы"),
+                crate::tr("Устройства"),
+                crate::tr("Приложения"),
+            ]
         };
         for (i, name) in names.iter().enumerate() {
             let id = r.id.clone();
@@ -195,9 +197,14 @@ impl Live {
             && r.midi_outputs == 0
             && (1..=32).contains(&n)
         {
-            tabs = tabs
-                .child(div().flex_1())
-                .child(label(format!("Вых. {n}"), MUTED).text_size(px(11.)).px_1());
+            tabs = tabs.child(div().flex_1()).child(
+                label(
+                    crate::i18n::message("Вых. {n}", &[format_args!("{n}")]),
+                    MUTED,
+                )
+                .text_size(px(11.))
+                .px_1(),
+            );
             for (cap, count) in [("−", n - 1), ("+", n + 1)] {
                 let rid = r.id.clone();
                 let enabled = (1..=32).contains(&count);
@@ -222,11 +229,15 @@ impl Live {
         }
         let route = r.id.clone();
         let other_id = r.id.clone();
-        let side = if input { "Входы" } else { "Выходы" };
-        let caption = if input {
-            "Источники"
+        let side = if input {
+            crate::tr("Входы")
         } else {
-            "Назначения"
+            crate::tr("Выходы")
+        };
+        let caption = if input {
+            crate::tr("Источники")
+        } else {
+            crate::tr("Назначения")
         };
         let mut table = stack().id("port-matrix").flex_1().overflow_scroll();
         let mut heading = pack()
@@ -257,7 +268,7 @@ impl Live {
         }
         table = table.child(heading);
         if rows.is_empty() {
-            table = table.child(label("Нет доступных портов", MUTED).p_2());
+            table = table.child(label(crate::tr("Нет доступных портов"), MUTED).p_2());
         }
         for (i, row) in rows.into_iter().enumerate() {
             let active = row.cells.iter().any(|p| p.0);
@@ -286,7 +297,7 @@ impl Live {
                     tool(
                         cx,
                         ("forget-label", i),
-                        "Shift · забыть",
+                        crate::tr("Shift · забыть"),
                         false,
                         move |v, w, _| {
                             if !v.waiting && w.modifiers().shift {
@@ -379,7 +390,7 @@ impl Live {
                     .child(tool(
                         cx,
                         "matrix-quick",
-                        "Список",
+                        crate::tr("Список"),
                         false,
                         move |v, _, _| v.pick(Picker::Ports(route.clone(), ports, 0), at),
                     ))
@@ -395,13 +406,15 @@ impl Live {
             .child(
                 label(
                     if self.waiting {
-                        "Обновляю подключения…"
+                        crate::tr("Обновляю подключения…")
                     } else if paired {
-                        "Нажмите на пару для переключения выхода мастера"
+                        crate::tr("Нажмите на пару для переключения выхода мастера")
                     } else if page == 0 {
-                        "Щелчок — связь    ·    Ctrl — пара    ·    Alt — заменить назначение"
+                        crate::tr(
+                            "Щелчок — связь    ·    Ctrl — пара    ·    Alt — заменить назначение",
+                        )
                     } else {
-                        "●  Соединено     ·     ○  Сохранено, подключить вручную"
+                        crate::tr("●  Соединено     ·     ○  Сохранено, подключить вручную")
                     },
                     MUTED,
                 )

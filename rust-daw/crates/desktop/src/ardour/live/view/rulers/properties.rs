@@ -149,33 +149,33 @@ impl Panel {
     }
     fn check(&self) -> Result<Data, &str> {
         if self.locked {
-            return Err("Только чтение");
+            return Err(crate::tr("Только чтение"));
         }
         if let Some(e) = &self.error {
             return Err(e);
         }
         if self.rack.pending {
-            return Err("Обновляю вставки…");
+            return Err(crate::tr("Обновляю вставки…"));
         }
         if self.request.is_some() {
-            return Err("Анализ исходного сигнала…");
+            return Err(crate::tr("Анализ исходного сигнала…"));
         }
-        let d = self.read().ok_or("Проверьте ввод")?;
+        let d = self.read().ok_or(crate::tr("Проверьте ввод"))?;
         if d.name.trim().is_empty() || d.name.len() > 256 || d.name.chars().any(char::is_control) {
-            return Err("Проверьте имя");
+            return Err(crate::tr("Проверьте имя"));
         }
         if d.start < 0
             || d.length <= 0
             || d.start + d.length > self.session_end
             || (d.length < 64 && d.length != self.source.1)
         {
-            return Err("Проверьте границы и длину");
+            return Err(crate::tr("Проверьте границы и длину"));
         }
         if d.offset < 0 || d.offset + d.length > self.limit {
-            return Err("Область выходит за границы файла");
+            return Err(crate::tr("Область выходит за границы файла"));
         }
         if d.sync.is_some_and(|t| t < 0 || t >= d.length) {
-            return Err("Точка синхронизации вне области");
+            return Err(crate::tr("Точка синхронизации вне области"));
         }
         Ok(d)
     }
@@ -346,7 +346,7 @@ impl Panel {
             .text_size(px(11.))
         };
         let peak = if self.source != (d.offset, d.length) {
-            "После правки".into()
+            crate::tr("После правки").into()
         } else {
             self.peak.map_or_else(
                 || "…".into(),
@@ -362,13 +362,22 @@ impl Panel {
         let clocks = stack()
             .w(px(351.))
             .gap(px(1.))
-            .child(title("Положение", "Конец"))
+            .child(title(crate::tr("Положение"), crate::tr("Конец")))
             .child(pair(START, LAST))
-            .child(title("Длительность", "Точка синхр. (отн.)"))
+            .child(title(
+                crate::tr("Длительность"),
+                crate::tr("Точка синхр. (отн.)"),
+            ))
             .child(pair(LENGTH, SYNC))
-            .child(title("Начало файла", "Точка синхр. (абс.)"))
+            .child(title(
+                crate::tr("Начало файла"),
+                crate::tr("Точка синхр. (абс.)"),
+            ))
             .child(pair(OFFSET, ABSOLUTE))
-            .child(title("Усиление области, дБ", "Амплитуда пика"))
+            .child(title(
+                crate::tr("Усиление области, дБ"),
+                crate::tr("Амплитуда пика"),
+            ))
             .child(
                 row()
                     .h(px(19.))
@@ -386,14 +395,14 @@ impl Panel {
                 row()
                     .gap_1()
                     .h(px(23.))
-                    .child(toggle(1, d.invert, "Ø  Полярность"))
-                    .child(toggle(2, d.before, "Фейд до обработки"))
-                    .child(toggle(5, d.sync.is_some(), "Синхр.")),
+                    .child(toggle(1, d.invert, crate::tr("Ø  Полярность")))
+                    .child(toggle(2, d.before, crate::tr("Фейд до обработки")))
+                    .child(toggle(5, d.sync.is_some(), crate::tr("Синхр."))),
             );
         let fx = self.chain_panel(cx);
         let (msg, color) = match self.check() {
             Ok(_) => (
-                "Tab   Следующее поле     ↑ ↓   Шаг     Enter   Применить",
+                crate::tr("Tab   Следующее поле     ↑ ↓   Шаг     Enter   Применить"),
                 MUTED,
             ),
             Err(e) => (e, GOLD),
@@ -418,26 +427,30 @@ impl Panel {
                 row()
                     .h(px(23.))
                     .gap(px(5.))
-                    .child(label("Имя", INK).text_right().w(px(65.)))
+                    .child(label(crate::tr("Имя"), INK).text_right().w(px(65.)))
                     .child(value(NAME).w(px(238.)))
                     .child(
                         btn(
                             cx,
                             "region-listen",
-                            "В миксе  ▶",
+                            crate::tr("В миксе  ▶"),
                             false,
                             |v, _, _| v.listen_property(),
                         )
                         .w(px(108.))
                         .h(px(20.)),
                     )
-                    .child(label("Эффекты области", INK).text_center().w(px(150.))),
+                    .child(
+                        label(crate::tr("Эффекты области"), INK)
+                            .text_center()
+                            .w(px(150.)),
+                    ),
             )
             .child(
                 row()
                     .h(px(22.))
                     .gap(px(5.))
-                    .child(label("Источник", INK).text_right().w(px(65.)))
+                    .child(label(crate::tr("Источник"), INK).text_right().w(px(65.)))
                     .child(
                         label(self.files.clone(), INK)
                             .bg(dialog_style::entry(BLACK))
@@ -457,13 +470,13 @@ impl Panel {
                                 0,
                                 self.samples,
                                 if self.samples {
-                                    "Сэмплы"
+                                    crate::tr("Сэмплы")
                                 } else {
-                                    "Время"
+                                    crate::tr("Время")
                                 },
                             ))
-                            .child(toggle(3, d.muted, "Молча"))
-                            .child(toggle(4, d.opaque, "Непрозр.")),
+                            .child(toggle(3, d.muted, crate::tr("Молча")))
+                            .child(toggle(4, d.opaque, crate::tr("Непрозр."))),
                     )
                     .child(clocks)
                     .child(fx),
@@ -479,16 +492,20 @@ impl Panel {
                             .text_size(px(10.)),
                     )
                     .child(
-                        btn(cx, "property-cancel", "Отмена", false, |v, _, _| {
-                            v.floating = None
-                        })
+                        btn(
+                            cx,
+                            "property-cancel",
+                            crate::tr("Отмена"),
+                            false,
+                            |v, _, _| v.floating = None,
+                        )
                         .h(px(21.)),
                     )
                     .child(
                         btn(
                             cx,
                             "property-apply",
-                            "Применить",
+                            crate::tr("Применить"),
                             false,
                             |v, _, _| v.apply_properties(),
                         )
@@ -502,11 +519,11 @@ impl Panel {
 impl Live {
     pub(in super::super) fn open_properties(&mut self, where_: Point<Pixels>) {
         let Some((s, r, h)) = self.active_clip() else {
-            self.status = "Выберите аудиообласть".into();
+            self.status = crate::tr("Выберите аудиообласть").into();
             return;
         };
         if s.snap.session.transport.rolling || s.punch.is_some() {
-            self.status = "Сначала остановите транспорт".into();
+            self.status = crate::tr("Сначала остановите транспорт").into();
             return;
         }
         let (tx, rx) = mpsc::channel();
@@ -519,7 +536,7 @@ impl Live {
             )))
             .is_err()
         {
-            self.status = "Хост занят".into();
+            self.status = crate::tr("Хост занят").into();
             return;
         }
         let data = Data {
@@ -577,12 +594,14 @@ impl Live {
         let result = match rx.try_recv() {
             Ok(v) => v,
             Err(mpsc::TryRecvError::Empty) => return false,
-            Err(_) => Err("Хост недоступен".into()),
+            Err(_) => Err(crate::tr("Хост недоступен").into()),
         };
         p.request = None;
         match result {
             Err(e) => p.error = Some(e),
-            Ok(v) if v["revision"] != p.rev => p.error = Some("Откройте область снова".into()),
+            Ok(v) if v["revision"] != p.rev => {
+                p.error = Some(crate::tr("Откройте область снова").into())
+            }
             Ok(v) => {
                 p.files = serde_json::from_value::<Vec<String>>(v["files"].clone())
                     .unwrap_or_default()

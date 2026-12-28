@@ -39,11 +39,11 @@ impl Live {
         a: &Value,
         cx: &mut Context<Self>,
     ) -> Result<Value, String> {
-        let name = a["name"].as_str().ok_or("Имя диалога")?;
-        let visible = a["visible"].as_bool().ok_or("Видимость")?;
+        let name = a["name"].as_str().ok_or(crate::tr("Имя диалога"))?;
+        let visible = a["visible"].as_bool().ok_or(crate::tr("Видимость"))?;
         let active = self.dialog_name();
         if self.state.is_none() || self.closing || self.failed || self.offline {
-            return Err("Сессия недоступна".into());
+            return Err(crate::tr("Сессия недоступна").into());
         }
         if (active == Some(name) && visible) || (!visible && active.is_none()) {
             return self.workspace("workspace.status", json!({}));
@@ -59,7 +59,7 @@ impl Live {
             || self.floating.is_some()
             || self.modal_grab.is_some()
         {
-            return Err("Сначала завершите действие или закройте другой диалог".into());
+            return Err(crate::tr("Сначала завершите действие или закройте другой диалог").into());
         }
         if visible {
             self.dismiss_menu();
@@ -75,10 +75,10 @@ impl Live {
                 "import" => self.open_import(cx),
                 "export" => self.open_export(0),
                 "windows_vst" => self.windows_vst(),
-                _ => return Err("Неизвестный диалог".into()),
+                _ => return Err(crate::tr("Неизвестный диалог").into()),
             }
             if self.dialog_name() != Some(name) {
-                return Err("Диалог сейчас недоступен".into());
+                return Err(crate::tr("Диалог сейчас недоступен").into());
             }
         } else {
             // In particular, never turn a remote hide request into export cancellation.
@@ -88,7 +88,7 @@ impl Live {
                     .as_ref()
                     .is_some_and(|s| s.snap.session.transport.exporting())
             {
-                return Err("Дождитесь завершения операции".into());
+                return Err(crate::tr("Дождитесь завершения операции").into());
             }
             match name {
                 "review" => self.close_notes(),
@@ -100,7 +100,7 @@ impl Live {
                 "import" => self.import_dialog = None,
                 "export" => self.export_dialog = None,
                 "windows_vst" => self.hide_installer(),
-                _ => return Err("Неизвестный диалог".into()),
+                _ => return Err(crate::tr("Неизвестный диалог").into()),
             }
             self.reset_modal();
         }

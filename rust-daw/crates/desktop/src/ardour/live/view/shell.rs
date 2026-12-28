@@ -206,11 +206,11 @@ impl Live {
                 b.child(tool(
                     cx,
                     "retry",
-                    "Подключить JACK",
+                    crate::tr("Подключить JACK"),
                     true,
                     |v, _, _| {
                         v.send(Action::Restart);
-                        v.status = "Подключаю JACK…".into();
+                        v.status = crate::tr("Подключаю JACK…").into();
                     },
                 ))
             })
@@ -249,7 +249,7 @@ impl Live {
         // Use the actual shaped text and device-rounded positions of the menu bar.
         let painted = self.menus.bounds.clone();
         menu = menu.on_children_prepainted(move |items, _, _| *painted.borrow_mut() = items);
-        for (&i, name) in menus::BAR_ORDER.iter().zip(MENUS) {
+        for (&i, name) in menus::BAR_ORDER.iter().zip(MENUS.map(crate::tr)) {
             menu = menu.child(
                 label(name, INK)
                     .id(("menu", i))
@@ -325,20 +325,24 @@ impl Live {
                 let block = s.snap.session.block_size;
                 m.when(width > if expanded { 1190. } else { 1510. }, |m| {
                     m.child(label(
-                        format!(
+                        crate::i18n::message(
                             "JACK    •    Сдвиг −{}    Буфер  {:.1} мс     ",
-                            self.residual,
-                            block as f64 * 1000. / rate as f64
+                            &[
+                                format_args!("{}", self.residual),
+                                format_args!("{:.1}", block as f64 * 1000. / rate as f64),
+                            ],
                         ),
                         MUTED,
                     ))
                 })
                 .child(label(
-                    format!(
+                    crate::i18n::message(
                         "Аудио  {:.1} кГц    {} отсч.    FX × {}     ",
-                        rate as f64 / 1000.,
-                        block,
-                        s.ports.plugins
+                        &[
+                            format_args!("{:.1}", rate as f64 / 1000.),
+                            format_args!("{}", block),
+                            format_args!("{}", s.ports.plugins),
+                        ],
                     ),
                     INK,
                 ))
@@ -1032,7 +1036,7 @@ impl Live {
     fn copy_path(&mut self, cx: &mut Context<Self>) {
         if let Some(file) = &self.path {
             cx.write_to_clipboard(ClipboardItem::new_string(file.display().to_string()));
-            self.status = "Путь к копии в буфере обмена".into();
+            self.status = crate::tr("Путь к копии в буфере обмена").into();
         }
     }
     fn transport(&self, cx: &Context<Self>, s: &State, width: f32, p: Layout) -> Div {
@@ -1080,7 +1084,7 @@ impl Live {
                 key(
                     "end",
                     Icon::End,
-                    "В конец сессии  End  ·  ПКМ к следующему региону",
+                    crate::tr("В конец сессии  End  ·  ПКМ к следующему региону"),
                     false,
                     |v| v.session_edge(true),
                 )
@@ -1088,7 +1092,7 @@ impl Live {
                 key(
                     "home",
                     Icon::Start,
-                    "В начало сессии  Home  ·  ПКМ к предыдущему региону",
+                    crate::tr("В начало сессии  Home  ·  ПКМ к предыдущему региону"),
                     false,
                     |v| v.session_edge(false),
                 )
@@ -1106,14 +1110,14 @@ impl Live {
             .child(key(
                 "midi-panic",
                 Icon::Panic,
-                "Остановить зависшие MIDI-ноты",
+                crate::tr("Остановить зависшие MIDI-ноты"),
                 false,
                 |v| v.transport_action("panic"),
             ))
             .child(key(
                 "click",
                 Icon::Metronome,
-                "Метроном  `",
+                crate::tr("Метроном  `"),
                 a.is_some_and(|a| a.click),
                 |v| v.transport_action("click"),
             ))
@@ -1122,28 +1126,28 @@ impl Live {
             .child(key(
                 "loop",
                 Icon::Loop,
-                "Петля  L  ·  Границы по выделению  ]",
+                crate::tr("Петля  L  ·  Границы по выделению  ]"),
                 looping,
                 |v| v.transport_action("loop"),
             ))
             .child(key(
                 "play-selection",
                 Icon::PlayRange,
-                "Воспроизвести выделение  Alt+Пробел",
+                crate::tr("Воспроизвести выделение  Alt+Пробел"),
                 once,
                 |v| v.transport_action("once"),
             ))
             .child(key(
                 "play",
                 Icon::Play,
-                "Воспроизведение  Пробел",
+                crate::tr("Воспроизведение  Пробел"),
                 running && !looping && !once,
                 Live::toggle,
             ))
             .child(key(
                 "stop",
                 Icon::Stop,
-                "Стоп  Пробел",
+                crate::tr("Стоп  Пробел"),
                 t.stopped,
                 |v| v.send(Action::Stop),
             ))
@@ -1151,7 +1155,9 @@ impl Live {
                 key(
                     "record",
                     Icon::Record,
-                    "Запись · Shift+Space · ПКМ для режима · Alt+Shift+R для дублей по петле",
+                    crate::tr(
+                        "Запись · Shift+Space · ПКМ для режима · Alt+Shift+R для дублей по петле",
+                    ),
                     rec,
                     Live::record,
                 )
@@ -1187,7 +1193,7 @@ impl Live {
                     cx,
                     "auto-return",
                     Icon::AutoReturn,
-                    "Автовозврат  7",
+                    crate::tr("Автовозврат  7"),
                     a.is_some_and(|a| a.auto_return),
                     |v| v.transport_action("return"),
                 )
@@ -1198,23 +1204,25 @@ impl Live {
             .child(button("redo", "↷", false, |v| v.send(Action::Redo)))
             .child(self.shuttle_rail(cx))
             .child(
-                tool(cx, "auto", "Авто ▶", t.auto_play, {
+                tool(cx, "auto", crate::tr("Авто ▶"), t.auto_play, {
                     let auto = t.auto_play;
                     move |v, _, _| v.send(Action::AutoPlay(!auto))
                 })
                 .w(px(51.))
                 .tooltip({
-                    let tip = self
-                        .views
-                        .current
-                        .bindings
-                        .tooltip("auto", "Автовоспроизведение после перехода  Ctrl+7");
+                    let tip = self.views.current.bindings.tooltip(
+                        "auto",
+                        crate::tr("Автовоспроизведение после перехода  Ctrl+7"),
+                    );
                     move |_, app| app.new(|_| icons::Hint(tip.clone())).into()
                 })
                 .px_0()
                 .h(px(24.)),
             );
-        let input = self.input.clone().unwrap_or_else(|| "Выбрать вход".into());
+        let input = self
+            .input
+            .clone()
+            .unwrap_or_else(|| crate::tr("Выбрать вход").into());
         let target = s
             .music
             .console
@@ -1223,7 +1231,7 @@ impl Live {
         let output = if s.ports.pairs.contains(&s.ports.active_output) {
             s.ports.active_output[0].clone()
         } else {
-            "Выбрать выход".into()
+            crate::tr("Выбрать выход").into()
         };
         let compact = |s: &str| {
             let max_chars = if width >= 1450. {
@@ -1261,19 +1269,29 @@ impl Live {
                             cx,
                             "source",
                             target.map_or_else(
-                                || format!("Вх.  {}", compact(&input)),
+                                || {
+                                    crate::i18n::message(
+                                        "Вх.  {}",
+                                        &[format_args!("{}", compact(&input))],
+                                    )
+                                },
                                 |r| {
                                     if self.record_targets.len() > 1 {
-                                        return format!("● {} дор.", self.record_targets.len());
+                                        return crate::i18n::message(
+                                            "● {} дор.",
+                                            &[format_args!("{}", self.record_targets.len())],
+                                        );
                                     }
                                     if r.midi_track {
                                         return format!("● MIDI · {}", compact(&r.name));
                                     }
                                     if r.inputs > 1 {
-                                        return format!(
+                                        return crate::i18n::message(
                                             "● {} вх. · {}",
-                                            r.inputs,
-                                            compact(&r.name)
+                                            &[
+                                                format_args!("{}", r.inputs),
+                                                format_args!("{}", compact(&r.name)),
+                                            ],
                                         );
                                     }
                                     let port = input.rsplit(':').next().unwrap_or(&input);
@@ -1323,7 +1341,10 @@ impl Live {
                         tool(
                             cx,
                             "output",
-                            format!("Вых.  {}", compact(&output)),
+                            crate::i18n::message(
+                                "Вых.  {}",
+                                &[format_args!("{}", compact(&output))],
+                            ),
                             false,
                             |v, _, _| v.select_output(),
                         )
@@ -1361,15 +1382,18 @@ impl Live {
                 field(if let Some(p) = t.fader_pass() {
                     format!("{} {}", if p.writing { "●" } else { "○" }, p.mode)
                 } else if let Some(info) = a.filter(|i| rec && i.count_in_remaining > 0) {
-                    format!(
+                    crate::i18n::message(
                         "Счёт {:.1}",
-                        info.count_in_remaining as f64 / f64::from(s.snap.session.rate)
+                        &[format_args!(
+                            "{:.1}",
+                            info.count_in_remaining as f64 / f64::from(s.snap.session.rate)
+                        )],
                     )
                 } else if rec
                     && s.punch.is_some_and(|at| t.sample < at)
                     && a.is_some_and(|i| i.record_lead > 0)
                 {
-                    "Предпуск".into()
+                    crate::tr("Предпуск").into()
                 } else if let Some(info) = a.filter(|i| i.pass > 0) {
                     format!("REC ×{}", info.pass)
                 } else if rec && t.recording {
@@ -1381,17 +1405,17 @@ impl Live {
                         .as_ref()
                         .is_some_and(|m| t.sample >= m.end)
                 {
-                    "Выход".into()
+                    crate::tr("Выход").into()
                 } else if rec {
-                    "До входа".into()
+                    crate::tr("До входа").into()
                 } else if let Some(info) = a.filter(|i| running && i.speed != 1.) {
                     format!("×{:.2}", info.speed)
                 } else if running {
-                    "Пуск".into()
+                    crate::tr("Пуск").into()
                 } else if let Some(p) = &s.pending_fader {
                     format!("○ {}", p.mode)
                 } else {
-                    "Стоп".into()
+                    crate::tr("Стоп").into()
                 })
                 .w(px(clocks))
                 .text_size(px(11.)),
@@ -1430,13 +1454,13 @@ impl Live {
             .gap(px(2.))
             .child(
                 pack()
-                    .child(tab("rec-page", "Рекордер", Page::Recorder))
-                    .child(tab("editor-page", "Редактор", Page::Editor)),
+                    .child(tab("rec-page", crate::tr("Рекордер"), Page::Recorder))
+                    .child(tab("editor-page", crate::tr("Редактор"), Page::Editor)),
             )
             .child(
                 pack()
-                    .child(tab("cues-page", "Очередь", Page::Cues))
-                    .child(tab("mixer-page", "Микшер", Page::Mixer)),
+                    .child(tab("cues-page", crate::tr("Очередь"), Page::Cues))
+                    .child(tab("mixer-page", crate::tr("Микшер"), Page::Mixer)),
             );
         let dock = stack()
             .flex_none()
@@ -1495,9 +1519,9 @@ impl Live {
                     .is_some_and(|a| a.maxima.values().flatten().any(|v| *v >= 0.));
                 let mut bank = stack().w(px(74.)).gap(px(1.)).flex_none();
                 for (id, name, on, action) in [
-                    ("cancel-solo", "Соло", solo, 11),
-                    ("auto-input", "Автовход", s.music.auto_input, 9),
-                    ("reset-peaks", "Сброс пиков", peak, 12),
+                    ("cancel-solo", crate::tr("Соло"), solo, 11),
+                    ("auto-input", crate::tr("Автовход"), s.music.auto_input, 9),
+                    ("reset-peaks", crate::tr("Сброс пиков"), peak, 12),
                 ] {
                     bank = bank.child(
                         tool(cx, id, name, on, move |v, _, _| v.transport_switch(action))
@@ -1527,9 +1551,9 @@ impl Live {
         };
         let title = |name: &'static str| label(name, INK).w(px(43.)).flex_none().text_size(px(11.));
         let mode = match s.music.record_mode.as_str() {
-            "layered" => "С наложением ▾",
-            "sound_on_sound" => "Смешивание ▾",
-            _ => "Замена MIDI ▾",
+            "layered" => crate::tr("С наложением ▾"),
+            "sound_on_sound" => crate::tr("Смешивание ▾"),
+            _ => crate::tr("Замена MIDI ▾"),
         };
         stack()
             .gap(px(2.))
@@ -1537,12 +1561,12 @@ impl Live {
             .w(px(154.))
             .child(
                 pack()
-                    .child(title("Врезка"))
-                    .child(handle("in", "Начало", s.music.punch_in))
-                    .child(handle("out", "Конец", s.music.punch_out)),
+                    .child(title(crate::tr("Врезка")))
+                    .child(handle("in", crate::tr("Начало"), s.music.punch_in))
+                    .child(handle("out", crate::tr("Конец"), s.music.punch_out)),
             )
             .child(
-                pack().child(title("Запись")).child(
+                pack().child(title(crate::tr("Запись"))).child(
                     tool(cx, "rec-mode", mode, false, |v, e, _| {
                         let route = v.record_targets.first().unwrap_or(&v.selected).clone();
                         if !route.is_empty() {
@@ -1590,14 +1614,14 @@ impl Live {
                 .child(tool(
                     cx,
                     "strip-tab",
-                    "Список каналов",
+                    crate::tr("Список каналов"),
                     p.routes,
                     |v, _, _| v.change(|p| p.routes = !p.routes),
                 ))
                 .child(tool(
                     cx,
                     "devices-tab",
-                    "Цепочка",
+                    crate::tr("Цепочка"),
                     p.devices,
                     |v, _, _| v.toggle_devices(),
                 ))
@@ -1605,7 +1629,7 @@ impl Live {
                     cx,
                     "restore-strips",
                     Icon::Eye,
-                    "Показать все каналы",
+                    crate::tr("Показать все каналы"),
                     false,
                     Live::reveal_all,
                 ));
@@ -1628,14 +1652,18 @@ impl Live {
                         cx,
                         "strip-tab",
                         Icon::Left,
-                        "Полоса редактора",
+                        crate::tr("Полоса редактора"),
                         p.strip,
                         |v| v.change(|p| p.strip = !p.strip),
                     ))
                     .child(
-                        tool(cx, "strip-details", "Канал", false, |v, _, _| {
-                            v.toggle_devices()
-                        })
+                        tool(
+                            cx,
+                            "strip-details",
+                            crate::tr("Канал"),
+                            false,
+                            |v, _, _| v.toggle_devices(),
+                        )
                         .flex_1()
                         .min_w_0()
                         .bg(shade(tint(color, 0xffffff, 75), tint(color, 0x151515, 80))),
@@ -1644,7 +1672,7 @@ impl Live {
                         cx,
                         "all-tracks",
                         Icon::Eye,
-                        "Показать все каналы",
+                        crate::tr("Показать все каналы"),
                         false,
                         Live::reveal_all,
                     )),
@@ -1654,15 +1682,15 @@ impl Live {
                     cx,
                     "timeline-mode",
                     if p.lock_time {
-                        "Блок  ▾"
+                        crate::tr("Блок  ▾")
                     } else if p.ripple != workspace::Ripple::Off {
                         if full {
-                            "Со сдвигом ▾"
+                            crate::tr("Со сдвигом ▾")
                         } else {
-                            "Сдвиг ▾"
+                            crate::tr("Сдвиг ▾")
                         }
                     } else {
-                        "Слайд  ▾"
+                        crate::tr("Слайд  ▾")
                     },
                     p.lock_time || p.ripple != workspace::Ripple::Off,
                     move |v, _, _| v.mode_menu(false, anchor.get()),
@@ -1702,12 +1730,12 @@ impl Live {
                     "edit-point",
                     if p.edit_at_head {
                         if full {
-                            "Указатель воспр."
+                            crate::tr("Указатель воспр.")
                         } else {
-                            "Головка"
+                            crate::tr("Головка")
                         }
                     } else {
-                        "Мышь"
+                        crate::tr("Мышь")
                     },
                     false,
                     |v, _, _| v.change(|p| p.edit_at_head = !p.edit_at_head),
@@ -1721,7 +1749,7 @@ impl Live {
                 cx,
                 "less-h",
                 Icon::Shrink,
-                "Уменьшить высоту дорожек",
+                crate::tr("Уменьшить высоту дорожек"),
                 false,
                 |v| {
                     v.change(|p| {
@@ -1735,7 +1763,7 @@ impl Live {
                     cx,
                     "default-h",
                     if p.timing.heights {
-                        "Авто".to_owned()
+                        crate::tr("Авто").to_owned()
                     } else {
                         format!("{} px", p.height)
                     },
@@ -1748,7 +1776,7 @@ impl Live {
                 cx,
                 "more-h",
                 Icon::Expand,
-                "Увеличить высоту дорожек",
+                crate::tr("Увеличить высоту дорожек"),
                 false,
                 |v| {
                     v.change(|p| {
@@ -1762,16 +1790,20 @@ impl Live {
                     tool(
                         cx,
                         "wave",
-                        format!("Волна ×{}", p.wave),
+                        crate::i18n::message("Волна ×{}", &[format_args!("{}", p.wave)]),
                         p.wave > 1,
                         |v, _, _| v.change(|p| p.wave = if p.wave == 8 { 1 } else { p.wave * 2 }),
                     )
                     .w(px(74.)),
                 )
             })
-            .child(tool(cx, "log-wave", "Лог", p.log_wave, |v, _, _| {
-                v.change(|p| p.log_wave = !p.log_wave)
-            }))
+            .child(tool(
+                cx,
+                "log-wave",
+                crate::tr("Лог"),
+                p.log_wave,
+                |v, _, _| v.change(|p| p.log_wave = !p.log_wave),
+            ))
             .child(tool(cx, "rms-wave", "RMS", p.rms, |v, _, _| {
                 v.change(|p| p.rms = !p.rms)
             }))
@@ -1785,7 +1817,7 @@ impl Live {
                 cx,
                 "r-panel",
                 Icon::Right,
-                "Список регионов",
+                crate::tr("Список регионов"),
                 p.regions,
                 |v| v.change(|p| p.regions = !p.regions),
             ))
@@ -1793,25 +1825,33 @@ impl Live {
                 cx,
                 "devices-tab",
                 Icon::Bottom,
-                "Цепочка устройств",
+                crate::tr("Цепочка устройств"),
                 p.devices,
                 Live::toggle_devices,
             ))
             .when(!s.music.clips.is_empty() && width > 1100., |b| {
-                b.child(tool(cx, "piano-tab", "Ноты", false, |v, _, _| {
-                    v.show(Page::Piano)
-                }))
+                b.child(tool(
+                    cx,
+                    "piano-tab",
+                    crate::tr("Ноты"),
+                    false,
+                    |v, _, _| v.show(Page::Piano),
+                ))
             })
             .when(width > 1100., |b| {
-                b.child(tool(cx, "v-panel", "Видео", p.video, |v, _, _| {
-                    v.change(|p| p.video = !p.video)
-                }))
+                b.child(tool(
+                    cx,
+                    "v-panel",
+                    crate::tr("Видео"),
+                    p.video,
+                    |v, _, _| v.change(|p| p.video = !p.video),
+                ))
             })
             .child(icon_btn(
                 cx,
                 "follow-toggle",
                 Icon::Follow,
-                "Включить или отключить слежение  F",
+                crate::tr("Включить или отключить слежение  F"),
                 p.follow != Follow::Off,
                 |v| {
                     v.change(|p| {
@@ -2280,7 +2320,14 @@ impl Render for Live {
                             } else {
                                 c.mint()
                             })))
-                            .child(label(if self.offline { "Нет JACK" } else { "JACK" }, c.sub))
+                            .child(label(
+                                if self.offline {
+                                    crate::tr("Нет JACK")
+                                } else {
+                                    "JACK"
+                                },
+                                c.sub,
+                            ))
                             .when(width >= 1090., |b| b.child(self.xrun_readout(cx, s, true)))
                             .when_some(self.host_audio_alert(true), |b, alert| b.child(alert))
                             .when(self.recorded > 0, |b| {
@@ -2315,7 +2362,7 @@ impl Render for Live {
                             .child(tool(
                                 cx,
                                 "copy-footer",
-                                "Путь копии",
+                                crate::tr("Путь копии"),
                                 false,
                                 |v, _, cx| v.copy_path(cx),
                             ))
@@ -2331,7 +2378,7 @@ impl Render for Live {
                                     tool(
                                         cx,
                                         "copy-footer",
-                                        "Путь копии",
+                                        crate::tr("Путь копии"),
                                         false,
                                         |v, _, cx| v.copy_path(cx),
                                     )

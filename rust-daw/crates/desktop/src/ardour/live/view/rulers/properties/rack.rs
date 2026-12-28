@@ -76,7 +76,7 @@ impl Panel {
     }
     pub(super) fn read_chain(&mut self, v: &Value) {
         let Ok(slots) = serde_json::from_value::<Vec<Slot>>(v["chain"].clone()) else {
-            self.error = Some("Не удалось прочитать эффекты области".into());
+            self.error = Some(crate::tr("Не удалось прочитать эффекты области").into());
             return;
         };
         let rack = &mut self.rack;
@@ -172,14 +172,14 @@ impl Panel {
         }
         if rack.slots.is_empty() {
             list = list.child(
-                label("Двойной щелчок", MUTED)
+                label(crate::tr("Двойной щелчок"), MUTED)
                     .text_size(px(11.))
                     .text_center()
                     .mt_2(),
             );
         }
         let mut tools = pack().h(px(23.));
-        for (i, name) in ["+", "Откр.", "↑", "↓", "×"].iter().enumerate() {
+        for (i, name) in ["+", crate::tr("Откр."), "↑", "↓", "×"].iter().enumerate() {
             let disabled = match (i, rack.index()) {
                 (0, _) => rack.slots.len() >= 16,
                 (_, None) => true,
@@ -242,7 +242,7 @@ impl Live {
             return;
         }
         if p.read() != p.initial {
-            p.rack.notice = "Сначала примените свойства области".into();
+            p.rack.notice = crate::tr("Сначала примените свойства области").into();
             return;
         }
         let Some(fx) = p.rack.current().cloned() else {
@@ -339,11 +339,11 @@ impl Live {
             return;
         }
         if rolling {
-            p.rack.notice = "Остановите воспроизведение".into();
+            p.rack.notice = crate::tr("Остановите воспроизведение").into();
             return;
         }
         if p.rev != rev {
-            p.error = Some("Область изменилась. Откройте её снова".into());
+            p.error = Some(crate::tr("Область изменилась. Откройте её снова").into());
             return;
         }
         if history < 0 && p.rack.depth == 0 || history > 0 && p.rack.redo == 0 {
@@ -369,7 +369,7 @@ impl Live {
             let result = match rx.try_recv() {
                 Ok(v) => v,
                 Err(mpsc::TryRecvError::Empty) => return false,
-                Err(_) => Err("Хост недоступен".into()),
+                Err(_) => Err(crate::tr("Хост недоступен").into()),
             };
             p.rack.request = None;
             p.rack.pending = false;
@@ -391,13 +391,13 @@ impl Live {
                     }
                     rack.number = None;
                 }
-                _ => p.error = Some("Цепочка изменилась. Откройте область снова".into()),
+                _ => p.error = Some(crate::tr("Цепочка изменилась. Откройте область снова").into()),
             }
             return true;
         }
         if revision == Some(p.rev) {
             p.rack.pending = false;
-            p.rack.notice = "Без изменений. Проверьте параметр и каналы".into();
+            p.rack.notice = crate::tr("Без изменений. Проверьте параметр и каналы").into();
             return true;
         }
         let (reply, rx) = mpsc::channel();
@@ -613,7 +613,7 @@ impl Panel {
                     );
                 }
             }
-            format!("Искать   {}▏", r.query)
+            crate::i18n::message("Искать   {}▏", &[format_args!("{}", r.query)])
         } else if let Some(slot) = r.current() {
             for (i, p) in slot.controls.iter().enumerate().skip(r.top).take(9) {
                 let on = i == r.row;
@@ -671,28 +671,31 @@ impl Panel {
             }
             slot.name.clone()
         } else {
-            "Выберите эффект".into()
+            crate::tr("Выберите эффект").into()
         };
         let hint = if let Some(e) = &self.error {
             e.to_owned()
         } else if r.pending {
-            "Обновляю вставки…".into()
+            crate::tr("Обновляю вставки…").into()
         } else if !r.notice.is_empty() {
             r.notice.clone()
         } else if self.locked {
-            "Только чтение".into()
+            crate::tr("Только чтение").into()
         } else if r.picker
             && v.state
                 .as_ref()
                 .is_some_and(|s| r.matches(s, &v.views.current).is_empty())
         {
-            "Не найдено. Ctrl+A очищает поиск".into()
+            crate::tr("Не найдено. Ctrl+A очищает поиск").into()
         } else if r.picker {
-            "Двойной щелчок или Enter добавит эффект".into()
+            crate::tr("Двойной щелчок или Enter добавит эффект").into()
         } else if let Some(c) = r.port() {
-            format!(
+            crate::i18n::message(
                 "{} … {}   ·   ввод числа и Enter",
-                c.min as f32, c.max as f32
+                &[
+                    format_args!("{}", c.min as f32),
+                    format_args!("{}", c.max as f32),
+                ],
             )
         } else {
             String::new()
@@ -708,7 +711,7 @@ impl Panel {
                 btn(
                     cx,
                     "region-native",
-                    "Окно LV2",
+                    crate::tr("Окно LV2"),
                     false,
                     move |v, _, _| {
                         if let Err(e) = v.native_editor(&route, &id, true)
@@ -732,9 +735,9 @@ impl Panel {
                     cx,
                     "region-line",
                     if active {
-                        "К усилению"
+                        crate::tr("К усилению")
                     } else {
-                        "Линия области"
+                        crate::tr("Линия области")
                     },
                     active,
                     |v, _, _| v.show_region_parameter(),
@@ -743,7 +746,7 @@ impl Panel {
             );
         }
         extra = extra.child(
-            label("Правки сразу в истории", MUTED)
+            label(crate::tr("Правки сразу в истории"), MUTED)
                 .text_size(px(10.))
                 .mt_1()
                 .text_center(),
@@ -772,11 +775,11 @@ impl Panel {
                 cx.notify()
             }))
             .child(
-                row()
-                    .h(px(28.))
-                    .gap(px(5.))
-                    .child(title)
-                    .child(label("Эффекты области", INK).text_center().w(px(150.))),
+                row().h(px(28.)).gap(px(5.)).child(title).child(
+                    label(crate::tr("Эффекты области"), INK)
+                        .text_center()
+                        .w(px(150.)),
+                ),
             )
             .child(row().gap(px(5.)).child(list).child(extra))
             .child(
@@ -814,9 +817,9 @@ impl Panel {
                             cx,
                             "rfx-commit",
                             if r.picker {
-                                "Добавить"
+                                crate::tr("Добавить")
                             } else {
-                                "Ввести"
+                                crate::tr("Ввести")
                             },
                             false,
                             |v, _, _| v.commit_fx_row(),
@@ -824,13 +827,19 @@ impl Panel {
                         .h(px(22.)),
                     )
                     .child(
-                        btn(cx, "rfx-back", "К области", false, |v, _, _| {
-                            if let Some(p) = v.property_panel() {
-                                p.rack.open = false;
-                                p.rack.picker = false;
-                                p.rack.reset()
-                            }
-                        })
+                        btn(
+                            cx,
+                            "rfx-back",
+                            crate::tr("К области"),
+                            false,
+                            |v, _, _| {
+                                if let Some(p) = v.property_panel() {
+                                    p.rack.open = false;
+                                    p.rack.picker = false;
+                                    p.rack.reset()
+                                }
+                            },
+                        )
                         .h(px(22.)),
                     ),
             )

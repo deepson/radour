@@ -116,7 +116,7 @@ impl History {
         } else {
             (&mut self.back, &mut self.forward)
         };
-        let (id, mut next) = src.pop_back().ok_or("История выделения пуста")?;
+        let (id, mut next) = src.pop_back().ok_or(crate::tr("История выделения пуста"))?;
         if let Some(s) = state {
             next.update(s);
         }
@@ -254,7 +254,7 @@ impl Live {
     }
     pub(super) fn selection_step(&mut self, redo: bool) -> Result<(), String> {
         if self.gesture.is_some() {
-            return Err("Завершите жест".into());
+            return Err(crate::tr("Завершите жест").into());
         }
         self.selections.step(
             redo,
@@ -265,22 +265,22 @@ impl Live {
     }
     pub(super) fn select_lanes(&mut self, action: &str) -> Result<(), String> {
         if self.gesture.is_some() {
-            return Err("Завершите жест".into());
+            return Err(crate::tr("Завершите жест").into());
         }
         let old = (self.selected.clone(), self.edit.clone());
         if action == "clear" {
             self.edit.clear()
         } else {
             if !matches!(action, "all" | "invert") {
-                return Err("Неизвестная команда выделения".into());
+                return Err(crate::tr("Неизвестная команда выделения").into());
             }
-            let mut ids = self.lane_ids(self.state.as_ref().ok_or("Нет сессии")?);
+            let mut ids = self.lane_ids(self.state.as_ref().ok_or(crate::tr("Нет сессии"))?);
             if action == "invert" {
                 let marked: HashSet<_> = self.edit.selection.marked(&self.selected).collect();
                 ids.retain(|id| !marked.contains(id.as_str()));
             }
             if ids.len() > 256 {
-                return Err("Выбрано больше 256 дорожек".into());
+                return Err(crate::tr("Выбрано больше 256 дорожек").into());
             }
             if let Some(first) = ids.first() {
                 self.selected = first.clone();
@@ -408,7 +408,7 @@ impl Live {
             || a >= b
             || self.state.as_ref().is_none_or(|s| b > s.snap.session.end)
         {
-            return Err("Проверьте границы выделения времени".into());
+            return Err(crate::tr("Проверьте границы выделения времени").into());
         }
         let previous = (self.selected.clone(), self.edit.clone());
         self.edit.clear();
@@ -563,7 +563,7 @@ impl Live {
             }
             spans.push(span);
             if !self.edit.apply_drag(tracks, spans, span.0) {
-                self.status = "Максимум 256 дорожек и 128 интервалов".into();
+                self.status = crate::tr("Максимум 256 дорожек и 128 интервалов").into();
                 self.edit = d.previous.clone();
                 self.selected = d.previous_route.clone();
                 return;

@@ -275,7 +275,8 @@ impl Live {
             if let Some(o) = origin {
                 if r.id != o.route.to_string() || out != o.out || !replace {
                     self.status =
-                        "Для замены нажмите Alt и выберите новый вход в той же строке".into();
+                        crate::tr("Для замены нажмите Alt и выберите новый вход в той же строке")
+                            .into();
                     return;
                 }
                 old_target = o.target.to_string();
@@ -285,7 +286,7 @@ impl Live {
                         g.origin = None;
                         g
                     }));
-                    self.status = "Замена отменена".into();
+                    self.status = crate::tr("Замена отменена").into();
                     return;
                 }
             } else if present {
@@ -298,18 +299,20 @@ impl Live {
                         count: n,
                     });
                     self.connections(Some(g));
-                    self.status = "Повторный Alt + щелчок по прежней связи отменяет выбор".into();
+                    self.status =
+                        crate::tr("Повторный Alt + щелчок по прежней связи отменяет выбор").into();
                 } else {
-                    self.status="Выберите свободное назначение или сначала укажите старую связь в общей матрице".into();
+                    self.status=crate::tr("Выберите свободное назначение или сначала укажите старую связь в общей матрице").into();
                 }
                 return;
             } else if let Some((id, i)) = unique_group(links, out, n) {
                 old_target = id.to_owned();
                 old_in = i;
             } else {
-                self.status =
-                    "Укажите прежнюю связь с Alt в общей матрице. Для добавления нажмите без Alt"
-                        .into();
+                self.status = crate::tr(
+                    "Укажите прежнюю связь с Alt в общей матрице. Для добавления нажмите без Alt",
+                )
+                .into();
                 return;
             }
         }
@@ -465,16 +468,16 @@ impl Grid {
         info
     }
     pub(super) fn from_args(s: &State, a: &Value, midi: bool) -> Result<Self, String> {
-        let mut v: Self =
-            serde_json::from_value(a.clone()).map_err(|_| "Проверьте группы и номера портов")?;
+        let mut v: Self = serde_json::from_value(a.clone())
+            .map_err(|_| crate::tr("Проверьте группы и номера портов"))?;
         v.midi = midi;
         if !v.sources.internal() && !v.targets.internal() {
-            return Err("Выберите дорожки или шины хотя бы с одной стороны".into());
+            return Err(crate::tr("Выберите дорожки или шины хотя бы с одной стороны").into());
         }
         if v.row >= endpoints(s, v.sources, true, v.midi).len().max(1)
             || v.column >= endpoints(s, v.targets, false, v.midi).len().max(1)
         {
-            return Err("Нет такой строки или колонки".into());
+            return Err(crate::tr("Нет такой строки или колонки").into());
         }
         Ok(v)
     }
@@ -506,9 +509,9 @@ impl Grid {
         let mut line = pack().h(px(27.)).flex_none().child(
             label(
                 if source {
-                    "Источники"
+                    crate::tr("Источники")
                 } else {
-                    "Назначения"
+                    crate::tr("Назначения")
                 },
                 INK,
             )
@@ -519,7 +522,7 @@ impl Grid {
             line = line.child(tool(
                 cx,
                 ("grid-bank", i + if source { 0 } else { 4 }),
-                *name,
+                crate::tr(name),
                 *b == selected,
                 move |v, _, _| v.connections(Some(next)),
             ));
@@ -636,9 +639,9 @@ impl Grid {
         let mut bar = pack().h(px(32.)).flex_none().child(v.dialog_caption(
             cx,
             if self.midi {
-                "MIDI-соединения"
+                crate::tr("MIDI-соединения")
             } else {
-                "Звуковые соединения"
+                crate::tr("Звуковые соединения")
             },
         ));
         for (i, (isrow, d, caption)) in [
@@ -674,7 +677,7 @@ impl Grid {
             bar = bar.child(tool(
                 cx,
                 "grid-count",
-                format!("Каналов × {}", 1 << self.group),
+                crate::i18n::message("Каналов × {}", &[format_args!("{}", 1 << self.group)]),
                 self.group != 0,
                 move |v, _, _| v.connections(Some(next)),
             ));
@@ -683,7 +686,7 @@ impl Grid {
             bar = bar.child(tool(
                 cx,
                 "grid-bundles",
-                "Группы… G",
+                crate::tr("Группы… G"),
                 false,
                 move |v, _, _| v.open_bundles(id.clone(), side, ch),
             ));
@@ -692,7 +695,7 @@ impl Grid {
             .child(tool(
                 cx,
                 "grid-refresh",
-                "Обновить   F5",
+                crate::tr("Обновить   F5"),
                 false,
                 |v, _, _| v.send(Action::Ports),
             ))
@@ -717,7 +720,13 @@ impl Grid {
             .child(self.tabs(cx, false));
         let mut head = pack().h(px(29.)).flex_none().child(
             label(
-                format!("{} × {}     Выход → Вход", rows.len(), cols.len()),
+                crate::i18n::message(
+                    "{} × {}     Выход → Вход",
+                    &[
+                        format_args!("{}", rows.len()),
+                        format_args!("{}", cols.len()),
+                    ],
+                ),
                 MUTED,
             )
             .pl_1()
@@ -840,44 +849,53 @@ impl Grid {
             body = body.child(row)
         }
         let title = if self.selection_lost {
-            "Порт исчез. Выберите ячейку заново".into()
+            crate::tr("Порт исчез. Выберите ячейку заново").into()
         } else if let (Some(a), Some(b)) = (rows.get(self.row), cols.get(self.column)) {
             let suffix = if remembered(*a, *b, self.midi)
                 && matches!(connection(*a, *b, self.midi), Some((false, _)))
             {
-                "   ·   Сохранено, подключить вручную"
+                crate::tr("   ·   Сохранено, подключить вручную")
             } else {
                 ""
             };
             if let Some(fx) = via_effect(*a, *b, self.midi) {
-                format!(
+                crate::i18n::message(
                     "{}   →   ACE EQ {:+.1} дБ   →   {}{suffix}",
-                    a.caption(),
-                    fx.value,
-                    b.caption()
+                    &[
+                        format_args!("{}", a.caption()),
+                        format_args!("{:+.1}", fx.value),
+                        format_args!("{}", b.caption()),
+                        format_args!("{suffix}"),
+                    ],
                 )
             } else {
                 format!("{}     →     {}{suffix}", a.caption(), b.caption())
             }
         } else {
-            "В выбранных группах нет доступных портов".into()
+            crate::tr("В выбранных группах нет доступных портов").into()
         };
         let help = if !ready {
             if v.waiting {
-                "Обновляю подключения…"
+                crate::tr("Обновляю подключения…")
             } else {
-                "Остановите транспорт для изменения связей"
+                crate::tr("Остановите транспорт для изменения связей")
             }
         } else if self.selection_lost {
-            "Выберите связь мышью или стрелками. Enter временно отключён"
+            crate::tr("Выберите связь мышью или стрелками. Enter временно отключён")
         } else if self.origin.is_some() {
-            "Alt + щелчок по новому входу в этой строке    ·    Esc закрывает матрицу без замены"
+            crate::tr(
+                "Alt + щелчок по новому входу в этой строке    ·    Esc закрывает матрицу без замены",
+            )
         } else if self.sources.internal() && self.targets.internal() {
-            "Щелчок или Enter    ·    Ctrl — пара    ·    Alt — заменить назначение    ·    Ctrl+Z — отменить"
+            crate::tr(
+                "Щелчок или Enter    ·    Ctrl — пара    ·    Alt — заменить назначение    ·    Ctrl+Z — отменить",
+            )
         } else if self.midi {
-            "Внешние MIDI-соединения действуют до закрытия проекта."
+            crate::tr("Внешние MIDI-соединения действуют до закрытия проекта.")
         } else {
-            "Внешние соединения действуют до закрытия проекта. Выход мастера выбирается на его полосе."
+            crate::tr(
+                "Внешние соединения действуют до закрытия проекта. Выход мастера выбирается на его полосе.",
+            )
         };
         let title = if let Some(old) = self.origin {
             let name = s
@@ -886,10 +904,14 @@ impl Grid {
                 .iter()
                 .find(|r| r.id == old.target.to_string())
                 .map_or("?", |r| r.name.as_str());
-            format!(
+            crate::i18n::message(
                 "Заменить {name} / {} (×{})   ·   {title}",
-                old.input + 1,
-                old.count
+                &[
+                    format_args!("{name}"),
+                    format_args!("{}", old.input + 1),
+                    format_args!("{}", old.count),
+                    format_args!("{title}"),
+                ],
             )
         } else {
             title

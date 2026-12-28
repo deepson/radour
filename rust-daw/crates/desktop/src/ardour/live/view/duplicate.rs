@@ -71,7 +71,11 @@ impl Dialog {
         };
         let dialog = stack()
             .when(v.cinema(), |b| {
-                b.child(v.dialog_title(cx, "Дублировать дорожки и шины", |v| v.duplicate = None))
+                b.child(v.dialog_title(
+                    cx,
+                    crate::tr("Дублировать дорожки и шины"),
+                    |v| v.duplicate = None,
+                ))
             })
             .absolute()
             .left(px(x))
@@ -89,7 +93,7 @@ impl Dialog {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 pack()
-                    .child(label("Сколько копий каждой дорожки/шины", INK).flex_1())
+                    .child(label(crate::tr("Сколько копий каждой дорожки/шины"), INK).flex_1())
                     .child(count_button("dup-minus", "−", -1))
                     .child(
                         field(self.count.to_string())
@@ -105,52 +109,66 @@ impl Dialog {
             )
             .child(
                 label(
-                    format!(
+                    crate::i18n::message(
                         "Выбрано  ·  {}     Всего копий  ·  {}",
-                        self.ids.len(),
-                        self.count as usize * self.ids.len()
+                        &[
+                            format_args!("{}", self.ids.len()),
+                            format_args!("{}", self.count as usize * self.ids.len()),
+                        ],
                     ),
                     MUTED,
                 )
                 .h(px(18.)),
             )
             .child(stack().h(px(45.)).flex_none().when(self.tracks, |b| {
-                b.child(radio(true, "Скопировать плейлист"))
-                    .child(radio(false, "Создать новый плейлист"))
+                b.child(radio(true, crate::tr("Скопировать плейлист")))
+                    .child(radio(false, crate::tr("Создать новый плейлист")))
             }))
             .child(
-                pack().child(label("Вставить копии", INK).flex_1()).child(
-                    tool(
-                        cx,
-                        "dup-placement",
-                        format!("{}   ▾", POSITIONS[self.at].1),
-                        false,
-                        |v, _, _| {
-                            if let Some(d) = v.duplicate.as_mut() {
-                                d.open = Some(d.at);
-                            }
-                        },
-                    )
-                    .w(px(186.)),
-                ),
+                pack()
+                    .child(label(crate::tr("Вставить копии"), INK).flex_1())
+                    .child(
+                        tool(
+                            cx,
+                            "dup-placement",
+                            format!("{}   ▾", crate::tr(POSITIONS[self.at].1)),
+                            false,
+                            |v, _, _| {
+                                if let Some(d) = v.duplicate.as_mut() {
+                                    d.open = Some(d.at);
+                                }
+                            },
+                        )
+                        .w(px(186.)),
+                    ),
             )
             .child(
-                label("Внешние входы и выходы подключаются вручную", MUTED)
-                    .text_size(px(11.))
-                    .h(px(18.)),
+                label(
+                    crate::tr("Внешние входы и выходы подключаются вручную"),
+                    MUTED,
+                )
+                .text_size(px(11.))
+                .h(px(18.)),
             )
             .child(div().flex_1())
             .child(
                 pack()
                     .child(div().flex_1())
                     .child(
-                        tool(cx, "dup-cancel", "Отменить", false, |v, _, _| {
-                            v.duplicate = None
-                        })
+                        tool(
+                            cx,
+                            "dup-cancel",
+                            crate::tr("Отмена"),
+                            false,
+                            |v, _, _| v.duplicate = None,
+                        )
                         .w(px(81.)),
                     )
                     .child(
-                        tool(cx, "dup-ok", "ОК", true, |v, _, _| v.submit_duplicate()).w(px(60.)),
+                        tool(cx, "dup-ok", crate::tr("ОК"), true, |v, _, _| {
+                            v.submit_duplicate()
+                        })
+                        .w(px(60.)),
                     ),
             );
         div()
@@ -183,7 +201,7 @@ impl Dialog {
                             .text_color(rgb(surface(INK)))
                             .when(selected == i, |b| b.bg(dialog_style::selected(0x365b6b)))
                             .hover(|b| b.bg(dialog_style::hover(0x40758e)))
-                            .child(*text)
+                            .child(crate::tr(text))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |v, _, _, cx| {
@@ -217,7 +235,7 @@ impl Live {
     pub(super) fn open_duplicate(&mut self, at: Option<(&str, Point<Pixels>)>) {
         let Some(s) = self.state.as_ref() else { return };
         if self.arming || self.waiting || s.punch.is_some() || !s.snap.session.transport.stopped {
-            self.status = "Остановите транспорт перед дублированием".into();
+            self.status = crate::tr("Остановите транспорт перед дублированием").into();
             return;
         }
         let mut ids = self.marked_lanes();
@@ -228,7 +246,7 @@ impl Live {
         }
         ids.retain(|id| s.music.console.iter().any(|r| &r.id == id && !r.master));
         if ids.is_empty() || ids.len() > 16 {
-            self.status = "Выберите до 16 дорожек или шин".into();
+            self.status = crate::tr("Выберите до 16 дорожек или шин").into();
             return;
         }
         let tracks = s

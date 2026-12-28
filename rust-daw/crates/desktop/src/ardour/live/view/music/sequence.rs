@@ -129,15 +129,15 @@ impl Live {
         btn(
             cx,
             "sequence",
-            "Паттерн",
+            crate::tr("Паттерн"),
             self.roll.seq.open,
             move |v, _, _| {
                 if v.roll.entry.is_some() {
-                    v.status = "Сначала завершите пошаговый ввод".into();
+                    v.status = crate::tr("Сначала завершите пошаговый ввод").into();
                     return;
                 }
                 if v.state.as_ref().is_none_or(|s| s.music.patterns.len() != 8) {
-                    v.status = "Для паттернов требуется новая версия движка".into();
+                    v.status = crate::tr("Для паттернов требуется новая версия движка").into();
                     return;
                 }
                 v.roll.tuning = None;
@@ -163,7 +163,7 @@ impl Live {
             return;
         }
         let Some(before) = self.bank().cloned() else {
-            self.status = "Несовместимый паттерн. Выберите другой банк".into();
+            self.status = crate::tr("Несовместимый паттерн. Выберите другой банк").into();
             return;
         };
         let mut after = before.clone();
@@ -201,7 +201,7 @@ impl Live {
         let mut table = div().flex().flex_col().gap_1();
         let mut head = row()
             .h(px(23.))
-            .child(label("Нота  ·  Канал  ·  Цикл", MUTED).w(px(159.)));
+            .child(label(crate::tr("Нота  ·  Канал  ·  Цикл"), MUTED).w(px(159.)));
         for i in 0..16 {
             head = head.child(
                 label(format!("{}", i + 1), if i % 4 == 0 { GOLD } else { MUTED })
@@ -282,17 +282,20 @@ impl Live {
         let seq = &self.roll.seq;
         let mut line = row().h(px(38.));
         let Some(r) = rows.get(seq.row) else {
-            return line.child(label("Добавьте ряд или выберите существующий", MUTED));
+            return line.child(label(
+                crate::tr("Добавьте ряд или выберите существующий"),
+                MUTED,
+            ));
         };
         let k = 4 + 3 * seq.cell;
         let controls = [
-            format!("Нота {}", name(r[0].into())),
-            format!("Канал {}", r[1] + 1),
-            format!("Цикл {}", r[2]),
-            format!("Шаг 1/{}", 7680 / r[3]),
-            format!("Сила {}", r[k]),
-            format!("Длина {}%", r[k + 1]),
-            format!("Акцент +{}", r[k + 2]),
+            crate::i18n::message("Нота {}", &[format_args!("{}", name(r[0].into()))]),
+            crate::i18n::message("Канал {}", &[format_args!("{}", r[1] + 1)]),
+            crate::i18n::message("Цикл {}", &[format_args!("{}", r[2])]),
+            crate::i18n::message("Шаг 1/{}", &[format_args!("{}", 7680 / r[3])]),
+            crate::i18n::message("Сила {}", &[format_args!("{}", r[k])]),
+            crate::i18n::message("Длина {}%", &[format_args!("{}", r[k + 1])]),
+            crate::i18n::message("Акцент +{}", &[format_args!("{}", r[k + 2])]),
         ];
         for (i, title) in controls.into_iter().enumerate() {
             line = line
@@ -326,9 +329,9 @@ impl Live {
         let end = c.length;
         let mut line = row().h(px(37.));
         for (i, title) in [
-            format!("Начало {}", seq.tick),
-            format!("Тиков {}", SPANS[seq.span]),
-            format!("Повторы {}", seq.count),
+            crate::i18n::message("Начало {}", &[format_args!("{}", seq.tick)]),
+            crate::i18n::message("Тиков {}", &[format_args!("{}", SPANS[seq.span])]),
+            crate::i18n::message("Повторы {}", &[format_args!("{}", seq.count)]),
         ]
         .into_iter()
         .enumerate()
@@ -363,7 +366,7 @@ impl Live {
             .child(btn(
                 cx,
                 "seq-append",
-                "+ Раздел",
+                crate::tr("+ Раздел"),
                 false,
                 move |v, _, _| {
                     if v.roll.seq.sections.len() < 32 {
@@ -374,7 +377,7 @@ impl Live {
             .child(btn(
                 cx,
                 "seq-pop",
-                "Убрать последний",
+                crate::tr("Убрать последний"),
                 false,
                 |v, _, _| {
                     v.roll.seq.sections.pop();
@@ -389,9 +392,9 @@ impl Live {
         let target = seq.tick + parts.iter().map(|p| p[1] * p[2]).sum::<i64>();
         let cmd = json!({"op":"music.sequence","clip":c.id,"tick":seq.tick,"sections":parts});
         let label_apply = if seq.sections.is_empty() {
-            "Вставить паттерн"
+            crate::tr("Вставить паттерн")
         } else {
-            "Вставить цепочку"
+            crate::tr("Вставить цепочку")
         };
         line = line.child(btn(
             cx,
@@ -411,9 +414,13 @@ impl Live {
             .gap_1()
             .mt_2()
             .child(label(
-                format!(
+                crate::i18n::message(
                     "В регион   ·   {} / {} тиков   ·   связанных копий {linked}",
-                    target, end
+                    &[
+                        format_args!("{}", target),
+                        format_args!("{}", end),
+                        format_args!("{linked}"),
+                    ],
                 ),
                 if target <= end { CYAN } else { 0xe2846b },
             ))
@@ -430,7 +437,9 @@ impl Live {
         linked: usize,
     ) -> Div {
         let seq = &self.roll.seq;
-        let mut banks = row().h(px(37.)).child(label("Паттерны сессии", INK));
+        let mut banks = row()
+            .h(px(37.))
+            .child(label(crate::tr("Паттерны сессии"), INK));
         for (i, &bank) in BANKS.iter().enumerate() {
             let name = format!(
                 "{}{}",
@@ -458,23 +467,30 @@ impl Live {
         }
         let body = if let Some(rows) = self.bank() {
             banks = banks
-                .child(btn(cx, "seq-add", "+ Ряд", false, |v, _, _| {
-                    v.edit_pattern(Change::Add)
-                }))
+                .child(btn(
+                    cx,
+                    "seq-add",
+                    crate::tr("+ Ряд"),
+                    false,
+                    |v, _, _| v.edit_pattern(Change::Add),
+                ))
                 .child(btn(
                     cx,
                     "seq-remove",
-                    "Удалить ряд",
+                    crate::tr("Удалить ряд"),
                     false,
                     |v, _, _| v.edit_pattern(Change::Remove),
                 ));
             div().flex().flex_col().gap_1()
                 .child(self.pattern_cells(cx,rows))
                 .child(self.pattern_tools(cx,rows))
-                .child(label("Щелчок — нота или пауза    ·    Shift — акцент    ·    Правая кнопка — выбрать шаг    ·    Esc — к нотам",MUTED))
+                .child(label(crate::tr("Щелчок — нота или пауза    ·    Shift — акцент    ·    Правая кнопка — выбрать шаг    ·    Esc — к нотам"),MUTED))
                 .child(self.sequence_controls(cx,c,linked))
         } else {
-            div().child(label("Этот банк сохранён в другом формате", MUTED))
+            div().child(label(
+                crate::tr("Этот банк сохранён в другом формате"),
+                MUTED,
+            ))
         };
         div()
             .flex()

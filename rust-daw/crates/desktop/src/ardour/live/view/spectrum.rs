@@ -63,7 +63,7 @@ impl Analyzer {
             .frame
             .as_ref()
             .filter(|_| self.visible())
-            .ok_or("Спектр ещё не получен")?;
+            .ok_or(crate::tr("Спектр ещё не получен"))?;
         Ok(json!({"seq":self.seq,"hz":frame.hz,"tenths":frame.tenths,"pause":self.pause}))
     }
     pub fn toggle(&mut self) {
@@ -74,20 +74,20 @@ impl Analyzer {
         let speed = SPEED
             .iter()
             .position(|v| a["speed"] == v.0)
-            .ok_or("Скорость")?;
+            .ok_or(crate::tr("Скорость"))?;
         let warp = WARP
             .iter()
             .position(|v| a["warp"] == v.0)
-            .ok_or("Деформация")?;
-        let pause = a["pause"].as_bool().ok_or("Пауза")?;
-        let visible = a["visible"].as_bool().ok_or("Видимость")?;
+            .ok_or(crate::tr("Деформация"))?;
+        let pause = a["pause"].as_bool().ok_or(crate::tr("Пауза"))?;
+        let visible = a["visible"].as_bool().ok_or(crate::tr("Видимость"))?;
         let mut plan = Plan {
             routes: vec![],
             speed,
             warp,
         };
-        for id in a["routes"].as_array().ok_or("Полосы")? {
-            let id = id.as_str().ok_or("Нет полосы")?;
+        for id in a["routes"].as_array().ok_or(crate::tr("Полосы"))? {
+            let id = id.as_str().ok_or(crate::tr("Нет полосы"))?;
             if !s
                 .music
                 .console
@@ -96,14 +96,15 @@ impl Analyzer {
                 || plan.routes.iter().any(|r| r == id)
                 || plan.routes.len() >= 7
             {
-                return Err(
-                    "Выберите до семи разных звуковых полос, мастер включён автоматически".into(),
-                );
+                return Err(crate::tr(
+                    "Выберите до семи разных звуковых полос, мастер включён автоматически",
+                )
+                .into());
             }
             plan.routes.push(id.to_owned());
         }
         if pause && visible && (self.plan != plan || self.frame.is_none()) {
-            return Err("Дождитесь спектра выбранных полос перед заморозкой".into());
+            return Err(crate::tr("Дождитесь спектра выбранных полос перед заморозкой").into());
         }
         if self.plan != plan {
             self.frame = None
@@ -207,7 +208,7 @@ impl Live {
                 } else if v.rta.plan.routes.len() < 7 {
                     v.rta.plan.routes.push(id.clone());
                 } else {
-                    v.status = "Одновременно доступны мастер и семь полос".into();
+                    v.status = crate::tr("Одновременно доступны мастер и семь полос").into();
                     return;
                 }
                 v.rta.pause = false;
@@ -350,7 +351,7 @@ impl Graph {
         let options = if warp { &WARP[..] } else { &SPEED[..] };
         let expanded = self.menu == Some(warp);
         let mut button = ui
-            .control(format!("{}  ▾", options[current].1), expanded)
+            .control(format!("{}  ▾", crate::tr(options[current].1)), expanded)
             .relative()
             .text_left()
             .w(px(if warp { 86. } else { 98. }))
@@ -376,6 +377,7 @@ impl Graph {
                 .shadow_lg()
                 .occlude();
             for (i, &(_, label_text)) in options.iter().enumerate() {
+                let label_text = crate::tr(label_text);
                 list = list.child(
                     label(
                         format!("{} {label_text}", if current == i { "✓" } else { "   " }),
@@ -424,12 +426,15 @@ impl Graph {
             .border_color(rgb(0x494949))
             .p_1()
             .w(px(112.));
-        let mut title = "Анализатор в реальном времени".to_owned();
+        let mut title = crate::tr("Анализатор в реальном времени").to_owned();
         if let Some(x) = self.hover {
             let hz = hz_at(x);
-            title = format!("{hz:.0} Гц");
+            title = crate::i18n::message("{hz:.0} Гц", &[format_args!("{hz:.0}")]);
             if let Some(db) = shown.and_then(|f| peak_at(f, x)) {
-                title.push_str(&format!("    {db:.1} дБ"));
+                title.push_str(&crate::i18n::message(
+                    "    {db:.1} дБ",
+                    &[format_args!("{db:.1}")],
+                ));
             }
         }
         for r in s.music.console.iter().filter(|r| r.master).chain(
@@ -567,9 +572,9 @@ impl Graph {
             grid = grid.child(
                 label(
                     if rta.error {
-                        "Проверьте полосы · до 16 каналов"
+                        crate::tr("Проверьте полосы · до 16 каналов")
                     } else {
-                        "Ожидание данных…"
+                        crate::tr("Ожидание данных…")
                     },
                     MUTED,
                 )
@@ -601,7 +606,13 @@ impl Graph {
                 Live::toggle,
             ))
             .child(ui.title(title))
-            .child(label(format!("{}   дБ", -(depth as i32)), ui.sub).pr_2())
+            .child(
+                label(
+                    crate::i18n::message("{}   дБ", &[format_args!("{}", -(depth as i32))]),
+                    ui.sub,
+                )
+                .pr_2(),
+            )
             .child(ui.dismiss().on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|v, _, _, cx| v.with_live(cx, |v| v.rta.panel.visible = false)),
@@ -612,19 +623,29 @@ impl Graph {
             .bg(rgb(ui.panel))
             .px_1()
             .gap(px(4.))
-            .when(width >= 558., |b| b.child(label("Скорость", ui.text)))
+            .when(width >= 558., |b| {
+                b.child(label(crate::tr("Скорость"), ui.text))
+            })
             .child(self.dropdown(ui, cx, false, rta.plan.speed))
-            .when(width >= 558., |b| b.child(label("Деформация", ui.text)))
+            .when(width >= 558., |b| {
+                b.child(label(crate::tr("Деформация"), ui.text))
+            })
             .child(self.dropdown(ui, cx, true, rta.plan.warp))
             .child(div().flex_1())
-            .child(Self::button(ui, cx, "Очистить", false, |v| {
-                v.rta.plan.routes.clear();
-                v.rta.pause = false;
-            }))
             .child(Self::button(
                 ui,
                 cx,
-                "Заморозить",
+                crate::tr("Очистить"),
+                false,
+                |v| {
+                    v.rta.plan.routes.clear();
+                    v.rta.pause = false;
+                },
+            ))
+            .child(Self::button(
+                ui,
+                cx,
+                crate::tr("Заморозить"),
                 rta.pause,
                 |v| {
                     if v.rta.frame.is_some() {

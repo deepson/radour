@@ -134,19 +134,21 @@ impl Live {
     pub(super) fn navigate(&mut self, cmd: &str) -> Result<(), String> {
         if self.gesture.is_some() || !matches!(self.views.current.page, Page::Editor | Page::Split)
         {
-            return Err("Для перемещения завершите жест и откройте редактор".into());
+            return Err(crate::tr("Для перемещения завершите жест и откройте редактор").into());
         }
-        let s = self.state.as_ref().ok_or("Нет сессии")?;
+        let s = self.state.as_ref().ok_or(crate::tr("Нет сессии"))?;
         match cmd {
             "in" => self.zoom(1),
             "out" => self.zoom(-1),
             "all" => self.zoom(0),
             "selection" => {
-                let (a, b) = self.edit_extent(s).ok_or("Выберите область или диапазон")?;
+                let (a, b) = self
+                    .edit_extent(s)
+                    .ok_or(crate::tr("Выберите область или диапазон"))?;
                 self.zoom_range(a, b);
             }
             "toggle" => {
-                let dest = self.last_zoom.ok_or("Нет прежнего масштаба")?;
+                let dest = self.last_zoom.ok_or(crate::tr("Нет прежнего масштаба"))?;
                 let here = Snapshot::new(self.views.current, self.camera.start);
                 self.change(|p| {
                     p.timing.samples_per_pixel = dest.samples;
@@ -177,7 +179,7 @@ impl Live {
                         }),
                 );
             }
-            _ => return Err("Нет такой команды перемещения".into()),
+            _ => return Err(crate::tr("Нет такой команды перемещения").into()),
         }
         Ok(())
     }

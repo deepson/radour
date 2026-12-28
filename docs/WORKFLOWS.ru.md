@@ -1,4 +1,4 @@
-# Рабочие приёмы в Radour 0.4
+# Рабочие приёмы в Radour 0.4.1
 
 [English](WORKFLOWS.md) · **Русский** <!-- languages -->
 

@@ -26,7 +26,7 @@ fn salvage_with(
     file: &Path,
     before_verify: impl FnOnce(&Path) -> DawResult<()>,
 ) -> DawResult<Option<PathBuf>> {
-    let dir = file.parent().ok_or("Нет папки сессии")?;
+    let dir = file.parent().ok_or(crate::tr("Нет папки сессии"))?;
     let path = dir.join(JOURNAL);
     match path.symlink_metadata() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -42,24 +42,24 @@ fn salvage_with(
     let mut outputs = Vec::new();
     let saved = if let Some(batch) = info.get("captures") {
         if info.as_object().is_none_or(|o| o.len() != 1) {
-            return Err("Неоднозначный журнал группового дубля".into());
+            return Err(crate::tr("Неоднозначный журнал группового дубля").into());
         }
         let mut audio_span = None;
         let rows = batch
             .as_array()
             .filter(|v| (2..=9).contains(&v.len()))
-            .ok_or("Проверьте журнал группового дубля")?;
+            .ok_or(crate::tr("Проверьте журнал группового дубля"))?;
         let mut tracks = std::collections::HashSet::new();
         for (i, lane) in rows.iter().enumerate() {
             let id = lane["track"]
                 .as_str()
                 .filter(|s| !s.is_empty())
-                .ok_or("Нет дорожки в журнале")?;
+                .ok_or(crate::tr("Нет дорожки в журнале"))?;
             if !tracks.insert(id)
                 || lane["rate"] != rows[0]["rate"]
                 || lane["start"] != rows[0]["start"]
             {
-                return Err("Не совпадают данные группового дубля".into());
+                return Err(crate::tr("Не совпадают данные группового дубля").into());
             }
             let dest = folder.path().join(format!("{:02}", i + 1));
             fs::create_dir(&dest)?;
@@ -67,10 +67,10 @@ fn salvage_with(
             if let Some(frames) = output.frames {
                 let span = (frames, output.trim);
                 if audio_span.replace(span).is_some_and(|prev| prev != span) {
-                    return Err(
-                        "У дорожек записи разная длина или поправка. Журнал и исходники сохранены"
-                            .into(),
-                    );
+                    return Err(crate::tr(
+                        "У дорожек записи разная длина или поправка. Журнал и исходники сохранены",
+                    )
+                    .into());
                 }
             }
             outputs.push(output);
@@ -91,7 +91,7 @@ fn salvage_with(
     for output in &outputs {
         output.verify()?;
         #[cfg(unix)]
-        fs::File::open(output.path.parent().ok_or("Нет папки дубля")?)?.sync_all()?;
+        fs::File::open(output.path.parent().ok_or(crate::tr("Нет папки дубля"))?)?.sync_all()?;
     }
     sources.verify()?;
     journal.archive(folder)?;
@@ -107,7 +107,7 @@ fn channels(info: &Value) -> DawResult<&[Value]> {
             paths.as_slice()
         }
         None => std::slice::from_ref(&info["path"]),
-        _ => return Err("Проверьте перечень каналов в журнале записи".into()),
+        _ => return Err(crate::tr("Проверьте перечень каналов в журнале записи").into()),
     };
     Ok(paths)
 }
@@ -119,13 +119,17 @@ fn recover_lane(
     mode: Mode,
 ) -> DawResult<Saved> {
     if info.get("midi").is_some_and(|v| !v.is_boolean()) {
-        return Err("Неизвестный тип дорожки в журнале записи".into());
+        return Err(crate::tr("Неизвестный тип дорожки в журнале записи").into());
     }
     let midi = info["midi"] == true;
     let paths = channels(info)?;
     let mut files = Vec::new();
     for entry in paths {
-        let path = Path::new(entry.as_str().ok_or("Нет имени входного дубля")?);
+        let path = Path::new(
+            entry
+                .as_str()
+                .ok_or(crate::tr("Нет имени входного дубля"))?,
+        );
         let src = dir.join(path);
         let folder_name = if midi { "midifiles" } else { "audiofiles" };
         if path.components().count() != 4
@@ -140,18 +144,24 @@ fn recover_lane(
             || src.canonicalize()? != src
             || !src.is_file()
         {
-            return Err("Проверьте путь к источнику в журнале записи".into());
+            return Err(crate::tr("Проверьте путь к источнику в журнале записи").into());
         }
 
         sources.claim(&src)?;
         files.push(src)
     }
     let src = &files[0];
-    let at = info["start"].as_u64().ok_or("Нет позиции записи")?;
-    let trim = usize::try_from(info["residual"].as_u64().ok_or("Нет поправки")?)?;
-    let rate = u32::try_from(info["rate"].as_u64().ok_or("Нет частоты записи")?)?;
+    let at = info["start"]
+        .as_u64()
+        .ok_or(crate::tr("Нет позиции записи"))?;
+    let trim = usize::try_from(info["residual"].as_u64().ok_or(crate::tr("Нет поправки"))?)?;
+    let rate = u32::try_from(
+        info["rate"]
+            .as_u64()
+            .ok_or(crate::tr("Нет частоты записи"))?,
+    )?;
     if !(8000..=384000).contains(&rate) || at > i64::MAX as u64 {
-        return Err("Проверьте частоту и позицию в журнале записи".into());
+        return Err(crate::tr("Проверьте частоту и позицию в журнале записи").into());
     }
     if midi {
         // A running SMF writer can leave an incomplete chunk or no MIDI file
@@ -160,7 +170,7 @@ fn recover_lane(
             || src.metadata()?.len() > daw_lab_core::midi::PianoRoll::MAX_BYTES as u64
             || src.extension().is_none_or(|x| x != "mid")
         {
-            return Err("Проверьте журнал незавершённой записи MIDI".into());
+            return Err(crate::tr("Проверьте журнал незавершённой записи MIDI").into());
         }
         use std::io::Read;
         let mut bytes = Vec::new();
@@ -191,12 +201,13 @@ fn recover_lane(
     let frames = raw
         .checked_sub(trim)
         .filter(|&n| n > 0 && n as u64 <= i64::MAX as u64 - at)
-        .ok_or("Проверьте конец записи и поправку")?;
+        .ok_or(crate::tr("Проверьте конец записи и поправку"))?;
     let mut warning = None;
     for file in &files {
         if !verify::declared(file, raw, rate)? {
-            let problem =
-                "Размер файла не совпадает с заголовком. Проверьте вручную доступную часть";
+            let problem = crate::tr(
+                "Размер файла не совпадает с заголовком. Проверьте вручную доступную часть",
+            );
             if mode == Mode::Automatic {
                 return Err(problem.into());
             }

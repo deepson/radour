@@ -106,28 +106,30 @@ impl Presets {
             Err(e) => return Err(e),
         };
         if !meta.is_file() || meta.len() > MAX_BYTES {
-            return Err(io::Error::other("Файл видов редактора"));
+            return Err(io::Error::other(crate::tr("Файл видов редактора")));
         }
         let data: Self = serde_json::from_slice(&std::fs::read(path)?)?;
         if data.slots.iter().flatten().any(|v| !v.valid()) {
-            return Err(io::Error::other("Параметры вида"));
+            return Err(io::Error::other(crate::tr("Параметры вида")));
         }
         Ok(data)
     }
     fn write(&mut self, path: &Path, index: usize, next: Option<Slot>) -> io::Result<()> {
         if self.blocked || Self::read(path)?.slots != self.slots {
-            return Err(io::Error::other(
+            return Err(io::Error::other(crate::tr(
                 "Файл изменён или повреждён. Откройте копию заново",
-            ));
+            )));
         }
         if next.as_ref().is_some_and(|s| !s.valid()) {
-            return Err(io::Error::other("Недопустимый вид"));
+            return Err(io::Error::other(crate::tr("Недопустимый вид")));
         }
         let old = std::mem::replace(&mut self.slots[index], next);
         let result = (|| -> io::Result<()> {
             let bytes = serde_json::to_vec(self)?;
             if bytes.len() as u64 > MAX_BYTES {
-                return Err(io::Error::other("Слишком много данных о дорожках"));
+                return Err(io::Error::other(crate::tr(
+                    "Слишком много данных о дорожках",
+                )));
             }
             let mut f = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
             f.write_all(&bytes)?;
@@ -152,7 +154,7 @@ fn file(s: &State) -> PathBuf {
 impl Live {
     pub(super) fn load_presets(&mut self, s: &State) {
         self.views.presets = Presets::read(&file(s)).unwrap_or_else(|_| {
-            self.status = "Не удалось загрузить сохранённые виды редактора".into();
+            self.status = crate::tr("Не удалось загрузить сохранённые виды редактора").into();
             Presets {
                 blocked: true,
                 ..Default::default()
@@ -178,24 +180,27 @@ impl Live {
     }
     pub(in super::super) fn editor_view(&mut self, n: usize, action: &str) -> Result<(), String> {
         if !(1..=12).contains(&n) {
-            return Err("Укажите вид 1…12".into());
+            return Err(crate::tr("Укажите вид 1…12").into());
         }
         if self.views.presets.blocked {
-            return Err("Файл видов редактора повреждён".into());
+            return Err(crate::tr("Файл видов редактора повреждён").into());
         }
         if self.gesture.is_some() {
-            return Err("Завершите перетаскивание".into());
+            return Err(crate::tr("Завершите перетаскивание").into());
         }
         let p = self.views.current;
         if action != "clear" && !matches!(p.page, Page::Editor | Page::Split) {
-            return Err("Откройте редактор".into());
+            return Err(crate::tr("Откройте редактор").into());
         }
-        let s = self.state.as_ref().ok_or("Нет сессии")?;
+        let s = self.state.as_ref().ok_or(crate::tr("Нет сессии"))?;
         match action {
             "save" | "clear" => {
                 let save = action == "save";
                 if !save && !self.has_editor_view(n) {
-                    return Err(format!("Вид {n} не сохранён"));
+                    return Err(crate::i18n::message(
+                        "Вид {n} не сохранён",
+                        &[format_args!("{n}")],
+                    ));
                 }
                 let value = save.then(|| Slot {
                     origin: self.editor_position(),
@@ -211,17 +216,25 @@ impl Live {
                 self.views
                     .presets
                     .write(&file(s), n - 1, value)
-                    .map_err(|e| format!("Не удалось записать вид · {e}"))?;
+                    .map_err(|e| {
+                        crate::i18n::message(
+                            "Не удалось записать вид · {e}",
+                            &[format_args!("{e}")],
+                        )
+                    })?;
                 self.status = if save {
-                    format!("Вид {n} сохранён · F{n}")
+                    crate::i18n::message(
+                        "Вид {n} сохранён · F{n}",
+                        &[format_args!("{n}"), format_args!("{n}")],
+                    )
                 } else {
-                    format!("Вид {n} очищен")
+                    crate::i18n::message("Вид {n} очищен", &[format_args!("{n}")])
                 };
             }
             "recall" => {
-                let slot = self.views.presets.slots[n - 1]
-                    .as_ref()
-                    .ok_or_else(|| format!("Вид {n} не сохранён"))?;
+                let slot = self.views.presets.slots[n - 1].as_ref().ok_or_else(|| {
+                    crate::i18n::message("Вид {n} не сохранён", &[format_args!("{n}")])
+                })?;
                 let next = slot.layout(p);
                 let tracks = slot.lanes(&self.views.tracks, s);
                 let pos = slot.origin.clone();
@@ -231,13 +244,16 @@ impl Live {
                     self.views.current = next;
                     self.views.remember_at(p, old, Some(before));
                     self.last_zoom = Some(navigation::Snapshot::new(p, self.camera.start));
-                    self.status = format!("Вид {n} · Ctrl+Alt+Z для отмены");
+                    self.status = crate::i18n::message(
+                        "Вид {n} · Ctrl+Alt+Z для отмены",
+                        &[format_args!("{n}")],
+                    );
                     self.save_tracks();
                     self.save_view();
                     pos.restore(self);
                 }
             }
-            _ => return Err("Действие с видом редактора".into()),
+            _ => return Err(crate::tr("Действие с видом редактора").into()),
         }
         Ok(())
     }

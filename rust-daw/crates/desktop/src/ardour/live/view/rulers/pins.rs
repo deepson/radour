@@ -224,7 +224,7 @@ impl Panel {
                     if step < 95. {
                         format!("#{}", k + 1)
                     } else {
-                        format!("Экземпляр #{}", k + 1)
+                        crate::i18n::message("Экземпляр #{}", &[format_args!("{}", k + 1)])
                     },
                     INK,
                 )
@@ -321,16 +321,21 @@ impl Panel {
     }
     fn title(pin: Pin, m: &PinPlane, inputs: u32) -> String {
         match pin {
-            Pin::Input(i) if i >= inputs as usize => {
-                format!("Боковой вход {}", 1 + i - inputs as usize)
-            }
-            Pin::Input(i) => format!("Вход {}", i + 1),
-            Pin::Output(i) => format!("Выход {}", i + 1),
-            Pin::Sink(n, j) => format!("#{} · {}", n + 1, m.sinks.get(j).map_or("Вход", |p| &p.0)),
+            Pin::Input(i) if i >= inputs as usize => crate::i18n::message(
+                "Боковой вход {}",
+                &[format_args!("{}", 1 + i - inputs as usize)],
+            ),
+            Pin::Input(i) => crate::i18n::message("Вход {}", &[format_args!("{}", i + 1)]),
+            Pin::Output(i) => crate::i18n::message("Выход {}", &[format_args!("{}", i + 1)]),
+            Pin::Sink(n, j) => format!(
+                "#{} · {}",
+                n + 1,
+                m.sinks.get(j).map_or(crate::tr("Вход"), |p| &p.0)
+            ),
             Pin::Source(n, j) => format!(
                 "#{} · {}",
                 n + 1,
-                m.sources.get(j).map_or("Выход", |p| p.as_str())
+                m.sources.get(j).map_or(crate::tr("Выход"), |p| p.as_str())
             ),
         }
     }
@@ -364,24 +369,24 @@ impl Panel {
         let status = m.memory[bank].as_str();
         let empty = status == "empty";
         let info = match status {
-            "empty" => "Свободно",
-            "matching" => "Совпадает",
-            "ready" => "Сохранено",
-            _ => "Проверьте входы",
+            "empty" => crate::tr("Свободно"),
+            "matching" => crate::tr("Совпадает"),
+            "ready" => crate::tr("Сохранено"),
+            _ => crate::tr("Проверьте входы"),
         };
-        row.child(tool(cx,"pins-store",if empty {"Сохранить"}else{"Shift · заменить"},false,move |v,w,_|{
+        row.child(tool(cx,"pins-store",if empty {crate::tr("Сохранить")}else{crate::tr("Shift · заменить")},false,move |v,w,_|{
             if empty || w.modifiers().shift {
                 v.pin_command(json!({"op":"console.pin_memory","bank":bank,"mode":if empty {"store"}else{"replace"}}))
             } else {
-                v.status="Сохранённая схема защищена. Для замены удерживайте Shift".into();
+                v.status=crate::tr("Сохранённая схема защищена. Для замены удерживайте Shift").into();
             }
         }).w(px(111.)))
-        .child(tool(cx,"pins-recall","Вернуть",false,move |v,_,_|{
+        .child(tool(cx,"pins-recall",crate::tr("Вернуть"),false,move |v,_,_|{
             v.pin_command(json!({"op":"console.pin_memory","bank":bank,"mode":"recall"}))
         }).w(px(78.)))
-        .child(tool(cx,"pins-erase","Shift · стереть",false,move |v,w,_|{
+        .child(tool(cx,"pins-erase",crate::tr("Shift · стереть"),false,move |v,w,_|{
             if w.modifiers().shift {v.pin_command(json!({"op":"console.pin_memory","bank":bank,"mode":"erase"}));}
-            else {v.status="Для очистки ячейки удерживайте Shift".into();}
+            else {v.status=crate::tr("Для очистки ячейки удерживайте Shift").into();}
         }).w(px(95.)))
         .child(label(info,if status=="incompatible" {GOLD}else{MUTED}).truncate().text_size(px(10.)))
     }
@@ -391,8 +396,8 @@ impl Panel {
         let mut list = stack().flex_none();
         let mut offered = std::collections::BTreeSet::new();
         for (title, names) in [
-            ("Устройства", &s.ports.inputs),
-            ("Приложения", &s.ports.app_sources),
+            (crate::tr("Устройства"), &s.ports.inputs),
+            (crate::tr("Приложения"), &s.ports.app_sources),
         ] {
             if names.is_empty() {
                 continue;
@@ -445,17 +450,20 @@ impl Panel {
             let command =
                 json!({"op":"device.forget","input":true,"type":"audio","channel":i,"port":name});
             let mut row = pack().h(px(21.)).flex_none().child(
-                label(format!("Нет · {name}"), MUTED)
-                    .id(("missing-key", index))
-                    .tooltip(move |_, app| app.new(|_| icons::Hint(full.clone().into())).into())
-                    .truncate()
-                    .px_1()
-                    .text_size(px(11.))
-                    .flex_1(),
+                label(
+                    crate::i18n::message("Нет · {name}", &[format_args!("{name}")]),
+                    MUTED,
+                )
+                .id(("missing-key", index))
+                .tooltip(move |_, app| app.new(|_| icons::Hint(full.clone().into())).into())
+                .truncate()
+                .px_1()
+                .text_size(px(11.))
+                .flex_1(),
             );
             if !linked.contains(name) {
                 row = row.child(
-                    label("Shift · забыть", GOLD)
+                    label(crate::tr("Shift · забыть"), GOLD)
                         .px_1()
                         .text_size(px(11.))
                         .flex_none()
@@ -475,7 +483,7 @@ impl Panel {
             list = list.child(row);
         }
         list.child(
-            label("○  Подключить вручную", MUTED)
+            label(crate::tr("○  Подключить вручную"), MUTED)
                 .px_1()
                 .h(px(19.))
                 .text_size(px(11.))
@@ -496,7 +504,7 @@ impl Panel {
         let (inputs, outputs, kind) = if self.midi {
             (slot.midi_in, slot.midi_out, "MIDI")
         } else {
-            (slot.inputs, slot.outputs, "Аудио")
+            (slot.inputs, slot.outputs, crate::tr("Аудио"))
         };
         let stride = ((plane.sinks.len().max(plane.sources.len()) + 1) as f32 * 17.).max(59.);
         let sidechains = if self.midi {
@@ -515,8 +523,9 @@ impl Panel {
                 .as_ref()
                 .map_or(0, |p| p.sinks.len() + p.sources.len());
         let limit = (512 / pins.max(1)).min(64);
-        let capacity = format!(
-            "До {limit} копий · не более 64 экземпляров и 512 пинов аудио и MIDI на вставку"
+        let capacity = crate::i18n::message(
+            "До {limit} копий · не более 64 экземпляров и 512 пинов аудио и MIDI на вставку",
+            &[format_args!("{limit}")],
         );
         let width = frame + 343.;
         let left = (v.dimensions.0 - width - 2.).clamp(0., 314.5);
@@ -549,7 +558,7 @@ impl Panel {
                 tool(
                     cx,
                     "pins-manual",
-                    "Настройка вручную",
+                    crate::tr("Настройка вручную"),
                     manual,
                     move |v, _, _| {
                         v.pin_command(
@@ -563,35 +572,53 @@ impl Panel {
                 .w(px(137.)),
             )
             .child(
-                label(format!("Копии   {count} / {limit}"), INK)
-                    .id("replica-limit")
-                    .tooltip(move |_, app| app.new(|_| icons::Hint(capacity.clone().into())).into())
-                    .absolute()
-                    .top(px(31.))
-                    .left(px(9.))
-                    .text_size(px(11.)),
+                label(
+                    crate::i18n::message(
+                        "Копии   {count} / {limit}",
+                        &[format_args!("{count}"), format_args!("{limit}")],
+                    ),
+                    INK,
+                )
+                .id("replica-limit")
+                .tooltip(move |_, app| app.new(|_| icons::Hint(capacity.clone().into())).into())
+                .absolute()
+                .top(px(31.))
+                .left(px(9.))
+                .text_size(px(11.)),
             )
             .child(
-                label(format!("{kind}  ·  входы {inputs}"), INK)
-                    .absolute()
-                    .top(px(74.))
-                    .left(px(9.)),
+                label(
+                    crate::i18n::message(
+                        "{kind}  ·  входы {inputs}",
+                        &[format_args!("{kind}"), format_args!("{inputs}")],
+                    ),
+                    INK,
+                )
+                .absolute()
+                .top(px(74.))
+                .left(px(9.)),
             )
             .child(
-                label(format!("{kind}  ·  выходы {outputs}"), INK)
-                    .absolute()
-                    .top(px(94.))
-                    .left(px(9.)),
+                label(
+                    crate::i18n::message(
+                        "{kind}  ·  выходы {outputs}",
+                        &[format_args!("{kind}"), format_args!("{outputs}")],
+                    ),
+                    INK,
+                )
+                .absolute()
+                .top(px(94.))
+                .left(px(9.)),
             )
             .child(
                 if plane.bypass == Some(true) || r.midi_inputs > 0 || r.master {
                     label(
                         if plane.bypass == Some(true) {
-                            "MIDI 1 → 1 сквозной"
+                            crate::tr("MIDI 1 → 1 сквозной")
                         } else if strict {
-                            "Строгий ввод/вывод"
+                            crate::tr("Строгий ввод/вывод")
                         } else {
-                            "Гибкий ввод/вывод"
+                            crate::tr("Гибкий ввод/вывод")
                         },
                         MUTED,
                     )
@@ -606,9 +633,9 @@ impl Panel {
                         cx,
                         "pins-strict",
                         if strict {
-                            "Строгий ввод/вывод"
+                            crate::tr("Строгий ввод/вывод")
                         } else {
-                            "Гибкий ввод/вывод"
+                            crate::tr("Гибкий ввод/вывод")
                         },
                         strict,
                         move |v, _, _| {
@@ -629,7 +656,7 @@ impl Panel {
                 tool(
                     cx,
                     "pins-reset",
-                    "Сбросить связи",
+                    crate::tr("Сбросить связи"),
                     false,
                     |v, _, _| v.pin_command(json!({"op":"console.pin_default"})),
                 )
@@ -652,7 +679,7 @@ impl Panel {
                 tool(
                     cx,
                     "pins-sc",
-                    "Боковая цепь",
+                    crate::tr("Боковая цепь"),
                     sc,
                     move |v, _, _| {
                         v.pin_command(json!({"op":"console.pin_sidechain","enabled":!sc}))
@@ -691,7 +718,7 @@ impl Panel {
         if m.midi.as_ref().is_some_and(|p| {
             slot.midi_in + slot.midi_out > 0 || !p.sinks.is_empty() || !p.sources.is_empty()
         }) {
-            for (i, label) in ["Аудио", "MIDI"].into_iter().enumerate() {
+            for (i, label) in [crate::tr("Аудио"), "MIDI"].into_iter().enumerate() {
                 let midi = i == 1;
                 d = d.child(
                     tool(
@@ -718,18 +745,20 @@ impl Panel {
         let hint = self
             .chosen
             .map(|pin| {
-                format!(
+                crate::i18n::message(
                     "{}   →   выберите второй порт",
-                    Self::title(pin, plane, inputs)
+                    &[format_args!("{}", Self::title(pin, plane, inputs))],
                 )
             })
             .unwrap_or_else(|| {
                 if wide {
-                    "← →  прокрутка    ·    Home / End  к краям    ·    Ctrl+Z  отмена".into()
+                    crate::tr("← →  прокрутка    ·    Home / End  к краям    ·    Ctrl+Z  отмена")
+                        .into()
                 } else if outputs >= 2 && plane.kind.is_some() {
-                    "Щелчок или перетаскивание · Shift + два выхода меняет их местами".into()
+                    crate::tr("Щелчок или перетаскивание · Shift + два выхода меняет их местами")
+                        .into()
                 } else {
-                    "Соедините два порта. Повторный выбор снимает связь.".into()
+                    crate::tr("Соедините два порта. Повторный выбор снимает связь.").into()
                 }
             });
         d = d.child(
@@ -761,7 +790,10 @@ impl Panel {
                 if let Some(src) = s.music.console.iter().find(|r| &r.id == id)
                     && let Some(delivery) = src.slots.iter().find(|p| &p.id == key)
                 {
-                    rows.push(format!("БЦ {}", src.name));
+                    rows.push(crate::i18n::message(
+                        "БЦ {}",
+                        &[format_args!("{}", src.name)],
+                    ));
                     sends.push((src, delivery));
                 }
             }
@@ -769,10 +801,13 @@ impl Panel {
                 rows.extend(ext.iter().cloned());
             }
             if rows.is_empty() && m.sc_hints.get(i).is_some_and(|h| !h.is_empty()) {
-                rows.push(format!("Вход {} · ○ JACK", i + 1));
+                rows.push(crate::i18n::message(
+                    "Вход {} · ○ JACK",
+                    &[format_args!("{}", i + 1)],
+                ));
             }
             let name = if rows.is_empty() {
-                format!("Вход {}   —", i + 1)
+                crate::i18n::message("Вход {}   —", &[format_args!("{}", i + 1)])
             } else {
                 rows.join(" · ")
             };
@@ -802,9 +837,15 @@ impl Panel {
             let mut line = pack().h(px(23.)).flex_none();
             if count < 64 {
                 line = line.child(
-                    tool(cx, "pins-more", "+ Вход", false, move |v, _, _| {
-                        v.pin_command(json!({"op":"console.pin_ports","count":count+1}))
-                    })
+                    tool(
+                        cx,
+                        "pins-more",
+                        crate::tr("+ Вход"),
+                        false,
+                        move |v, _, _| {
+                            v.pin_command(json!({"op":"console.pin_ports","count":count+1}))
+                        },
+                    )
                     .flex_1(),
                 );
             }
@@ -813,7 +854,7 @@ impl Panel {
                     tool(
                         cx,
                         "pins-less",
-                        format!("− Вход {count}"),
+                        crate::i18n::message("− Вход {count}", &[format_args!("{count}")]),
                         false,
                         move |v, _, _| {
                             v.pin_command(json!({"op":"console.pin_ports","count":count-1}))
@@ -830,7 +871,7 @@ impl Panel {
                 tool(
                     cx,
                     "pins-key",
-                    "Посыл из…",
+                    crate::tr("Посыл из…"),
                     false,
                     move |v, _, _| {
                         v.pick(pick.clone(), point(px(left + x - 90.), px(59.)));
@@ -841,7 +882,7 @@ impl Panel {
         } else if !sc {
             ports = ports.child(
                 label(
-                    "Включите боковую цепь для подключения другой дорожки",
+                    crate::tr("Включите боковую цепь для подключения другой дорожки"),
                     MUTED,
                 )
                 .w_full()
@@ -880,7 +921,7 @@ impl Panel {
                 .child(tool(
                     cx,
                     "pins-internal",
-                    "Внутри",
+                    crate::tr("Внутри"),
                     !self.external,
                     |v, _, _| {
                         if let Some(p) = v.pins_mut() {
@@ -923,12 +964,12 @@ impl Panel {
                     label(
                         if send {
                             if m.keys[i].is_empty() {
-                                "Посыл до фейдера"
+                                crate::tr("Посыл до фейдера")
                             } else {
-                                "Посылы · общий вход"
+                                crate::tr("Посылы · общий вход")
                             }
                         } else {
-                            "Напрямую с выхода"
+                            crate::tr("Напрямую с выхода")
                         },
                         GOLD,
                     )
@@ -1075,7 +1116,9 @@ impl Live {
             )
             .is_err()
             {
-                self.status = "Нельзя поменять эти выходы. Проверьте сквозные каналы и пины".into();
+                self.status =
+                    crate::tr("Нельзя поменять эти выходы. Проверьте сквозные каналы и пины")
+                        .into();
                 return;
             }
             let flatten = |rows: &[Vec<Option<u32>>]| {

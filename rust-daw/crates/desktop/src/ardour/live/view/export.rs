@@ -57,7 +57,7 @@ fn format_name(format: &str, bits: u8) -> String {
         if bits == 32 {
             "32 float".into()
         } else {
-            format!("{bits} бит")
+            crate::i18n::message("{bits} бит", &[format_args!("{bits}")])
         }
     )
 }
@@ -190,8 +190,12 @@ impl Dialog {
     fn quick(&self, cx: &Context<Live>) -> Div {
         let mut body = stack().gap(px(2.));
         for (i, title, value) in [
-            (0usize, "Формат", format_name(self.format, self.bits)),
-            (1, "Отрезок", self.spans[self.span].name.clone()),
+            (
+                0usize,
+                crate::tr("Формат"),
+                format_name(self.format, self.bits),
+            ),
+            (1, crate::tr("Отрезок"), self.spans[self.span].name.clone()),
         ] {
             body = body.child(
                 pack()
@@ -220,7 +224,7 @@ impl Dialog {
         }
         body.child(
             pack()
-                .child(Self::caption("Папка"))
+                .child(Self::caption(crate::tr("Папка")))
                 .child(
                     label(format!("export/{}", self.label), INK)
                         .truncate()
@@ -229,14 +233,14 @@ impl Dialog {
                 .child(Self::choice(
                     cx,
                     "export-expand",
-                    "Подробнее…",
+                    crate::tr("Подробнее…"),
                     false,
                     |d| d.compact = false,
                 )),
         )
     }
     fn settings(&self, cx: &Context<Live>, s: &State) -> Div {
-        let mut formats = pack().child(Self::caption("Формат"));
+        let mut formats = pack().child(Self::caption(crate::tr("Формат")));
         for (i, fmt) in FORMATS.iter().copied().enumerate() {
             formats = formats.child(
                 Self::choice(
@@ -249,7 +253,7 @@ impl Dialog {
                 .w(px(61.)),
             );
         }
-        let mut bits = pack().child(Self::caption("Разрядность"));
+        let mut bits = pack().child(Self::caption(crate::tr("Разрядность")));
         for n in [16, 24, 32] {
             if n == 32 && self.format == "flac" {
                 continue;
@@ -270,15 +274,18 @@ impl Dialog {
             );
         }
         bits = bits.child(label(
-            format!("    {} Гц    ·    частота сессии", s.snap.session.rate),
+            crate::i18n::message(
+                "    {} Гц    ·    частота сессии",
+                &[format_args!("{}", s.snap.session.rate)],
+            ),
             MUTED,
         ));
         let mut gain = pack()
-            .child(Self::caption("Обработка"))
+            .child(Self::caption(crate::tr("Обработка")))
             .child(Self::choice(
                 cx,
                 "normal",
-                "Нормировать по пику",
+                crate::tr("Нормировать по пику"),
                 self.normalize,
                 |d| d.normalize = !d.normalize,
             ))
@@ -288,7 +295,10 @@ impl Dialog {
             }))
             .child(
                 label(
-                    format!("{:.1} дБFS", self.peak as f64 / 10.),
+                    crate::i18n::message(
+                        "{:.1} дБFS",
+                        &[format_args!("{:.1}", self.peak as f64 / 10.)],
+                    ),
                     if self.normalize { INK } else { MUTED },
                 )
                 .text_center()
@@ -302,7 +312,7 @@ impl Dialog {
             gain = gain.child(Self::choice(
                 cx,
                 "dither",
-                "Дизеринг TPDF",
+                crate::tr("Дизеринг TPDF"),
                 self.dither,
                 |d| d.dither = !d.dither,
             ));
@@ -357,14 +367,14 @@ impl Dialog {
             .gap(px(6.))
             .pt(px(6.))
             .map(|b|if self.format=="midi"{
-                let mut types=pack().gap(px(4.)).child(Self::caption("Файл"));
-                for (i,(kind,title)) in [(None,"По выходам"),(Some(0),"SMF 0"),(Some(1),"SMF 1")].into_iter().enumerate() {
+                let mut types=pack().gap(px(4.)).child(Self::caption(crate::tr("Файл")));
+                for (i,(kind,title)) in [(None,crate::tr("По выходам")),(Some(0),"SMF 0"),(Some(1),"SMF 1")].into_iter().enumerate() {
                     types=types.child(Self::choice(cx,("smf-kind",i),title,self.smf_type==kind,move|d|d.smf_type=kind));
                 }
                 let description=match self.smf_type {
-                    Some(0)=>"Один трек с темпом и размером сессии. Одинаковые MIDI-каналы объединяются.",
-                    Some(_)=>"Темп и размер сессии в первом треке. Далее по треку на каждый выбранный MIDI-выход.",
-                    None=>"По отдельному файлу на каждый MIDI-выход, без карты темпа. Звук инструмента экспортируется отдельно.",
+                    Some(0)=>crate::tr("Один трек с темпом и размером сессии. Одинаковые MIDI-каналы объединяются."),
+                    Some(_)=>crate::tr("Темп и размер сессии в первом треке. Далее по треку на каждый выбранный MIDI-выход."),
+                    None=>crate::tr("По отдельному файлу на каждый MIDI-выход, без карты темпа. Звук инструмента экспортируется отдельно."),
                 };
                 if self.smf_type.is_some() {
                     types=types.child(label("PPQN",MUTED).pl_2());
@@ -377,13 +387,13 @@ impl Dialog {
                 b.child(formats).child(bits).child(gain)
             })
             .child(
-                label("Расположение", INK)
+                label(crate::tr("Расположение"), INK)
                     .mt(px(6.))
                     .font_weight(FontWeight::BOLD),
             )
             .child(
                 pack()
-                    .child(Self::caption("Папка"))
+                    .child(Self::caption(crate::tr("Папка")))
                     .child(
                         label(folder.display().to_string(), MUTED)
                             .truncate()
@@ -393,7 +403,7 @@ impl Dialog {
                         tool(
                             cx,
                             "export-path",
-                            "Копировать путь",
+                            crate::tr("Копировать путь"),
                             false,
                             move |_, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(
@@ -404,13 +414,13 @@ impl Dialog {
                         .text_size(px(11.)),
                     ),
             )
-            .child(pack().child(Self::caption("Метка")).child(name))
+            .child(pack().child(Self::caption(crate::tr("Метка"))).child(name))
             .child(
                 label(
                     if self.bad_name() {
-                        "Введите имя без разделителей пути, до 96 байт"
+                        crate::tr("Введите имя без разделителей пути, до 96 байт")
                     } else {
-                        "При совпадении имени к папке добавится номер. Готовые файлы сохранятся."
+                        crate::tr("При совпадении имени к папке добавится номер. Готовые файлы сохранятся.")
                     },
                     if self.bad_name() { RED } else { MUTED },
                 )
@@ -419,9 +429,13 @@ impl Dialog {
     }
     fn full(&self, cx: &Context<Live>, s: &State) -> Div {
         let mut tabs = pack().w_full().h(px(26.));
-        for (i, title) in ["Формат", "Отрезок времени", "Каналы"]
-            .into_iter()
-            .enumerate()
+        for (i, title) in [
+            crate::tr("Формат"),
+            crate::tr("Отрезок времени"),
+            crate::tr("Каналы"),
+        ]
+        .into_iter()
+        .enumerate()
         {
             tabs = tabs.child(
                 Self::choice(cx, ("export-tab", i), title, false, move |d| d.tab = i)
@@ -444,11 +458,13 @@ impl Dialog {
                     .overflow_y_scroll();
                 let rate = s.snap.session.rate;
                 for (i, item) in self.spans.iter().enumerate() {
-                    let time = format!(
+                    let time = crate::i18n::message(
                         "{}    —    {}      ·    {} отсч.",
-                        clock(item.start.max(0) as u64, rate),
-                        clock(item.end as u64, rate),
-                        item.end - item.start
+                        &[
+                            format_args!("{}", clock(item.start.max(0) as u64, rate)),
+                            format_args!("{}", clock(item.end as u64, rate)),
+                            format_args!("{}", item.end - item.start),
+                        ],
                     );
                     times = times.child(
                         Self::choice(
@@ -466,7 +482,10 @@ impl Dialog {
                     );
                 }
                 main = main
-                    .child(label("Выберите отрезок для всех выходных файлов", MUTED))
+                    .child(label(
+                        crate::tr("Выберите отрезок для всех выходных файлов"),
+                        MUTED,
+                    ))
                     .child(times);
             }
             _ => {
@@ -504,7 +523,10 @@ impl Dialog {
                         .child(if midi {
                             "MIDI  ·  1".into()
                         } else {
-                            format!("Выходы    ×  {}", r.outputs)
+                            crate::i18n::message(
+                                "Выходы    ×  {}",
+                                &[format_args!("{}", r.outputs)],
+                            )
                         })
                         .bg(if checked {
                             dialog_style::selected(0x3c7c97)
@@ -523,9 +545,9 @@ impl Dialog {
                                 cx,
                                 "export-master",
                                 if midi {
-                                    "Очистить"
+                                    crate::tr("Очистить")
                                 } else {
-                                    "Мастер"
+                                    crate::tr("Мастер")
                                 },
                                 !self.stems,
                                 move |d| {
@@ -537,9 +559,9 @@ impl Dialog {
                                 cx,
                                 "export-all",
                                 if all.len() > 32 {
-                                    "Первые 32 полосы"
+                                    crate::tr("Первые 32 полосы")
                                 } else {
-                                    "Все полосы"
+                                    crate::tr("Все полосы")
                                 },
                                 !self.routes.is_empty() && self.routes == all,
                                 move |d| {
@@ -549,9 +571,9 @@ impl Dialog {
                             ))
                             .child(label(
                                 if self.smf_type.is_some() {
-                                    "    Один файл для выбранных MIDI-выходов, до 32"
+                                    crate::tr("    Один файл для выбранных MIDI-выходов, до 32")
                                 } else {
-                                    "    Отдельный файл с выхода каждой отмеченной полосы, до 32"
+                                    crate::tr("    Отдельный файл с выхода каждой отмеченной полосы, до 32")
                                 },
                                 MUTED,
                             )),
@@ -560,33 +582,42 @@ impl Dialog {
             }
         }
         let source = if self.stems && self.routes.is_empty() {
-            "Выберите каналы для стемов".to_owned()
+            crate::tr("Выберите каналы для стемов").to_owned()
         } else if !self.stems {
-            "Мастер".to_owned()
+            crate::tr("Мастер").to_owned()
         } else if let Some(kind) = self.smf_type {
-            format!(
+            crate::i18n::message(
                 "SMF {kind}  ·  {} PPQN  ·  выходов {}",
-                self.ppqn,
-                self.routes.len()
+                &[
+                    format_args!("{kind}"),
+                    format_args!("{}", self.ppqn),
+                    format_args!("{}", self.routes.len()),
+                ],
             )
         } else {
             format!(
                 "{} × {}",
                 if self.format == "midi" {
-                    "Файлы MIDI"
+                    crate::tr("Файлы MIDI")
                 } else {
-                    "Стемы"
+                    crate::tr("Стемы")
                 },
                 self.routes.len()
             )
         };
         stack().flex_1().gap(px(5.)).child(tabs).child(main).child(
             label(
-                format!(
+                crate::i18n::message(
                     "{source}    ·    {}    ·    {}    ·    {} отсч.",
-                    format_name(self.format, self.bits),
-                    self.spans[self.span].name,
-                    self.spans[self.span].end - self.spans[self.span].start
+                    &[
+                        format_args!("{source}"),
+                        format_args!("{}", format_name(self.format, self.bits)),
+                        format_args!("{}", self.spans[self.span].name),
+                        format_args!(
+                            "{}",
+                            self.spans[self.span].end - self.spans[self.span].start
+                        ),
+                    ],
                 ),
                 if self.invalid() { GOLD } else { INK },
             )
@@ -616,7 +647,7 @@ impl Dialog {
             .left(offset.x)
             .top(offset.y)
             .when(!running && v.cinema(), |b| {
-                b.child(v.dialog_title(cx, "Экспорт", Live::dismiss_export))
+                b.child(v.dialog_title(cx, crate::tr("Экспорт"), Live::dismiss_export))
             })
             .w(px(width))
             .h(px(height))
@@ -635,20 +666,31 @@ impl Dialog {
         if let Some(job) = report {
             let percent = (job.done as f32 / job.total.max(1) as f32).clamp(0., 1.);
             let title = match job.state.as_str() {
-                "finished" => format!(
+                "finished" => crate::i18n::message(
                     "Готово   ·   Файлов {}    ·    {} отсч.",
-                    job.files.len(),
-                    job.total
+                    &[
+                        format_args!("{}", job.files.len()),
+                        format_args!("{}", job.total),
+                    ],
                 ),
-                "cancelled" => "Экспорт отменён".into(),
-                "running" if job.post => "Нормализация и кодирование…".into(),
-                "running" if job.format == "midi" => {
-                    format!("Экспорт MIDI    ·    {:.0}%", percent * 100.)
-                }
-                "running" => format!("Экспорт аудио    ·    {:.0}%", percent * 100.),
-                _ => format!(
+                "cancelled" => crate::tr("Экспорт отменён").into(),
+                "running" if job.post => crate::tr("Нормализация и кодирование…").into(),
+                "running" if job.format == "midi" => crate::i18n::message(
+                    "Экспорт MIDI    ·    {:.0}%",
+                    &[format_args!("{:.0}", percent * 100.)],
+                ),
+                "running" => crate::i18n::message(
+                    "Экспорт аудио    ·    {:.0}%",
+                    &[format_args!("{:.0}", percent * 100.)],
+                ),
+                _ => crate::i18n::message(
                     "Ошибка экспорта    ·    {}",
-                    job.reason.as_deref().unwrap_or("Проверьте свободное место")
+                    &[format_args!(
+                        "{}",
+                        job.reason
+                            .as_deref()
+                            .unwrap_or(crate::tr("Проверьте свободное место"))
+                    )],
                 ),
             };
             body = body
@@ -688,7 +730,7 @@ impl Dialog {
                     .child(tool(
                         cx,
                         "copy-export",
-                        "Путь",
+                        crate::tr("Путь"),
                         false,
                         move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(
@@ -699,7 +741,7 @@ impl Dialog {
                     .child(tool(
                         cx,
                         "see-export",
-                        "Открыть папку",
+                        crate::tr("Открыть папку"),
                         false,
                         move |_, _, cx| cx.reveal_path(&full),
                     ));
@@ -716,7 +758,7 @@ impl Dialog {
                         if self.submitted {
                             v.status.clone()
                         } else {
-                            "Перед экспортом изменения сохранятся в рабочей копии".into()
+                            crate::tr("Перед экспортом изменения сохранятся в рабочей копии").into()
                         },
                         if self.submitted { GOLD } else { MUTED },
                     )
@@ -728,7 +770,7 @@ impl Dialog {
                         if self.submitted {
                             v.status.clone()
                         } else {
-                            "Перед экспортом рабочая копия сохранится".into()
+                            crate::tr("Перед экспортом рабочая копия сохранится").into()
                         },
                         MUTED,
                     )
@@ -741,7 +783,7 @@ impl Dialog {
             actions = actions.child(Self::choice(
                 cx,
                 "another-export",
-                "Настройки",
+                crate::tr("Настройки"),
                 false,
                 |d| d.submitted = false,
             ));
@@ -751,11 +793,11 @@ impl Dialog {
                 cx,
                 "export-cancel",
                 if running {
-                    "Остановить"
+                    crate::tr("Остановить")
                 } else if report.is_some() {
-                    "Закрыть"
+                    crate::tr("Закрыть")
                 } else {
-                    "Отменить"
+                    crate::tr("Отмена")
                 },
                 false,
                 |v, _, _| v.dismiss_export(),
@@ -767,7 +809,7 @@ impl Dialog {
                 tool(
                     cx,
                     "export-now",
-                    "Экспортировать",
+                    crate::tr("Экспортировать"),
                     false,
                     |v, _, _| v.submit_export(),
                 )
@@ -807,11 +849,11 @@ impl Live {
         };
         let transport = &s.snap.session.transport;
         if self.gesture.is_some() || self.arming || s.punch.is_some() || transport.rolling {
-            self.status = "Перед экспортом остановите транспорт".into();
+            self.status = crate::tr("Перед экспортом остановите транспорт").into();
             return;
         }
         let mut spans = vec![Span {
-            name: "От начала до конца сессии".into(),
+            name: crate::tr("От начала до конца сессии").into(),
             start: s.snap.session.start,
             end: s.snap.session.end,
         }];
@@ -819,7 +861,7 @@ impl Live {
         // route IDs but are still valid master and stem render intervals.
         if let Some((start, end)) = self.edit.range.or(self.edit.selection.timeline) {
             spans.push(Span {
-                name: "Выделение".into(),
+                name: crate::tr("Выделение").into(),
                 start,
                 end,
             });
@@ -827,7 +869,7 @@ impl Live {
         for (start, end) in self.edit.spans() {
             if self.edit.range != Some((start, end)) {
                 spans.push(Span {
-                    name: format!("Выделение {}", spans.len()),
+                    name: crate::i18n::message("Выделение {}", &[format_args!("{}", spans.len())]),
                     start,
                     end,
                 })
@@ -837,7 +879,7 @@ impl Live {
             && let Some(r) = s.regions.iter().find(|r| r.id == id)
         {
             spans.push(Span {
-                name: "Границы области".into(),
+                name: crate::tr("Границы области").into(),
                 start: r.start,
                 end: r.start + r.length,
             });
@@ -872,7 +914,7 @@ impl Live {
                 .chars()
                 .any(|c| c.is_control() || "/\\:*?\"<>|".contains(c))
         {
-            name = "Микс".into();
+            name = crate::tr("Микс").into();
         }
         self.menu = None;
         self.floating = None;

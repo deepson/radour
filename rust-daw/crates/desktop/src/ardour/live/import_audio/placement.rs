@@ -25,10 +25,20 @@ impl Stamp {
         frames: u64,
     ) -> Result<Self, String> {
         let raw = raw
-            .map_err(|_| format!("{name} · неоднозначная или повреждённая метка BWF"))?
-            .ok_or_else(|| format!("{name} · нет метки BWF"))?;
+            .map_err(|_| {
+                crate::i18n::message(
+                    "{name} · неоднозначная или повреждённая метка BWF",
+                    &[format_args!("{name}")],
+                )
+            })?
+            .ok_or_else(|| {
+                crate::i18n::message("{name} · нет метки BWF", &[format_args!("{name}")])
+            })?;
         if raw > i64::MAX as u64 {
-            return Err(format!("{name} · неверная позиция BWF"));
+            return Err(crate::i18n::message(
+                "{name} · неверная позиция BWF",
+                &[format_args!("{name}")],
+            ));
         }
         Ok(Self {
             name: name.into(),
@@ -68,7 +78,12 @@ impl Stamp {
             mode,
             Some(self.raw),
         )
-        .map_err(|_| format!("{} · неверная позиция или длина BWF", self.name))?;
+        .map_err(|_| {
+            crate::i18n::message(
+                "{} · неверная позиция или длина BWF",
+                &[format_args!("{}", self.name)],
+            )
+        })?;
         channels::remaining(budget, &spec, self.count(mode))
             .map_err(|e| format!("{} · {e}", self.name))
     }
@@ -79,8 +94,12 @@ pub(super) fn read(dir: &Path, names: &[String]) -> DawResult<Vec<Stamp>> {
         .iter()
         .map(|name| {
             let mut file = staging::open(&dir.join(name))?;
-            let layout = WaveLayout::inspect(&mut file)
-                .map_err(|_| format!("{name} · нужен WAV или RF64 с меткой BWF"))?;
+            let layout = WaveLayout::inspect(&mut file).map_err(|_| {
+                crate::i18n::message(
+                    "{name} · нужен WAV или RF64 с меткой BWF",
+                    &[format_args!("{name}")],
+                )
+            })?;
             Ok(Stamp::new(
                 name,
                 layout.time_reference(&mut file),
@@ -108,11 +127,11 @@ pub(super) fn positions(
         .map(|s| usize::from(s.count(mode)))
         .sum::<usize>();
     if !(1..=16).contains(&count) {
-        return Err("Для импорта по BWF нужно от 1 до 16 выходных файлов".into());
+        return Err(crate::tr("Для импорта по BWF нужно от 1 до 16 выходных файлов").into());
     }
     let offsets = if anchor.is_some() {
         let clocks = stamps.iter().map(|s| (s.raw, s.rate)).collect::<Vec<_>>();
-        Some(time_offsets(&clocks, rate).map_err(|_| "Неверный интервал BWF")?)
+        Some(time_offsets(&clocks, rate).map_err(|_| crate::tr("Неверный интервал BWF"))?)
     } else {
         None
     };
@@ -120,25 +139,41 @@ pub(super) fn positions(
     let mut result = Vec::with_capacity(count);
     for (i, stamp) in stamps.iter().enumerate() {
         let name = &stamp.name;
-        let absolute = time_reference(stamp.raw, stamp.rate, rate)
-            .map_err(|_| format!("{name} · неверная позиция BWF"))?;
+        let absolute = time_reference(stamp.raw, stamp.rate, rate).map_err(|_| {
+            crate::i18n::message("{name} · неверная позиция BWF", &[format_args!("{name}")])
+        })?;
         let at = if let (Some(base), Some(offsets)) = (anchor, &offsets) {
-            base.checked_add(offsets[i])
-                .ok_or_else(|| format!("{name} · слишком большой интервал BWF"))?
+            base.checked_add(offsets[i]).ok_or_else(|| {
+                crate::i18n::message(
+                    "{name} · слишком большой интервал BWF",
+                    &[format_args!("{name}")],
+                )
+            })?
         } else {
             absolute
         };
         if at < start.max(0) || at > limit {
-            return Err(format!("{name} · позиция BWF вне допустимых границ сессии"));
+            return Err(crate::i18n::message(
+                "{name} · позиция BWF вне допустимых границ сессии",
+                &[format_args!("{name}")],
+            ));
         }
         if stamp.frames > u64::from(stamp.rate) * 4 * 3600 {
-            return Err(format!("{name} · для импорта нужен отрезок до 4 часов"));
+            return Err(crate::i18n::message(
+                "{name} · для импорта нужен отрезок до 4 часов",
+                &[format_args!("{name}")],
+            ));
         }
-        let frames = output_frames(stamp.frames, stamp.rate, rate)
-            .map_err(|_| format!("{name} · неверная частота или длина BWF"))?;
+        let frames = output_frames(stamp.frames, stamp.rate, rate).map_err(|_| {
+            crate::i18n::message(
+                "{name} · неверная частота или длина BWF",
+                &[format_args!("{name}")],
+            )
+        })?;
         if frames == 0 {
-            return Err(format!(
-                "{name} · после пересчёта длина меньше одного сэмпла"
+            return Err(crate::i18n::message(
+                "{name} · после пересчёта длина меньше одного сэмпла",
+                &[format_args!("{name}")],
             ));
         }
         // Native SRC can round a fractional final frame up.
@@ -148,7 +183,10 @@ pub(super) fn positions(
             (stamp.frames * u64::from(rate)).div_ceil(u64::from(stamp.rate))
         };
         if upper > (1u64 << 48) - at as u64 {
-            return Err(format!("{name} · отрезок BWF выходит за границу шкалы"));
+            return Err(crate::i18n::message(
+                "{name} · отрезок BWF выходит за границу шкалы",
+                &[format_args!("{name}")],
+            ));
         }
         result.extend(std::iter::repeat_n(at, usize::from(stamp.count(mode))));
     }
@@ -179,18 +217,18 @@ pub(super) fn verify(
         for _ in 0..original.count(mode) {
             let item = actual
                 .next()
-                .ok_or("Не хватает файлов после обработки BWF")?;
+                .ok_or(crate::tr("Не хватает файлов после обработки BWF"))?;
             if (item.rate, item.width, item.frames, item.raw) != (dst, width, length, time) {
-                return Err(format!(
+                return Err(crate::i18n::message(
                     "{} · метка, частота, каналы или длина BWF изменились",
-                    item.name
+                    &[format_args!("{}", item.name)],
                 )
                 .into());
             }
         }
     }
     if actual.next().is_some() {
-        return Err("Лишний файл после обработки BWF".into());
+        return Err(crate::tr("Лишний файл после обработки BWF").into());
     }
     Ok(())
 }

@@ -45,14 +45,14 @@ impl Groups {
     fn path() -> io::Result<PathBuf> {
         crate::ui::layout::config_path()
             .map(|p| p.with_file_name("port-groups-v1.json"))
-            .ok_or_else(|| io::Error::other("Нет каталога настроек"))
+            .ok_or_else(|| io::Error::other(crate::tr("Нет каталога настроек")))
     }
     fn read(path: &Path) -> io::Result<Self> {
         match path.symlink_metadata() {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => return Err(e),
             Ok(m) if !m.is_file() || m.len() > MAX_FILE as u64 => {
-                return Err(io::Error::other("Проверьте файл групп портов"));
+                return Err(io::Error::other(crate::tr("Проверьте файл групп портов")));
             }
             _ => {}
         }
@@ -61,7 +61,9 @@ impl Groups {
             .take(MAX_FILE as u64 + 1)
             .read_to_end(&mut data)?;
         if data.len() > MAX_FILE {
-            return Err(io::Error::other("Группы занимают больше 256 КиБ"));
+            return Err(io::Error::other(crate::tr(
+                "Группы занимают больше 256 КиБ",
+            )));
         }
         let groups: Self = serde_json::from_slice(&data)?;
         let mut keys = BTreeSet::new();
@@ -71,15 +73,15 @@ impl Groups {
                 .iter()
                 .all(|g| g.valid() && keys.insert((g.name.to_lowercase(), g.input, g.midi)))
         {
-            return Err(io::Error::other("Некорректная группа портов"));
+            return Err(io::Error::other(crate::tr("Некорректная группа портов")));
         }
         Ok(groups)
     }
     fn edit(&mut self, path: &Path, group: &Group, replace: bool, delete: bool) -> io::Result<()> {
         if !group.valid() {
-            return Err(io::Error::other(
+            return Err(io::Error::other(crate::tr(
                 "Задайте имя и выберите от 1 до 32 различных портов",
-            ));
+            )));
         }
         let mut next = self.clone();
         let found = next.items.iter().position(|g| g.same_name(group));
@@ -89,19 +91,25 @@ impl Groups {
             }
             (Some(i), false, true) => next.items[i] = group.clone(),
             (Some(_), false, false) => {
-                return Err(io::Error::other("Имя занято. Для замены удерживайте Shift"));
+                return Err(io::Error::other(crate::tr(
+                    "Имя занято. Для замены удерживайте Shift",
+                )));
             }
-            (None, true, _) => return Err(io::Error::other("Выберите сохранённую группу")),
+            (None, true, _) => {
+                return Err(io::Error::other(crate::tr("Выберите сохранённую группу")));
+            }
             (None, false, _) if next.items.len() < 64 => next.items.push(group.clone()),
-            (None, false, _) => return Err(io::Error::other("Уже сохранено 64 группы")),
+            (None, false, _) => return Err(io::Error::other(crate::tr("Уже сохранено 64 группы"))),
         }
         let data = serde_json::to_vec_pretty(&next)?;
         if data.len() > MAX_FILE {
-            return Err(io::Error::other("Группы занимают больше 256 КиБ"));
+            return Err(io::Error::other(crate::tr(
+                "Группы занимают больше 256 КиБ",
+            )));
         }
         let parent = path
             .parent()
-            .ok_or_else(|| io::Error::other("Нет каталога настроек"))?;
+            .ok_or_else(|| io::Error::other(crate::tr("Нет каталога настроек")))?;
         std::fs::create_dir_all(parent)?;
         let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
         tmp.write_all(&data)?;
@@ -114,11 +122,11 @@ impl Groups {
             .open(parent.join("port-groups-v1.lock"))?;
         guard
             .try_lock()
-            .map_err(|_| io::Error::other("Группы открыты в другом окне"))?;
+            .map_err(|_| io::Error::other(crate::tr("Группы открыты в другом окне")))?;
         if *self != Self::read(path)? {
-            return Err(io::Error::other(
+            return Err(io::Error::other(crate::tr(
                 "Группы изменены в другой сессии. Откройте список заново",
-            ));
+            )));
         }
         tmp.persist(path)?;
         *self = next;
@@ -187,7 +195,7 @@ impl Panel {
     }
     fn edit(&mut self, replace: bool, delete: bool) {
         if delete && !replace {
-            self.message = "Для удаления сохранённой группы удерживайте Shift".into();
+            self.message = crate::tr("Для удаления сохранённой группы удерживайте Shift").into();
             return;
         }
         let mut group = self.draft.clone();
@@ -195,11 +203,11 @@ impl Panel {
         self.message = match Groups::path()
             .and_then(|path| self.library.edit(&path, &group, replace, delete))
         {
-            Ok(()) if delete => "Группа удалена. Текущие соединения сохранены".into(),
+            Ok(()) if delete => crate::tr("Группа удалена. Текущие соединения сохранены").into(),
             Ok(()) => {
                 self.draft = group;
                 self.select_name = true;
-                "Сохранено в профиле. Устройства не подключались".into()
+                crate::tr("Сохранено в профиле. Устройства не подключались").into()
             }
             Err(e) => e.to_string(),
         }
@@ -311,7 +319,11 @@ impl Panel {
         stack()
             .w(px(177.))
             .flex_none()
-            .child(label("Сохранённые группы", GOLD).h(px(23.)).flex_none())
+            .child(
+                label(crate::tr("Сохранённые группы"), GOLD)
+                    .h(px(23.))
+                    .flex_none(),
+            )
             .child(list)
     }
     fn selected(&self, cx: &Context<Live>, r: &Strip, available: &BTreeSet<&String>) -> Div {
@@ -319,7 +331,7 @@ impl Panel {
         for (i, name) in self.draft.ports.iter().enumerate() {
             let ch = self.first + i as u32;
             let (mark, color) = if !available.contains(name) {
-                ("нет", GOLD)
+                (crate::tr("нет"), GOLD)
             } else if ch >= self.side().count(r) {
                 ("×", GOLD)
             } else if self.live(r, i) {
@@ -357,7 +369,11 @@ impl Panel {
         stack()
             .w(px(289.))
             .flex_none()
-            .child(label("Канал полосы и порядок", GOLD).h(px(23.)).flex_none())
+            .child(
+                label(crate::tr("Канал полосы и порядок"), GOLD)
+                    .h(px(23.))
+                    .flex_none(),
+            )
             .child(list)
     }
     pub(super) fn render(&self, v: &Live, cx: &Context<Live>) -> Div {
@@ -399,7 +415,7 @@ impl Panel {
                                 p.draft.ports.push(port.clone());
                                 p.message.clear()
                             } else {
-                                p.message = "Максимум 32 канала в одной группе".into();
+                                p.message = crate::tr("Максимум 32 канала в одной группе").into();
                             }
                         }
                     },
@@ -413,26 +429,29 @@ impl Panel {
         }
         let displayed = stack()
             .flex_1()
-            .child(label("Порты JACK", GOLD).h(px(23.)).flex_none())
+            .child(label(crate::tr("Порты JACK"), GOLD).h(px(23.)).flex_none())
             .child(ports);
         let at = if side.input {
-            "Входы"
+            crate::tr("Входы")
         } else {
-            "Выходы"
+            crate::tr("Выходы")
         };
-        let title = format!(
+        let title = crate::i18n::message(
             "{} · {at} {} · с канала {} из {}",
-            r.name,
-            side.label(),
-            first + 1,
-            side.count(r)
+            &[
+                format_args!("{}", r.name),
+                format_args!("{at}"),
+                format_args!("{}", side.label()),
+                format_args!("{}", first + 1),
+                format_args!("{}", side.count(r)),
+            ],
         );
         let full =
             !self.draft.ports.is_empty() && (0..self.draft.ports.len()).all(|i| self.live(r, i));
         let action = json!({"op":"device.bundle","type":if side.midi{"midi"}else{"audio"},"input":side.input,
             "channel":first,"route":r.id,"ports":self.draft.ports,"enabled":!full});
         let entry = if self.draft.name.is_empty() {
-            "Введите имя группы".to_owned()
+            crate::tr("Введите имя группы").to_owned()
         } else {
             self.draft.name.clone()
         };
@@ -442,9 +461,9 @@ impl Panel {
         let message = if !self.message.is_empty() {
             self.message.as_str()
         } else if !ready && !self.draft.ports.is_empty() {
-            "Проверьте отсутствующие порты и число каналов"
+            crate::tr("Проверьте отсутствующие порты и число каналов")
         } else {
-            "Выберите порты по порядку. Shift при сохранении заменит одноимённую группу."
+            crate::tr("Выберите порты по порядку. Shift при сохранении заменит одноимённую группу.")
         };
         stack()
             .absolute()
@@ -464,7 +483,7 @@ impl Panel {
                     .child(tool(
                         cx,
                         "bundle-refresh",
-                        "Обновить F5",
+                        crate::tr("Обновить F5"),
                         false,
                         |v, _, _| v.send(Action::Ports),
                     ))
@@ -483,18 +502,24 @@ impl Panel {
                             .px_1()
                             .truncate(),
                     )
-                    .child(tool(cx, "bundle-new", "Новая", false, |v, _, _| {
-                        if let Some(p) = v.bundle_panel() {
-                            p.draft.name.clear();
-                            p.draft.ports.clear();
-                            p.message.clear();
-                            p.select_name = true;
-                        }
-                    }))
+                    .child(tool(
+                        cx,
+                        "bundle-new",
+                        crate::tr("Новая"),
+                        false,
+                        |v, _, _| {
+                            if let Some(p) = v.bundle_panel() {
+                                p.draft.name.clear();
+                                p.draft.ports.clear();
+                                p.message.clear();
+                                p.select_name = true;
+                            }
+                        },
+                    ))
                     .child(tool(
                         cx,
                         "bundle-save",
-                        "Сохранить",
+                        crate::tr("Сохранить"),
                         false,
                         |v, w, _| {
                             if let Some(p) = v.bundle_panel() {
@@ -505,7 +530,7 @@ impl Panel {
                     .child(tool(
                         cx,
                         "bundle-delete",
-                        "Shift · удалить",
+                        crate::tr("Shift · удалить"),
                         false,
                         |v, w, _| {
                             if let Some(p) = v.bundle_panel() {
@@ -533,9 +558,9 @@ impl Panel {
                             cx,
                             "bundle-connect",
                             if full {
-                                "Отключить группу"
+                                crate::tr("Отключить группу")
                             } else {
-                                "Подключить группу"
+                                crate::tr("Подключить группу")
                             },
                             full,
                             move |v, _, _| {

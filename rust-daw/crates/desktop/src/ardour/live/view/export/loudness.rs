@@ -276,7 +276,7 @@ fn chart(m: Option<&Loudness>, l: &Settings) -> Div {
     )
     .when(empty, |b| {
         b.child(
-            label("Недостаточно сигнала для измерения LUFS", MUTED)
+            label(crate::tr("Недостаточно сигнала для измерения LUFS"), MUTED)
                 .absolute()
                 .top(relative(0.45))
                 .w_full()
@@ -330,30 +330,39 @@ impl Dialog {
         let missing = m.and_then(|m| l.missing(m));
         let message = if running {
             let percent = job.map_or(0, |j| 100 * j.done / j.total.max(1));
-            format!("Анализ…  {percent}%")
+            crate::i18n::message("Анализ…  {percent}%", &[format_args!("{percent}")])
         } else if !current {
-            "Микс изменён. Повторите анализ".to_owned()
+            crate::tr("Микс изменён. Повторите анализ").to_owned()
         } else if let Some(j) = job
             && j.state == "failed"
         {
-            format!("Ошибка анализа · {}", j.reason.as_deref().unwrap_or("Vamp"))
+            crate::i18n::message(
+                "Ошибка анализа · {}",
+                &[format_args!("{}", j.reason.as_deref().unwrap_or("Vamp"))],
+            )
         } else if !s.music.output_post {
-            "Регулятор стоит перед выходом".into()
+            crate::tr("Регулятор стоит перед выходом").into()
         } else if l.focus.is_some() {
-            "Введите от −90 до 0, затем Enter".into()
+            crate::tr("Введите от −90 до 0, затем Enter").into()
         } else if let Some(i) = missing {
-            format!("Нет данных · {}. Выберите более длинный отрезок", LABELS[i])
+            crate::i18n::message(
+                "Нет данных · {}. Выберите более длинный отрезок",
+                &[format_args!("{}", crate::tr(LABELS[i]))],
+            )
         } else if out.is_some_and(|v| v.abs() > 40.) {
-            "Итог выходит за ±40 дБ".into()
+            crate::tr("Итог выходит за ±40 дБ").into()
         } else if let Some(lra) = m.and_then(|x| x.range_lu) {
-            format!("Диапазон громкости  {} LU", display(lra))
+            crate::i18n::message(
+                "Диапазон громкости  {} LU",
+                &[format_args!("{}", display(lra))],
+            )
         } else {
-            "Стерео  ·  выход мастера".into()
+            crate::tr("Стерео  ·  выход мастера").into()
         };
         let mut head = pack()
             .w_full()
             .h(px(23.))
-            .child(v.dialog_caption(cx, "Анализ и нормализация громкости"))
+            .child(v.dialog_caption(cx, crate::tr("Анализ и нормализация громкости")))
             .child(tool(cx, "loud-left", "‹", false, |v, _, _| v.next_span(true)).w(px(23.)))
             .child(
                 label(span.name.clone(), INK)
@@ -367,9 +376,9 @@ impl Dialog {
                 cx,
                 "loud-run",
                 if m.is_some() {
-                    "Повторить анализ"
+                    crate::tr("Повторить анализ")
                 } else {
-                    "Проанализировать"
+                    crate::tr("Проанализировать")
                 },
                 false,
                 |v, _, _| v.submit_export(),
@@ -384,9 +393,13 @@ impl Dialog {
             .child(div().flex_1());
         for (i, (name, color)) in SERIES.iter().copied().enumerate() {
             keys = keys.child(
-                tool(cx, ("loud-show", i), name, false, move |v, _, _| {
-                    v.configure_loudness(|l| l.visible[i] = !l.visible[i])
-                })
+                tool(
+                    cx,
+                    ("loud-show", i),
+                    crate::tr(name),
+                    false,
+                    move |v, _, _| v.configure_loudness(|l| l.visible[i] = !l.visible[i]),
+                )
                 .text_size(px(11.))
                 .text_color(rgb(if l.visible[i] { color } else { MUTED })),
             );
@@ -397,10 +410,10 @@ impl Dialog {
         let mut rows = stack().w(px(492.)).gap(px(2.)).flex_none().child(
             pack()
                 .h(px(16.))
-                .child(label("Ограничения", MUTED).w(px(190.)))
-                .child(label("Цель", MUTED).w(px(100.)).text_center())
-                .child(label("Измерено", MUTED).w(px(95.)).text_right())
-                .child(label("Разница", MUTED).w(px(87.)).text_right()),
+                .child(label(crate::tr("Ограничения"), MUTED).w(px(190.)))
+                .child(label(crate::tr("Цель"), MUTED).w(px(100.)).text_center())
+                .child(label(crate::tr("Измерено"), MUTED).w(px(95.)).text_right())
+                .child(label(crate::tr("Разница"), MUTED).w(px(87.)).text_right()),
         );
         for i in 0..5 {
             let x = m.and_then(|m| measured(m)[i]);
@@ -454,9 +467,13 @@ impl Dialog {
                 pack()
                     .h(px(21.))
                     .child(
-                        tool(cx, ("loud-on", i), LABELS[i], false, move |v, _, _| {
-                            v.configure_loudness(|l| l.enabled[i] = !l.enabled[i])
-                        })
+                        tool(
+                            cx,
+                            ("loud-on", i),
+                            crate::tr(LABELS[i]),
+                            false,
+                            move |v, _, _| v.configure_loudness(|l| l.enabled[i] = !l.enabled[i]),
+                        )
                         .justify_start()
                         .text_size(px(11.))
                         .w(px(190.))
@@ -486,7 +503,7 @@ impl Dialog {
                                     format!(
                                         "{} {}",
                                         diff(level - x),
-                                        if i < 2 { "дБ" } else { "LU" }
+                                        if i < 2 { crate::tr("дБ") } else { "LU" }
                                     )
                                 },
                             ),
@@ -501,7 +518,7 @@ impl Dialog {
         if width >= 802. {
             totals = totals.child(
                 label(
-                    "После коррекции      ✓ в норме     ↓ тихо     ↑ громко",
+                    crate::tr("После коррекции      ✓ в норме     ↓ тихо     ↑ громко"),
                     MUTED,
                 )
                 .text_size(px(10.))
@@ -548,7 +565,7 @@ impl Dialog {
             let prev = (l.index + PROFILES.len() - 1) % PROFILES.len();
             let next = (l.index + 1) % PROFILES.len();
             totals = totals
-                .child(label("Профиль", MUTED))
+                .child(label(crate::tr("Профиль"), MUTED))
                 .child(tool(cx, "loud-prev", "‹", false, move |v, _, _| {
                     v.loud_profile(prev)
                 }))
@@ -563,13 +580,16 @@ impl Dialog {
         }
         let mut summary = pack().h(px(23.)).w_full();
         for (title, value) in [
-            ("Выход мастера", s.music.output_db),
-            ("Поправка", delta),
-            ("Итог", out),
+            (crate::tr("Выход мастера"), s.music.output_db),
+            (crate::tr("Поправка"), delta),
+            (crate::tr("Итог"), out),
         ] {
             summary = summary.child(label(title, MUTED).pl_1()).child(
                 label(
-                    value.map_or_else(|| "—".to_owned(), |x| format!("{} дБ", diff(x))),
+                    value.map_or_else(
+                        || "—".to_owned(),
+                        |x| crate::i18n::message("{} дБ", &[format_args!("{}", diff(x))]),
+                    ),
                     INK,
                 )
                 .w(px(70.))
@@ -593,15 +613,19 @@ impl Dialog {
             .child(
                 label(
                     if m.is_none() {
-                        "Анализ сохраняет рабочую копию. Аудиофайл не создаётся.".to_owned()
+                        crate::tr("Анализ сохраняет рабочую копию. Аудиофайл не создаётся.")
+                            .to_owned()
                     } else {
-                        format!(
+                        crate::i18n::message(
                             "{} · Меняется выход мастера. Фейдер и автоматизация сохраняются.",
-                            if l.custom() {
-                                "Свой профиль"
-                            } else {
-                                PROFILES[l.index].0
-                            }
+                            &[format_args!(
+                                "{}",
+                                if l.custom() {
+                                    crate::tr("Свой профиль")
+                                } else {
+                                    PROFILES[l.index].0
+                                }
+                            )],
                         )
                     },
                     MUTED,
@@ -610,9 +634,13 @@ impl Dialog {
                 .truncate(),
             )
             .child(
-                tool(cx, "loud-apply", "Применить", false, |v, _, _| {
-                    v.apply_loudness()
-                })
+                tool(
+                    cx,
+                    "loud-apply",
+                    crate::tr("Применить"),
+                    false,
+                    |v, _, _| v.apply_loudness(),
+                )
                 .w(px(105.))
                 .when(valid, |b| b.border_color(dialog_style::mint(0x70b56a)))
                 .when(!valid, |b| b.opacity(0.45)),
@@ -622,9 +650,9 @@ impl Dialog {
                     cx,
                     "loud-close",
                     if running {
-                        "Остановить"
+                        crate::tr("Остановить")
                     } else {
-                        "Закрыть"
+                        crate::tr("Закрыть")
                     },
                     false,
                     |v, _, _| v.dismiss_export(),
@@ -702,7 +730,7 @@ impl Live {
             if v.can_measure() {
                 v.open_export(4);
             } else {
-                v.status = "Для анализа остановите воспроизведение".into();
+                v.status = crate::tr("Для анализа остановите воспроизведение").into();
             }
         };
         pack()
@@ -719,7 +747,7 @@ impl Live {
                     if narrow {
                         format!("{db:+.1}")
                     } else {
-                        format!("{} дБ", diff(db))
+                        crate::i18n::message("{} дБ", &[format_args!("{}", diff(db))])
                     },
                     INK,
                 )

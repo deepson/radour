@@ -76,9 +76,9 @@ impl Editor {
     pub(super) fn layout_buttons(&self, cx: &Context<Self>) -> Div {
         let mut tools = row().gap(px(2.));
         for (mode, title) in [
-            (Mode::Editor, "Редактор  F3"),
-            (Mode::Mixer, "Микшер  F4"),
-            (Mode::Split, "Редактор + микшер  F5"),
+            (Mode::Editor, crate::tr("Редактор  F3")),
+            (Mode::Mixer, crate::tr("Микшер  F4")),
+            (Mode::Split, crate::tr("Редактор + микшер  F5")),
         ] {
             tools = tools.child(
                 btn(
@@ -102,26 +102,32 @@ impl Editor {
                 .child(btn(
                     cx,
                     "inspector",
-                    "Полоса",
+                    crate::tr("Полоса"),
                     layout.inspector,
                     |v, _| {
                         v.view.layout.inspector = !v.view.layout.inspector;
                         v.save_layout()
                     },
                 ))
-                .child(btn(cx, "list", "Регионы", layout.regions, |v, _| {
-                    v.view.layout.regions = !v.view.layout.regions;
-                    v.searching = false;
-                    v.save_layout()
-                }))
+                .child(btn(
+                    cx,
+                    "list",
+                    crate::tr("Регионы"),
+                    layout.regions,
+                    |v, _| {
+                        v.view.layout.regions = !v.view.layout.regions;
+                        v.searching = false;
+                        v.save_layout()
+                    },
+                ))
                 .when(layout.regions, |s| {
                     s.child(btn(
                         cx,
                         "side",
                         if layout.regions_left {
-                            "Список →"
+                            crate::tr("Список →")
                         } else {
-                            "← Список"
+                            crate::tr("← Список")
                         },
                         false,
                         |v, _| {
@@ -135,9 +141,9 @@ impl Editor {
                         cx,
                         "dock",
                         if layout.mixer_top {
-                            "Микшер ↓"
+                            crate::tr("Микшер ↓")
                         } else {
-                            "Микшер ↑"
+                            crate::tr("Микшер ↑")
                         },
                         false,
                         |v, _| {
@@ -150,7 +156,7 @@ impl Editor {
         tools.child(btn(
             cx,
             "default-layout",
-            "Сброс вида",
+            crate::tr("Сброс вида"),
             false,
             |v, _| {
                 v.clear_interaction();
@@ -163,13 +169,16 @@ impl Editor {
         if self.device.is_some() {
             &self.backend
         } else {
-            "Без звука"
+            crate::tr("Без звука")
         }
     }
 
     pub(super) fn route_state(&self, i: usize) -> String {
         let state = session::signal(&self.p.edit, i);
-        format!("{state}  ·  {:+} дБ", self.level(i))
+        crate::i18n::message(
+            "{state}  ·  {:+} дБ",
+            &[format_args!("{state}"), format_args!("{:+}", self.level(i))],
+        )
     }
 
     fn dock_mixer(&self, cx: &Context<Self>, height: u16) -> Div {
@@ -178,7 +187,10 @@ impl Editor {
         let mut flow = panel().flex_1().min_w_0().p_2().gap(px(4.));
         for (i, source) in [
             format!("PCM  ·  {}", self.name),
-            format!("MIDI  ·  {} нот  →  Синтезатор", p.notes.len()),
+            crate::i18n::message(
+                "MIDI  ·  {} нот  →  Синтезатор",
+                &[format_args!("{}", p.notes.len())],
+            ),
         ]
         .into_iter()
         .enumerate()
@@ -195,7 +207,7 @@ impl Editor {
                         )
                         .flex_none(),
                     )
-                    .child(label("→  Мастер", TEXT, 12.).flex_none()),
+                    .child(label(crate::tr("→  Мастер"), TEXT, 12.).flex_none()),
             )
         }
         let cue = self.target();
@@ -214,16 +226,18 @@ impl Editor {
             .child(
                 row()
                     .gap_1()
-                    .child(label("Аудио", FAINT, 12.))
+                    .child(label(crate::tr("Аудио"), FAINT, 12.))
                     .children([Param::Gain, Param::Drive].into_iter().map(|param| {
                         let i = param as usize;
                         btn(
                             cx,
                             ("dock-insert", i),
-                            format!(
+                            crate::i18n::message(
                                 "{} · {:+} дБ",
-                                self.p.edit.labels[i],
-                                self.p.edit.local_db(cue, param)
+                                &[
+                                    format_args!("{}", self.p.edit.labels[i]),
+                                    format_args!("{:+}", self.p.edit.local_db(cue, param)),
+                                ],
                             ),
                             self.track == 0 && self.param == param,
                             move |v, _| v.act(Action::Focus(param)),
@@ -235,18 +249,20 @@ impl Editor {
                     .child(button(
                         cx,
                         "dock-bypass",
-                        "Обход",
+                        crate::tr("Обход"),
                         self.p.edit.bypass,
                         Action::Bypass,
                     )),
             )
             .child(
                 label(
-                    format!(
+                    crate::i18n::message(
                         "Мастер  {:+} дБ   →   {}   ·   {} Гц",
-                        self.level(2),
-                        self.output_name(),
-                        self.p.rate
+                        &[
+                            format_args!("{:+}", self.level(2)),
+                            format_args!("{}", self.output_name()),
+                            format_args!("{}", self.p.rate),
+                        ],
                     ),
                     TEXT,
                     12.,
@@ -265,10 +281,12 @@ impl Editor {
             .when_some(next, |s, next| {
                 s.child(
                     label(
-                        format!(
+                        crate::i18n::message(
                             "Далее    {}    {}",
-                            stamp(next.start, self.p.rate),
-                            next.text.replace('\n', " ")
+                            &[
+                                format_args!("{}", stamp(next.start, self.p.rate)),
+                                format_args!("{}", next.text.replace('\n', " ")),
+                            ],
                         ),
                         FAINT,
                         12.,

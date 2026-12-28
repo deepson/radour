@@ -3777,6 +3777,23 @@ def test_window():
                     call("workspace.history",redo=False)
                     assert not view()["layout"]["clip_tools"]
                     print("PASS preferences via Edit, panels and undo",flush=True)
+                    control(True);key("p",alt=True);control(False)
+                    key("Left")
+                    assert view()["preferences"]==9 and view()["ui_language"]=="ru"
+                    shot("language-ru")
+                    languages="auto ru en cs de es fr hi id it ja ko nl pl pt ro sv th tr uk vi zh".split()
+                    marks=call("music.snapshot")["markers"]
+                    for i in [*range(2,len(languages)),0,1]:
+                        code=languages[i]
+                        click(914+237*(i%2),333+33*(i//2))
+                        expected="en" if code=="auto" else code
+                        wait_view(lambda v: v["ui_language"]==expected and v["preferences"]==9)
+                        assert Path("home/.config/daw-lab/language").read_text().strip()==code
+                        if code in ("en","fr","ja","th","uk"):
+                            shot("language-"+code)
+                    assert call("music.snapshot")["markers"]==marks
+                    print("PASS 21 interface languages, system locale, persistence and markers",flush=True)
+                    key("Escape")
                     base=call("music.snapshot")["markers"]
                     click(812,196)
                     time.sleep(.45)
@@ -18660,6 +18677,7 @@ def run():
                 "--setenv", "HOME", "/test/home", "--setenv", "XDG_RUNTIME_DIR", "/test/runtime",
                 "--setenv", "PATH", "/xbin:/usr/bin", "--setenv", "XDG_SESSION_TYPE", "x11",
                 "--setenv", "LANG", "C.UTF-8", "--setenv", "WGPU_BACKEND", "vulkan",
+                "--setenv", "RADOUR_LANGUAGE", "ru",
                 "--setenv", "GPUI_X11_SCALE_FACTOR",str(args.dpi),
                 "--setenv", "MONTAGE","1" if args.montage else "0",
                 "--setenv", "EDITS","1" if args.edits else "0",

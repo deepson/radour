@@ -19,17 +19,27 @@ fn summary(p: daw_lab_core::midi::SmfInfo) -> String {
         .map(|(n, d)| format!(" · {n}/{d}"))
         .unwrap_or_default();
     let tempo = if p.tempos > 1 || p.meters > 1 {
-        format!(
+        crate::i18n::message(
             "{tempo}{meter} · смен темпа {}, размера {}",
-            p.tempos.saturating_sub(1),
-            p.meters.saturating_sub(1)
+            &[
+                format_args!("{tempo}"),
+                format_args!("{meter}"),
+                format_args!("{}", p.tempos.saturating_sub(1)),
+                format_args!("{}", p.meters.saturating_sub(1)),
+            ],
         )
     } else {
         format!("{tempo}{meter}")
     };
-    format!(
+    crate::i18n::message(
         "MIDI {} · Дорожек {} · Каналы {} · {} PPQN{}",
-        p.format, p.tracks, used, p.ppqn, tempo
+        &[
+            format_args!("{}", p.format),
+            format_args!("{}", p.tracks),
+            format_args!("{}", used),
+            format_args!("{}", p.ppqn),
+            format_args!("{}", tempo),
+        ],
     )
 }
 

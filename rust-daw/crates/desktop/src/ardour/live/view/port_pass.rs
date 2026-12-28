@@ -231,9 +231,9 @@ impl Live {
             .child(
                 label(
                     if width > 490. {
-                        "Вся автоматизация"
+                        crate::tr("Вся автоматизация")
                     } else {
-                        "Все"
+                        crate::tr("Все")
                     },
                     MUTED,
                 )
@@ -256,9 +256,21 @@ impl Live {
             play |= l.play;
         }
         let names = if width < 430. {
-            ["Ручн.", "Чтение", "Зап.", "Кас.", "Запир."]
+            [
+                crate::tr("Ручн."),
+                crate::tr("Чтение"),
+                crate::tr("Зап."),
+                crate::tr("Кас."),
+                crate::tr("Запир."),
+            ]
         } else {
-            ["Вручную", "Проигрывание", "Запись", "Касание", "Запирание"]
+            [
+                crate::tr("Вручную"),
+                crate::tr("Проигрывание"),
+                crate::tr("Запись"),
+                crate::tr("Касание"),
+                crate::tr("Запирание"),
+            ]
         };
         for (n, title) in names.into_iter().enumerate() {
             let enabled = self.group_ready(route, slot, n);
@@ -305,7 +317,7 @@ impl Live {
         }
         row.when(width >= 590., |b| {
             b.child(
-                label("  ПКМ — линия   ·   Shift — точно", MUTED)
+                label(crate::tr("  ПКМ — линия   ·   Shift — точно"), MUTED)
                     .text_size(px(10.))
                     .min_w_0()
                     .truncate(),
@@ -343,11 +355,11 @@ impl Live {
             (Some("write"), None) => "W",
             (Some("latch"), None) => "L",
             (_, None) => "▾",
-            (Some("touch"), _) => "Касание",
-            (Some("write"), _) => "Запись",
-            (Some("latch"), _) => "Запир.",
-            (_, Some(true)) => "Чтение",
-            (_, Some(false)) => "Вручную",
+            (Some("touch"), _) => crate::tr("Касание"),
+            (Some("write"), _) => crate::tr("Запись"),
+            (Some("latch"), _) => crate::tr("Запир."),
+            (_, Some(true)) => crate::tr("Чтение"),
+            (_, Some(false)) => crate::tr("Вручную"),
         };
         let classic = if writing {
             0xba4238

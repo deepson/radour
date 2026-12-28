@@ -14,7 +14,10 @@ impl Live {
             .state
             .as_ref()
             .and_then(|s| s.music.mixes.iter().find(|m| m.slot == n && m.stored))
-            .map_or_else(|| format!("Сцена {n}"), |m| m.name.clone());
+            .map_or_else(
+                || crate::i18n::message("Сцена {n}", &[format_args!("{n}")]),
+                |m| m.name.clone(),
+            );
         self.float_at(Popup::MixName(n, rename), at, name);
     }
     pub(in super::super) fn recall_mix(&mut self, n: u8, selected: bool) {
@@ -24,7 +27,7 @@ impl Live {
             vec![]
         };
         if selected && (routes.is_empty() || routes.iter().any(String::is_empty)) {
-            self.status = "Выберите каналы микшера".into();
+            self.status = crate::tr("Выберите каналы микшера").into();
             return;
         }
         self.send(Action::Console(
@@ -48,7 +51,7 @@ impl Live {
             .pb(px(3.))
             .child(
                 label(
-                    "  Сцены микшера (загрузка по F1..F8)",
+                    crate::tr("  Сцены микшера (загрузка по F1..F8)"),
                     if self.cinema() {
                         self.colors().text
                     } else {
@@ -68,7 +71,7 @@ impl Live {
             let name = if stored {
                 m.name.clone()
             } else if n == 1 {
-                "(Щёлкните ПКМ для сохранения)".to_owned()
+                crate::tr("(Щёлкните ПКМ для сохранения)").to_owned()
             } else {
                 String::new()
             };

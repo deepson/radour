@@ -5,11 +5,13 @@ use daw_lab_core::{Cue, Edit, Project, ardour};
 /// A synthesized video preview can have zero samples even for a positive duration.
 pub fn initial_frame(p: &Project, samples: usize) -> Result<u64, &'static str> {
     if p.rate == 0 || p.frames == 0 || p.frames != samples as u64 {
-        return Err("Для редактора нужен непустой аудиоисточник с корректной частотой");
+        return Err(crate::tr(
+            "Для редактора нужен непустой аудиоисточник с корректной частотой",
+        ));
     }
-    let first = p.cues.first().ok_or("В проекте нет регионов")?;
+    let first = p.cues.first().ok_or(crate::tr("В проекте нет регионов"))?;
     if first.start >= first.end || first.end > p.frames {
-        return Err("Первый регион выходит за границы аудиоисточника");
+        return Err(crate::tr("Первый регион выходит за границы аудиоисточника"));
     }
     Ok(first.start)
 }
@@ -59,15 +61,15 @@ pub fn set_level(edit: &mut Edit, track: usize, db: i16) {
 pub fn signal(edit: &Edit, i: usize) -> &'static str {
     let p = &edit.pattern;
     if p.muted[i] {
-        "Молча"
+        crate::tr("Молча")
     } else if !p.audible(i) {
-        "Вне соло"
+        crate::tr("Вне соло")
     } else if i == 1 && p.notes.is_empty() {
-        "Нет нот"
+        crate::tr("Нет нот")
     } else if p.solo[i] {
-        "Соло"
+        crate::tr("Соло")
     } else {
-        "В миксе"
+        crate::tr("В миксе")
     }
 }
 

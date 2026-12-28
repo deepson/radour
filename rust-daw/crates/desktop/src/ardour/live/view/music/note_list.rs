@@ -130,7 +130,7 @@ impl Live {
                 return;
             }
             let Some(&n) = c.notes.iter().find(|n| self.roll.shown(n)) else {
-                self.status = "В этом канале нет нот".into();
+                self.status = crate::tr("В этом канале нет нот").into();
                 return;
             };
             selection.push(n);
@@ -169,12 +169,12 @@ impl Live {
         let Some(c) = self.roll.clip(s) else { return };
         if d.clip != c.id || d.rev != s.snap.version.revision || d.selection != self.roll.picked(c)
         {
-            self.status = "Ноты изменились. Откройте список заново".into();
+            self.status = crate::tr("Ноты изменились. Откройте список заново").into();
             return;
         }
         let (from, to) = d.plan();
         if from == to {
-            self.status = "Ноты без изменений".into();
+            self.status = crate::tr("Ноты без изменений").into();
             return;
         }
         self.commit_notes(d.clip.clone(), from, &to, "change");
@@ -273,7 +273,13 @@ impl Live {
                 pack()
                     .child(
                         label(
-                            format!("Ноты   ·   {} из {}", d.selection.len(), rows.len()),
+                            crate::i18n::message(
+                                "Ноты   ·   {} из {}",
+                                &[
+                                    format_args!("{}", d.selection.len()),
+                                    format_args!("{}", rows.len()),
+                                ],
+                            ),
                             GOLD,
                         )
                         .flex_1(),
@@ -281,7 +287,10 @@ impl Live {
                     .child(tool(
                         cx,
                         "note-pitch",
-                        format!("Все {} на кан. {}", name(n[1]), n[4] + 1),
+                        crate::i18n::message(
+                            "Все {} на кан. {}",
+                            &[format_args!("{}", name(n[1])), format_args!("{}", n[4] + 1)],
+                        ),
                         false,
                         |v, _, _| v.pick_pitch(),
                     ))
@@ -306,8 +315,14 @@ impl Live {
                 .text_size(px(11.))
                 .pl_1()
         };
-        panel = panel
-            .child(pack().children(HEADERS.iter().enumerate().map(|(i, title)| head(title, i))));
+        panel = panel.child(
+            pack().children(
+                HEADERS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, title)| head(crate::tr(title), i)),
+            ),
+        );
         let mut table = stack()
             .h(px(ROWS as f32 * 22.))
             .gap_0()
@@ -352,10 +367,10 @@ impl Live {
         }
         let mut tabs = pack();
         for (i, (mode, title)) in [
-            (Mode::Single, "Нота"),
-            (Mode::Ramp, "Динамика"),
-            (Mode::Strum, "Перебор"),
-            (Mode::Conditional, "Условие"),
+            (Mode::Single, crate::tr("Нота")),
+            (Mode::Ramp, crate::tr("Динамика")),
+            (Mode::Strum, crate::tr("Перебор")),
+            (Mode::Conditional, crate::tr("Условие")),
         ]
         .into_iter()
         .enumerate()
@@ -375,11 +390,12 @@ impl Live {
                 .flex_1(),
             );
         }
+        let localized = HEADERS.map(crate::tr);
         let fields: &[&str] = match d.mode {
-            Mode::Single => &HEADERS[..5],
-            Mode::Ramp => &["Атака в начале", "Атака в конце"],
-            Mode::Strum => &["Шаг, тики"],
-            Mode::Conditional => &["Если атака", "Установить"],
+            Mode::Single => &localized[..5],
+            Mode::Ramp => &[crate::tr("Атака в начале"), crate::tr("Атака в конце")],
+            Mode::Strum => &[crate::tr("Шаг, тики")],
+            Mode::Conditional => &[crate::tr("Если атака"), crate::tr("Установить")],
         };
         let mut values = pack();
         for (i, title) in fields.iter().enumerate() {
@@ -423,7 +439,9 @@ impl Live {
             }
         }
         if d.mode == Mode::Strum {
-            for (i, title) in ["Снизу вверх", "Сверху вниз"].into_iter().enumerate()
+            for (i, title) in [crate::tr("Снизу вверх"), crate::tr("Сверху вниз")]
+                .into_iter()
+                .enumerate()
             {
                 values = values.child(
                     tool(
@@ -448,30 +466,36 @@ impl Live {
             .as_deref()
             .is_none_or(|s| s.snap.version.revision != d.rev)
         {
-            "Сессия изменилась · откройте список заново".into()
+            crate::tr("Сессия изменилась · откройте список заново").into()
         } else if d.mode == Mode::Single {
-            format!(
+            crate::i18n::message(
                 "{} · ↑ ↓ по 1 · Tab · отпускание {}",
-                name(d.values[1]),
-                n[5]
+                &[
+                    format_args!("{}", name(d.values[1])),
+                    format_args!("{}", n[5]),
+                ],
             )
         } else {
-            format!(
+            crate::i18n::message(
                 "Изменится нот   {changed} / {}   ·   Shift + щелчок",
-                from.len()
+                &[format_args!("{changed}"), format_args!("{}", from.len())],
             )
         };
         Some(
             panel.child(table).child(tabs).child(values).child(
                 pack()
                     .child(label(hint, MUTED).text_size(px(11.)).flex_1())
-                    .child(tool(cx, "note-cancel", "Отмена", false, |v, _, _| {
-                        v.roll.list = None
-                    }))
+                    .child(tool(
+                        cx,
+                        "note-cancel",
+                        crate::tr("Отмена"),
+                        false,
+                        |v, _, _| v.roll.list = None,
+                    ))
                     .child(tool(
                         cx,
                         "note-apply",
-                        "Применить",
+                        crate::tr("Применить"),
                         true,
                         |v, _, _| v.apply_note_list(),
                     )),

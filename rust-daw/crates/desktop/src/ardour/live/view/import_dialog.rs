@@ -169,11 +169,13 @@ impl Dialog {
                         .child(cinema::glyph("folder", c.accent, 26.))
                 })
                 .child(
-                    label("Перетащите сюда аудио, видео или MIDI", INK)
+                    label(crate::tr("Перетащите сюда аудио, видео или MIDI"), INK)
                         .font_weight(FontWeight::MEDIUM),
                 )
                 .child(label(
-                    "Можно выбрать файлы через «Обзор» или из папки Import рядом с сессией",
+                    crate::tr(
+                        "Можно выбрать файлы через «Обзор» или из папки Import рядом с сессией",
+                    ),
                     MUTED,
                 ));
         }
@@ -186,20 +188,20 @@ impl Dialog {
                 cx.notify()
             }
         }));
-        let mut target = pack().child(label("Добавить файлы", INK).w(px(116.)));
+        let mut target = pack().child(label(crate::tr("Добавить файлы"), INK).w(px(116.)));
         for (i, title) in [
-            "Новые дорожки".to_string(),
+            crate::tr("Новые дорожки").to_string(),
             self.lane
                 .as_ref()
                 .map(|(_, n)| {
                     if self.stamped() {
-                        format!("По меткам · {n}")
+                        crate::i18n::message("По меткам · {n}", &[format_args!("{n}")])
                     } else {
-                        format!("Подряд · {n}")
+                        crate::i18n::message("Подряд · {n}", &[format_args!("{n}")])
                     }
                 })
                 .unwrap_or_default(),
-            "Только источники".into(),
+            crate::tr("Только источники").into(),
         ]
         .into_iter()
         .enumerate()
@@ -227,15 +229,17 @@ impl Dialog {
         let hint = if let Some(message) = self.channel_error() {
             message
         } else if !self.channels_ready() {
-            "Проверяю число каналов…"
+            crate::tr("Проверяю число каналов…")
         } else if let Some(text) = placement_hint.as_deref() {
             text
         } else if self.audio.active() && self.note.is_empty() {
             self.audio.hint()
         } else if self.quality.is_some() && !self.midi() && self.note.is_empty() {
-            "Другие частоты → WAV float  ·  Из BWF сохраняется только время  ·  Q меняет режим"
+            crate::tr(
+                "Другие частоты → WAV float  ·  Из BWF сохраняется только время  ·  Q меняет режим",
+            )
         } else if self.note.is_empty() {
-            "Копирование в сессию  ·  до 16 файлов и 2 ГиБ  ·  ↑↓  Пробел  Tab  Enter"
+            crate::tr("Копирование в сессию  ·  до 16 файлов и 2 ГиБ  ·  ↑↓  Пробел  Tab  Enter")
         } else {
             &self.note
         };
@@ -248,7 +252,7 @@ impl Dialog {
             .relative()
             .left(offset.x)
             .top(offset.y)
-            .child(v.dialog_title(cx, "Импорт аудио и MIDI", |v| {
+            .child(v.dialog_title(cx, crate::tr("Импорт аудио и MIDI"), |v| {
                 v.import_dialog = None
             }))
             .p_2()
@@ -262,15 +266,22 @@ impl Dialog {
             .border_color(dialog_style::edge(BLACK))
             .child(
                 pack()
-                    .child(label("Файлы для импорта", INK).flex_1())
+                    .child(label(crate::tr("Файлы для импорта"), INK).flex_1())
                     .child(label(
-                        format!("{cursor} / {choices}   ·   Выбрано {count}   "),
+                        crate::i18n::message(
+                            "{cursor} / {choices}   ·   Выбрано {count}   ",
+                            &[
+                                format_args!("{cursor}"),
+                                format_args!("{choices}"),
+                                format_args!("{count}"),
+                            ],
+                        ),
                         MUTED,
                     ))
                     .child(tool(
                         cx,
                         "import-pick",
-                        "Обзор файлов…",
+                        crate::tr("Обзор файлов…"),
                         false,
                         |v, _, cx| v.pick_audio(cx),
                     )),
@@ -280,11 +291,11 @@ impl Dialog {
             .when(self.channel_controls(), |b| b.child(self.channel_row(cx)))
             .when(self.audio.active(), |b| b.child(self.audio.row(cx)))
             .when(self.pcm(), |b| {
-                let mut row = pack().child(label("Частота · Q", INK).w(px(116.)));
+                let mut row = pack().child(label(crate::tr("Частота · Q"), INK).w(px(116.)));
                 for (i, (quality, title)) in [
                     (None, "Ardour"),
-                    (Some(Quality::Standard), "Rust · стандарт"),
-                    (Some(Quality::High), "Rust · высокая"),
+                    (Some(Quality::Standard), crate::tr("Rust · стандарт")),
+                    (Some(Quality::High), crate::tr("Rust · высокая")),
                 ]
                 .into_iter()
                 .enumerate()
@@ -318,7 +329,7 @@ impl Dialog {
                                 cx,
                                 "smf-synth",
                                 if self.options.bare {
-                                    "Без инструмента"
+                                    crate::tr("Без инструмента")
                                 } else {
                                     "ACE Reasonable Synth"
                                 },
@@ -333,7 +344,7 @@ impl Dialog {
                         .child(tool(
                             cx,
                             "smf-split",
-                            "Разделить по каналам",
+                            crate::tr("Разделить по каналам"),
                             self.options.split,
                             |v, _, _| {
                                 if let Some(d) = &mut v.import_dialog {
@@ -341,17 +352,17 @@ impl Dialog {
                                 }
                             },
                         ))
-                        .child(label("Темп и размер сессии сохраняются", MUTED).pl_1()),
+                        .child(label(crate::tr("Темп и размер сессии сохраняются"), MUTED).pl_1()),
                 )
             })
             .when(self.target != 2, |b| {
                 b.child(
                     pack()
-                        .child(label("Куда вставить", INK).w(px(116.)))
+                        .child(label(crate::tr("Куда вставить"), INK).w(px(116.)))
                         .child(tool(
                             cx,
                             "import-session",
-                            "С начала",
+                            crate::tr("С начала"),
                             self.origin && (!self.stamped() || self.relative),
                             |v, _, _| {
                                 if let Some(d) = &mut v.import_dialog {
@@ -365,9 +376,9 @@ impl Dialog {
                             format!(
                                 "{} · {}",
                                 if self.context {
-                                    "Точка"
+                                    crate::tr("Точка")
                                 } else {
-                                    "Головка"
+                                    crate::tr("Головка")
                                 },
                                 self.head
                             ),
@@ -393,7 +404,7 @@ impl Dialog {
                             .child(tool(
                                 cx,
                                 "import-bwf-offset",
-                                "BWF от точки · Shift+B",
+                                crate::tr("BWF от точки · Shift+B"),
                                 self.anchor().is_some(),
                                 |v, _, _| {
                                     if let Some(d) = &mut v.import_dialog {
@@ -425,7 +436,7 @@ impl Dialog {
                     .child(tool(
                         cx,
                         "import-cancel",
-                        "Отменить",
+                        crate::tr("Отмена"),
                         false,
                         |v, _, _| v.import_dialog = None,
                     ))
@@ -433,7 +444,7 @@ impl Dialog {
                         tool(
                             cx,
                             "import-do",
-                            "Импортировать",
+                            crate::tr("Импортировать"),
                             submit,
                             |v, _, cx| v.confirm_import(cx),
                         )
@@ -504,7 +515,7 @@ impl Dialog {
         self.checked.clear();
         if select {
             if self.choices.len() > 16 {
-                self.note = "Отметьте не более 16 файлов".into()
+                self.note = crate::tr("Отметьте не более 16 файлов").into()
             } else {
                 self.checked.extend(0..self.choices.len())
             }
@@ -555,7 +566,7 @@ impl Live {
     fn show_import(&mut self, inbox: bool, cx: &mut Context<Self>) {
         self.reset_modal();
         if !self.can_import() {
-            self.status = "Завершите запись, экспорт или правку перед импортом".into();
+            self.status = crate::tr("Завершите запись, экспорт или правку перед импортом").into();
             return;
         }
         let Some(s) = self.state.as_ref() else { return };
@@ -631,7 +642,7 @@ impl Live {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("Выбрать аудио, видео или MIDI".into()),
+            prompt: Some(crate::tr("Выбрать аудио, видео или MIDI").into()),
         });
         cx.spawn(async move |this, cx| {
             let paths = picker.await;
@@ -642,7 +653,10 @@ impl Live {
                     match paths {
                         Ok(Ok(Some(files))) => d.replace(files, true),
                         Ok(Ok(None)) => (),
-                        _ => d.note = "Окно выбора недоступно. Перетащите файлы сюда".into(),
+                        _ => {
+                            d.note =
+                                crate::tr("Окно выбора недоступно. Перетащите файлы сюда").into()
+                        }
                     }
                     v.refresh_import(cx);
                     cx.notify();
@@ -668,7 +682,7 @@ impl Live {
             return;
         }
         if !(1..=16).contains(&paths.len()) {
-            self.status = "Перетащите от 1 до 16 файлов за раз".into();
+            self.status = crate::tr("Перетащите от 1 до 16 файлов за раз").into();
             return;
         }
         if paths.len() > 1 && !paths.iter().all(|p| midi_path(p)) {
@@ -684,7 +698,7 @@ impl Live {
                     .map(|r| (r.id.clone(), r.name.clone()))
             });
             if track != "new" && lane.is_none() {
-                self.status = "Дорожка недоступна для импорта аудио".into();
+                self.status = crate::tr("Дорожка недоступна для импорта аудио").into();
                 return;
             }
             self.show_import(false, cx);
@@ -696,7 +710,7 @@ impl Live {
             return;
         }
         if !self.can_import() {
-            self.status = "Завершите запись, экспорт или правку перед импортом".into();
+            self.status = crate::tr("Завершите запись, экспорт или правку перед импортом").into();
             return;
         }
         self.import_files(Batch {
@@ -715,9 +729,12 @@ impl Live {
     }
     fn import_files(&mut self, batch: Batch) {
         self.status = if let Some(stream) = &batch.stream {
-            format!("Извлекаю звуковую дорожку #{}…", stream.selected().index)
+            crate::i18n::message(
+                "Извлекаю звуковую дорожку #{}…",
+                &[format_args!("{}", stream.selected().index)],
+            )
         } else {
-            "Копирую файлы в рабочую сессию…".into()
+            crate::tr("Копирую файлы в рабочую сессию…").into()
         };
         self.send(Action::Import(batch))
     }
@@ -747,7 +764,7 @@ impl Live {
         };
         let quality = if d.pcm() { d.quality } else { None };
         if !self.can_import() {
-            self.status = "Завершите запись, экспорт или правку перед импортом".into();
+            self.status = crate::tr("Завершите запись, экспорт или правку перед импортом").into();
             return;
         }
         self.import_dialog = None;

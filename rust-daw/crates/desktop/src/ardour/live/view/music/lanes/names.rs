@@ -16,12 +16,12 @@ enum Tab {
 impl Tab {
     fn title(self) -> &'static str {
         match self {
-            Self::Model => "Модель",
-            Self::Mode => "Режим",
-            Self::Bank => "Банк",
-            Self::Patch => "Звук",
+            Self::Model => crate::tr("Модель"),
+            Self::Mode => crate::tr("Режим"),
+            Self::Bank => crate::tr("Банк"),
+            Self::Patch => crate::tr("Звук"),
             Self::Control => "CC",
-            Self::Note => "Ноты",
+            Self::Note => crate::tr("Ноты"),
         }
     }
 }
@@ -132,7 +132,15 @@ impl Picker {
                     if !self.filter_bank || *bank == d.bank {
                         add(
                             i,
-                            format!("{name}    ·    {group}    ·    банк {bank}   PC {p}"),
+                            crate::i18n::message(
+                                "{name}    ·    {group}    ·    банк {bank}   PC {p}",
+                                &[
+                                    format_args!("{name}"),
+                                    format_args!("{group}"),
+                                    format_args!("{bank}"),
+                                    format_args!("{p}"),
+                                ],
+                            ),
                         );
                     }
                 }
@@ -205,7 +213,7 @@ impl Live {
             return;
         };
         if !s.snap.session.transport.stopped || s.punch.is_some() || s.midi_take.is_some() {
-            self.status = "Для выбора устройства остановите транспорт".into();
+            self.status = crate::tr("Для выбора устройства остановите транспорт").into();
             return;
         }
         let p = &mut lanes.names;
@@ -279,7 +287,7 @@ impl Live {
         let Some(tab) = p.tab else { return };
         if p.loading || p.error || edit.clip != c.id || edit.rev != s.snap.version.revision {
             if edit.rev != s.snap.version.revision {
-                self.status = "Клип изменился. Откройте событие заново".into();
+                self.status = crate::tr("Клип изменился. Откройте событие заново").into();
                 l.editor = None;
             }
             return;
@@ -403,12 +411,14 @@ impl Live {
         let mut head = pack()
             .child(
                 label(
-                    format!(
+                    crate::i18n::message(
                         "MIDNAM   ·   Канал {}    {}    {}    {}",
-                        edit.channel + 1,
-                        d.model,
-                        d.mode,
-                        d.set
+                        &[
+                            format_args!("{}", edit.channel + 1),
+                            format_args!("{}", d.model),
+                            format_args!("{}", d.mode),
+                            format_args!("{}", d.set),
+                        ],
                     ),
                     GOLD,
                 )
@@ -418,7 +428,7 @@ impl Live {
             .child(tool(
                 cx,
                 "name-close",
-                "К событию",
+                crate::tr("К событию"),
                 false,
                 |v, _, _| v.roll.lanes.names.close(),
             ));
@@ -462,7 +472,7 @@ impl Live {
             head = head.child(tool(
                 cx,
                 "name-all",
-                format!("Банк {}  ×", d.bank),
+                crate::i18n::message("Банк {}  ×", &[format_args!("{}", d.bank)]),
                 true,
                 |v, _, _| {
                     let p = &mut v.roll.lanes.names;
@@ -472,9 +482,9 @@ impl Live {
             ));
         }
         let query = if p.query.is_empty() {
-            "Введите имя или номер для поиска".to_string()
+            crate::tr("Введите имя или номер для поиска").to_string()
         } else {
-            format!("Поиск    {}│", p.query)
+            crate::i18n::message("Поиск    {}│", &[format_args!("{}", p.query)])
         };
         let mut list = stack()
             .h(px(23. * PAGE as f32))
@@ -488,13 +498,13 @@ impl Live {
             }));
         if rows.is_empty() {
             let text = if p.loading {
-                "Читаю описания…"
+                crate::tr("Читаю описания…")
             } else if p.error {
-                "Описание недоступно. Проверьте транспорт и комплект хоста."
+                crate::tr("Описание недоступно. Проверьте транспорт и комплект хоста.")
             } else if !p.query.is_empty() {
-                "Совпадений нет"
+                crate::tr("Совпадений нет")
             } else {
-                "В описании нет имён для этого канала"
+                crate::tr("В описании нет имён для этого канала")
             };
             list = list.child(label(text, MUTED));
         }
@@ -513,10 +523,10 @@ impl Live {
             );
         }
         let hint = match p.tab {
-            Some(Tab::Note) => "Клавиша для полифонического давления",
-            Some(Tab::Control) => "Выбрать контроллер для события",
-            Some(Tab::Patch) => "Перенести банк и программу в черновик",
-            _ => "Enter выбирает, Esc возвращает к событию",
+            Some(Tab::Note) => crate::tr("Клавиша для полифонического давления"),
+            Some(Tab::Control) => crate::tr("Выбрать контроллер для события"),
+            Some(Tab::Patch) => crate::tr("Перенести банк и программу в черновик"),
+            _ => crate::tr("Enter выбирает, Esc возвращает к событию"),
         };
         stack()
             .absolute()
@@ -542,7 +552,7 @@ impl Live {
                     .child(tool(
                         cx,
                         "name-clear",
-                        "Сбросить поиск",
+                        crate::tr("Сбросить поиск"),
                         false,
                         |v, _, _| {
                             let p = &mut v.roll.lanes.names;

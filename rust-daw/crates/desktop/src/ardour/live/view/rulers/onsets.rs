@@ -66,7 +66,7 @@ impl Panel {
         self.points.clear();
         self.excluded.clear();
         self.current = None;
-        self.message = "Проанализировать   ↵".into();
+        self.message = crate::tr("Проанализировать   ↵").into();
     }
     fn mode(&mut self) {
         self.settings.note = !self.settings.note;
@@ -172,21 +172,27 @@ impl Panel {
                 row()
                     .h(px(23.))
                     .px_1()
-                    .child(label("Анализ атак   ·   Rhythm Ferret", INK).flex_1())
-                    .child(label(format!("Областей {}", self.regions.len()), MUTED)),
+                    .child(label(crate::tr("Анализ атак   ·   Rhythm Ferret"), INK).flex_1())
+                    .child(label(
+                        crate::i18n::message(
+                            "Областей {}",
+                            &[format_args!("{}", self.regions.len())],
+                        ),
+                        MUTED,
+                    )),
             )
             .child(
                 row()
                     .h(px(26.))
-                    .child(label("Режим    M", INK).w(px(143.)).text_right())
+                    .child(label(crate::tr("Режим    M"), INK).w(px(143.)).text_right())
                     .child(
                         btn(
                             cx,
                             "onset-mode",
                             if self.settings.note {
-                                "Начало ноты   ▾"
+                                crate::tr("Начало ноты   ▾")
                             } else {
-                                "Атака перкуссии   ▾"
+                                crate::tr("Атака перкуссии   ▾")
                             },
                             false,
                             |v, _, _| {
@@ -202,12 +208,16 @@ impl Panel {
             .child(
                 row()
                     .h(px(26.))
-                    .child(label("Функция    F", INK).w(px(143.)).text_right())
+                    .child(
+                        label(crate::tr("Функция    F"), INK)
+                            .w(px(143.))
+                            .text_right(),
+                    )
                     .child(
                         btn(
                             cx,
                             "onset-function",
-                            format!("{}   ▾", METHODS[self.settings.method]),
+                            format!("{}   ▾", crate::tr(METHODS[self.settings.method])),
                             false,
                             |v, _, _| {
                                 if let Some(p) = v.onsets_mut() {
@@ -222,6 +232,7 @@ impl Panel {
             );
         for i in [2, 3, 4, 5, 0, 1] {
             let (field, unit, low, high, _) = FIELDS[i];
+            let (field, unit) = (crate::tr(field), crate::tr(unit));
             let value = self.settings.values[i];
             let pos = ((value - low) / (high - low)) as f32;
             let number = if i == 3 {
@@ -310,16 +321,21 @@ impl Panel {
         }
         let message = if let Some(i) = self.current {
             let at = self.points[i];
-            format!(
+            crate::i18n::message(
                 "{} из {}   ·   {} сэмп.   ·   {}",
-                i + 1,
-                self.points.len(),
-                at,
-                if self.excluded.contains(&at) {
-                    "пропуск"
-                } else {
-                    "разрез"
-                }
+                &[
+                    format_args!("{}", i + 1),
+                    format_args!("{}", self.points.len()),
+                    format_args!("{}", at),
+                    format_args!(
+                        "{}",
+                        if self.excluded.contains(&at) {
+                            crate::tr("пропуск")
+                        } else {
+                            crate::tr("разрез")
+                        }
+                    ),
+                ],
             )
         } else {
             self.message.clone()
@@ -355,7 +371,7 @@ impl Panel {
         .child(
             row().h(px(23.)).child(
                 label(
-                    "← →   Выбрать атаку    ·    Пробел   Пропустить / вернуть",
+                    crate::tr("← →   Выбрать атаку    ·    Пробел   Пропустить / вернуть"),
                     MUTED,
                 )
                 .text_size(px(11.)),
@@ -366,16 +382,20 @@ impl Panel {
                 .h(px(26.))
                 .justify_end()
                 .child(
-                    btn(cx, "onset-cancel", "Отмена", false, |v, _, _| {
-                        v.floating = None
-                    })
+                    btn(
+                        cx,
+                        "onset-cancel",
+                        crate::tr("Отмена"),
+                        false,
+                        |v, _, _| v.floating = None,
+                    )
                     .h(px(22.)),
                 )
                 .child(
                     btn(
                         cx,
                         "onset-analyze",
-                        "Проанализировать",
+                        crate::tr("Проанализировать"),
                         false,
                         |v, _, _| v.run_onsets(false),
                     )
@@ -385,7 +405,10 @@ impl Panel {
                     btn(
                         cx,
                         "onset-apply",
-                        format!("Разрезать  ·  {}", self.count()),
+                        crate::i18n::message(
+                            "Разрезать  ·  {}",
+                            &[format_args!("{}", self.count())],
+                        ),
                         self.count() > 0,
                         |v, _, _| v.run_onsets(true),
                     )
@@ -399,12 +422,12 @@ impl Panel {
 impl Live {
     pub(in super::super) fn open_onsets(&mut self) {
         let Some((tracks, regions)) = self.region_address() else {
-            self.status = "Выберите аудиообласти для поиска атак".into();
+            self.status = crate::tr("Выберите аудиообласти для поиска атак").into();
             return;
         };
         let Some(s) = self.state.as_ref() else { return };
         if s.snap.session.transport.rolling || s.punch.is_some() {
-            self.status = "Сначала остановите транспорт".into();
+            self.status = crate::tr("Сначала остановите транспорт").into();
             return;
         }
         let panel = Panel {
@@ -417,7 +440,7 @@ impl Live {
             points: vec![],
             excluded: BTreeSet::new(),
             current: None,
-            message: "Проанализировать   ↵".into(),
+            message: crate::tr("Проанализировать   ↵").into(),
         };
         let at = self.pointer.unwrap_or_else(|| point(px(515.), px(270.)));
         self.float_at(
@@ -465,7 +488,7 @@ impl Live {
             {
                 p.clear();
                 p.request = Some(Rc::new(rx));
-                p.message = "Поиск атак…".into();
+                p.message = crate::tr("Поиск атак…").into();
             }
         }
     }
@@ -485,25 +508,27 @@ impl Live {
             p.rev = rev;
             p.request = None;
             p.clear();
-            p.message = "Сессия изменена. Повторите анализ".into();
+            p.message = crate::tr("Сессия изменена. Повторите анализ").into();
             return true;
         }
         let Some(rx) = &p.request else { return false };
         let result = match rx.try_recv() {
             Ok(v) => v,
             Err(mpsc::TryRecvError::Empty) => return false,
-            Err(_) => Err("Хост недоступен".into()),
+            Err(_) => Err(crate::tr("Хост недоступен").into()),
         };
         p.request = None;
         match result {
             Err(e) => p.message = e,
-            Ok(data) if data["revision"] != p.rev => p.message = "Повторите анализ".into(),
+            Ok(data) if data["revision"] != p.rev => {
+                p.message = crate::tr("Повторите анализ").into()
+            }
             Ok(data) => {
                 p.points = serde_json::from_value(data["times"].clone()).unwrap_or_default();
                 p.message = if p.points.is_empty() {
-                    "Атаки не найдены".into()
+                    crate::tr("Атаки не найдены").into()
                 } else {
-                    format!("Найдено атак   {}", p.points.len())
+                    crate::i18n::message("Найдено атак   {}", &[format_args!("{}", p.points.len())])
                 };
             }
         }

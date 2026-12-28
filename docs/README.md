@@ -27,7 +27,7 @@ Choose a task below or open [the offline handbook](../index.html) from a local c
 
 ## Releases
 
-[0.4](release/0.4.md) · [0.3](release/0.3.md) · [0.2](release/0.2.md) · [0.1](release/0.1.md)
+[0.4.1](release/0.4.1.md) · [0.4](release/0.4.md) · [0.3](release/0.3.md) · [0.2](release/0.2.md) · [0.1](release/0.1.md)
 
 ## Reference archive
 

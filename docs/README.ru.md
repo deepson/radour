@@ -27,7 +27,7 @@
 
 ## Выпуски
 
-[0.4](release/0.4.ru.md) · [0.3](release/0.3.ru.md) · [0.2](release/0.2.ru.md) · [0.1](release/0.1.ru.md)
+[0.4.1](release/0.4.1.ru.md) · [0.4](release/0.4.ru.md) · [0.3](release/0.3.ru.md) · [0.2](release/0.2.ru.md) · [0.1](release/0.1.ru.md)
 
 ## Архив материалов
 

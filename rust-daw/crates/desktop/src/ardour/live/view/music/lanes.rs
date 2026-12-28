@@ -170,10 +170,10 @@ impl Lane {
         match self {
             Self::Velocity => "Velocity".into(),
             Self::Cc(n) => format!("CC {n}"),
-            Self::Pitch => "Бендер".into(),
-            Self::Pressure => "Давление".into(),
-            Self::Poly(n) => format!("Поли {}", name(n)),
-            Self::Program => "Программа".into(),
+            Self::Pitch => crate::tr("Бендер").into(),
+            Self::Pressure => crate::tr("Давление").into(),
+            Self::Poly(n) => crate::i18n::message("Поли {}", &[format_args!("{}", name(n))]),
+            Self::Program => crate::tr("Программа").into(),
         }
     }
     fn events(self, clip: &Clip, channel: i64, range: std::ops::Range<i64>) -> Vec<Event> {
@@ -264,20 +264,25 @@ pub(super) struct Editor {
 impl Editor {
     fn fields(&self) -> Vec<(Field, &'static str)> {
         use Field::*;
-        let mut rows = vec![(Channel, "Канал"), (Tick, "Тик в клипе")];
+        let mut rows = vec![
+            (Channel, crate::tr("Канал")),
+            (Tick, crate::tr("Тик в клипе")),
+        ];
         match self.kind {
-            Lane::Cc(_) => rows.push((Number, "Контроллер")),
-            Lane::Poly(_) => rows.push((Number, "Клавиша MIDI")),
-            Lane::Program => rows.extend([(Msb, "Банк MSB"), (Lsb, "Банк LSB")]),
+            Lane::Cc(_) => rows.push((Number, crate::tr("Контроллер"))),
+            Lane::Poly(_) => rows.push((Number, crate::tr("Клавиша MIDI"))),
+            Lane::Program => {
+                rows.extend([(Msb, crate::tr("Банк MSB")), (Lsb, crate::tr("Банк LSB"))])
+            }
             _ => (),
         }
         if self.kind != Lane::Velocity {
             rows.push((
                 Value,
                 if self.kind == Lane::Program {
-                    "Программа"
+                    crate::tr("Программа")
                 } else {
-                    "Значение"
+                    crate::tr("Значение")
                 },
             ));
         }
@@ -375,11 +380,11 @@ impl Live {
         let Some(c) = self.roll.clip(s) else { return };
         if c.id != draft.clip || draft.rev != s.snap.version.revision {
             self.roll.lanes.editor = None;
-            self.status = "Клип изменился. Выберите событие заново".into();
+            self.status = crate::tr("Клип изменился. Выберите событие заново").into();
             return;
         }
         if matches!(draft.kind, Lane::Cc(0 | 32)) {
-            self.status = "Выберите «Программа» и укажите банк MSB и LSB".into();
+            self.status = crate::tr("Выберите «Программа» и укажите банк MSB и LSB").into();
             return;
         }
         let mut point = draft.point;
@@ -485,7 +490,7 @@ impl Live {
                 tool(
                     cx,
                     ("events", index),
-                    "События ▴",
+                    crate::tr("События ▴"),
                     false,
                     move |v, _, _| v.open_event_editor(index, tick, None),
                 )
@@ -516,7 +521,7 @@ impl Live {
                 .text_size(px(11.)),
             )
             .when_some(mode,|b,discrete|{
-                b.child(tool(cx,("lane-style",index),if discrete {"Ступени"}else{"Линия"},false,
+                b.child(tool(cx,("lane-style",index),if discrete {crate::tr("Ступени")}else{crate::tr("Линия")},false,
                     move |v,_,_|{
                         let (before,after)=if discrete{("discrete","linear")}else{("linear","discrete")};
                         v.send(Action::Music(json!({"op":"music.interpolation","clip":id,
@@ -529,9 +534,9 @@ impl Live {
                     cx,
                     ("lane-two", index),
                     if extra {
-                        "− Полоса"
+                        crate::tr("− Полоса")
                     } else {
-                        "+ Полоса"
+                        crate::tr("+ Полоса")
                     },
                     false,
                     move |v, _, _| {
@@ -730,7 +735,16 @@ impl Live {
             }))
             .child(
                 pack()
-                    .child(label(format!("MIDI   ·   Полоса {}", d.index + 1), GOLD).flex_1())
+                    .child(
+                        label(
+                            crate::i18n::message(
+                                "MIDI   ·   Полоса {}",
+                                &[format_args!("{}", d.index + 1)],
+                            ),
+                            GOLD,
+                        )
+                        .flex_1(),
+                    )
                     .child(tool(cx, "event-device", "MIDNAM…", false, |v, _, _| {
                         v.open_midnam()
                     }))
@@ -740,11 +754,11 @@ impl Live {
             );
         let choices = [
             (Lane::Velocity, "Velocity"),
-            (Lane::Cc(1), "Контроллер"),
-            (Lane::Pitch, "Бендер"),
-            (Lane::Pressure, "Давление"),
-            (Lane::Poly(key), "По нотам"),
-            (Lane::Program, "Программа"),
+            (Lane::Cc(1), crate::tr("Контроллер")),
+            (Lane::Pitch, crate::tr("Бендер")),
+            (Lane::Pressure, crate::tr("Давление")),
+            (Lane::Poly(key), crate::tr("По нотам")),
+            (Lane::Program, crate::tr("Программа")),
         ];
         for (row, chunk) in choices.chunks(3).enumerate() {
             let mut line = pack();
@@ -830,31 +844,43 @@ impl Live {
             panel = panel.child(line);
         }
         let hint = match d.kind {
-            Lane::Pitch => "0…16383   ·   Центр 8192",
-            Lane::Cc(0 | 32) => "Для выбора банка откройте «Программа»",
-            Lane::Program => "Банк и программа 0…127   ·   Одна отмена",
-            Lane::Velocity => "Меняйте силу нажатия за столбики нот",
-            Lane::Poly(_) => "Давление 0…127 для одной клавиши",
-            _ => "Цифры и стрелки   ·   Tab для перехода",
+            Lane::Pitch => crate::tr("0…16383   ·   Центр 8192"),
+            Lane::Cc(0 | 32) => crate::tr("Для выбора банка откройте «Программа»"),
+            Lane::Program => crate::tr("Банк и программа 0…127   ·   Одна отмена"),
+            Lane::Velocity => crate::tr("Меняйте силу нажатия за столбики нот"),
+            Lane::Poly(_) => crate::tr("Давление 0…127 для одной клавиши"),
+            _ => crate::tr("Цифры и стрелки   ·   Tab для перехода"),
         };
         let mut actions = pack().child(
-            tool(cx, "event-show", "Показать", false, |v, _, _| {
-                v.apply_event_editor(false, false)
-            })
+            tool(
+                cx,
+                "event-show",
+                crate::tr("Показать"),
+                false,
+                |v, _, _| v.apply_event_editor(false, false),
+            )
             .flex_1(),
         );
         if !matches!(d.kind, Lane::Velocity | Lane::Cc(0 | 32)) {
             actions = actions
                 .child(
-                    tool(cx, "event-delete", "Удалить", false, |v, _, _| {
-                        v.apply_event_editor(true, true)
-                    })
+                    tool(
+                        cx,
+                        "event-delete",
+                        crate::tr("Удалить"),
+                        false,
+                        |v, _, _| v.apply_event_editor(true, true),
+                    )
                     .flex_1(),
                 )
                 .child(
-                    tool(cx, "event-write", "Записать", true, |v, _, _| {
-                        v.apply_event_editor(true, false)
-                    })
+                    tool(
+                        cx,
+                        "event-write",
+                        crate::tr("Записать"),
+                        true,
+                        |v, _, _| v.apply_event_editor(true, false),
+                    )
                     .flex_1(),
                 );
         }

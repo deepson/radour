@@ -42,9 +42,9 @@ impl Panel {
         self.gaps.clear();
         self.deadline = Instant::now() + Duration::from_millis(delay);
         self.message = if self.args().is_some() {
-            "Поиск пауз…"
+            crate::tr("Поиск пауз…")
         } else {
-            "Порог −120…0, минимум ≥ 1, фейд ≥ 0"
+            crate::tr("Порог −120…0, минимум ≥ 1, фейд ≥ 0")
         }
         .into();
     }
@@ -126,7 +126,7 @@ impl Panel {
             let answer = match rx.try_recv() {
                 Ok(r) => r,
                 Err(mpsc::TryRecvError::Empty) => return false,
-                Err(_) => Err("Хост недоступен".into()),
+                Err(_) => Err(crate::tr("Хост недоступен").into()),
             };
             let current = self.args().as_ref() == Some(sent);
             self.request = None;
@@ -153,13 +153,20 @@ impl Panel {
                     self.ready = data["gaps"].as_u64().unwrap_or(0) > 0
                         && self.gaps.len() == self.regions.len();
                     self.message = if !self.ready {
-                        "Пауз с такими параметрами нет".into()
+                        crate::tr("Пауз с такими параметрами нет").into()
                     } else if data["pieces"] == 0 {
-                        format!("Будут удалены целиком · {}", data["changed"])
+                        crate::i18n::message(
+                            "Будут удалены целиком · {}",
+                            &[format_args!("{}", data["changed"])],
+                        )
                     } else {
-                        format!(
+                        crate::i18n::message(
                             "Пауз {}    Фрагментов {}    Изменится {}",
-                            data["gaps"], data["pieces"], data["changed"]
+                            &[
+                                format_args!("{}", data["gaps"]),
+                                format_args!("{}", data["pieces"]),
+                                format_args!("{}", data["changed"]),
+                            ],
                         )
                     };
                 }
@@ -203,9 +210,9 @@ impl Panel {
                 cx.notify();
             }));
         for (i, (field, unit)) in [
-            ("Порог", "dBFS"),
-            ("Минимальная длина", "сэмп."),
-            ("Длина фейда", "сэмп."),
+            (crate::tr("Порог"), "dBFS"),
+            (crate::tr("Минимальная длина"), crate::tr("сэмп.")),
+            (crate::tr("Длина фейда"), crate::tr("сэмп.")),
         ]
         .into_iter()
         .enumerate()
@@ -263,7 +270,7 @@ impl Panel {
                     btn(
                         cx,
                         "cancel-silence",
-                        "Отменить",
+                        crate::tr("Отмена"),
                         false,
                         |v, _, _| v.floating = None,
                     )
@@ -273,7 +280,7 @@ impl Panel {
                     btn(
                         cx,
                         "apply-silence",
-                        "Применить",
+                        crate::tr("Применить"),
                         false,
                         |v, _, _| v.apply_silence(),
                     )
@@ -286,12 +293,12 @@ impl Panel {
 impl Live {
     pub(in super::super) fn open_silence(&mut self) {
         let Some((tracks, regions)) = self.region_address() else {
-            self.status = "Выберите аудиообласти для поиска тишины".into();
+            self.status = crate::tr("Выберите аудиообласти для поиска тишины").into();
             return;
         };
         let Some(s) = self.state.as_ref() else { return };
         if s.snap.session.transport.rolling || s.punch.is_some() {
-            self.status = "Сначала остановите транспорт".into();
+            self.status = crate::tr("Сначала остановите транспорт").into();
             return;
         }
         let p = Panel {
@@ -303,7 +310,7 @@ impl Live {
             deadline: Instant::now(),
             revision: s.snap.version.revision,
             request: None,
-            message: "Поиск пауз…".into(),
+            message: crate::tr("Поиск пауз…").into(),
             gaps: HashMap::new(),
             ready: false,
             scanned: false,

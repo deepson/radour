@@ -17,6 +17,7 @@ done
 sh -n rust-daw/dev.sh
 python3 -B rust-daw/tools/verify.py
 python3 -B tools/lab/check_book.py
+python3 -B tools/release/check-locales.py
 python3 -B tools/lab/distribution/test_audit.py
 python3 -B tools/release/linux/test_music_template.py
 python3 -B tools/release/linux/test_wine_kit.py

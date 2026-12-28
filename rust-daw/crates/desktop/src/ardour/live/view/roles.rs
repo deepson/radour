@@ -15,10 +15,10 @@ fn insert_field(
 ) -> Result<(), &'static str> {
     let used = if replace { 0 } else { field.len() };
     if text.len() > limit.saturating_sub(used) {
-        return Err("Слишком длинное значение");
+        return Err(crate::tr("Слишком длинное значение"));
     }
     if text.chars().any(char::is_control) {
-        return Err("Введите одну строку без служебных символов");
+        return Err(crate::tr("Введите одну строку без служебных символов"));
     }
     if replace {
         field.clear();
@@ -108,7 +108,7 @@ impl Roles {
             self.notice.clear();
         } else {
             self.file = None;
-            self.notice = "Выберите один файл .ass, .ssa или .srt".into()
+            self.notice = crate::tr("Выберите один файл .ass, .ssa или .srt").into()
         }
     }
     fn parsed(&self) -> Result<Change, String> {
@@ -116,16 +116,16 @@ impl Roles {
             return Ok(Change::Import(file.clone()));
         }
         if self.total == 0 {
-            return Err("Сначала выберите файл субтитров".into());
+            return Err(crate::tr("Сначала выберите файл субтитров").into());
         }
         let mut opt = self.draft.clone();
         opt.pattern = self.fields[0].clone();
         opt.lead = self.fields[1]
             .parse()
-            .map_err(|_| "Отступ от 0 до 30 000 мс")?;
+            .map_err(|_| crate::tr("Отступ от 0 до 30 000 мс"))?;
         opt.offset = self.fields[2]
             .parse()
-            .map_err(|_| "Смещение от −86 400 000 до 86 400 000 мс")?;
+            .map_err(|_| crate::tr("Смещение от −86 400 000 до 86 400 000 мс"))?;
         opt.check()?;
         Ok(Change::Configure(self.track.clone(), opt))
     }
@@ -155,11 +155,11 @@ impl Live {
                 .as_ref()
                 .is_none_or(|s| s.pending_fader.is_some())
         {
-            self.roles.notice = "Остановите транспорт и завершите проход фейдера".into();
+            self.roles.notice = crate::tr("Остановите транспорт и завершите проход фейдера").into();
             return;
         }
         if self.state.as_ref().is_some_and(|s| s.film.is_some()) {
-            self.roles.notice = "Реплики связаны с видеомонтажом".into();
+            self.roles.notice = crate::tr("Реплики связаны с видеомонтажом").into();
             return;
         }
         if self
@@ -167,7 +167,7 @@ impl Live {
             .as_ref()
             .is_some_and(|s| s.snap.session.cue_version != self.roles.version)
         {
-            self.roles.notice = "Реплики изменились. Откройте настройки заново".into();
+            self.roles.notice = crate::tr("Реплики изменились. Откройте настройки заново").into();
             return;
         }
         match self.roles.parsed() {
@@ -185,7 +185,7 @@ impl Live {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Выбрать субтитры".into()),
+            prompt: Some(crate::tr("Выбрать субтитры").into()),
         });
         cx.spawn(async move |this, cx| {
             let paths = picker.await;
@@ -194,7 +194,10 @@ impl Live {
                     match paths {
                         Ok(Ok(Some(files))) => v.roles.stage(&files),
                         Ok(Ok(None)) => (),
-                        _ => v.roles.notice = "Перетащите файл из файлового менеджера".into(),
+                        _ => {
+                            v.roles.notice =
+                                crate::tr("Перетащите файл из файлового менеджера").into()
+                        }
                     }
                     cx.notify()
                 }
@@ -269,16 +272,22 @@ impl Live {
                         tool(
                             cx,
                             "choose-subs",
-                            "Выбрать ASS / SRT…",
+                            crate::tr("Выбрать ASS / SRT…"),
                             false,
                             |v, _, cx| v.pick_subtitles(cx),
                         )
                         .h(px(26.)),
                     )
                     .child(
-                        label(format!("  Реплик в проекте  ·  {}", d.total), MUTED)
-                            .flex_1()
-                            .truncate(),
+                        label(
+                            crate::i18n::message(
+                                "  Реплик в проекте  ·  {}",
+                                &[format_args!("{}", d.total)],
+                            ),
+                            MUTED,
+                        )
+                        .flex_1()
+                        .truncate(),
                     ),
             );
         if let Some(path) = &d.file {
@@ -295,9 +304,9 @@ impl Live {
                 )
                 .child(label(
                     if d.total == 0 {
-                        "Текст будет встроен в рабочую сессию."
+                        crate::tr("Текст будет встроен в рабочую сессию.")
                     } else {
-                        "Заменит текст и правила всех ролей. Ctrl+Z вернёт прежние."
+                        crate::tr("Заменит текст и правила всех ролей. Ctrl+Z вернёт прежние.")
                     },
                     INK,
                 ))
@@ -305,20 +314,23 @@ impl Live {
                     tool(
                         cx,
                         "cancel-staged",
-                        "Отменить выбор файла",
+                        crate::tr("Отменить выбор файла"),
                         false,
                         |v, _, _| v.roles.file = None,
                     )
                     .w(px(196.)),
                 );
         } else if d.total == 0 {
-            panel = panel.child(label("Перетащите файл в это окно или на таймлайн.", INK));
+            panel = panel.child(label(
+                crate::tr("Перетащите файл в это окно или на таймлайн."),
+                INK,
+            ));
         } else {
             let mut scopes = pack().flex_none().h(px(31.)).child(
                 tool(
                     cx,
                     "cue-prj",
-                    "Весь проект",
+                    crate::tr("Весь проект"),
                     d.track.is_empty(),
                     |v, _, _| {
                         if let Some(s) = v.state.as_ref() {
@@ -333,7 +345,7 @@ impl Live {
                     tool(
                         cx,
                         "cue-lane",
-                        format!("Дорожка  ·  {}", d.name),
+                        crate::i18n::message("Дорожка  ·  {}", &[format_args!("{}", d.name)]),
                         !d.track.is_empty(),
                         |v, _, _| {
                             if let Some(s) = v.state.as_ref() {
@@ -348,7 +360,10 @@ impl Live {
             }
             panel = panel.child(scopes);
             if !d.actors.is_empty() {
-                let mut actors = pack().flex_none().h(px(27.)).child(label("Роли  ", MUTED));
+                let mut actors = pack()
+                    .flex_none()
+                    .h(px(27.))
+                    .child(label(crate::tr("Роли  "), MUTED));
                 for (i, (actor, n)) in d.actors.iter().enumerate() {
                     let pattern = daw_cues::actor_pattern(actor);
                     actors = actors.child(
@@ -370,23 +385,32 @@ impl Live {
                         .truncate(),
                     )
                 }
-                panel =
-                    panel.child(actors.child(tool(cx, "cue-all", "Все", false, |v, _, _| {
+                panel = panel.child(actors.child(tool(
+                    cx,
+                    "cue-all",
+                    crate::tr("Все"),
+                    false,
+                    |v, _, _| {
                         v.roles.fields[0].clear();
                         v.roles.draft.auto = false;
                         v.roles.notice.clear();
                         v.roles.focus = None
-                    })));
+                    },
+                )));
             }
-            for (i, title) in ["Имя роли, regex", "До реплики, мс", "Сдвиг, мс"]
-                .iter()
-                .enumerate()
+            for (i, title) in [
+                crate::tr("Имя роли, regex"),
+                crate::tr("До реплики, мс"),
+                crate::tr("Сдвиг, мс"),
+            ]
+            .iter()
+            .enumerate()
             {
                 let editing = d.focus == Some(i);
                 let text = if editing && !d.replace {
                     format!("{}│", d.fields[i])
                 } else if d.fields[i].is_empty() {
-                    "Без фильтра".to_owned()
+                    crate::tr("Без фильтра").to_owned()
                 } else {
                     d.fields[i].clone()
                 };
@@ -432,7 +456,7 @@ impl Live {
                         tool(
                             cx,
                             "cue-auto",
-                            "По имени дорожки",
+                            crate::tr("По имени дорожки"),
                             d.draft.auto && d.fields[0].is_empty(),
                             |v, _, _| {
                                 let d = &mut v.roles;
@@ -448,7 +472,7 @@ impl Live {
                         tool(
                             cx,
                             "cue-visible",
-                            "Показывать на линейке",
+                            crate::tr("Показывать на линейке"),
                             d.draft.visible,
                             |v, _, _| {
                                 v.roles.draft.visible = !v.roles.draft.visible;
@@ -458,10 +482,10 @@ impl Live {
                         .h(px(24.)),
                     ),
             );
-            panel=panel.child(label("При отсутствии совпадения имени видны все роли. Сдвиг может быть отрицательным.",MUTED).text_size(px(11.)).flex_none());
+            panel=panel.child(label(crate::tr("При отсутствии совпадения имени видны все роли. Сдвиг может быть отрицательным."),MUTED).text_size(px(11.)).flex_none());
         }
         let warn = if d.notice.is_empty() {
-            "Для замены текста перетащите файл сюда."
+            crate::tr("Для замены текста перетащите файл сюда.")
         } else {
             &d.notice
         };
@@ -481,12 +505,12 @@ impl Live {
                         "cue-apply",
                         if d.file.is_some() {
                             if d.total > 0 {
-                                "Заменить субтитры"
+                                crate::tr("Заменить субтитры")
                             } else {
-                                "Импортировать субтитры"
+                                crate::tr("Импортировать субтитры")
                             }
                         } else {
-                            "Применить к сессии"
+                            crate::tr("Применить к сессии")
                         },
                         true,
                         |v, _, _| v.apply_roles(),

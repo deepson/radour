@@ -158,10 +158,17 @@ impl Live {
     }
     pub(super) fn fader_badge(&self, cx: &Context<Self>, route: &str, narrow: bool) -> Div {
         let Some(l) = self.state.as_ref().and_then(|s| s.shapes.lanes.get(route)) else {
-            return label(if narrow { "дБ" } else { "дБFS" }, MUTED)
-                .text_size(px(9.))
-                .flex_1()
-                .text_center();
+            return label(
+                if narrow {
+                    crate::tr("дБ")
+                } else {
+                    crate::tr("дБFS")
+                },
+                MUTED,
+            )
+            .text_size(px(9.))
+            .flex_1()
+            .text_center();
         };
         let pass = self
             .fader_pass()
@@ -174,9 +181,9 @@ impl Live {
                 _ => "Latch",
             }
         } else if l.enabled {
-            "Чтение"
+            crate::tr("Чтение")
         } else {
-            "Ручн."
+            crate::tr("Ручн.")
         };
         let track = route.to_owned();
         let other = track.clone();

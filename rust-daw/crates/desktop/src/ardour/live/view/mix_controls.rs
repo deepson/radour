@@ -112,10 +112,10 @@ impl Kind {
     }
     fn title(self) -> &'static str {
         match self {
-            Gain => "Фейдер, дБ",
-            Trim => "Вход, дБ",
-            Pan => "Панорама, %",
-            Width => "Ширина, %",
+            Gain => crate::tr("Фейдер, дБ"),
+            Trim => crate::tr("Вход, дБ"),
+            Pan => crate::tr("Панорама, %"),
+            Width => crate::tr("Ширина, %"),
         }
     }
     fn edit(self, route: &str, x: f64) -> Action {
@@ -180,7 +180,7 @@ impl Entry {
         v.status = format!(
             "{}   ·   {}…{}   ·   Enter / Esc",
             if self.slot.is_some() {
-                "Посыл, дБ"
+                crate::tr("Посыл, дБ")
             } else {
                 self.kind.title()
             },
@@ -354,7 +354,7 @@ impl Live {
             return true;
         }
         self.cancel_level();
-        self.status = "Микшер изменился во время жеста".into();
+        self.status = crate::tr("Микшер изменился во время жеста").into();
         false
     }
     pub(super) fn numeric_key(&mut self, k: &Keystroke, cx: &mut Context<Self>) -> bool {
@@ -373,10 +373,12 @@ impl Live {
                     self.send(f.edit(value));
                     return true;
                 }
-                self.status = format!(
+                self.status = crate::i18n::message(
                     "Допустимый диапазон   {} … {}",
-                    f.kind.text(f.limits.0),
-                    f.kind.text(f.limits.1)
+                    &[
+                        format_args!("{}", f.kind.text(f.limits.0)),
+                        format_args!("{}", f.kind.text(f.limits.1)),
+                    ],
                 );
                 f.replace = true;
             }
@@ -500,7 +502,8 @@ impl Live {
                 cx.listener(move |v, e: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
                     if !editable {
-                        v.status = "Уровень управляется автоматизацией или группой".into()
+                        v.status =
+                            crate::tr("Уровень управляется автоматизацией или группой").into()
                     } else if e.modifiers.control {
                         v.send(entry.edit(1.))
                     } else {
@@ -590,7 +593,7 @@ impl Live {
                 cx.listener(move |v, e: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
                     if !enabled {
-                        v.status = "Усиление входа защищено".into()
+                        v.status = crate::tr("Усиление входа защищено").into()
                     } else if e.modifiers.control || e.click_count == 2 {
                         v.send(Trim.edit(&motion.route, 1.))
                     } else {
@@ -715,7 +718,7 @@ impl Live {
         .size_full();
         let mut row = body.child(segment).cursor_col_resize().overflow_hidden();
         if tall {
-            for (s, text) in [(-1., "Л"), (1., "П")] {
+            for (s, text) in [(-1., crate::tr("Л")), (1., crate::tr("П"))] {
                 let edge = if let Some(w) = width {
                     (center + s * w * 0.5).clamp(0., 1.)
                 } else if s < 0. {
@@ -748,7 +751,7 @@ impl Live {
                 let is_width = width.is_some() && f32::from(e.position.y) >= split;
                 let enabled = if is_width { edit_width } else { edit_pan };
                 if !enabled {
-                    v.status = "Панорама управляется автоматизацией или группой".into();
+                    v.status = crate::tr("Панорама управляется автоматизацией или группой").into();
                 } else if e.modifiers.shift || e.click_count == 2 {
                     let fraction = (f32::from(e.position.x) - left) / length.max(1.);
                     let x = if is_width {
@@ -844,9 +847,9 @@ impl Live {
         let read = bounds.clone();
         let shade_color = if enabled { 0x3e5674 } else { 0x404040 };
         let name = if reading || preview.is_some() {
-            format!("{} дБ", Gain.text(gain))
+            crate::i18n::message("{} дБ", &[format_args!("{}", Gain.text(gain))])
         } else {
-            "Посыл".into()
+            crate::tr("Посыл").into()
         };
         let mut bar = div()
             .flex_1()
@@ -999,7 +1002,7 @@ impl Slide {
             self.ride(v, !finish);
             return;
         }
-        v.status = format!("{} дБ", Gain.text(self.value));
+        v.status = crate::i18n::message("{} дБ", &[format_args!("{}", Gain.text(self.value))]);
         v.audition(self.action(), finish);
     }
 }
@@ -1083,13 +1086,15 @@ impl Live {
                     }
                     let path = map.get();
                     if recording && entry.slot.is_some() && button == MouseButton::Right {
-                        v.status = "Пробел завершает запись посыла · Esc отменяет".into();
+                        v.status =
+                            crate::tr("Пробел завершает запись посыла · Esc отменяет").into();
                     } else if recording && button == MouseButton::Right {
                         v.open_fader_menu(&entry.route, e.position);
                     } else if v.fader_pass().is_some() && !recording {
-                        v.status = "Этот проход записывает другой фейдер".into();
+                        v.status = crate::tr("Этот проход записывает другой фейдер").into();
                     } else if !editable || path.span < 1. {
-                        v.status = "Уровень управляется автоматизацией или группой".into();
+                        v.status =
+                            crate::tr("Уровень управляется автоматизацией или группой").into();
                     } else if button == MouseButton::Right
                         || (!recording
                             && button == MouseButton::Left

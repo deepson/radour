@@ -37,7 +37,7 @@ impl Line {
             .automation
             .as_ref()
             .filter(|l| !l.beats)
-            .ok_or("Параметр не поддерживает эту линию")?;
+            .ok_or(crate::tr("Параметр не поддерживает эту линию"))?;
         Ok(Self {
             region: region.into(),
             slot: slot.id.clone(),
@@ -52,17 +52,18 @@ impl Line {
         })
     }
     fn read(data: &Value, id: &str, index: u32) -> Result<Self, &'static str> {
-        let region = data["region"].as_str().ok_or("Нет области")?;
+        let region = data["region"].as_str().ok_or(crate::tr("Нет области"))?;
         let fx = data["chain"]
             .as_array()
             .and_then(|v| v.iter().find(|f| f["id"] == id))
-            .ok_or("Нет вставки в этой области")?;
-        let fx: Slot = serde_json::from_value(fx.clone()).map_err(|_| "Нет описания вставки")?;
+            .ok_or(crate::tr("Нет вставки в этой области"))?;
+        let fx: Slot =
+            serde_json::from_value(fx.clone()).map_err(|_| crate::tr("Нет описания вставки"))?;
         let c = fx
             .controls
             .iter()
             .find(|c| c.index == index)
-            .ok_or("Нет такого параметра")?;
+            .ok_or(crate::tr("Нет такого параметра"))?;
         Self::new(region, &fx, c)
     }
     fn action(&self, mut cmd: Value) -> Action {
@@ -163,12 +164,12 @@ impl Live {
         self.use_line(region, line)
     }
     pub(super) fn remote_region_line(&mut self, a: &Value) -> Result<(), String> {
-        let id = a["region"].as_str().ok_or("Область")?;
-        let slot = a["slot"].as_str().ok_or("Вставка")?;
-        let port = a["index"].as_u64().ok_or("Параметр")? as u32;
+        let id = a["region"].as_str().ok_or(crate::tr("Область"))?;
+        let slot = a["slot"].as_str().ok_or(crate::tr("Вставка"))?;
+        let port = a["index"].as_u64().ok_or(crate::tr("Параметр"))? as u32;
         let line = if slot.is_empty() {
             if port != 0 {
-                return Err("Для усиления укажите индекс 0".into());
+                return Err(crate::tr("Для усиления укажите индекс 0").into());
             }
             None
         } else {
@@ -181,25 +182,25 @@ impl Live {
                         .map(|s| json!(s.snap.version.revision))
                         .as_ref()
             {
-                return Err("Область изменилась".into());
+                return Err(crate::tr("Область изменилась").into());
             }
             Some(Line::read(reply, slot, port)?)
         };
         self.use_line(id, line)
     }
     fn use_line(&mut self, id: &str, line: Option<Line>) -> Result<(), String> {
-        let s = self.state.as_ref().ok_or("Сессия закрыта")?;
+        let s = self.state.as_ref().ok_or(crate::tr("Сессия закрыта"))?;
         let r = s
             .regions
             .iter()
             .find(|r| r.id == id)
-            .ok_or("Нет аудиообласти")?;
+            .ok_or(crate::tr("Нет аудиообласти"))?;
         if self.gesture.is_some() || self.waiting || s.punch.is_some() {
-            return Err("Закончите текущую правку".into());
+            return Err(crate::tr("Закончите текущую правку").into());
         }
         self.status = line.as_ref().map_or_else(
-            || "Огибающая усиления".into(),
-            |l| format!("{}   ·   Линия области", l.name),
+            || crate::tr("Огибающая усиления").into(),
+            |l| crate::i18n::message("{}   ·   Линия области", &[format_args!("{}", l.name)]),
         );
         self.region_line = line.map(|l| Active {
             line: Arc::new(l),
@@ -319,7 +320,7 @@ impl Live {
             || s.snap.session.transport.rolling
             || s.punch.is_some()
         {
-            self.status = "Остановите транспорт и дождитесь обновления линии".into();
+            self.status = crate::tr("Остановите транспорт и дождитесь обновления линии").into();
             return true;
         }
         let (start, len) = span;
@@ -341,11 +342,12 @@ impl Live {
                 if t > 0 && t < len {
                     self.send(line.action(json!({"op":"clip.fx_curve_remove","from":t})));
                 } else {
-                    self.status = "Концевую точку можно перемещать только по вертикали".into()
+                    self.status =
+                        crate::tr("Концевую точку можно перемещать только по вертикали").into()
                 }
             } else if e.modifiers.shift {
                 self.region_line = None;
-                self.status = "Огибающая усиления".into();
+                self.status = crate::tr("Огибающая усиления").into();
             } else {
                 self.send(line.action(
                     json!({"op":"clip.fx_curve_mode","mode":if line.play{"manual"}else{"play"}}),
@@ -361,7 +363,8 @@ impl Live {
                 .map(|(a, b)| ((a - start).max(0), (b - start).min(len)))
                 .filter(|&span| curve_selection::ramp_fits(span))
             else {
-                self.status = "В режиме R выберите участок длиной хотя бы 3 отсчёта".into();
+                self.status =
+                    crate::tr("В режиме R выберите участок длиной хотя бы 3 отсчёта").into();
                 return true;
             };
             Some((a, b))

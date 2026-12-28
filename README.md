@@ -1,4 +1,4 @@
-# Radour 0.4
+# Radour 0.4.1
 
 **English** · [Русский](README.ru.md) <!-- languages -->
 
@@ -8,7 +8,7 @@ Radour is a free digital audio workstation for Linux. It pairs a **Rust and GPUI
 
 ![Radour 0.1 on Wayland showing the Studio example with video thumbnails, dialogue cues and a channel strip](docs/release/radour-0.1.png)
 
-**[0.4 is a source preview for Linux x86-64](docs/release/0.4.md).** Start with an example and back up your own sessions before trying them. Session compatibility, hardware coverage and third-party plug-in support are still limited. This release has no universal installer.
+**[0.4.1 is a source preview for Linux x86-64](docs/release/0.4.1.md).** Start with an example and back up your own sessions before trying them. Session compatibility, hardware coverage and third-party plug-in support are still limited. This release has no universal installer.
 
 ## What you can do
 
@@ -26,7 +26,7 @@ The classic GTK editor is still available. The [GPUI client](rust-daw/README.md)
 You need Git with SHA-256 repository support, Bash, C++17, Python 3.10+, [rustup](https://rustup.rs/) and internet access for the first build. These commands target Ubuntu 24.04 with Universe enabled. See the [Linux guide](doc/lab/build-linux.md) for other distributions, install paths and rebuilds.
 
 ```bash
-# From an unpacked source archive, start inside radour-0.4 and skip the next two lines.
+# From an unpacked source archive, start inside radour-0.4.1 and skip the next two lines.
 git clone https://github.com/deepson/radour.git
 cd radour
 sudo apt-get update
@@ -58,6 +58,12 @@ Use Wayland or X11, a GPUI-compatible graphics driver and an active JACK server 
 | `./run.sh` | Classic GTK client from the local installation |
 
 **Back up the entire session folder**, including `interchange/`. Git ignores working copies in `local/GPUI/exports/`. Save them elsewhere before cleaning, moving or removing your installation. The executables retain the names `daw-lab`, `daw-control` and `daw-video` for compatibility.
+
+## Interface language
+
+In the GPUI workspace, press **Ctrl+Alt+P**, then **←** from the first tab. Choose [one of 21 languages](docs/release/0.4.1.md) or **System language** under **Language / EN**. The editor switches immediately and saves the choice in the current profile. If the system language is unavailable, the editor uses English.
+
+To launch in English without changing your preference, run `RADOUR_LANGUAGE=en ./run.sh --gpui --workspace`. The `--cinema` demo uses a separate profile. These are preview translations. The classic GTK client and third-party plugin editors manage their own languages.
 
 ## Test and contribute
 

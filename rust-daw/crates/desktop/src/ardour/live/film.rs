@@ -34,7 +34,7 @@ fn key(xml: &str) -> DawResult<Option<String>> {
     let key = node
         .attribute("key")
         .filter(|s| s.len() == 16 && s.bytes().all(|c| c.is_ascii_hexdigit()))
-        .ok_or("Неверная ссылка на монтаж")?;
+        .ok_or(crate::tr("Неверная ссылка на монтаж"))?;
     Ok(Some(key.into()))
 }
 pub(super) fn document(file: &Path, key: &str) -> PathBuf {
@@ -47,7 +47,7 @@ fn rows(cues: Option<&cues::Sheet>) -> Vec<Value> {
         .collect()
 }
 fn stage(path: &Path) -> DawResult<tempfile::TempPath> {
-    let f = tempfile::NamedTempFile::new_in(path.parent().ok_or("Нет каталога")?)?;
+    let f = tempfile::NamedTempFile::new_in(path.parent().ok_or(crate::tr("Нет каталога"))?)?;
     f.into_temp_path().persist_noclobber(path)?;
     Ok(tempfile::TempPath::try_from_path(path)?)
 }
@@ -58,23 +58,23 @@ fn audio(
     paths: &[&Path],
 ) -> DawResult<Vec<tempfile::TempPath>> {
     let mut files = vec![];
-    let clips = data["video"].as_array().ok_or("Нет картинки")?;
+    let clips = data["video"].as_array().ok_or(crate::tr("Нет картинки"))?;
     if clips.len() != paths.len() {
-        return Err("Проверьте число импортированных роликов".into());
+        return Err(crate::tr("Проверьте число импортированных роликов").into());
     }
     let rate = data["rate"].as_u64().ok_or("rate")?;
-    for c in data["audio"].as_array().ok_or("Нет звука")? {
+    for c in data["audio"].as_array().ok_or(crate::tr("Нет звука"))? {
         let id = c["source"].as_u64().ok_or("source")?;
         let i = clips
             .iter()
             .position(|v| v["source"] == id)
-            .ok_or("Нет связанного звука")?;
+            .ok_or(crate::tr("Нет связанного звука"))?;
         let length = c["end"]
             .as_u64()
             .ok_or("end")?
             .checked_sub(c["start"].as_u64().ok_or("start")?)
             .filter(|n| *n > 0 && *n <= rate * 86400)
-            .ok_or("Длительность")?;
+            .ok_or(crate::tr("Длительность"))?;
         let path = file.with_file_name(format!("DAWLab-Audio-{token}-{id}.wav"));
         files.push(stage(&path)?);
         // Keep the source PTS relative to movie zero, pad codec tails. One
@@ -111,7 +111,7 @@ fn audio(
             .arg(path)
             .status()?;
         if !ok.success() {
-            return Err("Не удалось подготовить звук фильма".into());
+            return Err(crate::tr("Не удалось подготовить звук фильма").into());
         }
     }
     Ok(files)
@@ -128,14 +128,14 @@ impl Desk {
                     && n.attribute("key") == Some(&token)
                     && n.attribute("sha256") == Some(&sha)
             }) {
-                return Err("Документ FilmCraft изменён вне проекта. Восстановите согласованную пару файлов".into());
+                return Err(crate::tr("Документ FilmCraft изменён вне проекта. Восстановите согласованную пару файлов").into());
             }
             let mut pipe = Pipe::open(&path)?;
             let (summary, _) = pipe.call(&json!({"op":"conform","edit":"status","rate":rate}))?;
             self.accept(summary, &token)?;
             self.movie = Some(pipe);
         } else if options.link {
-            let first = options.movie.as_ref().ok_or("Нет видео")?;
+            let first = options.movie.as_ref().ok_or(crate::tr("Нет видео"))?;
             let mut paths = vec![first.as_path()];
             let mut append = vec![];
             for (p, subs) in &options.append {
@@ -162,7 +162,7 @@ impl Desk {
                     || p.extension()
                         .is_some_and(|x| x.eq_ignore_ascii_case("fcproj"))
             }) {
-                return Err("Выберите исходные ролики для нового монтажа".into());
+                return Err(crate::tr("Выберите исходные ролики для нового монтажа").into());
             }
             self.movie = Some(Pipe::open(first)?);
             self.commit_film(json!({"op":"conform","edit":"init","rate":rate,"captions":rows(self.state.cues.as_ref()),"append":append}),&paths)?;
@@ -178,9 +178,11 @@ impl Desk {
             .find(|n| n.has_tag_name("Extra"))
             .and_then(|n| n.children().find(|c| c.has_tag_name("DAWLabFilm")))
             .filter(|n| n.attribute("key") == Some(token))
-            .ok_or("Не подтверждена ссылка на монтаж")?;
-        let binding: Value =
-            serde_json::from_str(node.attribute("binding").ok_or("Нет связей с регионами")?)?;
+            .ok_or(crate::tr("Не подтверждена ссылка на монтаж"))?;
+        let binding: Value = serde_json::from_str(
+            node.attribute("binding")
+                .ok_or(crate::tr("Нет связей с регионами"))?,
+        )?;
         let track = binding["track"].as_str().unwrap_or("");
         let mut actual: Vec<_> = state
             .regions
@@ -196,7 +198,7 @@ impl Desk {
                 .zip(actual)
                 .any(|(c, (a, b, o))| c["start"] != a || c["end"] != b || c["offset"] != o)
         {
-            return Err("Монтаж расходится с регионами звука в копии".into());
+            return Err(crate::tr("Монтаж расходится с регионами звука в копии").into());
         }
         let name = state
             .cues
@@ -228,7 +230,7 @@ impl Desk {
         let (data, _) = self
             .movie
             .as_mut()
-            .ok_or("Нет связанного монтажа")?
+            .ok_or(crate::tr("Нет связанного монтажа"))?
             .call(&job)?;
         let _files = if paths.is_empty() {
             vec![]
@@ -258,25 +260,26 @@ impl Desk {
             .is_err()
         {
             self.movie = Pipe::open(&path).ok();
-            return Err(
-                "Сохранено, видеопроцесс перезапущен без истории. Переоткройте копию".into(),
-            );
+            return Err(crate::tr(
+                "Сохранено, видеопроцесс перезапущен без истории. Переоткройте копию",
+            )
+            .into());
         }
         Ok(())
     }
     pub(super) fn cut(&mut self, edit: &str) -> DawResult<()> {
         let transport = &self.state.snap.session.transport;
         if transport.rolling || self.state.punch.is_some() {
-            return Err("Перед монтажом остановите транспорт".into());
+            return Err(crate::tr("Перед монтажом остановите транспорт").into());
         }
         if !matches!(
             edit,
             "split" | "in" | "out" | "left" | "right" | "remove" | "undo" | "redo"
         ) {
-            return Err("Неизвестная правка".into());
+            return Err(crate::tr("Неизвестная правка").into());
         }
         if self.state.film.is_none() {
-            return Err("Откройте ролик с --montage".into());
+            return Err(crate::tr("Откройте ролик с --montage").into());
         }
         let job = json!({"op":"conform","edit":edit,"frame":transport.sample,"rate":self.state.model.rate});
         self.commit_film(job, &[])
@@ -291,7 +294,7 @@ pub(super) fn step(film: &Value, here: i64, forward: bool) -> DawResult<i64> {
             .as_u64()
             .filter(|v| *v > 0)
             .map(i128::from)
-            .ok_or("Неверная частота")
+            .ok_or(crate::tr("Неверная частота"))
     };
     let scale = field("ticks_per_second")?;
     let unit = field("frame_ticks")? * field("rate")?;

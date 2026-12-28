@@ -6,7 +6,7 @@ use serde_json::json;
 use std::io::Write;
 
 fn load(file: &Path) -> DawResult<(PathBuf, Value, Journal)> {
-    let bad = "Укажите журнал .dawlab-recording.json или failed-take-*/capture.json";
+    let bad = crate::tr("Укажите журнал .dawlab-recording.json или failed-take-*/capture.json");
     let dir = file.parent().ok_or(bad)?;
     let dir = if dir.as_os_str().is_empty() {
         Path::new(".")
@@ -34,12 +34,12 @@ pub(crate) fn extract(file: &Path, out: &Path) -> DawResult<(PathBuf, usize, usi
     let (session, info, journal) = load(file)?;
     let out = out.canonicalize()?;
     if out.starts_with(&session) {
-        return Err("Выберите папку вне исходной сессии".into());
+        return Err(crate::tr("Выберите папку вне исходной сессии").into());
     }
     let lanes = match info.get("captures") {
         None => std::slice::from_ref(&info),
         Some(Value::Array(rows)) if (2..=9).contains(&rows.len()) => rows.as_slice(),
-        _ => return Err("Некорректный список дорожек в журнале".into()),
+        _ => return Err(crate::tr("Некорректный список дорожек в журнале").into()),
     };
     let folder = tempfile::Builder::new()
         .prefix("recovered-")
@@ -54,7 +54,9 @@ pub(crate) fn extract(file: &Path, out: &Path) -> DawResult<(PathBuf, usize, usi
             let dest = folder.path().join(&item);
             let staging = tempfile::tempdir_in(folder.path())?;
             let mut mono = lane.clone();
-            let entry = mono.as_object_mut().ok_or("Некорректный журнал записи")?;
+            let entry = mono
+                .as_object_mut()
+                .ok_or(crate::tr("Некорректный журнал записи"))?;
             entry.remove("paths");
             entry.insert("path".to_owned(), path.clone());
             let mut row = json!({"lane":i+1, "track":lane["track"], "channel":c+1,
@@ -98,7 +100,7 @@ pub(crate) fn extract(file: &Path, out: &Path) -> DawResult<(PathBuf, usize, usi
     receipt.sync_all()?;
     drop(receipt);
     if fs::read(report_path)? != bytes {
-        return Err("Не удалось проверить отчёт о восстановлении".into());
+        return Err(crate::tr("Не удалось проверить отчёт о восстановлении").into());
     }
     #[cfg(unix)]
     fs::File::open(folder.path())?.sync_all()?;

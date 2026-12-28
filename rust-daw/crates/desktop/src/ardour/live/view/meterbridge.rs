@@ -279,7 +279,7 @@ impl Bridge {
                 .as_ref()
                 .and_then(|a| a.monitoring.get(&r.id).copied())
                 .unwrap_or(r.monitor_state);
-            for (bit, title) in [(1, "В"), (2, "Д")] {
+            for (bit, title) in [(1, monitor_input_initial()), (2, crate::tr("Д"))] {
                 let on = r.monitor & bit != 0;
                 monitors = monitors.child(press(
                     title.into(),
@@ -305,7 +305,7 @@ impl Bridge {
         }
         if options.is_none_or(|b| b.mute) {
             switches = switches.child(press(
-                "М".into(),
+                crate::tr("М").into(),
                 Hit::Mute,
                 if v.strip_muted(r) { BLACK } else { ui.text },
                 if v.strip_muted(r) {
@@ -317,7 +317,7 @@ impl Bridge {
         }
         if !r.master && !r.safe && options.is_none_or(|b| b.solo) {
             switches = switches.child(press(
-                "С".into(),
+                crate::tr("С").into(),
                 Hit::Solo,
                 if r.solo { BLACK } else { ui.text },
                 if r.solo { GREEN } else { ui.button },
@@ -442,7 +442,7 @@ impl Bridge {
         };
         let mut head = ui
             .bar(22.)
-            .child(ui.title("Индикаторы"))
+            .child(ui.title(crate::tr("Индикаторы")))
             .child(
                 label(
                     clock(s.snap.session.transport.sample.max(0) as u64, s.model.rate),
@@ -476,9 +476,9 @@ impl Bridge {
                     .child(
                         label(
                             if self.picker.is_some() {
-                                "Выберите шкалу"
+                                crate::tr("Выберите шкалу")
                             } else {
-                                "ПКМ · шкала      Ctrl+Shift+щелчок · сброс пиков"
+                                crate::tr("ПКМ · шкала      Ctrl+Shift+щелчок · сброс пиков")
                             },
                             ui.sub,
                         )
@@ -507,6 +507,7 @@ impl Bridge {
                 .shadow_lg()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
             for (i, (tag, name)) in meters::NAMES.iter().enumerate() {
+                let name = crate::tr(name);
                 let id = id.clone();
                 rows = rows.child(
                     label(

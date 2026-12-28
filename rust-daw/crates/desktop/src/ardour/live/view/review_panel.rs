@@ -55,14 +55,20 @@ fn caption(s: &State, target: &Target) -> String {
 impl Location<'_> {
     fn label(self, rate: u32) -> String {
         match self {
-            Self::Text => "Текст".into(),
-            Self::Take(..) => "Дубль".into(),
-            Self::Cue { changed: true, .. } => "Текст изменён".into(),
-            Self::Cue { .. } => "Реплика".into(),
-            Self::Frame(mark, pos) if mark.original_frame != pos.frame => {
-                format!("Кадр {} → {}", mark.original_frame, pos.frame)
+            Self::Text => crate::tr("Текст").into(),
+            Self::Take(..) => crate::tr("Дубль").into(),
+            Self::Cue { changed: true, .. } => crate::tr("Текст изменён").into(),
+            Self::Cue { .. } => crate::tr("Реплика").into(),
+            Self::Frame(mark, pos) if mark.original_frame != pos.frame => crate::i18n::message(
+                "Кадр {} → {}",
+                &[
+                    format_args!("{}", mark.original_frame),
+                    format_args!("{}", pos.frame),
+                ],
+            ),
+            Self::Frame(_, pos) => {
+                crate::i18n::message("Кадр {}", &[format_args!("{}", pos.frame)])
             }
-            Self::Frame(_, pos) => format!("Кадр {}", pos.frame),
             Self::Audio { start, .. } => clock(start, rate),
         }
     }
@@ -71,12 +77,14 @@ impl Location<'_> {
         let session = &s.snap.session;
         let rate = session.rate;
         match self {
-            Self::Text => "Без привязки ко времени".into(),
-            Self::Take(r, [a, b]) => format!(
+            Self::Text => crate::tr("Без привязки ко времени").into(),
+            Self::Take(r, [a, b]) => crate::i18n::message(
                 "Дубль  ·  {} – {}  ·  {}",
-                clock(a, rate),
-                clock(b, rate),
-                s.shapes[&r.id].name
+                &[
+                    format_args!("{}", clock(a, rate)),
+                    format_args!("{}", clock(b, rate)),
+                    format_args!("{}", s.shapes[&r.id].name),
+                ],
             ),
             Self::Cue { sheet, index, .. } => {
                 let row = sheet.row(index);
@@ -91,26 +99,32 @@ impl Location<'_> {
             }
             Self::Frame(mark, pos) => {
                 let area = if mark.area == FULL {
-                    "Весь кадр"
+                    crate::tr("Весь кадр")
                 } else {
-                    "Область"
+                    crate::tr("Область")
                 };
-                format!(
+                crate::i18n::message(
                     "{area}   ·   кадр {}   ·   {}   ·   источник {}",
-                    pos.frame,
-                    clock(pos.start, rate),
-                    mark.source
+                    &[
+                        format_args!("{area}"),
+                        format_args!("{}", pos.frame),
+                        format_args!("{}", clock(pos.start, rate)),
+                        format_args!("{}", mark.source),
+                    ],
                 )
             }
             Self::Audio { start, end, track } => {
                 let lane = track
                     .and_then(|id| session.tracks.iter().find(|r| r.id == id))
-                    .map_or("Весь проект", |r| r.name.as_str());
-                format!(
+                    .map_or(crate::tr("Весь проект"), |r| r.name.as_str());
+                crate::i18n::message(
                     "{lane}   ·   {} — {}   ·   {} отсч.",
-                    clock(start, rate),
-                    clock(end, rate),
-                    end - start
+                    &[
+                        format_args!("{lane}"),
+                        format_args!("{}", clock(start, rate)),
+                        format_args!("{}", clock(end, rate)),
+                        format_args!("{}", end - start),
+                    ],
                 )
             }
         }
@@ -135,7 +149,7 @@ impl Location<'_> {
             .take_while(|r| r.start_ms == row.start_ms)
             .filter(|r| r.end_ms == row.end_ms && r.actor == row.actor)
             .nth(1)
-            .map(|_| "Несколько реплик с тем же временем и говорящим. Сверьте текст.")
+            .map(|_| crate::tr("Несколько реплик с тем же временем и говорящим. Сверьте текст."))
     }
 
     // Test the actual line start, not the pre-roll. A positive lead can be
@@ -146,17 +160,17 @@ impl Location<'_> {
         visible: impl FnOnce(&str) -> bool,
     ) -> Option<&'static str> {
         let (start, track) = match self {
-            Self::Text => return Some("У текстового замечания нет позиции"),
+            Self::Text => return Some(crate::tr("У текстового замечания нет позиции")),
             Self::Cue { sheet, index, .. } => (sheet.bounds(index).0 as u64, None),
             Self::Take(r, [start, _]) => (start, Some(r.track_id.as_str())),
             Self::Frame(_, pos) => (pos.start, None),
             Self::Audio { start, track, .. } => (start, track),
         };
         if session_end <= 0 || start >= session_end as u64 {
-            return Some("Начало фрагмента за границей сессии");
+            return Some(crate::tr("Начало фрагмента за границей сессии"));
         }
         if track.is_some_and(|id| !visible(id)) {
-            return Some("Покажите дорожку в редакторе для перехода");
+            return Some(crate::tr("Покажите дорожку в редакторе для перехода"));
         }
         None
     }
@@ -164,31 +178,43 @@ impl Location<'_> {
 
 fn missing_label(target: &Target) -> &'static str {
     match target {
-        Target::Frame { .. } => "Кадр · нет связи",
-        Target::Take { .. } => "Дубль · нет связи",
-        Target::Cue { .. } => "Реплика · нет связи",
-        Target::Audio { .. } => "Звук · нет связи",
-        Target::Text {} => "Текст",
+        Target::Frame { .. } => crate::tr("Кадр · нет связи"),
+        Target::Take { .. } => crate::tr("Дубль · нет связи"),
+        Target::Cue { .. } => crate::tr("Реплика · нет связи"),
+        Target::Audio { .. } => crate::tr("Звук · нет связи"),
+        Target::Text {} => crate::tr("Текст"),
     }
 }
 
 fn original(n: &Note) -> String {
     match &n.target {
         Target::Text {} => String::new(),
-        Target::Take { mark } => format!(
+        Target::Take { mark } => crate::i18n::message(
             "Дубль {}  ·  исходные отсчёты [{}, {})",
-            mark.region, mark.first, mark.last_exclusive
+            &[
+                format_args!("{}", mark.region),
+                format_args!("{}", mark.first),
+                format_args!("{}", mark.last_exclusive),
+            ],
         ),
-        Target::Cue { mark } => format!("Исходная реплика № {}", mark.source + 1),
-        Target::Frame { mark } => format!(
+        Target::Cue { mark } => crate::i18n::message(
+            "Исходная реплика № {}",
+            &[format_args!("{}", mark.source + 1)],
+        ),
+        Target::Frame { mark } => crate::i18n::message(
             "Исходный монтаж  ·  кадр {}  ·  источник {}",
-            mark.original_frame, mark.source
+            &[
+                format_args!("{}", mark.original_frame),
+                format_args!("{}", mark.source),
+            ],
         ),
-        Target::Audio { start, end, .. } => format!(
+        Target::Audio { start, end, .. } => crate::i18n::message(
             "{} — {}  ·  {} Гц",
-            clock(*start, n.rate),
-            clock(*end, n.rate),
-            n.rate
+            &[
+                format_args!("{}", clock(*start, n.rate)),
+                format_args!("{}", clock(*end, n.rate)),
+                format_args!("{}", n.rate),
+            ],
         ),
     }
 }
@@ -239,7 +265,11 @@ impl Panel {
                 .relative()
                 .left(v.modal_shift.x)
                 .top(v.modal_shift.y)
-                .child(v.dialog_title(cx, "Замечание из другого монтажа", Live::cancel_note_paste))
+                .child(v.dialog_title(
+                    cx,
+                    crate::tr("Замечание из другого монтажа"),
+                    Live::cancel_note_paste,
+                ))
                 .p_2()
                 .gap_1()
                 .w(px(518.))
@@ -250,7 +280,10 @@ impl Panel {
                 .border_1()
                 .border_color(dialog_style::edge(BLACK))
                 .child(label(
-                    format!("В этом монтаже  ·  кадр {}", paste.frame),
+                    crate::i18n::message(
+                        "В этом монтаже  ·  кадр {}",
+                        &[format_args!("{}", paste.frame)],
+                    ),
                     INK,
                 ))
                 .child(
@@ -266,9 +299,9 @@ impl Panel {
                 .child(
                     label(
                         if ready {
-                            "Общий ID. Статус и отмена действуют только в этом монтаже."
+                            crate::tr("Общий ID. Статус и отмена действуют только в этом монтаже.")
                         } else {
-                            "Остановите транспорт и повторите вставку."
+                            crate::tr("Остановите транспорт и повторите вставку.")
                         },
                         MUTED,
                     )
@@ -280,14 +313,14 @@ impl Panel {
                         .child(tool(
                             cx,
                             "review-cancel-paste",
-                            "Отмена",
+                            crate::tr("Отмена"),
                             true,
                             |v, _, _| v.cancel_note_paste(),
                         ))
                         .child(tool(
                             cx,
                             "review-accept-paste",
-                            "Добавить",
+                            crate::tr("Добавить"),
                             ready,
                             |v, _, _| v.accept_note_paste(),
                         )),
@@ -331,9 +364,9 @@ impl Panel {
                     .child(
                         label(
                             if n.resolved {
-                                "Готово"
+                                crate::tr("Готово")
                             } else {
-                                "Открыто"
+                                crate::tr("Открыто")
                             },
                             if n.resolved { MUTED } else { GREEN },
                         )
@@ -376,9 +409,9 @@ impl Panel {
             list = list
                 .items_center()
                 .justify_center()
-                .child(label("Замечаний пока нет", INK))
+                .child(label(crate::tr("Замечаний пока нет"), INK))
                 .child(label(
-                    "Выделите фрагмент на дорожке или добавьте текст без привязки.",
+                    crate::tr("Выделите фрагмент на дорожке или добавьте текст без привязки."),
                     MUTED,
                 ));
         }
@@ -386,9 +419,9 @@ impl Panel {
             list = list
                 .items_center()
                 .justify_center()
-                .child(label("Все замечания закрыты", INK))
+                .child(label(crate::tr("Все замечания закрыты"), INK))
                 .child(label(
-                    "Выберите «Все», чтобы вернуть замечание в работу.",
+                    crate::tr("Выберите «Все», чтобы вернуть замечание в работу."),
                     MUTED,
                 ));
         }
@@ -397,10 +430,10 @@ impl Panel {
             Some(Ok(Location::Text)) => None,
             Some(Ok(loc)) => v.jump_error(s, loc),
             Some(Err(message)) => Some(message),
-            None if count > 0 && self.open_only => {
-                Some("Стрелками выберите открытое замечание. «Все» покажет и закрытые.")
-            }
-            None if count > 0 => Some("Выберите замечание из списка"),
+            None if count > 0 && self.open_only => Some(crate::tr(
+                "Стрелками выберите открытое замечание. «Все» покажет и закрытые.",
+            )),
+            None if count > 0 => Some(crate::tr("Выберите замечание из списка")),
             None => None,
         };
         let timed = matches!(selected_location, Some(Ok(loc)) if !matches!(loc, Location::Text))
@@ -431,32 +464,32 @@ impl Panel {
         } else if let Some(message) = self.message.as_deref().or(warning) {
             message.to_owned()
         } else if !can_edit {
-            "Для правки остановите транспорт и завершите редактирование".into()
+            crate::tr("Для правки остановите транспорт и завершите редактирование").into()
         } else {
-            let mut keys = vec!["N  ·  Текст"];
+            let mut keys = vec![crate::tr("N  ·  Текст")];
             if can_take {
-                keys.push("T  ·  К дублю");
+                keys.push(crate::tr("T  ·  К дублю"));
             }
             if can_range {
-                keys.push("R  ·  К выделению");
+                keys.push(crate::tr("R  ·  К выделению"));
             }
             if can_cue {
-                keys.push("C  ·  Реплика");
+                keys.push(crate::tr("C  ·  Реплика"));
             }
             if can_frame {
-                keys.push("F  ·  Кадр");
+                keys.push(crate::tr("F  ·  Кадр"));
             }
             if timed {
-                keys.push("Enter  ·  Перейти");
+                keys.push(crate::tr("Enter  ·  Перейти"));
             }
-            keys.push("Esc  ·  Закрыть");
+            keys.push(crate::tr("Esc  ·  Закрыть"));
             keys.join("     ")
         };
         let panel = stack()
             .relative()
             .left(v.modal_shift.x)
             .top(v.modal_shift.y)
-            .child(v.dialog_title(cx, "Замечания", Live::close_notes))
+            .child(v.dialog_title(cx, crate::tr("Замечания"), Live::close_notes))
             .p_2()
             .gap_1()
             .w(px(586.))
@@ -471,14 +504,14 @@ impl Panel {
                     .child(tool(
                         cx,
                         "review-all",
-                        format!("Все · {}", rows.len()),
+                        crate::i18n::message("Все · {}", &[format_args!("{}", rows.len())]),
                         !self.open_only,
                         |v, _, _| v.filter_notes(false),
                     ))
                     .child(tool(
                         cx,
                         "review-open",
-                        format!("Открытые · {open}  (O)"),
+                        crate::i18n::message("Открытые · {open}  (O)", &[format_args!("{open}")]),
                         self.open_only,
                         |v, _, _| v.filter_notes(true),
                     ))
@@ -487,14 +520,14 @@ impl Panel {
                         b.child(tool(
                             cx,
                             "review-copy-frame",
-                            "Копировать",
+                            crate::tr("Копировать"),
                             copy,
                             |v, _, cx| v.copy_frame_note(cx),
                         ))
                         .child(tool(
                             cx,
                             "review-paste-frame",
-                            "Вставить…",
+                            crate::tr("Вставить…"),
                             can_edit,
                             |v, _, cx| v.prepare_note_paste(cx),
                         ))
@@ -512,37 +545,41 @@ impl Panel {
                     .child(tool(
                         cx,
                         "review-prev",
-                        "Назад",
+                        crate::tr("Назад"),
                         first > 0,
                         |v, _, _| v.step_review_note(-(PAGE as isize)),
                     ))
-                    .child(tool(cx, "review-next", "Далее", next, |v, _, _| {
-                        v.step_review_note(PAGE as isize)
-                    })),
+                    .child(tool(
+                        cx,
+                        "review-next",
+                        crate::tr("Далее"),
+                        next,
+                        |v, _, _| v.step_review_note(PAGE as isize),
+                    )),
             )
             .child(list)
             .child(
                 pack()
-                    .child(label("По открытым", MUTED).text_size(px(12.)))
+                    .child(label(crate::tr("По открытым"), MUTED).text_size(px(12.)))
                     .child(div().flex_1())
                     .child(tool(
                         cx,
                         "review-prev-linked",
-                        "С позицией  Ctrl+↑",
+                        crate::tr("С позицией  Ctrl+↑"),
                         open > 0,
                         |v, _, _| v.find_open_note(FindOpen::Previous),
                     ))
                     .child(tool(
                         cx,
                         "review-next-linked",
-                        "С позицией  Ctrl+↓",
+                        crate::tr("С позицией  Ctrl+↓"),
                         open > 0,
                         |v, _, _| v.find_open_note(FindOpen::Next),
                     ))
                     .child(tool(
                         cx,
                         "review-unlinked",
-                        "Без связи  B",
+                        crate::tr("Без связи  B"),
                         open > 0,
                         |v, _, _| v.find_open_note(FindOpen::Missing),
                     )),
@@ -566,7 +603,7 @@ impl Panel {
                     .child(tool(
                         cx,
                         "review-text",
-                        "Текст…",
+                        crate::tr("Текст…"),
                         can_edit,
                         |v, _, _| v.write_note(false),
                     ))
@@ -574,7 +611,7 @@ impl Panel {
                         row.child(tool(
                             cx,
                             "review-take",
-                            "К дублю…",
+                            crate::tr("К дублю…"),
                             true,
                             |v, _, _| v.write_take_note(),
                         ))
@@ -583,7 +620,7 @@ impl Panel {
                         row.child(tool(
                             cx,
                             "review-range",
-                            "К выделению…",
+                            crate::tr("К выделению…"),
                             can_range,
                             |v, _, _| v.write_note(true),
                         ))
@@ -592,7 +629,7 @@ impl Panel {
                         row.child(tool(
                             cx,
                             "review-cue",
-                            "Реплика…",
+                            crate::tr("Реплика…"),
                             can_cue,
                             |v, _, _| v.write_cue_note(),
                         ))
@@ -602,7 +639,7 @@ impl Panel {
                         row.child(tool(
                             cx,
                             "review-frame",
-                            "Кадр…",
+                            crate::tr("Кадр…"),
                             can_frame,
                             |v, _, _| v.open_still(),
                         ))
@@ -611,7 +648,7 @@ impl Panel {
                         tool(
                             cx,
                             "review-jump",
-                            "Перейти",
+                            crate::tr("Перейти"),
                             timed,
                             move |v, _, _| {
                                 if let Some(id) = &jump_id
@@ -627,9 +664,9 @@ impl Panel {
                         cx,
                         "review-status",
                         if active.is_some_and(|n| n.resolved) {
-                            "Вернуть в работу"
+                            crate::tr("Вернуть в работу")
                         } else {
-                            "Готово"
+                            crate::tr("Готово")
                         },
                         can_edit && active.is_some(),
                         move |v, _, _| {
@@ -658,7 +695,7 @@ impl Panel {
 impl Live {
     pub(super) fn open_notes(&mut self) {
         if self.state.as_ref().is_none_or(|s| s.notes.is_none()) || self.waiting || self.arming {
-            self.status = "Замечания недоступны для этой сессии".into();
+            self.status = crate::tr("Замечания недоступны для этой сессии").into();
             return;
         }
         self.reset_modal();
@@ -709,9 +746,9 @@ impl Live {
         } else {
             p.message = Some(
                 if kind == FindOpen::Missing {
-                    "Других открытых замечаний без связи нет"
+                    crate::tr("Других открытых замечаний без связи нет")
                 } else {
-                    "Других открытых замечаний с доступной позицией нет"
+                    crate::tr("Других открытых замечаний с доступной позицией нет")
                 }
                 .into(),
             );
@@ -738,8 +775,9 @@ impl Live {
     fn jump_error(&self, s: &State, loc: Location<'_>) -> Option<&'static str> {
         loc.jump_error(s.snap.session.end, |id| !self.views.tracks.hidden(id))
             .or_else(|| {
-                (!self.review_ready(s))
-                    .then_some("Для перехода остановите транспорт и завершите редактирование")
+                (!self.review_ready(s)).then_some(crate::tr(
+                    "Для перехода остановите транспорт и завершите редактирование",
+                ))
             })
     }
     fn resolve_note(&mut self, id: &str, resolved: bool) {
@@ -913,7 +951,8 @@ impl Live {
         let message = match s.copy_frame_note(&note.id) {
             Ok(packet) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(packet));
-                "Замечание скопировано. В другом монтаже нажмите Alt+J, затем Ctrl+V.".into()
+                crate::tr("Замечание скопировано. В другом монтаже нажмите Alt+J, затем Ctrl+V.")
+                    .into()
             }
             Err(e) => e.to_string(),
         };

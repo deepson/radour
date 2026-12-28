@@ -53,7 +53,7 @@ impl Live {
     }
     pub(super) fn set_transport_range(&mut self, cycle: bool, a: i64, b: i64) {
         if a >= b {
-            self.status = "Конец должен быть правее начала".into();
+            self.status = crate::tr("Конец должен быть правее начала").into();
             return;
         }
         self.change(|p| p.timing.set("ranges", true));
@@ -71,7 +71,7 @@ impl Live {
         match name {
             "once" | "set_loop" | "set_punch" => {
                 let Some((a, b)) = self.edit_extent(s) else {
-                    self.status = "Сначала выделите диапазон или регионы".into();
+                    self.status = crate::tr("Сначала выделите диапазон или регионы").into();
                     return;
                 };
                 if name == "once" {
@@ -89,7 +89,8 @@ impl Live {
                     _ => (!(a && b), !(a && b)),
                 };
                 if (start || end) && s.music.punch_range.is_none() {
-                    self.status = "Выделите диапазон и нажмите [ для задания границ врезки".into();
+                    self.status =
+                        crate::tr("Выделите диапазон и нажмите [ для задания границ врезки").into();
                     return;
                 }
                 self.send(Action::Music(
@@ -105,7 +106,8 @@ impl Live {
             }
             "loop" => {
                 if s.music.cycle.is_none() {
-                    self.status = "Выделите фрагмент и нажмите ] для задания петли".into();
+                    self.status =
+                        crate::tr("Выделите фрагмент и нажмите ] для задания петли").into();
                     return;
                 }
                 let enabled = !analysis.is_some_and(|a| a.loop_play);
@@ -142,7 +144,7 @@ impl Live {
                     &s.music.punch_range
                 };
                 let Some(l) = l else {
-                    self.status = "Границы ещё не заданы".into();
+                    self.status = crate::tr("Границы ещё не заданы").into();
                     return;
                 };
                 let tracks = self.audio_ids();

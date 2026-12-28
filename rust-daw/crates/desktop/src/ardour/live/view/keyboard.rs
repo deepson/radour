@@ -21,7 +21,7 @@ fn binding(k: &str) -> Option<usize> {
 pub(super) fn caption(name: &str) -> String {
     match name {
         PORT => TITLE.into(),
-        "Scene out" => "Сцены MIDI · Scene out".into(),
+        "Scene out" => crate::tr("Сцены MIDI · Scene out").into(),
         _ => name.into(),
     }
 }
@@ -277,11 +277,11 @@ impl Player {
     ) -> Result<(), String> {
         if id == "workspace.keyboard" {
             let config: Settings =
-                serde_json::from_value(a.clone()).map_err(|_| "Параметры клавиатуры")?;
+                serde_json::from_value(a.clone()).map_err(|_| crate::tr("Параметры клавиатуры"))?;
             if !config.valid() {
-                return Err("Параметры клавиатуры".into());
+                return Err(crate::tr("Параметры клавиатуры").into());
             }
-            let visible = a["visible"].as_bool().ok_or("Видимость")?;
+            let visible = a["visible"].as_bool().ok_or(crate::tr("Видимость"))?;
             if !visible {
                 self.release_all(false)
             }
@@ -293,10 +293,13 @@ impl Player {
                 || (s.punch.is_some() && s.midi_take.is_none())
                 || s.snap.session.transport.exporting()
             {
-                return Err("Для игры откройте клавиатуру вне записи и экспорта".into());
+                return Err(crate::tr("Для игры откройте клавиатуру вне записи и экспорта").into());
             }
-            let arg =
-                |k: &str, upper: u64| a[k].as_u64().filter(|v| *v <= upper).ok_or("Диапазон MIDI");
+            let arg = |k: &str, upper: u64| {
+                a[k].as_u64()
+                    .filter(|v| *v <= upper)
+                    .ok_or(crate::tr("Диапазон MIDI"))
+            };
             self.error = false;
             match id {
                 "workspace.key" => {
@@ -306,7 +309,7 @@ impl Player {
                         && (!(0..=127).contains(&(key as i16 + self.settings.transpose as i16))
                             || self.held.len() >= 64)
                     {
-                        return Err("Нота недоступна".into());
+                        return Err(crate::tr("Нота недоступна").into());
                     }
                     self.press(128 + key as u16, key, vel)
                 }
@@ -529,9 +532,9 @@ impl Piano {
         let mut header = ui.bar(24.);
         let p = &v.keys;
         let title = if p.paused {
-            "Клавиатура · пауза"
+            crate::tr("Клавиатура · пауза")
         } else if p.error {
-            "Ошибка MIDI"
+            crate::tr("Ошибка MIDI")
         } else {
             TITLE
         };
@@ -563,21 +566,21 @@ impl Piano {
                 }))).child(key_button(ui,"‹",false).on_mouse_down(MouseButton::Left,cx.listener(move|v,_,_,cx|{v.route=Some(prev.clone());cx.notify()})))
                 .child(label(current.name.clone(),ui.text).w(px(90.)).text_center().text_size(px(11.)).truncate())
                 .child(key_button(ui,"›",false).on_mouse_down(MouseButton::Left,cx.listener(move|v,_,_,cx|{v.route=Some(next.clone());cx.notify()})))
-                .child(key_button(ui,if link{"Подключено"}else{"Подключить"},link).on_mouse_down(MouseButton::Left,cx.listener(move|v,_,_,cx|{
+                .child(key_button(ui,if link{crate::tr("Подключено")}else{crate::tr("Подключить")},link).on_mouse_down(MouseButton::Left,cx.listener(move|v,_,_,cx|{
                     let _=v.owner.update(cx,|l,cx|{
                         l.keys.release_all(false);l.keys.send(&l.tx);
                         l.send(Action::Console(json!({"op":"console.keyboard_link","route":id,"channel":0,"enabled":!link})));cx.notify()
                     });
                 })))
-                .child(key_button(ui,"Вход",in_on).on_mouse_down(MouseButton::Left,cx.listener(move|v,_,_,cx|{
+                .child(key_button(ui,crate::tr("Вход"),in_on).on_mouse_down(MouseButton::Left,cx.listener(move|v,_,_,cx|{
                     let _=v.owner.update(cx,|l,cx|{l.send(Action::Console(json!({"op":"console.monitor","route":id2,"scope":"single","choice":choice,"routes":[]})));cx.notify()});
                 })));
         } else {
-            header = header.child(label("Нет входов MIDI", ui.sub).text_size(px(11.)))
+            header = header.child(label(crate::tr("Нет входов MIDI"), ui.sub).text_size(px(11.)))
         }
         header
             .child(
-                key_button(ui, "Журнал", v.midi_log.panel.visible).on_mouse_down(
+                key_button(ui, crate::tr("Журнал"), v.midi_log.panel.visible).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|v, _, _, cx| {
                         let _ = v.owner.update(cx, |l, cx| {
@@ -634,7 +637,7 @@ impl Piano {
                 .child(field(id))
                 .child(label(title, ui.text).text_size(px(11.)))
         };
-        row = row.child(widget(Setting::Channel, "Канал", 43.));
+        row = row.child(widget(Setting::Channel, crate::tr("Канал"), 43.));
         for (n, t) in [(128, p.bend as f32 / 16383.), (1, p.cc[1] as f32 / 127.)] {
             row = row.child(
                 div()
@@ -703,12 +706,12 @@ impl Piano {
                     .child(field(Setting::Knob(i)).text_size(px(10.))),
             );
         }
-        row.child(widget(Setting::Octave, "Октава", 49.))
-            .child(widget(Setting::Span, "Диапазон", 61.))
-            .child(widget(Setting::Velocity, "Сила нажатия", 85.))
-            .child(widget(Setting::Transpose, "Транспонир.", 78.))
+        row.child(widget(Setting::Octave, crate::tr("Октава"), 49.))
+            .child(widget(Setting::Span, crate::tr("Диапазон"), 61.))
+            .child(widget(Setting::Velocity, crate::tr("Сила нажатия"), 85.))
+            .child(widget(Setting::Transpose, crate::tr("Транспонир."), 78.))
             .child(div().flex_1())
-            .child(key_button(ui, "Паника", false).on_mouse_down(
+            .child(key_button(ui, crate::tr("Паника"), false).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|v, _, _, cx| v.edit(cx, |p| p.release_all(true))),
             ))
@@ -884,9 +887,10 @@ impl Render for Piano {
                             }) {
                                 l.record();
                             } else {
-                                l.status =
-                                    "Выберите инструмент и нажмите ○ MIDI для подготовки к записи"
-                                        .into();
+                                l.status = crate::tr(
+                                    "Выберите инструмент и нажмите ○ MIDI для подготовки к записи",
+                                )
+                                .into();
                             }
                         } else {
                             l.toggle();

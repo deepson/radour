@@ -461,7 +461,7 @@ impl Live {
     ) -> Result<(), String> {
         if self.inline_slot(route, id).is_some_and(|p| p.windows) {
             if !available() || self.waiting {
-                return Err("Окно сейчас недоступно".into());
+                return Err(crate::tr("Окно сейчас недоступно").into());
             }
             self.floating = None;
             self.dismiss_menu();
@@ -490,12 +490,12 @@ impl Live {
             {
                 let editor = &self.native_ui[i];
                 if editor.stop {
-                    return Err("Окно ещё закрывается".into());
+                    return Err(crate::tr("Окно ещё закрывается").into());
                 }
                 editor
                     .pipe
                     .send(b"raise")
-                    .map_err(|_| "Окно эффекта не отвечает")?;
+                    .map_err(|_| crate::tr("Окно эффекта не отвечает"))?;
                 let editor = self.native_ui.remove(i);
                 self.native_ui.push(editor);
                 if !route.starts_with("region:") {
@@ -506,10 +506,10 @@ impl Live {
             }
         }
         if !enable {
-            return Err("Окно этой вставки не открыто".into());
+            return Err(crate::tr("Окно этой вставки не открыто").into());
         }
         if self.inline_slot(route, id).is_some_and(|p| p.frozen) {
-            return Err("Сначала разморозьте дорожку".into());
+            return Err(crate::tr("Сначала разморозьте дорожку").into());
         }
         self.editor_capacity(route, id)?;
         let region = route.strip_prefix("region:");
@@ -521,12 +521,14 @@ impl Live {
             .and_then(|rid| Self::region_slot(self.floating.as_ref(), rid, id))
             .or_else(|| strip.and_then(|r| r.slots.iter().find(|p| p.id == id)))
             .filter(|p| supported(p))
-            .ok_or("Нет поддерживаемого модуля интерфейса")?;
+            .ok_or(crate::tr("Нет поддерживаемого модуля интерфейса"))?;
         #[cfg(target_os = "linux")]
         {
             let cascade = (0..8u8)
                 .find(|n| !self.native_ui.iter().any(|e| e.cascade == *n))
-                .ok_or("Открыто восемь окон плагинов. Закройте одно из них")?;
+                .ok_or(crate::tr(
+                    "Открыто восемь окон плагинов. Закройте одно из них",
+                ))?;
             let label = strip
                 .map(|r| r.name.as_str())
                 .or_else(|| Some(self.state.as_ref()?.shapes.get(region?)?.name.as_str()))
@@ -559,13 +561,13 @@ impl Live {
                 self.floating = None;
             }
             self.dismiss_menu();
-            self.status = format!("Открываю окно {uri}…");
+            self.status = crate::i18n::message("Открываю окно {uri}…", &[format_args!("{uri}")]);
             Ok(())
         }
         #[cfg(not(target_os = "linux"))]
         {
             let _ = slot;
-            Err("Окно плагина требует Linux и X11".into())
+            Err(crate::tr("Окно плагина требует Linux и X11").into())
         }
     }
 
@@ -613,7 +615,7 @@ impl Live {
                 Ok(Some((edit, _))) if region => self.issue_region_fx(Action::Clip(edit), 0),
                 Ok(Some((edit, finish))) => self.audition(Action::Console(edit), finish),
                 Ok(None) if editor.ready && !ready => {
-                    self.status = "Окно плагина открыто".into();
+                    self.status = crate::tr("Окно плагина открыто").into();
                     cx.notify()
                 }
                 Ok(None) => (),
@@ -632,11 +634,14 @@ impl Live {
                     }
                     if failed && region {
                         self.status =
-                            "Модуль LV2 недоступен. Используйте регуляторы области".into();
+                            crate::tr("Модуль LV2 недоступен. Используйте регуляторы области")
+                                .into();
                     } else if failed && self.open_panel(&editor.route, &editor.slot, "").is_ok() {
-                        self.status = "Свой интерфейс недоступен. Открыта панель параметров".into();
+                        self.status =
+                            crate::tr("Свой интерфейс недоступен. Открыта панель параметров")
+                                .into();
                     } else {
-                        self.status = "Окно эффекта закрыто".into();
+                        self.status = crate::tr("Окно эффекта закрыто").into();
                     }
                     cx.notify()
                 }
@@ -658,7 +663,7 @@ pub(super) fn start_helper(
     let helper = std::env::current_exe()?
         .parent()
         .and_then(|p| p.parent())
-        .ok_or_else(|| std::io::Error::other("Нет каталога GPUI"))?
+        .ok_or_else(|| std::io::Error::other(crate::tr("Нет каталога GPUI")))?
         .join("host/dawlab-lv2-editor");
     let gtk = helper.with_file_name("dawlab-gtk2-editor");
     let helper = if vst {

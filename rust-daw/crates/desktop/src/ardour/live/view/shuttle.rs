@@ -216,8 +216,10 @@ impl Live {
             .tooltip(|_, app| {
                 app.new(|_| {
                     icons::Hint(
-                        "Потяните для прослушивания. ПКМ — скорость, Shift + щелчок — назад ×1"
-                            .into(),
+                        crate::tr(
+                            "Потяните для прослушивания. ПКМ — скорость, Shift + щелчок — назад ×1",
+                        )
+                        .into(),
                     )
                 })
                 .into()
@@ -227,8 +229,10 @@ impl Live {
                 cx.listener(move |v, e: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
                     if !v.can_shuttle() || v.waiting || v.gesture.is_some() {
-                        v.status =
-                            "Перемотка доступна при обычном воспроизведении или остановке".into();
+                        v.status = crate::tr(
+                            "Перемотка доступна при обычном воспроизведении или остановке",
+                        )
+                        .into();
                     } else if e.modifiers.shift {
                         v.shuttle_to(-1.);
                     } else {

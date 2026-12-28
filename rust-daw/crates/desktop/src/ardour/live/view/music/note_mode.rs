@@ -41,15 +41,19 @@ impl Live {
         btn(
             cx,
             "piano-mode",
-            if small { "Удар." } else { "Ударные" },
+            if small {
+                crate::tr("Удар.")
+            } else {
+                crate::tr("Ударные")
+            },
             percussion,
             move |v, _, _| {
                 if !matches!(before.as_str(), "percussive" | "sustained") {
-                    v.status = "Обновите движок для переключения режима нот".into();
+                    v.status = crate::tr("Обновите движок для переключения режима нот").into();
                     return;
                 }
                 if v.roll.entry.is_some() {
-                    v.status = "Сначала завершите пошаговый ввод".into();
+                    v.status = crate::tr("Сначала завершите пошаговый ввод").into();
                     return;
                 }
                 v.send(Action::Music(
@@ -74,7 +78,7 @@ impl Live {
             || transport.exporting()
             || s.punch.is_some()
         {
-            self.status = "Остановите транспорт и снимите готовность к записи".into();
+            self.status = crate::tr("Остановите транспорт и снимите готовность к записи").into();
             return;
         }
         let channel = if drums(c) { 9 } else { self.roll.channel };
@@ -82,7 +86,7 @@ impl Live {
         if self.tx.try_send(Action::PianoKey(note)).is_ok() {
             self.roll.piano_preview = true;
         } else {
-            self.status = "Очередь MIDI занята".into();
+            self.status = crate::tr("Очередь MIDI занята").into();
         }
     }
 

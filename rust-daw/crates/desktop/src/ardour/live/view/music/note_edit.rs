@@ -222,7 +222,8 @@ impl NoteDrag {
         let Some(s) = v.state.as_deref() else { return };
         let Some(c) = v.roll.clip(s) else { return };
         if c.id != self.clip || self.rev != s.snap.version.revision || !v.roll.enabled {
-            v.status = "Сессия изменилась во время жеста · ноты оставлены без изменений".into();
+            v.status =
+                crate::tr("Сессия изменилась во время жеста · ноты оставлены без изменений").into();
             self.after.clear();
             return;
         }
@@ -348,24 +349,27 @@ impl Live {
             || (from.is_empty() && mode != "insert")
             || from.len() > 1024
         {
-            self.status = "Правка до 1024 нот · остановите транспорт и снимите блокировку".into();
+            self.status =
+                crate::tr("Правка до 1024 нот · остановите транспорт и снимите блокировку").into();
             return;
         }
         if from == to {
             return;
         }
         if to.iter().any(|n| n[0] < 0 || n[0] + n[2] > c.length) {
-            self.status = "Ноты выходят за границу MIDI-региона".into();
+            self.status = crate::tr("Ноты выходят за границу MIDI-региона").into();
             return;
         }
         if conflicts(&c.notes, from, to, mode == "copy") {
-            self.status = "Перекрытие нот одной высоты и канала · правка отменена".into();
+            self.status =
+                crate::tr("Перекрытие нот одной высоты и канала · правка отменена").into();
             return;
         }
         let mut args = json!({"op":"music.notes","clip":clip,"mode":mode,"before":from,"after":to});
         if let Some(zone) = self.roll.channels.zone {
             if mode == "voicing" {
-                self.status = "Для смены аккорда на одном канале выключите перенос MPE".into();
+                self.status =
+                    crate::tr("Для смены аккорда на одном канале выключите перенос MPE").into();
                 return;
             }
             args["op"] = json!("music.mpe");
@@ -518,7 +522,7 @@ impl Live {
         if self.note_available(j) {
             self.note_action(j)
         } else {
-            self.status = "Выберите ноты при остановленном транспорте".into()
+            self.status = crate::tr("Выберите ноты при остановленном транспорте").into()
         }
         true
     }
@@ -565,7 +569,8 @@ impl Live {
         let Some(c) = self.roll.clip(s) else { return };
         let before = self.roll.picked(c);
         if !self.note_editable(c) || before.is_empty() || before.len() > 1024 {
-            self.status = "Для линии Velocity выделите до 1024 нот и остановите транспорт".into();
+            self.status =
+                crate::tr("Для линии Velocity выделите до 1024 нот и остановите транспорт").into();
             return;
         }
         let bottom = f32::from(bottom).round() as i64;
@@ -652,7 +657,8 @@ impl Live {
             return;
         }
         if mode != Motion::Box && (!self.note_editable(c) || before.len() > 1024) {
-            self.status = "Правка до 1024 нот · остановите транспорт и снимите блокировку".into();
+            self.status =
+                crate::tr("Правка до 1024 нот · остановите транспорт и снимите блокировку").into();
             return;
         }
         let picked = before.iter().copied().collect();

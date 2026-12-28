@@ -51,8 +51,9 @@ impl Input {
     fn inspect(path: &Path, mut file: fs::File) -> DawResult<Self> {
         #[cfg(unix)]
         if flac(path) {
-            let audio = daw_lab_audio::wave::flac::FlacReader::open(&file)
-                .map_err(|_| "Нужен FLAC 16 или 24 бит с известной длиной, до 8 каналов")?;
+            let audio = daw_lab_audio::wave::flac::FlacReader::open(&file).map_err(|_| {
+                crate::tr("Нужен FLAC 16 или 24 бит с известной длиной, до 8 каналов")
+            })?;
             return Ok(Self {
                 width: audio.channels(),
                 frames: audio.frames(),
@@ -61,7 +62,7 @@ impl Input {
             });
         }
         let wave = WaveLayout::inspect(&mut file)
-            .map_err(|_| "Для обработки каналов нужен поддерживаемый PCM или FLAC")?;
+            .map_err(|_| crate::tr("Для обработки каналов нужен поддерживаемый PCM или FLAC"))?;
         Ok(Self {
             width: wave.channels(),
             frames: wave.frames(),
@@ -129,10 +130,10 @@ pub(super) fn remaining(budget: u64, spec: &Spec, count: u16) -> DawResult<u64> 
     let bytes = spec
         .file_bytes()?
         .checked_mul(u64::from(count))
-        .ok_or("Размер WAV")?;
+        .ok_or(crate::tr("Размер WAV"))?;
     budget
         .checked_sub(bytes)
-        .ok_or_else(|| "Размер временных файлов превысит 2 ГиБ".into())
+        .ok_or_else(|| crate::tr("Размер временных файлов превысит 2 ГиБ").into())
 }
 
 struct Plan {
@@ -173,7 +174,7 @@ impl Plan {
         let mut samples = vec![0.0; PAGE * usize::from(channels)];
         let mut scratch = match &self.input.reader {
             Reader::Wave(_, wave) => {
-                vec![0; wave.scratch_bytes(PAGE).ok_or("Размер блока")?]
+                vec![0; wave.scratch_bytes(PAGE).ok_or(crate::tr("Размер блока"))?]
             }
             #[cfg(unix)]
             Reader::Flac(_) => vec![],
@@ -200,11 +201,11 @@ impl Plan {
             at += n as u64;
         }
         if converter.finish(emit)? != self.spec.frames {
-            return Err("Неполное преобразование частоты".into());
+            return Err(crate::tr("Неполное преобразование частоты").into());
         }
         for writer in writers {
             if writer.finish()?.frames != self.spec.frames {
-                return Err("Неполный WAV после обработки каналов".into());
+                return Err(crate::tr("Неполный WAV после обработки каналов").into());
             }
         }
         Ok(())
@@ -222,7 +223,7 @@ pub fn prepare(
     for entry in fs::read_dir(dir)? {
         budget = budget
             .checked_sub(entry?.metadata()?.len())
-            .ok_or("Превышен лимит импорта")?;
+            .ok_or(crate::tr("Превышен лимит импорта"))?;
     }
     let mut plans = Vec::new();
     let mut output = Vec::new();
@@ -238,9 +239,15 @@ pub fn prepare(
         }
         let channel = match mode {
             Channels::Mono(c) if c == 0 || c > input.width => {
-                return Err(
-                    format!("{name} · нет канала {c}, всего каналов {}", input.width).into(),
-                );
+                return Err(crate::i18n::message(
+                    "{name} · нет канала {c}, всего каналов {}",
+                    &[
+                        format_args!("{name}"),
+                        format_args!("{c}"),
+                        format_args!("{}", input.width),
+                    ],
+                )
+                .into());
             }
             Channels::Mono(c) => Some(c - 1),
             _ => None,
@@ -251,17 +258,19 @@ pub fn prepare(
             1
         };
         if output.len() + usize::from(count) > 16 {
-            return Err("После разделения допускается до 16 файлов за один импорт".into());
+            return Err(
+                crate::tr("После разделения допускается до 16 файлов за один импорт").into(),
+            );
         }
         let time = input
             .reference()
-            .map_err(|_| "Неоднозначная или повреждённая метка BWF")?;
+            .map_err(|_| crate::tr("Неоднозначная или повреждённая метка BWF"))?;
         let spec = derived_spec(input.frames, input.rate, dst, input.width, mode, time)?;
         budget = remaining(budget, &spec, count)?;
         let stem = path
             .file_stem()
             .and_then(|s| s.to_str())
-            .ok_or("Неверное имя")?;
+            .ok_or(crate::tr("Неверное имя"))?;
         let mut leaves = Vec::new();
         for i in 1..=count {
             let leaf = match mode {
@@ -270,7 +279,11 @@ pub fn prepare(
                 Channels::Mono(n) => format!("{stem}-ch{n:02}.wav"),
             };
             if !allowed(&leaf) || output.contains(&leaf) || dir.join(&leaf).try_exists()? {
-                return Err(format!("{name} · укоротите или измените имя для конвертации").into());
+                return Err(crate::i18n::message(
+                    "{name} · укоротите или измените имя для конвертации",
+                    &[format_args!("{name}")],
+                )
+                .into());
             }
             output.push(leaf.clone());
             leaves.push(leaf);

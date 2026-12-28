@@ -1,4 +1,4 @@
-# Building and installing Radour 0.4 on Linux
+# Building and installing Radour 0.4.1 on Linux
 
 **English** · [Русский](build-linux.ru.md) <!-- languages -->
 
@@ -48,7 +48,7 @@ The script builds the Rust subtitle library, runs the [Waf build](../../tools/la
 | `local/GPUI/exports/` | New working copies of user sessions and exported files |
 | `rust-daw/target/` | Default Cargo build artifacts and the static subtitle library for Waf |
 
-**Keep working copies separate when moving or cleaning up the project.** In a GPUI 0.4 installation, `host/lib` contains copies of the Waf libraries, and `host/ardour` holds configuration, data, plugins, backends, and panner modules. Manual builds made with `tools/lab/engine/build.py` without the installer retain references to the development tree. GTK and the CLI depend on the installation prefix. When moving your work, save entire session folders with their media files and keep separate copies of any linked external media. Git ignores `local/`.
+**Keep working copies separate when moving or cleaning up the project.** In a GPUI 0.4.1 installation, `host/lib` contains copies of the Waf libraries, and `host/ardour` holds configuration, data, plugins, backends, and panner modules. Manual builds made with `tools/lab/engine/build.py` without the installer retain references to the development tree. GTK and the CLI depend on the installation prefix. When moving your work, save entire session folders with their media files and keep separate copies of any linked external media. Git ignores `local/`.
 
 After copying, run `(cd local/GPUI && sha256sum --quiet --strict -c SHA256SUMS)` to verify the contents. The manifest covers the executables, examples, host, and launcher as installed. Check sessions in `exports/`, profile changes, and the external Wine kit separately. The bundled checksums help detect damage during transfer. Verify the origin of the files before running them.
 

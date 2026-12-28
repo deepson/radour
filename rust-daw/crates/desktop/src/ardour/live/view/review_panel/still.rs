@@ -136,9 +136,9 @@ impl Still {
             .child(v.dialog_title(
                 cx,
                 if self.readonly {
-                    "Замечание к кадру"
+                    crate::tr("Замечание к кадру")
                 } else {
-                    "Область кадра"
+                    crate::tr("Область кадра")
                 },
                 Live::back_to_notes,
             ))
@@ -167,11 +167,11 @@ impl Still {
                     .when(image.is_none(), |d| {
                         d.child(label(
                             if !attached {
-                                "Замечание изменено или удалено. Вернитесь к списку."
+                                crate::tr("Замечание изменено или удалено. Вернитесь к списку.")
                             } else if self.target(s).is_some() {
-                                "Ожидание точного кадра"
+                                crate::tr("Ожидание точного кадра")
                             } else {
-                                "Позиция изменилась. Вернитесь к списку."
+                                crate::tr("Позиция изменилась. Вернитесь к списку.")
                             },
                             MUTED,
                         ))
@@ -188,7 +188,7 @@ impl Still {
             })
             .when(!self.readonly, |d| {
                 d.child(label(
-                    "Выделите прямоугольник мышью. По умолчанию выбран весь кадр.",
+                    crate::tr("Выделите прямоугольник мышью. По умолчанию выбран весь кадр."),
                     MUTED,
                 ))
             })
@@ -197,7 +197,7 @@ impl Still {
                     .child(tool(
                         cx,
                         "review-still-back",
-                        "К списку",
+                        crate::tr("К списку"),
                         true,
                         |v, _, _| v.back_to_notes(),
                     ))
@@ -206,14 +206,14 @@ impl Still {
                         row.child(tool(
                             cx,
                             "review-still-all",
-                            "Весь кадр",
+                            crate::tr("Весь кадр"),
                             self.mark.area != FULL,
                             |v, _, _| v.clear_still(),
                         ))
                         .child(tool(
                             cx,
                             "review-still-add",
-                            "Написать…",
+                            crate::tr("Написать…"),
                             enabled,
                             |v, _, _| v.describe_still(),
                         ))

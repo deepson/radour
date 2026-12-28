@@ -65,9 +65,9 @@ impl Panel {
                 let Some(db) = parse(&self.fields[i], i) else {
                     self.select(i);
                     self.error = Some(if i == 2 {
-                        "LUFS от −48 до 0"
+                        crate::tr("LUFS от −48 до 0")
                     } else {
-                        "Уровень от −112 до 0 дБ"
+                        crate::tr("Уровень от −112 до 0 дБ")
                     });
                     return None;
                 };
@@ -165,9 +165,9 @@ impl Panel {
                 cx.notify();
             }));
         for (i, title) in [
-            "Нормировать до",
-            "Ограничить RMS значением",
-            "Ограничить LUFS значением",
+            crate::tr("Нормировать до"),
+            crate::tr("Ограничить RMS значением"),
+            crate::tr("Ограничить LUFS значением"),
         ]
         .into_iter()
         .enumerate()
@@ -247,8 +247,14 @@ impl Panel {
         }
         if multi {
             for (each, name) in [
-                (true, "Нормировать каждую область по её пиковому значению"),
-                (false, "Нормировать по пиковому значению всех областей"),
+                (
+                    true,
+                    crate::tr("Нормировать каждую область по её пиковому значению"),
+                ),
+                (
+                    false,
+                    crate::tr("Нормировать по пиковому значению всех областей"),
+                ),
             ] {
                 box_ui = box_ui.child(
                     label(
@@ -289,14 +295,14 @@ impl Panel {
                 .child(btn(
                     cx,
                     "cancel-levels",
-                    "Отменить",
+                    crate::tr("Отмена"),
                     false,
                     |v, _, _| v.floating = None,
                 ))
                 .child(btn(
                     cx,
                     "apply-levels",
-                    "Нормировать",
+                    crate::tr("Нормировать"),
                     false,
                     |v, _, _| v.apply_level_targets(),
                 )),
@@ -306,7 +312,7 @@ impl Panel {
 impl Live {
     pub(in super::super) fn level_targets(&mut self) {
         let Some((tracks, ids)) = self.region_address() else {
-            self.status = "Выберите регионы для нормализации".into();
+            self.status = crate::tr("Выберите регионы для нормализации").into();
             return;
         };
         let settings = self.normal_levels;

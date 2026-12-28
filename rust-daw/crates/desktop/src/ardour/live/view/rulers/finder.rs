@@ -44,16 +44,16 @@ impl Live {
         }
         if !matches!(self.views.current.page, Page::Editor | Page::Split) || self.gesture.is_some()
         {
-            return Err("Для поиска откройте редактор и завершите жест".into());
+            return Err(crate::tr("Для поиска откройте редактор и завершите жест").into());
         }
         let rows = self.matches_for(query);
         if action == "search" && row < rows.len().max(1) {
             self.float_at(Popup::Find(row), point(px(0.), px(0.)), query.to_owned());
             return Ok(());
         }
-        let r = rows.get(row).ok_or("Нет такого совпадения")?;
+        let r = rows.get(row).ok_or(crate::tr("Нет такого совпадения"))?;
         if action != "reveal" {
-            return Err("Проверьте номер строки и действие".into());
+            return Err(crate::tr("Проверьте номер строки и действие").into());
         }
         let (id, master, name) = (r.id.clone(), r.master, r.name.clone());
         self.floating = None;
@@ -63,7 +63,7 @@ impl Live {
             self.channel_view(&id, |l| l.visible = true);
         }
         self.reveal_lane.set(Some(id));
-        self.status = format!("Показан канал «{name}»");
+        self.status = crate::i18n::message("Показан канал «{name}»", &[format_args!("{name}")]);
         Ok(())
     }
     pub(in super::super) fn finder_status(&self) -> Option<Value> {
@@ -111,13 +111,13 @@ impl Live {
             .child(
                 pack()
                     .h(px(26.))
-                    .child(label("Найти и показать дорожку или шину", INK).flex_1())
+                    .child(label(crate::tr("Найти и показать дорожку или шину"), INK).flex_1())
                     .child(tool(cx, "find-x", "×", false, |v, _, _| v.floating = None)),
             )
             .child(
                 pack()
                     .h(px(30.))
-                    .child(label("Имя", INK).w(px(48.)))
+                    .child(label(crate::tr("Имя"), INK).w(px(48.)))
                     .child(
                         field(format!("{}▏", f.text))
                             .flex_1()
@@ -131,7 +131,7 @@ impl Live {
                     .child(label(format!("  {}", rows.len()), MUTED)),
             );
         if rows.is_empty() {
-            card = card.child(label("Совпадений нет", MUTED).pl_2());
+            card = card.child(label(crate::tr("Совпадений нет"), MUTED).pl_2());
         }
         for (index, r) in rows.iter().enumerate().skip(i / PAGE * PAGE).take(PAGE) {
             let hidden = if r.master {
@@ -140,13 +140,13 @@ impl Live {
                 self.views.tracks.hidden(&r.id)
             };
             let kind = if hidden {
-                "скрыта"
+                crate::tr("скрыта")
             } else if r.master {
-                "мастер"
+                crate::tr("мастер")
             } else if r.bus {
-                "шина"
+                crate::tr("шина")
             } else {
-                "дорожка"
+                crate::tr("дорожка")
             };
             let query = f.text.clone();
             card = card.child(
@@ -183,7 +183,11 @@ impl Live {
             .occlude()
             .child(
                 card.child(
-                    label("↑ ↓  Выбор      Enter  Показать      Esc  Закрыть", MUTED).pt_1(),
+                    label(
+                        crate::tr("↑ ↓  Выбор      Enter  Показать      Esc  Закрыть"),
+                        MUTED,
+                    )
+                    .pt_1(),
                 ),
             )
     }

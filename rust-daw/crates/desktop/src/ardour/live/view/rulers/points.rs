@@ -67,7 +67,7 @@ impl Editor {
         let route = a["op"] == "console.curve_values";
         if remove {
             if !self.removable() {
-                return Err("Крайняя точка закреплена".into());
+                return Err(crate::tr("Крайняя точка закреплена").into());
             }
             a["op"] = json!(match a["op"].as_str() {
                 Some("clip.points") => "clip.remove_point",
@@ -80,21 +80,21 @@ impl Editor {
                 .parse::<i64>()
                 .ok()
                 .filter(|t| *t >= self.offset && *t <= self.offset + self.length)
-                .ok_or("Позиция вне границ")?
+                .ok_or(crate::tr("Позиция вне границ"))?
                 - self.offset;
             let (lo, hi) = self.bounds();
             let delta = at - k;
             let first = self.ticks[lo];
             let last = self.ticks[hi];
             if delta != 0 && (self.anchor(lo) || self.anchor(hi)) {
-                return Err("Крайняя точка закреплена".into());
+                return Err(crate::tr("Крайняя точка закреплена").into());
             }
             if first + delta < 0
                 || last + delta > self.length
                 || (lo > 0 && self.ticks[lo - 1] >= first + delta)
                 || self.ticks.get(hi + 1).is_some_and(|t| *t <= last + delta)
             {
-                return Err("Выход за край или соседнюю точку".into());
+                return Err(crate::tr("Выход за край или соседнюю точку").into());
             }
             let value = if self.write {
                 parse(&self.fields[0], self.gain)
@@ -104,18 +104,27 @@ impl Editor {
                             && (!self.integer || n.fract() == 0.)
                     })
                     .ok_or_else(|| {
-                        format!(
+                        crate::i18n::message(
                             "Допустимо {} … {}{}",
-                            decimal(self.limits.0, self.gain),
-                            decimal(self.limits.1, self.gain),
-                            if self.integer { " · целое" } else { "" }
+                            &[
+                                format_args!("{}", decimal(self.limits.0, self.gain)),
+                                format_args!("{}", decimal(self.limits.1, self.gain)),
+                                format_args!(
+                                    "{}",
+                                    if self.integer {
+                                        crate::tr(" · целое")
+                                    } else {
+                                        ""
+                                    }
+                                ),
+                            ],
                         )
                     })?
             } else {
                 0.
             };
             if !self.write && delta == 0 {
-                return Err("Нет изменений".into());
+                return Err(crate::tr("Нет изменений").into());
             }
             a["first"] = json!(first);
             a["last"] = json!(last);
@@ -238,7 +247,8 @@ impl Editor {
                 cx.notify();
             }));
         if !self.editing {
-            for (name, remove) in [("Изменить", false), ("Удалить", true)] {
+            for (name, remove) in [(crate::tr("Изменить"), false), (crate::tr("Удалить"), true)]
+            {
                 let enabled = !remove || self.removable();
                 box_ui = box_ui.child(
                     row()
@@ -270,11 +280,11 @@ impl Editor {
         box_ui = box_ui.child(label(self.label.clone(), GOLD).h(px(19.)).truncate());
         for (i, title) in [
             if self.gain {
-                "Уровень, дБ"
+                crate::tr("Уровень, дБ")
             } else {
-                "Значение"
+                crate::tr("Значение")
             },
-            "Отсчёт сессии",
+            crate::tr("Отсчёт сессии"),
         ]
         .iter()
         .enumerate()
@@ -321,9 +331,12 @@ impl Editor {
                     tool(
                         cx,
                         "node-group",
-                        format!(
+                        crate::i18n::message(
                             "{}  Для точек в выделении · {n}",
-                            if self.multiple { "✓" } else { " " }
+                            &[
+                                format_args!("{}", if self.multiple { "✓" } else { " " }),
+                                format_args!("{n}"),
+                            ],
                         ),
                         self.multiple,
                         move |v, _, cx| {
@@ -341,9 +354,9 @@ impl Editor {
             })
             .child(
                 label(
-                    self.error
-                        .clone()
-                        .unwrap_or_else(|| "Tab  Поле      ↑ ↓  Отсчёт      Esc  Отмена".into()),
+                    self.error.clone().unwrap_or_else(|| {
+                        crate::tr("Tab  Поле      ↑ ↓  Отсчёт      Esc  Отмена").into()
+                    }),
                     if self.error.is_some() {
                         0xff9a87
                     } else {
@@ -357,15 +370,23 @@ impl Editor {
             .child(
                 pack()
                     .child(
-                        tool(cx, "node-cancel", "Отмена", false, |v, _, _| {
-                            v.floating = None
-                        })
+                        tool(
+                            cx,
+                            "node-cancel",
+                            crate::tr("Отмена"),
+                            false,
+                            |v, _, _| v.floating = None,
+                        )
                         .flex_1(),
                     )
                     .child(
-                        tool(cx, "node-apply", "Применить", true, |v, _, _| {
-                            v.node_apply(false)
-                        })
+                        tool(
+                            cx,
+                            "node-apply",
+                            crate::tr("Применить"),
+                            true,
+                            |v, _, _| v.node_apply(false),
+                        )
                         .flex_1(),
                     ),
             )

@@ -108,7 +108,7 @@ impl Live {
             pack()
                 .gap_0()
                 .h(px((scale.width / 14.22).clamp(38., 68.)))
-                .child(title("Видеолинейка").w(px(SIDE)).flex_none())
+                .child(title(crate::tr("Видеолинейка")).w(px(SIDE)).flex_none())
                 .child(cells.child(line(at, if modern { colors.needle } else { RED })))
         });
         let cue_strip = s
@@ -189,7 +189,7 @@ impl Live {
                     .h(px(28.))
                     .child(
                         label(
-                            "   Реплики     Alt + ← / →",
+                            crate::tr("   Реплики     Alt + ← / →"),
                             if modern { colors.sub } else { 0xe4bd65 },
                         )
                         .w(px(SIDE))
@@ -218,7 +218,7 @@ impl Live {
                 .tracks
                 .iter()
                 .find(|t| t.audio && !s.music.console.iter().any(|r| r.id == t.id))
-                .map_or("Дубль", |t| &t.name);
+                .map_or(crate::tr("Дубль"), |t| &t.name);
             pack()
                 .gap_0()
                 .h(px(36.))
@@ -633,7 +633,7 @@ impl Live {
                                 label(
                                     {
                                         let prefix = if info.position_locked {
-                                            "[Б] "
+                                            crate::tr("[Б] ")
                                         } else if !info.opaque {
                                             "[+] "
                                         } else {
@@ -944,7 +944,7 @@ impl Live {
                             view.panel_tool(
                                 cx,
                                 SharedString::from(format!("lane-p-{id}")),
-                                "П",
+                                crate::tr("П"),
                                 false,
                                 move |v, _, _| {
                                     v.choose(&channel);
@@ -974,7 +974,7 @@ impl Live {
                             view.panel_tool(
                                 cx,
                                 SharedString::from(format!("lane-a-{id}")),
-                                "А",
+                                crate::tr("А"),
                                 on,
                                 move |v, _, _| {
                                     v.choose(&route);
@@ -1007,8 +1007,8 @@ impl Live {
                     if modern && height >= 72. && (t.inputs > 0 || t.outputs > 0) {
                         let mut ports = pack().mt_auto().mb_1().h(px(19.));
                         for (input, count, text, caption) in [
-                            (true, t.inputs, &t.input, "Вход"),
-                            (false, t.outputs, &t.output, "Выход"),
+                            (true, t.inputs, &t.input, crate::tr("Вход")),
+                            (false, t.outputs, &t.output, crate::tr("Выход")),
                         ] {
                             if count == 0 {
                                 continue;
@@ -1114,9 +1114,9 @@ impl Live {
                                 .when(s.midi_take.as_ref() != Some(id), |div| {
                                     div.child(label(
                                         if s.snap.session.transport.recording {
-                                            "  ● Запись"
+                                            crate::tr("  ● Запись")
                                         } else {
-                                            "  Дубль"
+                                            crate::tr("  Дубль")
                                         },
                                         INK,
                                     ))

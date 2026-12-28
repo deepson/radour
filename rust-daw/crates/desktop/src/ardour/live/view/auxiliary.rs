@@ -68,7 +68,7 @@ impl<T: Companion> Panel<T> {
                 ..Default::default()
             },
             move |w, cx| {
-                w.set_window_title(T::TITLE);
+                w.set_window_title(crate::tr(T::TITLE));
                 cx.new(|cx: &mut Context<T>| {
                     if let Some(live) = owner.upgrade() {
                         cx.observe(&live, |_, _, cx| cx.notify()).detach();
@@ -97,7 +97,7 @@ impl<T: Companion> Panel<T> {
                     }
                     Err(e) => {
                         panel.visible = false;
-                        v.status = format!("{} · {e}", T::TITLE);
+                        v.status = format!("{} · {e}", crate::tr(T::TITLE));
                     }
                 }
                 cx.notify();

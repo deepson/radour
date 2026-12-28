@@ -18,7 +18,7 @@ impl<'de> serde::Deserialize<'de> for Entry {
             type Value = Entry;
 
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("объект журнала записи")
+                f.write_str(crate::tr("объект журнала записи"))
             }
 
             fn visit_map<A: serde::de::MapAccess<'de>>(
@@ -28,7 +28,9 @@ impl<'de> serde::Deserialize<'de> for Entry {
                 let mut fields = serde_json::Map::new();
                 while let Some(key) = map.next_key::<String>()? {
                     if fields.contains_key(&key) {
-                        return Err(serde::de::Error::custom("Повтор поля в журнале записи"));
+                        return Err(serde::de::Error::custom(crate::tr(
+                            "Повтор поля в журнале записи",
+                        )));
                     }
                     let value = if key == "captures" {
                         let lanes = map.next_value::<Vec<Entry>>()?;
@@ -60,7 +62,7 @@ impl Stamp {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
         if !info.is_file() {
-            return Err("Ожидался обычный файл записи".into());
+            return Err(crate::tr("Ожидался обычный файл записи").into());
         }
         Ok(Self {
             len: info.len(),
@@ -86,12 +88,12 @@ impl Sources {
         for (used, previous) in &self.0 {
             #[cfg(unix)]
             if stamp.identity == previous.identity {
-                return Err("Повтор файла канала в журнале записи".into());
+                return Err(crate::tr("Повтор файла канала в журнале записи").into());
             }
             #[cfg(not(unix))]
             let _ = previous;
             if used == path {
-                return Err("Повтор пути канала в журнале записи".into());
+                return Err(crate::tr("Повтор пути канала в журнале записи").into());
             }
         }
         self.0.push((path.to_owned(), stamp));
@@ -101,9 +103,9 @@ impl Sources {
     pub fn verify(&self) -> DawResult<()> {
         for (path, stamp) in &self.0 {
             if path.canonicalize()? != *path || Stamp::at(path)? != *stamp {
-                return Err(format!(
+                return Err(crate::i18n::message(
                     "Исходник изменился во время восстановления: {}",
-                    path.display()
+                    &[format_args!("{}", path.display())],
                 )
                 .into());
             }
@@ -137,7 +139,7 @@ fn read_log(file: &fs::File) -> DawResult<Vec<u8>> {
     let mut bytes = Vec::new();
     file.take(LOG_LIMIT + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > LOG_LIMIT {
-        return Err("Журнал больше 32 КиБ".into());
+        return Err(crate::tr("Журнал больше 32 КиБ").into());
     }
     Ok(bytes)
 }
@@ -146,7 +148,7 @@ impl Journal {
     pub fn open(path: &Path, mode: Mode) -> DawResult<(Self, Value)> {
         let stamp = Stamp::at(path)?;
         if stamp.len > LOG_LIMIT {
-            return Err("Журнал больше 32 КиБ".into());
+            return Err(crate::tr("Журнал больше 32 КиБ").into());
         }
         let file = fs::File::open(path)?;
         #[cfg(not(unix))]
@@ -158,12 +160,15 @@ impl Journal {
                 Mode::Manual => file.try_lock_shared(),
             };
             lock.map_err(|e| {
-                format!("Журнал проверяется другим процессом или недоступен для блокировки ({e})")
+                crate::i18n::message(
+                    "Журнал проверяется другим процессом или недоступен для блокировки ({e})",
+                    &[format_args!("{e}")],
+                )
             })?;
         }
         let file = JournalFile(file);
         if Stamp::new(file.0.metadata()?)? != stamp {
-            return Err("Журнал записи изменился при открытии".into());
+            return Err(crate::tr("Журнал записи изменился при открытии").into());
         }
         let bytes = read_log(&file.0)?;
         let Entry(info) = serde_json::from_slice(&bytes)?;
@@ -181,9 +186,10 @@ impl Journal {
         if Stamp::at(&self.path)? != self.stamp
             || read_log(&fs::File::open(&self.path)?)? != self.bytes
         {
-            return Err(
-                "За время восстановления журнал изменился. Проверьте незавершённую запись".into(),
-            );
+            return Err(crate::tr(
+                "За время восстановления журнал изменился. Проверьте незавершённую запись",
+            )
+            .into());
         }
         Ok(())
     }
@@ -209,7 +215,7 @@ impl Journal {
         {
             // The folder was privately created by us and starts empty.
             if dest.try_exists()? {
-                return Err("Место для журнала уже занято".into());
+                return Err(crate::tr("Место для журнала уже занято").into());
             }
             fs::rename(&self.path, &dest)?;
         }
@@ -222,14 +228,15 @@ impl Journal {
             #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
             if renameat_with(CWD, &dest, CWD, &self.path, RenameFlags::NOREPLACE).is_ok() {
                 folder.disable_cleanup(false);
-                return Err(format!(
-                    "Не удалось подтвердить восстановление ({e}). Журнал возвращён"
+                return Err(crate::i18n::message(
+                    "Не удалось подтвердить восстановление ({e}). Журнал возвращён",
+                    &[format_args!("{e}")],
                 )
                 .into());
             }
-            return Err(format!(
+            return Err(crate::i18n::message(
                 "Не подтверждён перенос журнала в {} ({e}). Проверьте оба пути",
-                dest.display()
+                &[format_args!("{}", dest.display()), format_args!("{e}")],
             )
             .into());
         }
@@ -240,15 +247,16 @@ impl Journal {
         let stamp = Stamp::at(dest)?;
         #[cfg(unix)]
         if stamp.identity != self.stamp.identity {
-            return Err("Файл журнала заменён".into());
+            return Err(crate::tr("Файл журнала заменён").into());
         }
         if stamp.len != self.stamp.len || read_log(&fs::File::open(dest)?)? != self.bytes {
-            return Err("Изменились данные журнала".into());
+            return Err(crate::tr("Изменились данные журнала").into());
         }
         #[cfg(unix)]
         {
-            fs::File::open(dest.parent().ok_or("Нет папки восстановления")?)?.sync_all()?;
-            fs::File::open(self.path.parent().ok_or("Нет папки сессии")?)?.sync_all()?;
+            fs::File::open(dest.parent().ok_or(crate::tr("Нет папки восстановления"))?)?
+                .sync_all()?;
+            fs::File::open(self.path.parent().ok_or(crate::tr("Нет папки сессии"))?)?.sync_all()?;
         }
         Ok(())
     }

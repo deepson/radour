@@ -29,7 +29,7 @@ fn read(path: &Path) -> DawResult<Library> {
         Err(e) => return Err(e.into()),
     };
     if !meta.is_file() || meta.len() > LIMIT as u64 {
-        return Err("Недоступная библиотека пресетов".into());
+        return Err(crate::tr("Недоступная библиотека пресетов").into());
     }
     let decoded: BTreeMap<String, Entries> = serde_json::from_slice(&fs::read(path)?)?;
     if decoded.len() > 512
@@ -46,7 +46,7 @@ fn read(path: &Path) -> DawResult<Library> {
                 })
         })
     {
-        return Err("Повреждена библиотека пресетов".into());
+        return Err(crate::tr("Повреждена библиотека пресетов").into());
     }
     Ok(decoded.into_iter().map(|(k, v)| (k, Arc::new(v))).collect())
 }
@@ -61,7 +61,8 @@ impl LibraryLock {
             .truncate(false)
             .write(true)
             .open(path.with_extension("lock"))?;
-        file.try_lock().map_err(|_| "Библиотека пресетов занята")?;
+        file.try_lock()
+            .map_err(|_| crate::tr("Библиотека пресетов занята"))?;
         Ok(Self(file))
     }
 }
@@ -72,16 +73,16 @@ impl Drop for LibraryLock {
 }
 
 fn commit(path: &Path, expected: &Library, next: &Library) -> DawResult<()> {
-    let parent = path.parent().ok_or("Нет каталога пресетов")?;
+    let parent = path.parent().ok_or(crate::tr("Нет каталога пресетов"))?;
     fs::create_dir_all(parent)?;
     let _guard = LibraryLock::acquire(path)?;
     if read(path)? != *expected {
-        return Err("Пресеты изменились в другом окне. Откройте сессию заново".into());
+        return Err(crate::tr("Пресеты изменились в другом окне. Откройте сессию заново").into());
     }
     let flat: BTreeMap<_, _> = next.iter().map(|(k, v)| (k, v.as_ref())).collect();
     let data = serde_json::to_vec(&flat)?;
     if data.len() > LIMIT || next.len() > 512 {
-        return Err("Слишком много пресетов".into());
+        return Err(crate::tr("Слишком много пресетов").into());
     }
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
     temp.write_all(&data)?;
@@ -229,9 +230,9 @@ impl Bank {
                 .users
                 .get(&fx.uri)
                 .and_then(|u| u.get(name))
-                .ok_or("Нет такого пресета")?;
+                .ok_or(crate::tr("Нет такого пресета"))?;
             if values.len() != fx.controls.len() {
-                return Err("Изменился набор портов плагина".into());
+                return Err(crate::tr("Изменился набор портов плагина").into());
             }
             values.clone()
         };
@@ -242,15 +243,19 @@ impl Bank {
                 .controls
                 .iter()
                 .find(|p| p.index == i)
-                .ok_or("Порт отсутствует")?;
+                .ok_or(crate::tr("Порт отсутствует"))?;
             if !x.is_finite() || x < p.min || x > p.max {
-                return Err("Значение вне диапазона".into());
+                return Err(crate::tr("Значение вне диапазона").into());
             }
             if p.value as f32 == x as f32 {
                 continue;
             }
             if !p.writable {
-                return Err(format!("Параметр защищён · {}", p.label).into());
+                return Err(crate::i18n::message(
+                    "Параметр защищён · {}",
+                    &[format_args!("{}", p.label)],
+                )
+                .into());
             }
             indices.push(i);
             values.push(x);
@@ -260,10 +265,9 @@ impl Bank {
         )
     }
     fn modify(&mut self, fx: &Slot, op: &str, name: &str, new_name: &str) -> DawResult<()> {
-        let path = self
-            .path
-            .as_ref()
-            .ok_or("Библиотека недоступна. Файл сохранён без изменений")?;
+        let path = self.path.as_ref().ok_or(crate::tr(
+            "Библиотека недоступна. Файл сохранён без изменений",
+        ))?;
         let key = &fx.uri;
         let old = self.users.get(key).cloned().unwrap_or_default();
         let mut rows = old.as_ref().clone();
@@ -279,10 +283,10 @@ impl Bank {
                     .iter()
                     .any(|e| e.name.to_lowercase() == insert.to_lowercase()))
         {
-            return Err("Пустое, недопустимое или занятое имя".into());
+            return Err(crate::tr("Пустое, недопустимое или занятое имя").into());
         }
         if !matches!(op, "undo" | "redo" | "save") && !rows.contains_key(name) {
-            return Err("Выберите пользовательский пресет".into());
+            return Err(crate::tr("Выберите пользовательский пресет").into());
         }
         let next = match op {
             "save" | "update" => {
@@ -295,16 +299,16 @@ impl Bank {
                     || data.len() > 512
                     || data.iter().any(|(&i, v)| i >= 512 || !v.is_finite())
                 {
-                    return Err("Нет сохраняемых управляющих портов".into());
+                    return Err(crate::tr("Нет сохраняемых управляющих портов").into());
                 }
                 rows.insert(name.to_owned(), data);
                 if rows.len() > 128 {
-                    return Err("Для плагина уже сохранено 128 пресетов".into());
+                    return Err(crate::tr("Для плагина уже сохранено 128 пресетов").into());
                 }
                 Arc::new(rows)
             }
             "rename" => {
-                let data = rows.remove(name).ok_or("Нет пресета")?;
+                let data = rows.remove(name).ok_or(crate::tr("Нет пресета"))?;
                 rows.insert(new_name.to_owned(), data);
                 Arc::new(rows)
             }
@@ -320,8 +324,8 @@ impl Bank {
             .get(key)
             .and_then(|h| h.last())
             .cloned()
-            .ok_or("Нет действия в истории пресетов")?,
-            _ => return Err("Нет такой операции".into()),
+            .ok_or(crate::tr("Нет действия в истории пресетов"))?,
+            _ => return Err(crate::tr("Нет такой операции").into()),
         };
         if old == next {
             return Ok(());
@@ -369,7 +373,7 @@ impl Desk {
                         && !fx.controls.is_empty()
                 })
             })
-            .ok_or("Не найдена вставка эффекта")?;
+            .ok_or(crate::tr("Не найдена вставка эффекта"))?;
         Ok(fx)
     }
     pub(super) fn preset_list(&self, a: &Value) -> DawResult<Value> {
@@ -378,7 +382,7 @@ impl Desk {
     pub(super) fn preset_command(&mut self, a: &Value) -> DawResult<String> {
         let t = &self.state.snap.session.transport;
         if t.adjusting || t.exporting() || t.recording {
-            return Err("Сначала завершите текущую операцию".into());
+            return Err(crate::tr("Сначала завершите текущую операцию").into());
         }
         let op = a["action"].as_str().ok_or("action")?;
         let name = a["name"].as_str().ok_or("name")?;
@@ -392,11 +396,14 @@ impl Desk {
             if edit["indices"].as_array().is_some_and(|a| !a.is_empty()) {
                 self.execute(Action::Console(edit))?;
             }
-            Ok(format!("Применён пресет · {name}"))
+            Ok(crate::i18n::message(
+                "Применён пресет · {name}",
+                &[format_args!("{name}")],
+            ))
         } else {
             let fx = fx.clone();
             Arc::make_mut(&mut self.state.presets).modify(&fx, op, name, target)?;
-            Ok("Библиотека пресетов обновлена".into())
+            Ok(crate::tr("Библиотека пресетов обновлена").into())
         }
     }
 }

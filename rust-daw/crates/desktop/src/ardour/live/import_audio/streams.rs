@@ -95,7 +95,7 @@ mod linux {
             .into();
             let stamp = file.metadata()?;
             if !stamp.is_file() || !(12..=16 << 30).contains(&stamp.len()) {
-                return Err("Нужен обычный медиафайл до 16 ГиБ".into());
+                return Err(crate::tr("Нужен обычный медиафайл до 16 ГиБ").into());
             }
             Ok(Self { file, stamp })
         }
@@ -134,14 +134,15 @@ mod linux {
     impl Pick {
         pub fn probe(path: &Path) -> DawResult<Self> {
             if !container(path) {
-                return Err("Выберите MKV, MP4, MOV, MKA или WebM".into());
+                return Err(crate::tr("Выберите MKV, MP4, MOV, MKA или WebM").into());
             }
             let source = Source::open(path)?;
-            let info =
-                streams::probe(path).map_err(|e| format!("Не удалось прочитать дорожки · {e}"))?;
+            let info = streams::probe(path).map_err(|e| {
+                crate::i18n::message("Не удалось прочитать дорожки · {e}", &[format_args!("{e}")])
+            })?;
             source.check(path)?;
             if info.streams.is_empty() {
-                return Err("Нет звуковых дорожек".into());
+                return Err(crate::tr("Нет звуковых дорожек").into());
             }
             let position = info.streams.iter().position(|t| t.is_default).unwrap_or(0);
             let tracks = info.streams.into_iter().map(Track::from).collect();
@@ -158,7 +159,7 @@ mod linux {
         pub fn stage(&self, path: &Path, dir: &Path) -> DawResult<String> {
             let track = self.selected();
             if path != self.path() || !track.supported {
-                return Err("Выберите доступную звуковую дорожку заново".into());
+                return Err(crate::tr("Выберите доступную звуковую дорожку заново").into());
             }
             self.media.source.check(path)?;
             let name = path
@@ -168,8 +169,12 @@ mod linux {
                 .filter(|s| super::super::allowed(s))
                 .unwrap_or_else(|| format!("audio-a{}.wav", track.index));
             // extract probes again and rejects a missing absolute index.
-            let report = streams::extract(path, track.index, &dir.join(&name))
-                .map_err(|e| format!("Не удалось извлечь дорожку #{} · {e}", track.index))?;
+            let report = streams::extract(path, track.index, &dir.join(&name)).map_err(|e| {
+                crate::i18n::message(
+                    "Не удалось извлечь дорожку #{} · {e}",
+                    &[format_args!("{}", track.index), format_args!("{e}")],
+                )
+            })?;
             self.media.source.check(path)?;
             if Track::from(report.stream) != *track {
                 return Err(CHANGED.into());
@@ -182,10 +187,10 @@ mod linux {
 #[cfg(not(target_os = "linux"))]
 impl Pick {
     pub fn probe(_: &Path) -> DawResult<Self> {
-        Err("Выбор звуковой дорожки доступен в Linux".into())
+        Err(crate::tr("Выбор звуковой дорожки доступен в Linux").into())
     }
     pub fn stage(&self, _: &Path, _: &Path) -> DawResult<String> {
-        Err("Выбор звуковой дорожки доступен в Linux".into())
+        Err(crate::tr("Выбор звуковой дорожки доступен в Linux").into())
     }
 }
 

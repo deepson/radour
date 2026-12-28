@@ -60,7 +60,7 @@ impl MidiPreview {
         {
             Ok(())
         } else {
-            Err("Файл MIDI изменился. Выберите его заново".into())
+            Err(crate::tr("Файл MIDI изменился. Выберите его заново").into())
         }
     }
 }
@@ -69,11 +69,11 @@ pub(super) fn midi_info(path: &Path) -> DawResult<MidiPreview> {
     use std::io::Read;
     let metadata = path.symlink_metadata()?;
     if !metadata.is_file() || !(1..=64 * 1024 * 1024).contains(&metadata.len()) {
-        return Err("Нужен непустой обычный файл MIDI до 64 МиБ".into());
+        return Err(crate::tr("Нужен непустой обычный файл MIDI до 64 МиБ").into());
     }
     let mut input = staging::open(path)?;
     if !staging::same_file(&metadata, &input.metadata()?) {
-        return Err("Файл MIDI изменился".into());
+        return Err(crate::tr("Файл MIDI изменился").into());
     }
     let mut bytes = Vec::with_capacity(metadata.len() as usize + 1);
     input
@@ -83,18 +83,18 @@ pub(super) fn midi_info(path: &Path) -> DawResult<MidiPreview> {
     if bytes.len() as u64 != metadata.len()
         || !staging::same_file(&metadata, &path.symlink_metadata()?)
     {
-        return Err("Файл MIDI изменился".into());
+        return Err(crate::tr("Файл MIDI изменился").into());
     }
     let info = daw_lab_core::midi::inspect_smf(&bytes)
-        .map_err(|_| "Нужен исправный MIDI-файл типа 0 или 1 с метрическим временем")?;
+        .map_err(|_| crate::tr("Нужен исправный MIDI-файл типа 0 или 1 с метрическим временем"))?;
     if info.tracks > 64
         || info.ticks > u64::from(info.ppqn) * 100_000
         || info.ticks > i32::MAX as u64
     {
-        return Err("Слишком длинный MIDI-файл или больше 64 дорожек".into());
+        return Err(crate::tr("Слишком длинный MIDI-файл или больше 64 дорожек").into());
     }
     if info.parts == 0 {
-        return Err("В файле нет канальных событий MIDI".into());
+        return Err(crate::tr("В файле нет канальных событий MIDI").into());
     }
     Ok(MidiPreview {
         path: path.into(),
@@ -155,10 +155,10 @@ pub(super) fn stage_soundfont(project: &Path, src: &Path) -> DawResult<String> {
                 && !n.chars().any(|c| c.is_control() || c == ':' || c == '\\')
                 && n.to_ascii_lowercase().ends_with(".sf2")
         })
-        .ok_or("Нужен файл SoundFont с расширением .sf2")?;
+        .ok_or(crate::tr("Нужен файл SoundFont с расширением .sf2"))?;
     let meta = src.symlink_metadata()?;
     if !meta.is_file() || !(128..=512 * 1024 * 1024).contains(&meta.len()) {
-        return Err("Нужен обычный файл SF2 до 512 МиБ".into());
+        return Err(crate::tr("Нужен обычный файл SF2 до 512 МиБ").into());
     }
     let mut input = fs::File::open(src)?;
     let mut header = [0; 12];
@@ -167,26 +167,26 @@ pub(super) fn stage_soundfont(project: &Path, src: &Path) -> DawResult<String> {
         || &header[8..] != b"sfbk"
         || u64::from(u32::from_le_bytes(header[4..8].try_into().unwrap())) + 8 != meta.len()
     {
-        return Err("Проверьте заголовок SF2".into());
+        return Err(crate::tr("Проверьте заголовок SF2").into());
     }
     let dir = project.with_file_name("Import");
     if !dir.try_exists()? {
         fs::create_dir(&dir)?;
     }
     if !dir.symlink_metadata()?.is_dir() {
-        return Err("Папка Import недоступна".into());
+        return Err(crate::tr("Папка Import недоступна").into());
     }
     let dest = dir.join(name);
     if src != dest {
         let mut staged = tempfile::NamedTempFile::new_in(&dir)?;
         let mut stream = header.as_slice().chain(input).take(meta.len() + 1);
         if std::io::copy(&mut stream, &mut staged)? != meta.len() {
-            return Err("Размер банка изменился".into());
+            return Err(crate::tr("Размер банка изменился").into());
         }
         staged.as_file().sync_all()?;
         staged
             .persist_noclobber(dest)
-            .map_err(|_| "В Import уже есть такой банк или папка недоступна")?;
+            .map_err(|_| crate::tr("В Import уже есть такой банк или папка недоступна"))?;
     }
     Ok(name.into())
 }
@@ -199,7 +199,7 @@ pub(super) fn inbox_matching(file: &Path, allowed: fn(&str) -> bool) -> DawResul
     match dir.symlink_metadata() {
         Ok(meta) if meta.is_dir() => (),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
-        _ => return Err("Папка Import недоступна".into()),
+        _ => return Err(crate::tr("Папка Import недоступна").into()),
     }
     let mut list = Vec::new();
     for child in fs::read_dir(dir)? {
@@ -207,7 +207,7 @@ pub(super) fn inbox_matching(file: &Path, allowed: fn(&str) -> bool) -> DawResul
         if child.file_type()?.is_file() && child.file_name().to_str().is_some_and(allowed) {
             list.push(child.path());
             if list.len() > 4096 {
-                return Err("Более 4096 файлов в папке Import".into());
+                return Err(crate::tr("Более 4096 файлов в папке Import").into());
             }
         }
     }
@@ -228,7 +228,7 @@ impl Desk {
             files.push(
                 list.iter()
                     .find(|p| p.file_name().and_then(|s| s.to_str()) == Some(item))
-                    .ok_or("Файл отсутствует в Import")?
+                    .ok_or(crate::tr("Файл отсутствует в Import"))?
                     .clone(),
             );
         }
@@ -243,7 +243,7 @@ impl Desk {
                 Some("high") => Some(Quality::High),
                 Some("native") if stamped => None,
                 None if !stamped => None,
-                _ => return Err("Неизвестный режим конвертации".into()),
+                _ => return Err(crate::tr("Неизвестный режим конвертации").into()),
             },
             midi_views: Vec::new(),
             midi: midi.then(|| MidiOptions {
@@ -262,7 +262,7 @@ impl Desk {
     pub(super) fn import_audio(&mut self, batch: Batch) -> DawResult<String> {
         let n = batch.files.len();
         if !(1..=16).contains(&n) {
-            return Err("Выберите от 1 до 16 файлов".into());
+            return Err(crate::tr("Выберите от 1 до 16 файлов").into());
         }
         let session = &self.state.snap.session;
         if !(session.transport.stopped || session.transport.rolling)
@@ -270,17 +270,17 @@ impl Desk {
             || session.transport.exporting()
             || session.transport.record_enabled
         {
-            return Err("Завершите запись, экспорт или правку перед импортом".into());
+            return Err(crate::tr("Завершите запись, экспорт или правку перед импортом").into());
         }
         if session.transport.rolling && batch.files.iter().any(|path| midi_path(path)) {
-            return Err("Для импорта MIDI остановите транспорт".into());
+            return Err(crate::tr("Для импорта MIDI остановите транспорт").into());
         }
         let root = self
             .state
             .model
             .file
             .parent()
-            .ok_or("Нет папки сессии")?
+            .ok_or(crate::tr("Нет папки сессии"))?
             .to_owned();
         let (rate, start, end) = (session.rate, session.start, session.end);
         let result = with_stage(&root, |dir| {
@@ -292,14 +292,17 @@ impl Desk {
             && let Some(io) = error.downcast_ref::<std::io::Error>()
         {
             if io.kind() == std::io::ErrorKind::StorageFull {
-                return Err("Не хватает места на диске для импорта".into());
+                return Err(crate::tr("Не хватает места на диске для импорта").into());
             }
             #[cfg(unix)]
             if io.raw_os_error().is_some_and(|code| {
                 use rustix::io::Errno;
                 code == Errno::MFILE.raw_os_error() || code == Errno::NFILE.raw_os_error()
             }) {
-                return Err("Слишком много открытых файлов. Уменьшите набор для импорта".into());
+                return Err(crate::tr(
+                    "Слишком много открытых файлов. Уменьшите набор для импорта",
+                )
+                .into());
             }
         }
         result
@@ -315,31 +318,41 @@ impl Batch {
             if batch.midi.is_some()
                 || batch.stream.is_none() && !batch.files.iter().all(|p| channels::supported(p))
             {
-                return Err("Для выбора каналов нужен PCM, FLAC или выбранный звук видео".into());
+                return Err(crate::tr(
+                    "Для выбора каналов нужен PCM, FLAC или выбранный звук видео",
+                )
+                .into());
             }
             if batch.channels == Channels::Split
                 && !matches!(batch.track.as_str(), "new" | "sources")
             {
-                return Err("Для разделения каналов выберите новые дорожки или источники".into());
+                return Err(crate::tr(
+                    "Для разделения каналов выберите новые дорожки или источники",
+                )
+                .into());
             }
         } else if batch.quality.is_some() && !batch.files.iter().all(|p| pcm_path(p)) {
-            return Err(
-                "Для этого формата выберите режим Ardour. Пересчёт в Rust доступен для PCM".into(),
-            );
+            return Err(crate::tr(
+                "Для этого формата выберите режим Ardour. Пересчёт в Rust доступен для PCM",
+            )
+            .into());
         }
         if batch.relative && (!batch.stamped || batch.preview.is_none()) {
-            return Err("Для размещения от точки проверьте метки BWF заново".into());
+            return Err(crate::tr("Для размещения от точки проверьте метки BWF заново").into());
         }
         let anchor = batch.relative.then_some(batch.at);
         let mut expected = None;
         let mut files = if let Some(stream) = &batch.stream {
             if n != 1 || batch.midi.is_some() || batch.quality.is_some() || batch.stamped {
-                return Err("Выберите один контейнер и одну звуковую дорожку".into());
+                return Err(crate::tr("Выберите один контейнер и одну звуковую дорожку").into());
             }
             vec![stream.stage(&batch.files[0], dir)?]
         } else if batch.channels != Channels::Native || batch.preview.is_some() {
             // Release pinned source descriptors before opening the derived WAVs.
-            let preview = batch.preview.take().ok_or("Проверьте каналы заново")?;
+            let preview = batch
+                .preview
+                .take()
+                .ok_or(crate::tr("Проверьте каналы заново"))?;
             if batch.stamped {
                 expected = Some(preview.expected_origins(batch.channels, anchor, batch.quality)?);
             }
@@ -356,14 +369,17 @@ impl Batch {
         };
         let placement = if batch.stamped {
             if batch.track == "sources" || batch.midi.is_some() {
-                return Err("Для меток BWF выберите аудиодорожку или новые дорожки".into());
+                return Err(
+                    crate::tr("Для меток BWF выберите аудиодорожку или новые дорожки").into(),
+                );
             }
             // Resolve every original clock before either splitting or SRC.
             let stamps = placement::read(dir, &files)?;
             if batch.channels == Channels::Native && stamps.iter().any(|s| s.width > 2) {
-                return Err(
-                    "Для BWF с тремя и более каналами разделите звук или выберите канал".into(),
-                );
+                return Err(crate::tr(
+                    "Для BWF с тремя и более каналами разделите звук или выберите канал",
+                )
+                .into());
             }
             let positions = placement::positions(
                 &stamps,
@@ -375,7 +391,7 @@ impl Batch {
                 batch.quality,
             )?;
             if expected.is_some_and(|shown| shown != positions) {
-                return Err("Метки BWF изменились. Проверьте позиции заново".into());
+                return Err(crate::tr("Метки BWF изменились. Проверьте позиции заново").into());
             }
             Some((stamps, positions))
         } else {
@@ -394,7 +410,7 @@ impl Batch {
         let midi = files.iter().any(|name| midi_path(Path::new(name)));
         let options = batch.midi.unwrap_or_default();
         if (midi || batch.midi.is_some()) && !files.iter().all(|name| midi_path(Path::new(name))) {
-            return Err("Выберите отдельно MIDI или аудио".into());
+            return Err(crate::tr("Выберите отдельно MIDI или аудио").into());
         }
         if midi {
             let mut parts = 0;
@@ -411,7 +427,10 @@ impl Batch {
                 sources += info.tracks * if options.split { 16 } else { 1 };
             }
             if parts > 32 || events >= 50000 || sources > 512 {
-                return Err("Импорт MIDI · до 32 партий и менее 50 000 канальных событий".into());
+                return Err(crate::tr(
+                    "Импорт MIDI · до 32 партий и менее 50 000 канальных событий",
+                )
+                .into());
             }
         }
         let mut command = json!({"op":"clip.import_batch","directory":dir.file_name().and_then(|f|f.to_str()),"files":files,"track":batch.track,"at":batch.at,"midi":midi,"synth":!options.bare,"split":options.split});
@@ -421,20 +440,35 @@ impl Batch {
             command["positions"] = json!(positions);
         }
         let mut extra = if let Some(stream) = batch.stream {
-            format!("   ·   Звук #{}", stream.selected().index)
+            crate::i18n::message(
+                "   ·   Звук #{}",
+                &[format_args!("{}", stream.selected().index)],
+            )
         } else if converted > 0 {
-            format!("   ·   Изменена частота · {converted}")
+            crate::i18n::message(
+                "   ·   Изменена частота · {converted}",
+                &[format_args!("{converted}")],
+            )
         } else {
             String::new()
         };
         match batch.channels {
-            Channels::Split => extra.push_str(&format!("   ·   Монофайлов · {}", files.len())),
-            Channels::Mono(c) => extra.push_str(&format!("   ·   Только канал {c}")),
+            Channels::Split => extra.push_str(&crate::i18n::message(
+                "   ·   Монофайлов · {}",
+                &[format_args!("{}", files.len())],
+            )),
+            Channels::Mono(c) => extra.push_str(&crate::i18n::message(
+                "   ·   Только канал {c}",
+                &[format_args!("{c}")],
+            )),
             Channels::Native => (),
         }
         Ok((
             command,
-            format!("Импортировано файлов · {n}{extra}   ·   Ctrl+Z отменяет всю вставку"),
+            crate::i18n::message(
+                "Импортировано файлов · {n}{extra}   ·   Ctrl+Z отменяет всю вставку",
+                &[format_args!("{n}"), format_args!("{extra}")],
+            ),
         ))
     }
 }
@@ -465,9 +499,9 @@ fn with_stage(root: &Path, work: impl FnOnce(&Path) -> DawResult<String>) -> Daw
         Err(error) => {
             // A successful engine edit is still committed. Don't encourage
             // retrying the import and duplicating clips after a cleanup error.
-            let warning = format!(
+            let warning = crate::i18n::message(
                 "Не удалось удалить временную папку {name} · {}",
-                error.kind()
+                &[format_args!("{name}"), format_args!("{}", error.kind())],
             );
             match result {
                 Ok(message) => Ok(format!("{message} · {warning}")),
@@ -502,13 +536,13 @@ fn run_decoder(cmd: &mut std::process::Command) -> DawResult<()> {
     let mut child = cmd
         .stderr(std::process::Stdio::piped())
         .spawn()
-        .map_err(|_| "Для декодирования этого формата нужен FFmpeg")?;
+        .map_err(|_| crate::tr("Для декодирования этого формата нужен FFmpeg"))?;
     let mut diagnostics = child.stderr.take().expect("piped decoder stderr");
     let bytes = std::io::copy(&mut diagnostics, &mut std::io::sink());
     drop(diagnostics);
     let status = child.wait()?;
     if !status.success() || !matches!(bytes, Ok(0)) {
-        return Err("FFmpeg не смог прочитать аудиодорожку".into());
+        return Err(crate::tr("FFmpeg не смог прочитать аудиодорожку").into());
     }
     Ok(())
 }
@@ -530,11 +564,11 @@ fn stage_inputs(
         // unsupported containers in the private import directory.
         if let Some((wave, format)) = &entry.decode {
             if dir.join(wave).try_exists()? {
-                return Err("Переименуйте файл для преобразования в WAV".into());
+                return Err(crate::tr("Переименуйте файл для преобразования в WAV").into());
             }
             let remaining = LIMIT - total;
             if remaining < 4096 {
-                return Err("Нет места для преобразования в пределах 2 ГиБ".into());
+                return Err(crate::tr("Нет места для преобразования в пределах 2 ГиБ").into());
             }
             let mut decoder = std::process::Command::new("ffmpeg");
             decoder
@@ -575,13 +609,13 @@ fn stage_inputs(
             let mut file = staging::open(&dir.join(wave))?;
             let n = file.metadata()?.len();
             if n == 0 || n >= remaining {
-                return Err("Неполное преобразование или превышен лимит 2 ГиБ".into());
+                return Err(crate::tr("Неполное преобразование или превышен лимит 2 ГиБ").into());
             }
             use daw_lab_audio::wave::{Encoding, WaveLayout};
             let layout = WaveLayout::inspect(&mut file)
-                .map_err(|_| "Пустой или неполный WAV после декодирования")?;
+                .map_err(|_| crate::tr("Пустой или неполный WAV после декодирования"))?;
             if layout.encoding() != Encoding::F32 {
-                return Err("Неверный формат WAV после декодирования".into());
+                return Err(crate::tr("Неверный формат WAV после декодирования").into());
             }
             total += n;
             names.push(wave.clone());

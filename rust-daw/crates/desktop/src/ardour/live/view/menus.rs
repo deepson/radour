@@ -102,15 +102,15 @@ impl PageId {
                 A(0, 0),
                 A(0, 8),
                 A(0, 4),
-                S("Сессия", Header(0)),
-                S("Транспорт", Header(1)),
-                S("Правка", Header(2)),
-                S("Область", Header(7)),
-                S("Дорожка", Header(3)),
-                S("Вид", Header(4)),
-                S("Окна", Header(5)),
+                S(crate::tr("Сессия"), Header(0)),
+                S(crate::tr("Транспорт"), Header(1)),
+                S(crate::tr("Правка"), Header(2)),
+                S(crate::tr("Область"), Header(7)),
+                S(crate::tr("Дорожка"), Header(3)),
+                S(crate::tr("Вид"), Header(4)),
+                S(crate::tr("Окна"), Header(5)),
                 A(2, 13),
-                S("Справка", Header(6)),
+                S(crate::tr("Справка"), Header(6)),
             ],
             Header(0) => vec![
                 A(0, 9),
@@ -132,13 +132,13 @@ impl PageId {
                 A(0, 20),
                 A(0, 21),
                 A(0, 14),
-                S("Секция мониторинга", ControlRoom),
+                S(crate::tr("Секция мониторинга"), ControlRoom),
             ],
             Header(19) => vec![
                 A(19, 0),
                 A(19, 1),
                 A(19, 2),
-                S("После реплики", Header(20)),
+                S(crate::tr("После реплики"), Header(20)),
                 A(19, 3),
                 A(19, 4),
                 A(19, 5),
@@ -152,16 +152,16 @@ impl PageId {
             Header(1) => (0..28)
                 .map(|n| {
                     if n == 4 {
-                        S("Реплики", Header(19))
+                        S(crate::tr("Реплики"), Header(19))
                     } else {
                         A(1, n)
                     }
                 })
                 .chain([
                     A(1, 30),
-                    S("Запись и предпуск", Header(18)),
-                    S("Скорость воспроизведения", Header(15)),
-                    S("Автоматизация фейдера", Header(16)),
+                    S(crate::tr("Запись и предпуск"), Header(18)),
+                    S(crate::tr("Скорость воспроизведения"), Header(15)),
+                    S(crate::tr("Автоматизация фейдера"), Header(16)),
                 ])
                 .collect(),
             Header(22) => [8, 12, 13, 11, 10, 7, 6, 14, 15, 9]
@@ -171,23 +171,23 @@ impl PageId {
             Header(21) => (0..24).map(|k| A(21, k)).collect(),
             Header(4) => vec![
                 A(4, 14),
-                S("Слои областей", LayerView),
-                S("Автоматизация", Automation),
-                S("Основной счётчик", Primary),
-                S("Дополнительный счётчик", Secondary),
-                S("Линейки", Scales),
-                S("Масштаб", Magnification),
-                S("Фокус при масштабировании", Anchor),
-                S("Прокрутка", Panning),
-                S("Форма волны", WaveSettings),
+                S(crate::tr("Слои областей"), LayerView),
+                S(crate::tr("Автоматизация"), Automation),
+                S(crate::tr("Основной счётчик"), Primary),
+                S(crate::tr("Дополнительный счётчик"), Secondary),
+                S(crate::tr("Линейки"), Scales),
+                S(crate::tr("Масштаб"), Magnification),
+                S(crate::tr("Фокус при масштабировании"), Anchor),
+                S(crate::tr("Прокрутка"), Panning),
+                S(crate::tr("Форма волны"), WaveSettings),
                 A(4, 2),
-                S("Виды редактора", Header(21)),
+                S(crate::tr("Виды редактора"), Header(21)),
                 A(3, 3),
                 A(3, 4),
                 A(4, 36),
                 A(4, 37),
                 A(4, 3),
-                S("Панели и режимы", Extras),
+                S(crate::tr("Панели и режимы"), Extras),
                 A(4, 6),
                 A(4, 7),
                 A(4, 5),
@@ -230,7 +230,7 @@ impl PageId {
                 A(3, 8),
                 A(3, 15),
                 A(3, 16),
-                S("Высота", Heights),
+                S(crate::tr("Высота"), Heights),
                 A(3, 17),
                 A(3, 2),
                 A(3, 3),
@@ -260,17 +260,17 @@ impl PageId {
                 A(2, 3),
                 A(2, 2),
                 A(2, 4),
-                S("Выделить", Targets),
+                S(crate::tr("Выделить"), Targets),
                 A(2, 14),
                 A(2, 15),
-                S("Обрезать", Trim),
-                S("Объединить", Joining),
-                S("Фейд", Fades),
-                S("Проанализировать", Analysis),
-                S("Изменить время", Timing),
-                S("Точка правки", Point),
+                S(crate::tr("Обрезать"), Trim),
+                S(crate::tr("Объединить"), Joining),
+                S(crate::tr("Фейд"), Fades),
+                S(crate::tr("Проанализировать"), Analysis),
+                S(crate::tr("Изменить время"), Timing),
+                S(crate::tr("Точка правки"), Point),
                 A(2, 18),
-                S("Прилипание и сетка", Magnet),
+                S(crate::tr("Прилипание и сетка"), Magnet),
                 A(2, 19),
                 A(2, 20),
                 A(2, 13),
@@ -295,16 +295,16 @@ impl PageId {
                 A(1, 13),
                 A(7, 18),
                 A(7, 31),
-                S("Правка", Edit),
-                S("Положение", Position),
-                S("Слои", Layers),
-                S("Выделения", Select),
-                S("Усиление", Level),
-                S("Фейды", Fades),
-                S("Продублировать", Copies),
+                S(crate::tr("Правка"), Edit),
+                S(crate::tr("Положение"), Position),
+                S(crate::tr("Слои"), Layers),
+                S(crate::tr("Выделения"), Select),
+                S(crate::tr("Усиление"), Level),
+                S(crate::tr("Фейды"), Fades),
+                S(crate::tr("Продублировать"), Copies),
                 A(7, 44),
                 A(7, 45),
-                S("Обрезать", Trim),
+                S(crate::tr("Обрезать"), Trim),
                 A(7, 26),
                 A(7, 30),
                 A(7, 52),
@@ -322,26 +322,26 @@ impl PageId {
             // gtk2_ardour/editor.cc build_track_context_menu, Ardour 9.8.
             EmptyLane | Frozen => {
                 let mut entries = vec![
-                    S("Проигрывание", Playback),
-                    S("Выделить", Select),
-                    S("Правка", Edit),
+                    S(crate::tr("Проигрывание"), Playback),
+                    S(crate::tr("Выделить"), Select),
+                    S(crate::tr("Правка"), Edit),
                     A(3, 23),
                     A(3, 24),
-                    S("Толкнуть", Nudge),
+                    S(crate::tr("Толкнуть"), Nudge),
                     A(3, 22),
                 ];
                 if matches!(self, Frozen) {
-                    entries.insert(0, S("Область", Body))
+                    entries.insert(0, S(crate::tr("Область"), Body))
                 }
                 entries
             }
             Context => vec![
-                S("Область", Body),
-                S("Проигрывание", Playback),
-                S("Выделить", Select),
-                S("Правка", Edit),
+                S(crate::tr("Область"), Body),
+                S(crate::tr("Проигрывание"), Playback),
+                S(crate::tr("Выделить"), Select),
+                S(crate::tr("Правка"), Edit),
                 A(7, 15),
-                S("Толкнуть", Nudge),
+                S(crate::tr("Толкнуть"), Nudge),
                 A(7, 0),
                 A(7, 2),
                 A(7, 31),
@@ -361,7 +361,7 @@ impl PageId {
                 A(7, 41),
                 A(7, 42),
                 A(7, 43),
-                S("Толкнуть", Nudge),
+                S(crate::tr("Толкнуть"), Nudge),
                 A(7, 54),
                 A(7, 55),
             ],
@@ -522,7 +522,7 @@ impl Live {
             return;
         };
         if self.edit.objects().len() > 1 {
-            self.status = "Сначала выберите один регион".into();
+            self.status = crate::tr("Сначала выберите один регион").into();
             return;
         }
         let id = &r.id;
@@ -796,7 +796,10 @@ impl Live {
         {
             self.menu_action(i, j, w, cx);
         } else {
-            self.status = format!("Сейчас недоступно · {}", Self::captions(i)[j].0);
+            self.status = crate::i18n::message(
+                "Сейчас недоступно · {}",
+                &[format_args!("{}", crate::tr(Self::captions(i)[j].0))],
+            );
         }
     }
     fn run_item(&mut self, item: Item, w: &mut Window, cx: &mut Context<Self>) {
@@ -969,7 +972,7 @@ impl Live {
                 let title = if sub == PageId::Body {
                     let n = self.edit.objects().len();
                     if n > 1 {
-                        format!("Области ({n})").into()
+                        crate::i18n::message("Области ({n})", &[format_args!("{n}")]).into()
                     } else if let Some((_, _, r)) = self.active_clip() {
                         r.name.clone().into()
                     } else {
@@ -984,13 +987,13 @@ impl Live {
                 let n = j / 2 + 1;
                 if j % 2 == 0 {
                     (
-                        format!("Сохранить вид {n}").into(),
+                        crate::i18n::message("Сохранить вид {n}", &[format_args!("{n}")]).into(),
                         format!("Ctrl+F{n}").into(),
                         false,
                     )
                 } else {
                     (
-                        format!("Перейти к виду {n}").into(),
+                        crate::i18n::message("Перейти к виду {n}", &[format_args!("{n}")]).into(),
                         format!("F{n}").into(),
                         self.has_editor_view(n),
                     )
@@ -1011,19 +1014,21 @@ impl Live {
                                 .any(|r| r.id == self.selected && r.frozen)
                         }) =>
                     {
-                        ("Разморозить", "")
+                        (crate::tr("Разморозить"), "")
                     }
-                    (7, 0, true) => ("Разделить здесь", "S"),
-                    (7, 15, true) => ("Вставить здесь", "Ctrl+V"),
-                    (7, 5, true) => ("Фейд входа до этой точки", "I"),
-                    (7, 6, true) => ("Фейд выхода от этой точки", "U"),
-                    (7, 21, _) => ("Непрозрачно", "Alt+0"),
-                    (7, 2, _) => ("Молча", "Alt+1"),
-                    (7, 12, _) => ("Огибающая активна", ""),
-                    (7, 19, _) => ("Инвертировать полярность", ""),
-                    (7, 3, _) => ("Усилить на 1 дБ", "Alt+6"),
-                    (7, 4, _) => ("Ослабить на 1 дБ", "Alt+7"),
-                    (1, 13, _) if self.menus.context => ("Воспроизвести выбранные области", "H"),
+                    (7, 0, true) => (crate::tr("Разделить здесь"), "S"),
+                    (7, 15, true) => (crate::tr("Вставить здесь"), "Ctrl+V"),
+                    (7, 5, true) => (crate::tr("Фейд входа до этой точки"), "I"),
+                    (7, 6, true) => (crate::tr("Фейд выхода от этой точки"), "U"),
+                    (7, 21, _) => (crate::tr("Непрозрачно"), "Alt+0"),
+                    (7, 2, _) => (crate::tr("Молча"), "Alt+1"),
+                    (7, 12, _) => (crate::tr("Огибающая активна"), ""),
+                    (7, 19, _) => (crate::tr("Инвертировать полярность"), ""),
+                    (7, 3, _) => (crate::tr("Усилить на 1 дБ"), "Alt+6"),
+                    (7, 4, _) => (crate::tr("Ослабить на 1 дБ"), "Alt+7"),
+                    (1, 13, _) if self.menus.context => {
+                        (crate::tr("Воспроизвести выбранные области"), "H")
+                    }
                     _ => Self::captions(i)[j],
                 };
                 let checked = if i == 7 {
@@ -1039,7 +1044,7 @@ impl Live {
                     self.checked_menu(i, j)
                 };
                 (
-                    title.into(),
+                    crate::tr(title).into(),
                     self.views.current.bindings.hint(i, j, key),
                     checked,
                 )

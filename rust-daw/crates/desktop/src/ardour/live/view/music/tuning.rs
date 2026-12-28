@@ -44,9 +44,9 @@ impl Live {
             cx,
             "roll-tuning",
             if custom {
-                "Строй · Scala"
+                crate::tr("Строй · Scala")
             } else {
-                "Строй"
+                crate::tr("Строй")
             },
             self.roll.tuning.is_some(),
             |v, _, _| {
@@ -54,11 +54,12 @@ impl Live {
                     return;
                 }
                 if v.roll.entry.is_some() {
-                    v.status = "Сначала завершите пошаговый ввод".into();
+                    v.status = crate::tr("Сначала завершите пошаговый ввод").into();
                     return;
                 }
                 if v.state.as_ref().is_none_or(|s| s.music.tuning.is_none()) {
-                    v.status = "Проверьте версию движка и сохранённую таблицу строя".into();
+                    v.status =
+                        crate::tr("Проверьте версию движка и сохранённую таблицу строя").into();
                     return;
                 }
                 v.roll.seq.open = false;
@@ -82,14 +83,15 @@ impl Live {
             return;
         }
         if editor.changed(t) {
-            self.status = "Строй изменился. Сбросьте выбор файлов и проверьте таблицу".into();
+            self.status =
+                crate::tr("Строй изменился. Сбросьте выбор файлов и проверьте таблицу").into();
             return;
         }
         let (scl, kbm) = if reset {
             (String::new(), String::new())
         } else {
             let Some(d) = editor.draft.as_ref().filter(|d| !d.scl.is_empty()) else {
-                self.status = "Сначала выберите шкалу SCL".into();
+                self.status = crate::tr("Сначала выберите шкалу SCL").into();
                 return;
             };
             (d.scl.clone(), d.kbm.clone())
@@ -124,15 +126,15 @@ impl Live {
 
     fn tuning_list(&self, cx: &Context<Self>, files: &[String], scale: bool, current: &str) -> Div {
         let (id, ext, title) = if scale {
-            ("scl", ".scl", "Шкала · SCL")
+            ("scl", ".scl", crate::tr("Шкала · SCL"))
         } else {
-            ("kbm", ".kbm", "Клавиши · KBM")
+            ("kbm", ".kbm", crate::tr("Клавиши · KBM"))
         };
         let mut list = stack().id(id).flex_1().gap(px(2.)).overflow_y_scroll();
         let choose = |i: usize, file: &str| {
             let name = file.to_owned();
             let caption = if file.is_empty() {
-                "Без карты".to_owned()
+                crate::tr("Без карты").to_owned()
             } else {
                 name.clone()
             };
@@ -181,20 +183,23 @@ impl Live {
             .child(top.flex_1());
         let mut panel = stack().flex_1().child(header);
         let Some(t) = s.music.tuning.as_ref() else {
-            return panel.child(label("Недоступная таблица строя · Esc для выхода", RED));
+            return panel.child(label(
+                crate::tr("Недоступная таблица строя · Esc для выхода"),
+                RED,
+            ));
         };
         let (scl, kbm) = e
             .draft
             .as_ref()
             .map_or((&t.scl, &t.kbm), |d| (&d.scl, &d.kbm));
         let current = if t.scl.is_empty() {
-            "Гамма проекта · 12 равных полутонов · A4 = 440 Гц".into()
+            crate::tr("Гамма проекта · 12 равных полутонов · A4 = 440 Гц").into()
         } else {
             format!(
                 "{} · {}",
                 t.scl,
                 if t.kbm.is_empty() {
-                    "без карты KBM"
+                    crate::tr("без карты KBM")
                 } else {
                     t.kbm.as_str()
                 }
@@ -205,14 +210,14 @@ impl Live {
             .child(btn(
                 cx,
                 "stage-scala",
-                "+ Файл…",
+                crate::tr("+ Файл…"),
                 false,
                 |_, _, cx| {
                     let prompt = cx.prompt_for_paths(PathPromptOptions {
                         files: true,
                         directories: false,
                         multiple: false,
-                        prompt: Some("Добавить SCL или KBM в Import".into()),
+                        prompt: Some(crate::tr("Добавить SCL или KBM в Import").into()),
                     });
                     cx.spawn(async move |this, cx| {
                         let result = prompt.await;
@@ -225,7 +230,7 @@ impl Live {
                                     v.send(Action::TuningFile(paths.pop()))
                                 }
                                 Ok(Ok(None)) => (),
-                                _ => v.status = "Не удалось выбрать файл Scala".into(),
+                                _ => v.status = crate::tr("Не удалось выбрать файл Scala").into(),
                             }
                             cx.notify();
                         });
@@ -236,14 +241,14 @@ impl Live {
             .child(btn(
                 cx,
                 "scan-scala",
-                "Обновить",
+                crate::tr("Обновить"),
                 false,
                 |v, _, _| v.send(Action::TuningFile(None)),
             ))
             .child(btn(
                 cx,
                 "clear-scala",
-                "Сбросить выбор",
+                crate::tr("Сбросить выбор"),
                 false,
                 |v, _, _| {
                     if let Some(editor) = &mut v.roll.tuning {
@@ -264,34 +269,42 @@ impl Live {
             .gap_2()
             .bg(rgb(0x272a2c))
             .p_3()
-            .child(label("Строй клавиатуры", INK).text_size(px(17.)))
-            .child(label("Добавьте SCL, при необходимости выберите KBM.", MUTED).text_size(px(12.)))
+            .child(label(crate::tr("Строй клавиатуры"), INK).text_size(px(17.)))
+            .child(
+                label(
+                    crate::tr("Добавьте SCL, при необходимости выберите KBM."),
+                    MUTED,
+                )
+                .text_size(px(12.)),
+            )
             .child(buttons)
             .child(list)
             .when(e.changed(t), |p| {
-                p.child(label("Строй изменился · сбросьте выбор", RED))
+                p.child(label(crate::tr("Строй изменился · сбросьте выбор"), RED))
             })
             .child(
                 row()
                     .child(btn(
                         cx,
                         "use-scala",
-                        "Применить",
+                        crate::tr("Применить"),
                         e.draft.is_some() && !scl.is_empty() && !e.changed(t),
                         |v, _, _| v.apply_tuning(false),
                     ))
                     .child(btn(
                         cx,
                         "restore-key",
-                        "Вернуть гамму проекта",
+                        crate::tr("Вернуть гамму проекта"),
                         false,
                         |v, _, _| v.apply_tuning(true),
                     )),
             )
-            .child(label("Тоника и лад в Alt+O → Гамма и строй", MUTED).text_size(px(12.)));
+            .child(
+                label(crate::tr("Тоника и лад в Alt+O → Гамма и строй"), MUTED).text_size(px(12.)),
+            );
         let head = row()
             .h(px(31.))
-            .child(label("Сейчас", MUTED))
+            .child(label(crate::tr("Сейчас"), MUTED))
             .child(label(current, CYAN).truncate().flex_1())
             .child(btn(cx, "tune-down", "‹", false, |v, _, _| {
                 if let Some(ed) = &mut v.roll.tuning {
@@ -304,9 +317,13 @@ impl Live {
                     ed.page(true)
                 }
             }))
-            .child(btn(cx, "tune-close", "Закрыть", false, |v, _, _| {
-                v.roll.tuning = None
-            }));
+            .child(btn(
+                cx,
+                "tune-close",
+                crate::tr("Закрыть"),
+                false,
+                |v, _, _| v.roll.tuning = None,
+            ));
         let cents = width >= 1310.;
         let table = row()
             .items_start()
@@ -327,15 +344,15 @@ impl Live {
             )
             .child(
                 label(
-                    if cents { "Зелёный · тоника     × · нет привязки     ← → · 12 клавиш     Δ · отклонение от 12 равных полутонов, A4 = 440 Гц" }
-                    else { "Зелёный · тоника     × · нет привязки     ← → · 12 клавиш" },
+                    if cents { crate::tr("Зелёный · тоника     × · нет привязки     ← → · 12 клавиш     Δ · отклонение от 12 равных полутонов, A4 = 440 Гц") }
+                    else { crate::tr("Зелёный · тоника     × · нет привязки     ← → · 12 клавиш") },
                     MUTED,
                 )
                 .text_size(px(12.)),
             )
             .child(
                 label(
-                    "Таблица меняет подсветку. Звучание инструмента и ноты сохраняются.",
+                    crate::tr("Таблица меняет подсветку. Звучание инструмента и ноты сохраняются."),
                     GOLD,
                 )
                 .text_size(px(12.)),
@@ -368,14 +385,14 @@ fn tuning_table(t: &Tuning, start: usize, cents: bool) -> Div {
     let mut col = stack().flex_1().min_w(px(280.)).child(line(
         [
             "MIDI",
-            "Нота",
+            crate::tr("Нота"),
             if t.scl.is_empty() {
-                "Δ клав."
+                crate::tr("Δ клав.")
             } else {
-                "Ступень"
+                crate::tr("Ступень")
             },
-            "Частота, Гц",
-            "Δ, центов",
+            crate::tr("Частота, Гц"),
+            crate::tr("Δ, центов"),
         ]
         .map(String::from),
         MUTED,

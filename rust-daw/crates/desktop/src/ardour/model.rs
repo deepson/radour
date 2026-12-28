@@ -91,13 +91,21 @@ pub struct Session {
 }
 
 fn attr<'a>(n: Node<'a, '_>, key: &str) -> Result<&'a str> {
-    n.attribute(key)
-        .ok_or_else(|| format!("Нет атрибута {} / {key}", n.tag_name().name()).into())
+    n.attribute(key).ok_or_else(|| {
+        crate::i18n::message(
+            "Нет атрибута {} / {key}",
+            &[
+                format_args!("{}", n.tag_name().name()),
+                format_args!("{key}"),
+            ],
+        )
+        .into()
+    })
 }
 fn child<'a, 'b>(n: Node<'a, 'b>, tag: &str) -> Result<Node<'a, 'b>> {
     n.children()
         .find(|c| c.has_tag_name(tag))
-        .ok_or_else(|| format!("Нет секции {tag}").into())
+        .ok_or_else(|| crate::i18n::message("Нет секции {tag}", &[format_args!("{tag}")]).into())
 }
 fn yes(n: Node<'_, '_>, key: &str) -> bool {
     matches!(n.attribute(key), Some("1" | "yes" | "true"))
@@ -105,10 +113,10 @@ fn yes(n: Node<'_, '_>, key: &str) -> bool {
 fn ticks(s: &str) -> Result<u64> {
     let t = s
         .strip_prefix('a')
-        .ok_or("Нужна звуковая шкала времени Ardour")?
+        .ok_or(crate::tr("Нужна звуковая шкала времени Ardour"))?
         .parse::<u64>()?;
     if t > i64::MAX as u64 {
-        return Err("Позиция вне шкалы Ardour".into());
+        return Err(crate::tr("Позиция вне шкалы Ardour").into());
     }
     Ok(t)
 }
@@ -118,13 +126,21 @@ fn samples(t: u64, clock: u64, rate: u32) -> u64 {
 }
 fn regular(p: &Path) -> Result<()> {
     if !p.symlink_metadata()?.is_file() {
-        return Err(format!("Ожидался обычный файл {}", p.display()).into());
+        return Err(crate::i18n::message(
+            "Ожидался обычный файл {}",
+            &[format_args!("{}", p.display())],
+        )
+        .into());
     }
     Ok(())
 }
 fn directory(p: &Path) -> Result<()> {
     if !p.symlink_metadata()?.is_dir() {
-        return Err(format!("Ожидалась папка без ссылок {}", p.display()).into());
+        return Err(crate::i18n::message(
+            "Ожидалась папка без ссылок {}",
+            &[format_args!("{}", p.display())],
+        )
+        .into());
     }
     Ok(())
 }
@@ -143,7 +159,12 @@ fn read_xml(p: &Path) -> Result<String> {
     regular(p)?;
     let file = fs::File::open(p)?;
     let len = file.metadata()?.len();
-    let too_large = || format!("XML сессии больше {MAX_XML_MIB} МиБ");
+    let too_large = || {
+        crate::i18n::message(
+            "XML сессии больше {MAX_XML_MIB} МиБ",
+            &[format_args!("{MAX_XML_MIB}")],
+        )
+    };
     if len > MAX_XML {
         return Err(too_large().into());
     }
@@ -158,7 +179,7 @@ fn read_xml(p: &Path) -> Result<String> {
         && (xml.bytes().filter(|&b| b == b'<').count() > 2 * 1024 * 1024
             || xml.bytes().filter(|&b| b == b'=').count() > 4 * 1024 * 1024)
     {
-        return Err("Слишком сложная структура XML большой сессии".into());
+        return Err(crate::tr("Слишком сложная структура XML большой сессии").into());
     }
     Ok(xml)
 }
@@ -184,7 +205,7 @@ fn matches_snapshot(path: &Path, snapshot: &[u8]) -> Result<bool> {
 fn gain(s: &str) -> Result<f32> {
     let g = s.parse::<f32>()?;
     if !g.is_finite() || g.abs() > 128. {
-        return Err("Некорректный коэффициент усиления".into());
+        return Err(crate::tr("Некорректный коэффициент усиления").into());
     }
     Ok(g)
 }
@@ -195,11 +216,11 @@ impl Session {
     }
     pub fn read_session(path: &Path, allow_empty: bool) -> Result<Self> {
         if path.extension().is_none_or(|x| x != "ardour") {
-            return Err("Выберите сохранённый файл .ardour".into());
+            return Err(crate::tr("Выберите сохранённый файл .ardour").into());
         }
         regular(path)?;
         let file = path.canonicalize()?;
-        let root = file.parent().ok_or("Нет каталога сессии")?;
+        let root = file.parent().ok_or(crate::tr("Нет каталога сессии"))?;
         let interchange = root.join("interchange");
         directory(&interchange)?;
         let mut media = None;
@@ -209,21 +230,21 @@ impl Session {
                 && entry.file_type()?.is_dir()
                 && media.replace(entry.path()).is_some()
             {
-                return Err("Несколько каталогов interchange".into());
+                return Err(crate::tr("Несколько каталогов interchange").into());
             }
         }
-        let media = media.ok_or("Нет interchange для сессии")?;
+        let media = media.ok_or(crate::tr("Нет interchange для сессии"))?;
         let recovery = recovery_pending(root)?;
         let xml = Arc::new(read_xml(&file)?);
         let doc = Document::parse(&xml)?;
         let session = doc.root_element();
         if !session.has_tag_name("Session") || attr(session, "version")? != "7003" {
-            return Err("Ожидается сессия Ardour версии формата 7003".into());
+            return Err(crate::tr("Ожидается сессия Ardour версии формата 7003").into());
         }
         let rate = attr(session, "sample-rate")?.parse()?;
         let clock = attr(child(session, "TempoMap")?, "superclocks-per-second")?.parse()?;
         if !(8000..=384000).contains(&rate) || !(rate as u64..=u32::MAX as u64).contains(&clock) {
-            return Err("Недопустимая шкала времени".into());
+            return Err(crate::tr("Недопустимая шкала времени").into());
         }
         for option in child(session, "Config")?
             .children()
@@ -234,7 +255,9 @@ impl Session {
                 Some("raid-path" | "audio-search-path" | "midi-search-path")
             ) && option.attribute("value").is_some_and(|v| !v.is_empty())
             {
-                return Err("Сначала соберите внешние медиа в папку сессии в Ardour".into());
+                return Err(
+                    crate::tr("Сначала соберите внешние медиа в папку сессии в Ardour").into(),
+                );
             }
         }
         let mut sources = HashMap::new();
@@ -245,12 +268,12 @@ impl Session {
         {
             let name = attr(src, "name")?;
             if Path::new(name).file_name() != Some(name.as_ref()) || name.contains(['\\', '/']) {
-                return Err("Внешний источник. Сначала соберите файлы в Ardour".into());
+                return Err(crate::tr("Внешний источник. Сначала соберите файлы в Ardour").into());
             }
             let folder = media.join(match attr(src, "type")? {
                 "audio" => "audiofiles",
                 "midi" => "midifiles",
-                _ => return Err("Неподдерживаемый тип источника".into()),
+                _ => return Err(crate::tr("Неподдерживаемый тип источника").into()),
             });
             directory(&folder)?;
             let path = folder.join(name);
@@ -273,7 +296,7 @@ impl Session {
                     }
                 }
                 if sources.insert(id, s).is_some() {
-                    return Err("Повтор ID источника".into());
+                    return Err(crate::tr("Повтор ID источника").into());
                 }
             }
         }
@@ -283,7 +306,7 @@ impl Session {
             .filter(|n| n.has_tag_name("Playlist"))
         {
             if lists.insert(attr(node, "id")?, node).is_some() {
-                return Err("Повтор ID плейлиста".into());
+                return Err(crate::tr("Повтор ID плейлиста").into());
             }
         }
         let mut regions = vec![];
@@ -296,7 +319,9 @@ impl Session {
             let Some(key) = route.attribute("audio-playlist") else {
                 continue;
             };
-            let playlist = *lists.get(key).ok_or("Отсутствует активный плейлист")?;
+            let playlist = *lists
+                .get(key)
+                .ok_or(crate::tr("Отсутствует активный плейлист"))?;
             let info = child(route, "PresentationInfo")?;
             let start = regions.len();
             for node in playlist.children().filter(|n| n.has_tag_name("Region")) {
@@ -305,27 +330,32 @@ impl Session {
                 }
                 let id = attr(node, "id")?;
                 if !ids.insert(id) {
-                    return Err("Общий плейлист или повтор ID региона".into());
+                    return Err(crate::tr("Общий плейлист или повтор ID региона").into());
                 }
-                let val = node.attribute_node("length").ok_or("Нет длины")?;
-                let (duration, pos) = val.value().split_once('@').ok_or("Нет позиции региона")?;
+                let val = node
+                    .attribute_node("length")
+                    .ok_or(crate::tr("Нет длины"))?;
+                let (duration, pos) = val
+                    .value()
+                    .split_once('@')
+                    .ok_or(crate::tr("Нет позиции региона"))?;
                 let duration = ticks(duration)?;
                 let position = ticks(pos)?;
                 if duration > i64::MAX as u64 - position
                     || xml.get(val.range_value()) != Some(val.value())
                 {
-                    return Err("Недопустимая длина региона".into());
+                    return Err(crate::tr("Недопустимая длина региона").into());
                 }
                 let count = attr(node, "channels")?.parse::<usize>()?;
                 if !(1..=64).contains(&count) {
-                    return Err("Некорректное число каналов".into());
+                    return Err(crate::tr("Некорректное число каналов").into());
                 }
                 let mut channels = vec![];
                 for c in 0..count {
                     channels.push(
                         sources
                             .get(attr(node, &format!("source-{c}"))?)
-                            .ok_or("Не найден источник региона")?
+                            .ok_or(crate::tr("Не найден источник региона"))?
                             .clone(),
                     );
                 }
@@ -376,7 +406,7 @@ impl Session {
         }
         tracks.sort_by_key(|t| t.order);
         if !allow_empty && regions.is_empty() {
-            return Err("Нет аудиорегионов в активных плейлистах".into());
+            return Err(crate::tr("Нет аудиорегионов в активных плейлистах").into());
         }
         let name = attr(session, "name")?.into();
         let saved = regions.iter().map(|r| r.state).collect();
@@ -452,7 +482,7 @@ impl Session {
                 continue;
             }
             if Path::new(name).file_name() != Some(name.as_ref()) || name.contains(['\\', '/']) {
-                return Err("Некорректное имя обработанного источника".into());
+                return Err(crate::tr("Некорректное имя обработанного источника").into());
             }
             directory(&self.audio_dir)?;
             let file = self.audio_dir.join(name);
@@ -483,10 +513,15 @@ impl Session {
         for track in &self.tracks {
             let from = regions.len();
             for row in groups.remove(track.id.as_str()).unwrap_or_default() {
-                let (name, ids, locked) = lookup(&row.id).ok_or("Нет формы региона")?;
+                let (name, ids, locked) = lookup(&row.id).ok_or(crate::tr("Нет формы региона"))?;
                 let channels = ids
                     .iter()
-                    .map(|id| self.sources.get(id).cloned().ok_or("Нет канала региона"))
+                    .map(|id| {
+                        self.sources
+                            .get(id)
+                            .cloned()
+                            .ok_or(crate::tr("Нет канала региона"))
+                    })
                     .collect::<std::result::Result<Vec<_>, _>>()?;
                 let state = State {
                     ticks: ticks(row.start),
@@ -512,7 +547,7 @@ impl Session {
             ranges.push(from..regions.len());
         }
         if regions.len() != rows.len() {
-            return Err("Неизвестная дорожка".into());
+            return Err(crate::tr("Неизвестная дорожка").into());
         }
         for (t, r) in self.tracks.iter_mut().zip(ranges) {
             t.regions = r;
@@ -537,16 +572,19 @@ impl Session {
         self.saved = self.regions.iter().map(|r| r.state).collect()
     }
     pub fn edit(&mut self, index: usize, change: Change) -> Result<()> {
-        let r = self.regions.get_mut(index).ok_or("Выберите регион")?;
+        let r = self
+            .regions
+            .get_mut(index)
+            .ok_or(crate::tr("Выберите регион"))?;
         if r.locked {
-            return Err("Регион заблокирован".into());
+            return Err(crate::tr("Регион заблокирован").into());
         }
         let mut next = r.state;
         match change {
             Change::Gain(delta) if r.gain.is_some() && (-24..=24).contains(&delta) => {
                 let g = next.gain * 10f32.powf(delta as f32 / 20.);
                 if !(0.00001..=15.85).contains(&g.abs()) {
-                    return Err("За пределами −100…+24 дБ".into());
+                    return Err(crate::tr("За пределами −100…+24 дБ").into());
                 }
                 next.gain = g
             }
@@ -556,13 +594,13 @@ impl Session {
                 let t = next
                     .ticks
                     .checked_add_signed(delta)
-                    .ok_or("До начала сессии")?;
+                    .ok_or(crate::tr("До начала сессии"))?;
                 if t > i64::MAX as u64 - r.duration_ticks {
-                    return Err("Позиция за пределом редактирования".into());
+                    return Err(crate::tr("Позиция за пределом редактирования").into());
                 }
                 next.ticks = t;
             }
-            _ => return Err("Поле недоступно или значение вне диапазона".into()),
+            _ => return Err(crate::tr("Поле недоступно или значение вне диапазона").into()),
         }
         if next != r.state {
             self.undo.push((index, r.state));
@@ -632,12 +670,14 @@ fn copy_assets(from: &Path, to: &Path) -> Result<()> {
                 Some("pending" | "reclog")
             )
         {
-            return Err("В каталоге медиа ссылка, служебный или специальный файл".into());
+            return Err(
+                crate::tr("В каталоге медиа ссылка, служебный или специальный файл").into(),
+            );
         }
         let before = src.metadata()?;
         let n = fs::copy(&src, dst)?;
         if n != before.len() || src.metadata()?.modified()? != before.modified()? {
-            return Err("Медиа изменились во время копирования".into());
+            return Err(crate::tr("Медиа изменились во время копирования").into());
         }
     }
     Ok(())
@@ -651,11 +691,11 @@ impl Session {
         let root = self.file.parent().unwrap();
         let parent = parent.canonicalize()?;
         if parent.starts_with(root) {
-            return Err("Папка экспорта внутри исходной сессии".into());
+            return Err(crate::tr("Папка экспорта внутри исходной сессии").into());
         }
         let unchanged = || -> Result<()> {
             if !self.same_file(&self.file)? {
-                return Err("Исходный снимок изменился. Откройте его заново".into());
+                return Err(crate::tr("Исходный снимок изменился. Откройте его заново").into());
             }
             Ok(())
         };
@@ -669,7 +709,7 @@ impl Session {
         let tmp = builder.prefix("gpui-").tempdir_in(parent)?;
         let dest = tmp
             .path()
-            .join(root.file_name().ok_or("Недопустимый каталог")?);
+            .join(root.file_name().ok_or(crate::tr("Недопустимый каталог"))?);
         fs::create_dir(&dest)?;
         for dir in ["interchange", "plugins", "externals"] {
             let path = root.join(dir);
@@ -686,7 +726,7 @@ impl Session {
             .map(|r| (&r.id, r.state))
             .ne(check.regions.iter().map(|r| (&r.id, r.state)))
         {
-            return Err("Проверка сохранённой сессии не прошла".into());
+            return Err(crate::tr("Проверка сохранённой сессии не прошла").into());
         }
         unchanged()?;
         let _ = tmp.keep();

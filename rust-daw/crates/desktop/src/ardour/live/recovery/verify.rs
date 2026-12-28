@@ -32,7 +32,7 @@ pub(super) fn declared(path: &Path, frames: usize, rate: u32) -> DawResult<bool>
         {
             Ok(true)
         }
-        Ok(_) => Err("Разная длина или параметры исходных каналов".into()),
+        Ok(_) => Err(crate::tr("Разная длина или параметры исходных каналов").into()),
         Err(e)
             if matches!(
                 e.kind(),
@@ -48,14 +48,14 @@ pub(super) fn declared(path: &Path, frames: usize, rate: u32) -> DawResult<bool>
 impl Saved {
     pub fn verify(&self) -> DawResult<()> {
         if !self.path.symlink_metadata()?.is_file() {
-            return Err("Проверьте файл восстановленного дубля".into());
+            return Err(crate::tr("Проверьте файл восстановленного дубля").into());
         }
         let Some(frames) = self.frames else {
             let mut input = fs::File::open(&self.inputs[0])?;
             let mut saved = fs::File::open(&self.path)?;
             let mut remaining = input.metadata()?.len();
             if remaining != saved.metadata()?.len() {
-                return Err("Изменилась длина MIDI-дубля".into());
+                return Err(crate::tr("Изменилась длина MIDI-дубля").into());
             }
             let mut a = [0u8; 16384];
             let mut b = [0u8; 16384];
@@ -64,7 +64,7 @@ impl Saved {
                 input.read_exact(&mut a[..n])?;
                 saved.read_exact(&mut b[..n])?;
                 if a[..n] != b[..n] {
-                    return Err("Не удалось проверить сохранённый MIDI-дубль".into());
+                    return Err(crate::tr("Не удалось проверить сохранённый MIDI-дубль").into());
                 }
                 remaining -= n as u64;
             }
@@ -78,7 +78,7 @@ impl Saved {
             || usize::from(layout.channels()) != self.inputs.len()
             || layout.time_reference(&mut file)? != Some(self.at)
         {
-            return Err("Не совпадают каналы, длина или позиция BWF".into());
+            return Err(crate::tr("Не совпадают каналы, длина или позиция BWF").into());
         }
         let mut readers = self
             .inputs
@@ -93,19 +93,21 @@ impl Saved {
                 .map(|reader| reader.read((self.trim + pos) as u64))
                 .collect::<Result<Vec<_>, _>>()?;
             if rows.iter().any(|r| r.len() != n) {
-                return Err("Длина входного канала изменилась".into());
+                return Err(crate::tr("Длина входного канала изменилась").into());
             }
             for i in 0..n {
                 for row in &rows {
-                    let actual = samples.next().ok_or("Недописан BWF")??;
+                    let actual = samples.next().ok_or(crate::tr("Недописан BWF"))??;
                     if actual.to_bits() != row[i].to_bits() {
-                        return Err("Звук в сохранённом BWF не совпадает с исходным".into());
+                        return Err(
+                            crate::tr("Звук в сохранённом BWF не совпадает с исходным").into()
+                        );
                     }
                 }
             }
         }
         if samples.next().is_some() {
-            return Err("Лишние отсчёты BWF".into());
+            return Err(crate::tr("Лишние отсчёты BWF").into());
         }
         Ok(())
     }
@@ -113,9 +115,9 @@ impl Saved {
 
 pub(super) fn midi(src: &Path, bytes: &[u8]) -> DawResult<Option<&'static str>> {
     let smf = daw_lab_core::midi::PianoRoll::read(bytes).map_err(|_| {
-        format!(
+        crate::i18n::message(
             "Незавершённый MIDI-файл оставлен без изменений в {}",
-            src.display()
+            &[format_args!("{}", src.display())],
         )
     })?;
     let mut musical = false;
@@ -149,9 +151,14 @@ pub(super) fn midi(src: &Path, bytes: &[u8]) -> DawResult<Option<&'static str>> 
             }
         }
     });
-    let warning = incomplete.then_some("В MIDI остались незавершённые ноты. Проверьте вручную");
+    let warning = incomplete.then_some(crate::tr(
+        "В MIDI остались незавершённые ноты. Проверьте вручную",
+    ));
     if !musical {
-        return Err("В незавершённом дубле нет MIDI-событий. Исходник и журнал сохранены".into());
+        return Err(crate::tr(
+            "В незавершённом дубле нет MIDI-событий. Исходник и журнал сохранены",
+        )
+        .into());
     }
 
     Ok(warning)

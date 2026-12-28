@@ -116,15 +116,15 @@ impl Editor {
             );
         }
         let status = if stream.frames() == 0 {
-            "Ожидание входа…"
+            crate::tr("Ожидание входа…")
         } else if !guide {
-            "Без фонограммы"
+            crate::tr("Без фонограммы")
         } else if stream.guide_playing() {
-            "Играет фонограмма"
+            crate::tr("Играет фонограмма")
         } else if time == 0 {
-            "Синхронизация…"
+            crate::tr("Синхронизация…")
         } else {
-            "Фонограмма закончилась"
+            crate::tr("Фонограмма закончилась")
         };
         let peak = stream.peak();
         let highest = stream.peak_hold();
@@ -161,32 +161,32 @@ impl Editor {
             .child(row().h(px(36.)).px_3().bg(rgb(0x202123))
                 .on_mouse_down(MouseButton::Left,|_,w,_|w.start_window_move())
                 .child(label("RUDOUR",GREEN).font_weight(FontWeight::BOLD))
-                .child(label(format!("    /    {}    ·    Новый дубль",self.session.name),INK).flex_1().truncate())
-                .child(label(format!("{} Гц    ·    {}    ·    моно",rate,self.capture_backend),DIM)))
+                .child(label(crate::i18n::message("    /    {}    ·    Новый дубль", &[format_args!("{}",self.session.name)]),INK).flex_1().truncate())
+                .child(label(crate::i18n::message("{} Гц    ·    {}    ·    моно", &[format_args!("{}",rate),format_args!("{}",self.capture_backend)]),DIM)))
             .child(row().h(px(58.)).px_3().bg(rgb(BAR))
-                .child(label("●  Запись   ",RED).text_size(px(17.)))
+                .child(label(crate::tr("●  Запись   "),RED).text_size(px(17.)))
                 .child(label(clock(time as u64,rate),0x92db56).font_family("monospace").text_size(px(23.))
                     .bg(rgb(0x101212)).px_3().rounded_sm())
-                .child(label(format!("    Позиция   {}", clock(now,rate)),INK).text_size(px(16.)))
+                .child(label(crate::i18n::message("    Позиция   {}", &[format_args!("{}",clock(now,rate))]),INK).text_size(px(16.)))
                 .child(div().flex_1())
                 .child(label(format!("{status}    "),DIM))
-                .child(btn(cx,"finish",if self.input.as_ref().is_some_and(Input::bwf){"■  Остановить и сохранить WAV"}else{"■  Остановить и добавить в копию"},true,|v,_,_|v.take_action())))
+                .child(btn(cx,"finish",if self.input.as_ref().is_some_and(Input::bwf){crate::tr("■  Остановить и сохранить WAV")}else{crate::tr("■  Остановить и добавить в копию")},true,|v,_,_|v.take_action())))
             .child(div().flex().h(px(32.)).flex_none()
                 .child(div().w(px(SIDE)).h_full().flex().items_center().px_3().bg(rgb(BAR))
-                    .child(label(format!("Начало   {}",clock(at,rate)),DIM)))
+                    .child(label(crate::i18n::message("Начало   {}", &[format_args!("{}",clock(at,rate))]),DIM)))
                 .child(ruler.child(line(scale.x(now),RED))))
-            .when(guide,|lane|lane.child(strip("Фонограмма",0x9ac1de,
+            .when(guide,|lane|lane.child(strip(crate::tr("Фонограмма"),0x9ac1de,
                 peaks.get(first..).unwrap_or_default().iter().copied().take(count).collect(),scale,now,rate,height)))
-            .child(strip("Вход   ·   моно",0xecba92,stream.input_peaks(first*step,bins),scale,now,rate,height))
+            .child(strip(crate::tr("Вход   ·   моно"),0xecba92,stream.input_peaks(first*step,bins),scale,now,rate,height))
             .child(row().px_3().h(px(42.)).bg(rgb(0x333537))
-                .child(label(format!("Вход   {} дБFS",db(peak)),INK).w(px(SIDE-16.)))
+                .child(label(crate::i18n::message("Вход   {} дБFS", &[format_args!("{}",db(peak))]),INK).w(px(SIDE-16.)))
                 .child(bar)
-                .child(label(format!("    Максимум   {} дБFS",db(highest)),if highest>=1.{RED}else{INK})))
+                .child(label(crate::i18n::message("    Максимум   {} дБFS", &[format_args!("{}",db(highest))]),if highest>=1.{RED}else{INK})))
             .child(div().flex_1())
             .child(row().h(px(32.)).px_3()
-                .child(label("Пробел   Остановить      ·      До 3 минут      ·      Мониторинг входа выключен",DIM))
+                .child(label(crate::tr("Пробел   Остановить      ·      До 3 минут      ·      Мониторинг входа выключен"),DIM))
                 .child(div().flex_1())
-                .when(highest>=1.,|b|b.child(label("Пик достиг 0 дБFS",RED))))
+                .when(highest>=1.,|b|b.child(label(crate::tr("Пик достиг 0 дБFS"),RED))))
             .child(label(path.display().to_string(),DIM).px_3().py_2().bg(rgb(0x202123)).truncate())
     }
 }

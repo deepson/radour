@@ -32,7 +32,7 @@ impl WaveReader {
         let mut file = std::fs::File::open(&src.file).map_err(|e| e.to_string())?;
         if let Ok(layout) = WaveLayout::inspect(&mut file) {
             if layout.rate() != rate || src.channel >= layout.channels() {
-                return Err("Частота или канал источника".into());
+                return Err(crate::tr("Частота или канал источника").into());
             }
             return Ok(Self::Pcm {
                 file,
@@ -44,7 +44,7 @@ impl WaveReader {
         #[cfg(unix)]
         if let Ok(source) = daw_lab_audio::wave::flac::FlacReader::open(&file) {
             if source.rate() != rate || src.channel >= source.channels() {
-                return Err("Частота или канал источника".into());
+                return Err(crate::tr("Частота или канал источника").into());
             }
             return Ok(Self::Flac {
                 source: Box::new(source),
@@ -63,7 +63,7 @@ impl WaveReader {
             Self::Flac { source, channel } => {
                 let count = source.frames().saturating_sub(at).min(BLOCK) as usize;
                 if count == 0 {
-                    return Err("Нет данных источника".into());
+                    return Err(crate::tr("Нет данных источника").into());
                 }
                 let mut out = vec![0.; count];
                 source
@@ -79,9 +79,9 @@ impl WaveReader {
             } => {
                 let count = layout.frames().saturating_sub(at).min(BLOCK) as usize;
                 if count == 0 {
-                    return Err("Нет данных источника".into());
+                    return Err(crate::tr("Нет данных источника").into());
                 }
-                let bytes = layout.scratch_bytes(count).ok_or("Размер PCM")?;
+                let bytes = layout.scratch_bytes(count).ok_or(crate::tr("Размер PCM"))?;
                 if scratch.len() < bytes {
                     scratch.resize(bytes, 0)
                 }
@@ -156,7 +156,7 @@ mod decoder {
             let mut info = Info::default();
             // SAFETY: SFM_READ. Valid writable SF_INFO and borrowed fd, close_desc = 0.
             let handle = NonNull::new(unsafe { sf_open_fd(file.as_raw_fd(), 0x10, &mut info, 0) })
-                .ok_or("Формат файла")?;
+                .ok_or(crate::tr("Формат файла"))?;
             let r = Self {
                 handle,
                 file,
@@ -170,7 +170,7 @@ mod decoder {
                 || !(1..=64).contains(&r.width)
                 || r.channel >= r.width
             {
-                return Err("Частота или канал источника".into());
+                return Err(crate::tr("Частота или канал источника").into());
             }
             Ok(r)
         }
@@ -186,7 +186,7 @@ mod decoder {
             ) || !matches!(self.format & 0xffff, 2 | 3 | 6)
                 || self.frames == 0
             {
-                return Err("Неизвестный формат или пустой дубль".into());
+                return Err(crate::tr("Неизвестный формат или пустой дубль").into());
             }
             let mut h = [0u8; 28];
             self.file
@@ -202,20 +202,22 @@ mod decoder {
                 _ => 0,
             };
             if declared > len {
-                return Err("Незавершённый контейнер записи".into());
+                return Err(crate::tr("Незавершённый контейнер записи").into());
             }
             Ok(())
         }
         pub fn mono_length(&self) -> Result<usize> {
             if self.width != 1 {
-                return Err("Ожидался один канал в источнике дубля".into());
+                return Err(crate::tr("Ожидался один канал в источнике дубля").into());
             }
-            self.frames.try_into().map_err(|_| "Длина источника".into())
+            self.frames
+                .try_into()
+                .map_err(|_| crate::tr("Длина источника").into())
         }
         pub fn read(&mut self, at: u64) -> Result<Vec<f32>> {
             let n = self.frames.saturating_sub(at).min(BLOCK) as usize;
             if n == 0 {
-                return Err("Нет данных источника".into());
+                return Err(crate::tr("Нет данных источника").into());
             }
             let mut data = vec![0f32; n * self.width];
             // SAFETY: one live handle on this thread. n frames of width floats
@@ -224,7 +226,7 @@ mod decoder {
                 if sf_seek(self.handle.as_ptr(), at as i64, 0) != at as i64
                     || sf_readf_float(self.handle.as_ptr(), data.as_mut_ptr(), n as i64) != n as i64
                 {
-                    return Err("Обрыв PCM".into());
+                    return Err(crate::tr("Обрыв PCM").into());
                 }
             }
             if self.width != 1 {
@@ -248,19 +250,19 @@ mod decoder {
             let reader =
                 hound::WavReader::new(std::io::BufReader::new(file)).map_err(|e| e.to_string())?;
             if reader.spec().sample_rate != rate || reader.spec().channels <= src.channel {
-                return Err("Частота или канал".into());
+                return Err(crate::tr("Частота или канал").into());
             }
             Ok(Self(reader, usize::from(src.channel)))
         }
         pub fn mono_length(&self) -> Result<usize> {
             if self.0.spec().channels != 1 {
-                return Err("Ожидался один канал в источнике дубля".into());
+                return Err(crate::tr("Ожидался один канал в источнике дубля").into());
             }
             Ok(self.0.duration() as usize)
         }
         pub fn read(&mut self, at: u64) -> Result<Vec<f32>> {
             self.0
-                .seek(at.try_into().map_err(|_| "Позиция")?)
+                .seek(at.try_into().map_err(|_| crate::tr("Позиция"))?)
                 .map_err(|e| e.to_string())?;
             let spec = self.0.spec();
             let stride = spec.channels as usize;

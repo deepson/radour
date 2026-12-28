@@ -510,30 +510,30 @@ impl Dialog {
             })
         }) || self.fresh(s);
         let hint = if self.pending.is_some() {
-            "Сохраняю реплику…"
+            crate::tr("Сохраняю реплику…")
         } else if !fresh {
-            "Данные изменились. Скопируйте правки и откройте окно заново."
+            crate::tr("Данные изменились. Скопируйте правки и откройте окно заново.")
         } else if !self.notice.is_empty() {
             &self.notice
         } else if !s.snap.session.transport.stopped {
-            "Сначала остановите воспроизведение"
+            crate::tr("Сначала остановите воспроизведение")
         } else if self.note.is_some() && self.draft.text.value.chars().count() > 768 {
-            "Сократите замечание до 768 символов"
+            crate::tr("Сократите замечание до 768 символов")
         } else if self.original != self.draft.text.value && !self.valid() {
-            "Введите текст без пробелов по краям"
+            crate::tr("Введите текст без пробелов по краям")
         } else {
             ""
         };
         let panel=stack().relative().left(v.modal_shift.x).top(v.modal_shift.y)
-            .child(v.dialog_title(cx,if self.note.is_some(){"Добавить замечание"}else{"Текст реплики"},Live::cancel_cue_text))
+            .child(v.dialog_title(cx,if self.note.is_some(){crate::tr("Добавить замечание")}else{crate::tr("Текст реплики")},Live::cancel_cue_text))
             .p_2().gap_1().w(px(530.)).max_w_full().rounded(px(7.)).shadow_lg()
             .bg(dialog_style::raised(BAR)).border_1().border_color(dialog_style::edge(BLACK))
             .child(label(self.heading.clone(),INK).truncate())
             .child(body)
-            .child(label(if hint.is_empty() {"Enter  ·  Применить      Shift+Enter  ·  Новая строка      Esc  ·  Отменить"}else{hint}.to_owned(),if hint.is_empty(){MUTED}else{GOLD}).text_size(px(11.)).truncate())
+            .child(label(if hint.is_empty() {crate::tr("Enter  ·  Применить      Shift+Enter  ·  Новая строка      Esc  ·  Отменить")}else{hint}.to_owned(),if hint.is_empty(){MUTED}else{GOLD}).text_size(px(11.)).truncate())
             .child(pack().justify_end()
-                .child(tool(cx,"cue-text-cancel","Отменить",false,|v,_,_|v.cancel_cue_text()))
-                .child(tool(cx,"cue-text-accept","Применить",self.valid() && fresh && self.pending.is_none() && s.snap.session.transport.stopped,|v,_,_|v.apply_cue_text())));
+                .child(tool(cx,"cue-text-cancel",crate::tr("Отмена"),false,|v,_,_|v.cancel_cue_text()))
+                .child(tool(cx,"cue-text-accept",crate::tr("Применить"),self.valid() && fresh && self.pending.is_none() && s.snap.session.transport.stopped,|v,_,_|v.apply_cue_text())));
         div()
             .absolute()
             .inset_0()

@@ -137,7 +137,7 @@ impl Drag {
             Kind::Move(mode) => {
                 let bounds = v.scroll.viewport_bounds();
                 if finish && (p.y < bounds.top() || p.y >= bounds.bottom()) {
-                    v.status = "Перенос отменён".into();
+                    v.status = crate::tr("Перенос отменён").into();
                     return;
                 }
                 let y =
@@ -155,7 +155,7 @@ impl Drag {
                 let Some(id) =
                     dst.filter(|id| s.music.console.iter().any(|r| r.id == *id && r.midi_track))
                 else {
-                    v.status = "Перетащите область на MIDI-дорожку".into();
+                    v.status = crate::tr("Перетащите область на MIDI-дорожку").into();
                     return;
                 };
                 let len = src.end - src.start;
@@ -334,7 +334,7 @@ impl Live {
                 return;
             }
             Split if at <= c.frame || at >= c.end_frame => {
-                self.status = "Поместите точку разреза внутрь MIDI-области".into();
+                self.status = crate::tr("Поместите точку разреза внутрь MIDI-области").into();
                 return;
             }
             Split => json!({"op":"music.split","clip":id,"at":at}),

@@ -9,7 +9,7 @@ use std::path::Path;
 pub fn dump(input: &Path) -> Result<()> {
     let metadata = input.metadata()?;
     if !metadata.is_file() || metadata.len() > 4 * 1024 * 1024 {
-        return Err("Для импорта выберите MIDI-файл до 4 МиБ".into());
+        return Err(crate::tr("Для импорта выберите MIDI-файл до 4 МиБ").into());
     }
     let bytes = std::fs::read(input)?;
     serde_json::to_writer(std::io::stdout().lock(), &convert(&bytes)?)?;
@@ -66,15 +66,15 @@ fn convert(bytes: &[u8]) -> Result<Value> {
             .iter()
             .any(|&(t, us)| t % 1920 != 0 || !(100_000..=6_000_000).contains(&us))
     {
-        return Err("Файл выходит за пределы шаблона. Для сложной карты размера и темпа откройте импорт в полном редакторе".into());
+        return Err(crate::tr("Файл выходит за пределы шаблона. Для сложной карты размера и темпа откройте импорт в полном редакторе").into());
     }
     for n in midi.notes().values() {
         if scale(n.start) == scale(n.start + n.length) {
-            return Err("После перевода в 1920 PPQN нота стала бы нулевой длины".into());
+            return Err(crate::tr("После перевода в 1920 PPQN нота стала бы нулевой длины").into());
         }
     }
     if midi.notes().is_empty() {
-        return Err("В файле нет пар MIDI-нот".into());
+        return Err(crate::tr("В файле нет пар MIDI-нот").into());
     }
     keys.sort_by_key(|e| e.0);
     drums.sort_by_key(|e| e.0);

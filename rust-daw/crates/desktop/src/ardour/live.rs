@@ -287,9 +287,10 @@ fn readback(
 fn validate_readback(s: &Session, rows: &[AudioRegion], snap: &Snapshot) -> DawResult<()> {
     take::check(s, rows)?;
     if s.recovery || s.rate != snap.session.rate || snap.session.transport.record_enabled {
-        return Err(
-            "Не подтверждены частота, остановка записи или очистка данных восстановления".into(),
-        );
+        return Err(crate::tr(
+            "Не подтверждены частота, остановка записи или очистка данных восстановления",
+        )
+        .into());
     }
     Ok(())
 }
@@ -314,7 +315,9 @@ fn saved_view(file: &Path, engine: &mut Engine, snap: &Snapshot) -> DawResult<Sa
             };
             let rows = engine.regions(&snap.version)?;
             let shapes = clips::load(engine, &snap.version)?;
-            let model = reader.join().map_err(|_| "Ошибка чтения снимка сессии")??;
+            let model = reader
+                .join()
+                .map_err(|_| crate::tr("Ошибка чтения снимка сессии"))??;
             validate_readback(&model, &rows, snap)?;
             Ok(Some(SavedView {
                 model: Arc::new(model),
@@ -371,21 +374,21 @@ fn midi_replacement<'a>(
             .filter(|c| c.track != target)
             .eq(now.iter().filter(|c| c.track != target))
     {
-        return Err(
-            "Проверьте исходные MIDI-регионы. Изменились другие дорожки или отменённая запись"
-                .into(),
-        );
+        return Err(crate::tr(
+            "Проверьте исходные MIDI-регионы. Изменились другие дорожки или отменённая запись",
+        )
+        .into());
     }
     let old: Vec<_> = before.iter().filter(|c| c.track == target).collect();
     let mut takes = vec![];
     for clip in now.iter().filter(|c| c.track == target) {
         if clip.length <= 0 {
-            return Err("Пустая область MIDI после замены".into());
+            return Err(crate::tr("Пустая область MIDI после замены").into());
         }
         let mut originals = old.iter().filter(|c| c.source == clip.source).peekable();
         if originals.peek().is_none() {
             if old.iter().any(|c| c.id == clip.id) || !takes.is_empty() {
-                return Err("Не удалось определить источник MIDI-дубля".into());
+                return Err(crate::tr("Не удалось определить источник MIDI-дубля").into());
             }
             takes.push(clip);
         } else if !originals.any(|c| {
@@ -395,11 +398,11 @@ fn midi_replacement<'a>(
                 && c.opaque == clip.opaque
                 && c.muted == clip.muted
         }) {
-            return Err("После замены сместился фрагмент MIDI".into());
+            return Err(crate::tr("После замены сместился фрагмент MIDI").into());
         }
     }
     let Some(take) = takes.first() else {
-        return Err("Проверьте плейлист. Нет нового MIDI-дубля".into());
+        return Err(crate::tr("Проверьте плейлист. Нет нового MIDI-дубля").into());
     };
     for prior in old {
         if (prior.start + prior.length < take.start - 1
@@ -416,7 +419,7 @@ fn midi_replacement<'a>(
                     && c.programs == prior.programs
             })
         {
-            return Err("Изменился исходный MIDI-регион за границей замены".into());
+            return Err(crate::tr("Изменился исходный MIDI-регион за границей замены").into());
         }
     }
     Ok(takes)
@@ -431,9 +434,14 @@ fn take_plugin_notice(stats: Option<engine::CapturePlugins>) -> String {
         if let Some(c) = counts
             && (c.skipped > 0 || c.late > 0 || c.failed > 0)
         {
-            hints.push_str(&format!(
+            hints.push_str(&crate::i18n::message(
                 "{name} за дубль · обходов {} · опозданий {} · отключено {}. ",
-                c.skipped, c.late, c.failed
+                &[
+                    format_args!("{name}"),
+                    format_args!("{}", c.skipped),
+                    format_args!("{}", c.late),
+                    format_args!("{}", c.failed),
+                ],
             ));
         }
     }
@@ -473,7 +481,7 @@ fn capture_notice(result: DawResult<String>) -> DawResult<String> {
     match result {
         Err(err) => match err.downcast_ref::<engine::Error>() {
             Some(engine::Error::Rejected { code, .. }) if code == "capture_write_failed" => {
-                Ok("Ошибка записи на диск. Проверьте свободное место и каналы в failed-take-*/capture.json в папке сессии".into())
+                Ok(crate::tr("Ошибка записи на диск. Проверьте свободное место и каналы в failed-take-*/capture.json в папке сессии").into())
             }
             Some(engine::Error::Rejected { code, .. })
                 if matches!(code.as_str(), "record_restore_failed" | "recovery_required") =>
@@ -535,7 +543,7 @@ impl Desk {
             shapes,
         } = saved_view(file, &mut engine, &snap)?;
         if residual > snap.session.rate / 2 {
-            return Err("Поправка задержки больше половины секунды".into());
+            return Err(crate::tr("Поправка задержки больше половины секунды").into());
         }
         Ok(Self {
             host: host.to_path_buf(),
@@ -606,7 +614,7 @@ impl Desk {
             notes: self.state.notes.clone(),
             cues: self.state.cues.clone(),
         })))
-        .map_err(|_| "Окно закрыто")?;
+        .map_err(|_| crate::tr("Окно закрыто"))?;
         Ok(())
     }
     fn update_disk(&mut self) -> DawResult<()> {
@@ -628,16 +636,20 @@ impl Desk {
         }
         let plugins = take_plugin_notice(self.last_capture_plugins);
         if self.last_capture_xruns > 0 {
-            Ok(format!(
+            Ok(crate::i18n::message(
                 "XRUN при записи ×{}. Проверьте дубль на пропуски. {plugins}{message}",
-                self.last_capture_xruns
+                &[
+                    format_args!("{}", self.last_capture_xruns),
+                    format_args!("{plugins}"),
+                    format_args!("{message}"),
+                ],
             ))
         } else {
             Ok(format!("{plugins}{message}"))
         }
     }
     fn commit_capture(&mut self, discard: bool) -> DawResult<String> {
-        let at = self.state.punch.ok_or("Запись не запущена")?;
+        let at = self.state.punch.ok_or(crate::tr("Запись не запущена"))?;
         let before = self.state.regions.clone();
         let before_music = self.state.music.clone();
         let music = &self.state.music;
@@ -691,7 +703,7 @@ impl Desk {
         if let Some(target) = self.state.midi_take.take() {
             let new = if group.is_empty() && before_music.record_mode == "replace" {
                 if before.as_ref() != after.as_ref() {
-                    return Err("Изменились аудиорегионы при замене MIDI".into());
+                    return Err(crate::tr("Изменились аудиорегионы при замене MIDI").into());
                 }
                 midi_replacement(
                     &before_music.clips,
@@ -707,7 +719,10 @@ impl Desk {
                 for clip in now {
                     if let Some(previous) = old.remove(&clip.id) {
                         if previous != clip {
-                            return Err("Исходная MIDI-область изменилась во время записи".into());
+                            return Err(crate::tr(
+                                "Исходная MIDI-область изменилась во время записи",
+                            )
+                            .into());
                         }
                     } else {
                         new.push(clip);
@@ -718,7 +733,10 @@ impl Desk {
                     || (discard && !new.is_empty())
                     || new.iter().any(|c| c.track != target || c.length <= 0)
                 {
-                    return Err("Проверьте MIDI-дубль и исходные области в рабочей копии".into());
+                    return Err(crate::tr(
+                        "Проверьте MIDI-дубль и исходные области в рабочей копии",
+                    )
+                    .into());
                 }
                 new
             };
@@ -730,14 +748,14 @@ impl Desk {
                     self.engine.seek(&self.state.snap.version, at)?;
                 return Ok(if new.is_empty() {
                     if discard {
-                        "Дубль MIDI отменён".into()
+                        crate::tr("Дубль MIDI отменён").into()
                     } else {
-                        "Нет новых событий MIDI".into()
+                        crate::tr("Нет новых событий MIDI").into()
                     }
                 } else {
-                    format!(
+                    crate::i18n::message(
                         "Записано MIDI   ·   областей {}   ·   нот {midi_notes}",
-                        new.len()
+                        &[format_args!("{}", new.len()), format_args!("{midi_notes}")],
                     )
                 });
             }
@@ -751,11 +769,11 @@ impl Desk {
             self.state.snap.session.transport = self.engine.seek(&self.state.snap.version, at)?;
             self.loop_capture = false;
             return Ok(if discard {
-                "Текущая запись отменена"
+                crate::tr("Текущая запись отменена")
             } else if lead.is_some() {
-                "Остановлено до входа. Новый дубль не создан"
+                crate::tr("Остановлено до входа. Новый дубль не создан")
             } else {
-                "Остановлено до врезки. Новый дубль не создан"
+                crate::tr("Остановлено до врезки. Новый дубль не создан")
             }
             .into());
         }
@@ -764,7 +782,9 @@ impl Desk {
             || (!loops && group.is_empty() && after.len() != old.len() + 1)
             || after.iter().filter(|r| old.get(&r.id) == Some(r)).count() != old.len()
         {
-            return Err("После записи изменились исходные регионы. Проверьте копию".into());
+            return Err(
+                crate::tr("После записи изменились исходные регионы. Проверьте копию").into(),
+            );
         }
         if !group.is_empty() {
             let mut rows: std::collections::HashMap<_, Vec<_>> = group
@@ -774,7 +794,7 @@ impl Desk {
                 .collect();
             for region in after.iter().filter(|r| !old.contains_key(&r.id)) {
                 rows.get_mut(region.track_id.as_str())
-                    .ok_or("Неожиданная дорожка в групповом дубле")?
+                    .ok_or(crate::tr("Неожиданная дорожка в групповом дубле"))?
                     .push(region);
             }
             if discard
@@ -782,7 +802,7 @@ impl Desk {
                     .values()
                     .any(|lane| lane.is_empty() || (!loops && lane.len() != 1))
             {
-                return Err("Проверьте число дублей на каждой дорожке".into());
+                return Err(crate::tr("Проверьте число дублей на каждой дорожке").into());
             }
             let mut warnings = 0;
             let mut regions = 0;
@@ -804,13 +824,18 @@ impl Desk {
             self.state.ports = self.engine.live_ports()?;
             self.state.snap.session.transport = self.engine.seek(&self.state.snap.version, at)?;
             return Ok(if warnings > 0 {
-                format!(
-                    "Групповой дубль сохранён. Проверьте границы {warnings} из {regions} аудиорегионов"
+                crate::i18n::message(
+                    "Групповой дубль сохранён. Проверьте границы {warnings} из {regions} аудиорегионов",
+                    &[format_args!("{warnings}"), format_args!("{regions}")],
                 )
             } else {
-                format!(
+                crate::i18n::message(
                     "Дорожек {}   ·   аудиорегионов {regions}   ·   нот MIDI {midi_notes}",
-                    group.len()
+                    &[
+                        format_args!("{}", group.len()),
+                        format_args!("{regions}"),
+                        format_args!("{midi_notes}"),
+                    ],
                 )
             });
         }
@@ -820,7 +845,7 @@ impl Desk {
                 .music
                 .cycle
                 .as_ref()
-                .ok_or("Пропали границы петли")?;
+                .ok_or(crate::tr("Пропали границы петли"))?;
             let span = marker.end - marker.frame;
             let mut rows: Vec<_> = after.iter().filter(|r| !old.contains_key(&r.id)).collect();
             rows.sort_by_key(|r| r.offset);
@@ -835,38 +860,42 @@ impl Desk {
             self.state.ports = self.engine.live_ports()?;
             self.state.snap.session.transport = self.engine.seek(&self.state.snap.version, at)?;
             return Ok(if aligned {
-                format!(
+                crate::i18n::message(
                     "Сохранено проходов {}   ·   последний {} отсч.",
-                    rows.len(),
-                    rows.last().unwrap().length
+                    &[
+                        format_args!("{}", rows.len()),
+                        format_args!("{}", rows.last().unwrap().length),
+                    ],
                 )
             } else {
-                format!(
+                crate::i18n::message(
                     "Сохранено проходов {}. Проверьте границы и компенсацию задержки",
-                    rows.len()
+                    &[format_args!("{}", rows.len())],
                 )
             });
         }
         let r = after
             .iter()
             .find(|r| !old.contains_key(&r.id))
-            .ok_or("Нет нового региона")?;
+            .ok_or(crate::tr("Нет нового региона"))?;
         if r.length <= 0
             || r.start + r.length > self.state.snap.session.end
             || r.offset != i64::from(self.residual) + lead.unwrap_or(0)
         {
-            return Err("Проверьте границы дубля в рабочей копии".into());
+            return Err(crate::tr("Проверьте границы дубля в рабочей копии").into());
         }
         let msg = if r.start != expected {
-            format!(
+            crate::i18n::message(
                 "Проверьте дубль. Начало записи сместилось на {:+} отсч. Сохранена фактическая позиция {}",
-                r.start - expected,
-                r.start
+                &[
+                    format_args!("{:+}", r.start - expected),
+                    format_args!("{}", r.start),
+                ],
             )
         } else {
-            format!(
+            crate::i18n::message(
                 "Дубль сохранён   ·   {} отсчётов   ·   начало {}",
-                r.length, r.start
+                &[format_args!("{}", r.length), format_args!("{}", r.start)],
             )
         };
         self.state.ports = self.engine.live_ports()?;
@@ -890,13 +919,13 @@ impl Desk {
         self.state.snap = snap;
         self.changed |= changed;
         Ok(if over_limit {
-            "Не удалось сохранить все точки. Восстановлена исходная автоматизация"
+            crate::tr("Не удалось сохранить все точки. Восстановлена исходная автоматизация")
         } else if changed {
-            "Автоматизация записана  ·  Ctrl+Z отменяет проход"
+            crate::tr("Автоматизация записана  ·  Ctrl+Z отменяет проход")
         } else if cancel {
-            "Запись автоматизации отменена"
+            crate::tr("Запись автоматизации отменена")
         } else {
-            "Автоматизация не изменилась"
+            crate::tr("Автоматизация не изменилась")
         }
         .into())
     }
@@ -921,7 +950,7 @@ impl Desk {
             {
                 self.state.pending_fader = None;
             }
-            return Ok("Подготовка автоматизации снята".into());
+            return Ok(crate::tr("Подготовка автоматизации снята").into());
         }
         let t = &self.state.snap.session.transport;
         if !matches!(mode, "touch" | "latch" | "write")
@@ -936,12 +965,13 @@ impl Desk {
             || !plan.valid(&self.state)
         {
             return Err(
-                "Остановите транспорт и выберите доступный параметр. Для существующей кривой включите чтение".into(),
+                crate::tr("Остановите транспорт и выберите доступный параметр. Для существующей кривой включите чтение").into(),
             );
         }
         self.state.pending_fader = Some(plan);
-        Ok(format!(
-            "Подготовлен {mode}  ·  пробел начинает проход, Esc отменяет"
+        Ok(crate::i18n::message(
+            "Подготовлен {mode}  ·  пробел начинает проход, Esc отменяет",
+            &[format_args!("{mode}")],
         ))
     }
     fn execute(&mut self, cmd: Action) -> DawResult<String> {
@@ -952,14 +982,14 @@ impl Desk {
                     return self.finish_fader(a["cancel"].as_bool().ok_or("cancel")?);
                 }
                 Action::Control(a) if a["op"] == "automation.touch" => {}
-                _ => return Err("Сначала завершите проход автоматизации".into()),
+                _ => return Err(crate::tr("Сначала завершите проход автоматизации").into()),
             }
         }
         if self.state.punch.is_some() {
             return if matches!(cmd, Action::Stop | Action::AbortCapture) {
                 self.finish_capture(matches!(cmd, Action::AbortCapture))
             } else {
-                Err("Идёт запись".into())
+                Err(crate::tr("Идёт запись").into())
             };
         }
         if let Action::Review(change) = cmd {
@@ -969,9 +999,9 @@ impl Desk {
             return self.change_cues(change);
         }
         if let Action::CueSegment(i, action, tail, expected) = cmd {
-            let sheet = self.state.cues.as_ref().ok_or("Нет субтитров")?;
+            let sheet = self.state.cues.as_ref().ok_or(crate::tr("Нет субтитров"))?;
             if expected.is_some_and(|ids| !Arc::ptr_eq(&ids, &sheet.ids)) {
-                return Err("Список реплик изменился".into());
+                return Err(crate::tr("Список реплик изменился").into());
             }
             use cues::Segment::*;
             let range = matches!(action, Loop | Punch);
@@ -981,7 +1011,7 @@ impl Desk {
                 (action == Context).then_some(tail),
             )?;
             if range && !self.state.snap.session.transport.stopped {
-                return Err("Остановите транспорт для изменения границ".into());
+                return Err(crate::tr("Остановите транспорт для изменения границ").into());
             }
             let op = match action {
                 Loop => "transport.set_loop",
@@ -998,11 +1028,19 @@ impl Desk {
                 sheet.anchor(i, (!range).then_some(b));
             }
             let text = match action {
-                Loop => "Границы петли",
-                Punch => "Границы врезки",
-                _ => "Прослушивание",
+                Loop => crate::tr("Границы петли"),
+                Punch => crate::tr("Границы врезки"),
+                _ => crate::tr("Прослушивание"),
             };
-            return Ok(format!("{text}   ·   реплика {}   ·   {a}…{b}", i + 1));
+            return Ok(crate::i18n::message(
+                "{text}   ·   реплика {}   ·   {a}…{b}",
+                &[
+                    format_args!("{text}"),
+                    format_args!("{}", i + 1),
+                    format_args!("{a}"),
+                    format_args!("{b}"),
+                ],
+            ));
         }
         if let Action::Control(ref a) = cmd
             && a["op"] == "automation.prepare"
@@ -1030,7 +1068,7 @@ impl Desk {
                 .iter()
                 .any(|op| op == "console.soundfont")
             {
-                return Err("Эта сборка движка не поддерживает ACE Fluid Synth".into());
+                return Err(crate::tr("Эта сборка движка не поддерживает ACE Fluid Synth").into());
             }
             let file = import_audio::stage_soundfont(&self.state.model.file, &path)?;
             return self.execute(Action::Console(
@@ -1053,7 +1091,7 @@ impl Desk {
         }
         if let Action::Film(edit) = cmd {
             self.cut(edit)?;
-            return Ok("Монтаж и микс сохранены в рабочей копии".into());
+            return Ok(crate::tr("Монтаж и микс сохранены в рабочей копии").into());
         }
         let snap = &mut self.state.snap;
         let ver = &snap.version;
@@ -1062,17 +1100,17 @@ impl Desk {
             Action::Console(edit) if edit["op"] == "console.windows_refresh" => {
                 *snap = self.engine.console_edit(ver, edit)?;
                 self.state.music = Arc::new(self.engine.music(&snap.version)?);
-                msg = "Windows VST доступны в микшере".into();
+                msg = crate::tr("Windows VST доступны в микшере").into();
             }
             Action::Console(edit) if edit["op"] == "console.meter_reset" => {
                 *snap = self.engine.console_edit(ver, edit)?;
-                msg = "Максимумы сброшены".into();
+                msg = crate::tr("Максимумы сброшены").into();
             }
             Action::Record(input, target, loops, lead, group) => {
                 if self.state.music.record_mode == "replace"
                     && (loops || input != "@MIDI" || !group.is_empty())
                 {
-                    return Err("Для замены выберите одну MIDI-дорожку без петли. Для групп и аудио включите наложение".into());
+                    return Err(crate::tr("Для замены выберите одну MIDI-дорожку без петли. Для групп и аудио включите наложение").into());
                 }
                 if loops && snap.session.transport.rolling {
                     snap.session.transport = self.engine.stop()?;
@@ -1093,7 +1131,7 @@ impl Desk {
                         .music
                         .cycle
                         .as_ref()
-                        .ok_or("Задайте границы петли")?
+                        .ok_or(crate::tr("Задайте границы петли"))?
                         .frame
                 } else {
                     snap.session.transport.sample
@@ -1128,30 +1166,37 @@ impl Desk {
                 });
                 self.loop_capture = loops;
                 self.state.punch = Some(at);
-                msg = format!(
+                msg = crate::i18n::message(
                     "Запись с {}   ·   Стоп и сохранение пробелом",
-                    if midi {
-                        "MIDI-входа"
-                    } else if !self.state.group_take.is_empty() {
-                        "нескольких дорожек"
-                    } else if input.starts_with("@CHANNELS:") {
-                        "подключённых входов дорожки"
-                    } else {
-                        &input
-                    }
+                    &[format_args!(
+                        "{}",
+                        if midi {
+                            crate::tr("MIDI-входа")
+                        } else if !self.state.group_take.is_empty() {
+                            crate::tr("нескольких дорожек")
+                        } else if input.starts_with("@CHANNELS:") {
+                            crate::tr("подключённых входов дорожки")
+                        } else {
+                            &input
+                        }
+                    )],
                 );
             }
             Action::Scene(slot) => {
                 *snap = self.engine.scene(ver, slot)?;
                 msg = if slot < 0 {
-                    "Сцены остановлены".into()
+                    crate::tr("Сцены остановлены").into()
                 } else {
-                    format!("Сцена {}   ·   запуск по сетке Ardour", slot + 1)
+                    crate::i18n::message(
+                        "Сцена {}   ·   запуск по сетке Ardour",
+                        &[format_args!("{}", slot + 1)],
+                    )
                 };
             }
             Action::Control(cmd) => {
                 if cmd["op"] == "automation.pass_start" {
-                    msg = "Автоматизация  ·  пробел завершает проход, Esc отменяет".into();
+                    msg =
+                        crate::tr("Автоматизация  ·  пробел завершает проход, Esc отменяет").into();
                 }
                 let clear_punch = cmd["op"] == "transport.loop"
                     && cmd["enabled"] == true
@@ -1177,14 +1222,18 @@ impl Desk {
                     self.changed = true;
                 }
             }
-            Action::AbortCapture => return Ok("Запись уже остановлена".into()),
+            Action::AbortCapture => return Ok(crate::tr("Запись уже остановлена").into()),
             Action::Play(true) => snap.session.transport = self.engine.play(ver)?,
             Action::Play(false) | Action::Stop => snap.session.transport = self.engine.stop()?,
             Action::Frame(next) => {
                 if snap.session.transport.rolling {
-                    return Err("Сначала остановите транспорт".into());
+                    return Err(crate::tr("Сначала остановите транспорт").into());
                 }
-                let film = self.state.film.as_ref().ok_or("Нет связанного монтажа")?;
+                let film = self
+                    .state
+                    .film
+                    .as_ref()
+                    .ok_or(crate::tr("Нет связанного монтажа"))?;
                 let pos = film::step(film, snap.session.transport.sample, next)?;
                 return self.execute(Action::Seek(pos));
             }
@@ -1196,12 +1245,14 @@ impl Desk {
                 let report = self
                     .engine
                     .analyze_regions(ver, "clip.next_transient", query)?;
-                let frame = report["frame"].as_i64().ok_or("Дальше атак нет")?;
+                let frame = report["frame"]
+                    .as_i64()
+                    .ok_or(crate::tr("Дальше атак нет"))?;
                 return self.execute(Action::Seek(frame));
             }
             Action::Seek(pos) => {
                 if !(0..=snap.session.end).contains(&pos) {
-                    return Err("Позиция вне сессии".into());
+                    return Err(crate::tr("Позиция вне сессии").into());
                 }
                 let rolling = snap.session.transport.rolling;
                 if !snap.session.transport.stopped {
@@ -1220,7 +1271,7 @@ impl Desk {
             | Action::Scope(_)
             | Action::Step(_)
             | Action::Visible(_) => {
-                let sheet = self.state.cues.as_mut().ok_or("Нет субтитров")?;
+                let sheet = self.state.cues.as_mut().ok_or(crate::tr("Нет субтитров"))?;
                 match cmd {
                     Action::Scope(id) => {
                         let name = if id.is_empty() {
@@ -1231,11 +1282,14 @@ impl Desk {
                                 .tracks
                                 .iter()
                                 .find(|t| t.id == id)
-                                .ok_or("Нет такой дорожки")?
+                                .ok_or(crate::tr("Нет такой дорожки"))?
                                 .name
                         };
                         sheet.scope(&id, name)?;
-                        return Ok(format!("Реплик в выборке   ·   {}", sheet.ids.len()));
+                        return Ok(crate::i18n::message(
+                            "Реплик в выборке   ·   {}",
+                            &[format_args!("{}", sheet.ids.len())],
+                        ));
                     }
                     Action::Visible(v) => {
                         sheet.visible = v;
@@ -1251,12 +1305,12 @@ impl Desk {
                     Action::Cue(i) if i < sheet.ids.len() => i,
                     Action::Step(dir) => sheet
                         .choose(snap.session.transport.sample, dir)
-                        .ok_or("Нет реплики в этом направлении")?,
-                    _ => return Err("Нет такой реплики".into()),
+                        .ok_or(crate::tr("Нет реплики в этом направлении"))?,
+                    _ => return Err(crate::tr("Нет такой реплики").into()),
                 };
                 let (from, to, locate) = sheet.bounds(k);
                 if locate > snap.session.end {
-                    return Err("Реплика за пределами сессии".into());
+                    return Err(crate::tr("Реплика за пределами сессии").into());
                 }
                 // After a bounded audition the speed can be zero while JACK still
                 // finishes its locate. Wait for the same barrier required by seek.
@@ -1268,20 +1322,22 @@ impl Desk {
                 if snap.session.transport.auto_play && locate < snap.session.end {
                     snap.session.transport = self.engine.play(ver)?;
                 }
-                msg = format!(
+                msg = crate::i18n::message(
                     "Реплика {} из {}   ·   {}…{} отсч.   ·   {}",
-                    k + 1,
-                    sheet.ids.len(),
-                    from,
-                    to,
-                    sheet.row(k).text.replace('\n', " ")
+                    &[
+                        format_args!("{}", k + 1),
+                        format_args!("{}", sheet.ids.len()),
+                        format_args!("{}", from),
+                        format_args!("{}", to),
+                        format_args!("{}", sheet.row(k).text.replace('\n', " ")),
+                    ],
                 );
             }
             Action::Save => {
                 *snap = self.engine.save(ver)?;
                 self.state.music = Arc::new(self.engine.music(&snap.version)?);
                 self.update_disk()?;
-                msg = "Рабочая копия сохранена".into();
+                msg = crate::tr("Рабочая копия сохранена").into();
             }
             Action::MidiSource(clip) => {
                 let source = self.engine.music_source(ver, json!({"clip":clip}))?;
@@ -1295,11 +1351,14 @@ impl Desk {
                     .iter()
                     .any(|op| op == "music.tuning")
                 {
-                    return Err("Для чтения Scala обновите движок".into());
+                    return Err(crate::tr("Для чтения Scala обновите движок").into());
                 }
                 if let Some(path) = file {
                     let name = tuning_file::stage(&self.state.model.file, &path)?;
-                    msg = format!("{name} в Import · выберите файл и примените строй");
+                    msg = crate::i18n::message(
+                        "{name} в Import · выберите файл и примените строй",
+                        &[format_args!("{name}")],
+                    );
                 }
                 self.state.music = Arc::new(self.engine.music(ver)?);
             }
@@ -1309,26 +1368,32 @@ impl Desk {
                 // Refresh both axes and cells, even when the revision did not move.
                 self.state.music = Arc::new(self.engine.music(ver)?);
                 let p = &self.state.ports;
-                msg = format!(
+                msg = crate::i18n::message(
                     "Аудиовходов {}   ·   Стереопар {}   ·   MIDI {} → {}",
-                    p.inputs.len(),
-                    p.pairs.len(),
-                    p.midi_sources.len() + p.midi_inputs.len(),
-                    p.midi_sinks.len() + p.midi_outputs.len()
+                    &[
+                        format_args!("{}", p.inputs.len()),
+                        format_args!("{}", p.pairs.len()),
+                        format_args!("{}", p.midi_sources.len() + p.midi_inputs.len()),
+                        format_args!("{}", p.midi_sinks.len() + p.midi_outputs.len()),
+                    ],
                 );
                 if !p.pairs.contains(&p.active_output) {
-                    msg += "   ·   Выберите доступный выход";
+                    msg += crate::tr("   ·   Выберите доступный выход");
                 }
             }
             Action::Output(pair) => {
                 self.state.ports = self.engine.live_output(&pair)?;
-                msg = format!("Выход мастера   ·   {}   /   {}", pair[0], pair[1]);
+                msg = crate::i18n::message(
+                    "Выход мастера   ·   {}   /   {}",
+                    &[format_args!("{}", pair[0]), format_args!("{}", pair[1])],
+                );
             }
             Action::Console(edit)
                 if edit["op"] == "console.curve_splice" && edit["mode"] == "copy" =>
             {
                 *snap = self.engine.console_edit(ver, edit)?;
-                msg = "Автоматизация скопирована   ·   Ctrl+V на совместимой полосе".into();
+                msg = crate::tr("Автоматизация скопирована   ·   Ctrl+V на совместимой полосе")
+                    .into();
             }
             Action::Clip(edit)
                 if matches!(
@@ -1337,14 +1402,14 @@ impl Desk {
                 ) && edit["mode"] == "copy" =>
             {
                 *snap = self.engine.clip_edit(ver, edit)?;
-                msg = "Огибающая скопирована   ·   Ctrl+V на совместимой полосе".into();
+                msg = crate::tr("Огибающая скопирована   ·   Ctrl+V на совместимой полосе").into();
             }
             Action::Clip(edit) if edit["op"] == "automation.follow" => {
                 *snap = self.engine.clip_edit(ver, edit)?;
                 msg = if snap.session.follow_regions {
-                    "Автоматизация следует за регионами"
+                    crate::tr("Автоматизация следует за регионами")
                 } else {
-                    "Автоматизация остаётся на месте"
+                    crate::tr("Автоматизация остаётся на месте")
                 }
                 .into();
             }
@@ -1356,9 +1421,11 @@ impl Desk {
             {
                 // Copy has no effect on the session or undo history.
                 *snap = self.engine.clip_edit(ver, edit)?;
-                msg = "Аудио скопировано   ·   Ctrl+V вставит у головки".into();
+                msg = crate::tr("Аудио скопировано   ·   Ctrl+V вставит у головки").into();
             }
-            Action::Restart | Action::Close => return Err("Закрытие выполняется локально".into()),
+            Action::Restart | Action::Close => {
+                return Err(crate::tr("Закрытие выполняется локально").into());
+            }
             _ => {
                 let clock = matches!(&cmd,Action::Music(a) if a["op"]=="music.clock");
                 let topology = matches!(&cmd,Action::Console(a) if a["op"]=="console.room" || a["op"]=="console.create" || a["op"]=="console.create_at" || a["op"]=="device.create_pair" || a["op"]=="console.duplicate" || a["op"]=="console.remove_tracks" || a["op"]=="console.playlist" || a["op"]=="console.playlists" || a["op"]=="console.freeze")
@@ -1397,11 +1464,11 @@ impl Desk {
                     self.state.cues = self
                         .cue_versions
                         .get(&snap.session.cue_version)
-                        .ok_or("Нет версии реплик")?
+                        .ok_or(crate::tr("Нет версии реплик"))?
                         .clone();
                 }
                 if clock {
-                    return Ok("MIDI Clock   ·   выход JACK только в этом окне".into());
+                    return Ok(crate::tr("MIDI Clock   ·   выход JACK только в этом окне").into());
                 }
                 self.changed = true;
                 let music = Arc::new(self.engine.music(&snap.version)?);
@@ -1459,7 +1526,7 @@ impl Desk {
                     self.state.inline = previews(&mut self.engine, snap)?;
                     self.state.ports = self.engine.live_ports()?;
                 }
-                msg = "Изменения в рабочей копии   ·   Ctrl+S для сохранения".into();
+                msg = crate::tr("Изменения в рабочей копии   ·   Ctrl+S для сохранения").into();
             }
         }
         Ok(msg)
@@ -1480,7 +1547,7 @@ impl Desk {
                     | "clip.snapshot"
             )
         {
-            return Err("Сначала завершите проход автоматизации".into());
+            return Err(crate::tr("Сначала завершите проход автоматизации").into());
         }
         if self.state.snap.session.transport.exporting()
             && !matches!(
@@ -1492,7 +1559,7 @@ impl Desk {
                     | "session.regions"
             )
         {
-            return Err("Идёт экспорт аудио".into());
+            return Err(crate::tr("Идёт экспорт аудио").into());
         }
         if id == "video.edit" {
             self.cut(a["edit"].as_str().ok_or("edit")?)?;
@@ -1503,7 +1570,7 @@ impl Desk {
                 .film
                 .as_deref()
                 .cloned()
-                .ok_or_else(|| "Нет связанного монтажа".into());
+                .ok_or_else(|| crate::tr("Нет связанного монтажа").into());
         }
         if id == "clip.inbox" {
             return self.imports();
@@ -1515,7 +1582,7 @@ impl Desk {
         if id == "session.create" {
             let t = &self.state.snap.session.transport;
             if !t.stopped || t.adjusting || t.exporting() || self.state.punch.is_some() {
-                return Err("Остановите транспорт".into());
+                return Err(crate::tr("Остановите транспорт").into());
             }
             let name = a["name"].as_str().ok_or("name")?;
             let file = startup::create(&self.host, startup::output(&self.state.model.file)?, name)?;
@@ -1539,7 +1606,7 @@ impl Desk {
                 .report
                 .as_ref()
                 .filter(|j| j.state == "finished" && j.measurement.is_some())
-                .ok_or("Сначала выполните анализ громкости")?;
+                .ok_or(crate::tr("Сначала выполните анализ громкости"))?;
             let current = report.measured_revision == Some(self.state.snap.version.revision);
             return Ok(
                 json!({"current":current,"report":report,"graph":report.measurement.as_ref().unwrap().graph}),
@@ -1609,11 +1676,16 @@ impl Desk {
             );
         }
         if id == "cue.list" {
-            return Ok(self.state.cues.as_ref().ok_or("Нет субтитров")?.page(
-                a["first"].as_u64().ok_or("first")? as usize,
-                &self.state.snap.version.instance,
-                self.state.snap.session.cue_version,
-            ));
+            return Ok(self
+                .state
+                .cues
+                .as_ref()
+                .ok_or(crate::tr("Нет субтитров"))?
+                .page(
+                    a["first"].as_u64().ok_or("first")? as usize,
+                    &self.state.snap.version.instance,
+                    self.state.snap.session.cue_version,
+                ));
         }
         if id == "automation.snapshot" {
             let track = a["track"].as_str().ok_or("track")?;
@@ -1622,7 +1694,7 @@ impl Desk {
                 .shapes
                 .lanes
                 .get(track)
-                .ok_or("Нет автоматизации")?;
+                .ok_or(crate::tr("Нет автоматизации"))?;
             return Ok(
                 json!({"track":track,"curve":lane.curve.as_ref(),"enabled":lane.enabled,"editable":lane.editable}),
             );
@@ -1656,8 +1728,8 @@ impl Desk {
                 .regions
                 .iter()
                 .find(|r| r.id == id)
-                .ok_or("Нет региона")?;
-            let shape = self.state.shapes.get(id).ok_or("Нет кривой")?;
+                .ok_or(crate::tr("Нет региона"))?;
+            let shape = self.state.shapes.get(id).ok_or(crate::tr("Нет кривой"))?;
             let mut snapshot = shape.snapshot(row);
             let marks = self.state.model.capture_marks(&shape.sources);
             snapshot["xrun_frames"] = json!(
@@ -1672,7 +1744,7 @@ impl Desk {
         }
         if id != "session.status" {
             if self.state.punch.is_some() {
-                return Err("Идёт локальная запись".into());
+                return Err(crate::tr("Идёт локальная запись").into());
             }
             let cmd = match id {
                 name if name.starts_with("console.") => {
@@ -1843,7 +1915,7 @@ impl Desk {
                         .into(),
                 ),
                 "cue.visible" => Action::Visible(a["visible"].as_bool().ok_or("visible")?),
-                _ => return Err("Нет такой команды".into()),
+                _ => return Err(crate::tr("Нет такой команды").into()),
             };
             self.execute(cmd)?;
         }
@@ -1884,9 +1956,12 @@ impl Desk {
         // From here on only the independent Dummy verifier runs. A
         // timeout must not re-enter the JACK reconnect loop after Close.
         Self::verify_saved(&self.state, &self.options, host).map_err(|e| {
-            format!(
+            crate::i18n::message(
                 "Не удалось проверить сохранённую копию {} · {e}",
-                self.state.model.file.display()
+                &[
+                    format_args!("{}", self.state.model.file.display()),
+                    format_args!("{e}"),
+                ],
             )
             .into()
         })
@@ -1905,9 +1980,10 @@ impl Desk {
                 .zip(loaded.as_ref())
                 .is_some_and(|(current, other)| current.same_saved(other, options))
             {
-                return Err(
-                    "Не совпадают реплики или параметры ролей после повторного открытия".into(),
-                );
+                return Err(crate::tr(
+                    "Не совпадают реплики или параметры ролей после повторного открытия",
+                )
+                .into());
             }
         }
         drop(model);
@@ -1931,10 +2007,16 @@ impl Desk {
             }
         }
         if !state.music.same_console(&after) {
-            return Err("Не совпадают каналы или порядок вставок после повторного открытия".into());
+            return Err(crate::tr(
+                "Не совпадают каналы или порядок вставок после повторного открытия",
+            )
+            .into());
         }
         if !state.music.same_content(&after) {
-            return Err("Не совпадают MIDI, сцены, темп или шины после повторного открытия".into());
+            return Err(crate::tr(
+                "Не совпадают MIDI, сцены, темп или шины после повторного открытия",
+            )
+            .into());
         }
         if s.uuid != reopened.session.uuid
             || s.end != reopened.session.end
@@ -1958,7 +2040,7 @@ impl Desk {
                 })
             })
         {
-            return Err("Проверка сохранённой копии не пройдена".into());
+            return Err(crate::tr("Проверка сохранённой копии не пройдена").into());
         }
         checker.close()?;
         eprintln!(
@@ -1984,250 +2066,316 @@ struct Job {
 fn edit_hint(code: &str) -> Option<&'static str> {
     Some(match code {
         "windows_display" => {
-            "Проверьте встроенный экран хоста или запустите X11 для системных окон"
+            crate::tr("Проверьте встроенный экран хоста или запустите X11 для системных окон")
         }
-        "windows_no_editor" => "Плагин не открыл окно. Alt + двойной щелчок откроет регуляторы",
-        "windows_index" => "Проверьте профиль в меню «Сессия → Плагины и Windows VST»",
-        "media_depth" => "Для FLAC доступны только 16 или 24 бита",
-        "invalid_timecode" => "Проверьте частоту и смещение тайм-кода",
-        "count_conflict" => "Для записи с отступом отключите постоянный отсчёт в свойствах сессии",
-        "solo_active" => "Сначала отключите солирование и прослушивание каналов",
-        "custom_monitor" => "У монитора или мастера есть дополнительные соединения или обработчики",
-        "stereo_monitor_required" => "Нужна стереосекция мониторинга",
+        "windows_no_editor" => {
+            crate::tr("Плагин не открыл окно. Alt + двойной щелчок откроет регуляторы")
+        }
+        "windows_index" => crate::tr("Проверьте профиль в меню «Сессия → Плагины и Windows VST»"),
+        "media_depth" => crate::tr("Для FLAC доступны только 16 или 24 бита"),
+        "invalid_timecode" => crate::tr("Проверьте частоту и смещение тайм-кода"),
+        "count_conflict" => {
+            crate::tr("Для записи с отступом отключите постоянный отсчёт в свойствах сессии")
+        }
+        "solo_active" => crate::tr("Сначала отключите солирование и прослушивание каналов"),
+        "custom_monitor" => {
+            crate::tr("У монитора или мастера есть дополнительные соединения или обработчики")
+        }
+        "stereo_monitor_required" => crate::tr("Нужна стереосекция мониторинга"),
         "monitor_ports" | "monitor_creation_failed" => {
-            "Не удалось создать порт мониторинга. Проверьте подключения JACK"
+            crate::tr("Не удалось создать порт мониторинга. Проверьте подключения JACK")
         }
-        "import_format" => "Для дорожки выберите моно или стерео до 4 часов. Проверьте формат",
-        "import_failed" => "Не удалось скопировать аудио в папку сессии",
-        "invalid_stage" => "Проверьте имя и доступность файла",
-        "punch_enabled" => "Перед циклической записью отключите врезку клавишей 8",
-        "punch_position" => "Для врезки поставьте головку до включённой границы записи",
-        "recovery_required" => {
-            "Проверьте журнал восстановления в папке сессии перед следующей записью. Сохраните копию исходных файлов."
+        "import_format" => {
+            crate::tr("Для дорожки выберите моно или стерео до 4 часов. Проверьте формат")
         }
-        "record_restore_failed" => {
-            "После остановки не удалось вернуть все подключения. Проверьте вход дорожки, мониторинг и выход метронома."
+        "import_failed" => crate::tr("Не удалось скопировать аудио в папку сессии"),
+        "invalid_stage" => crate::tr("Проверьте имя и доступность файла"),
+        "punch_enabled" => crate::tr("Перед циклической записью отключите врезку клавишей 8"),
+        "punch_position" => crate::tr("Для врезки поставьте головку до включённой границы записи"),
+        "recovery_required" => crate::tr(
+            "Проверьте журнал восстановления в папке сессии перед следующей записью. Сохраните копию исходных файлов.",
+        ),
+        "record_restore_failed" => crate::tr(
+            "После остановки не удалось вернуть все подключения. Проверьте вход дорожки, мониторинг и выход метронома.",
+        ),
+        "record_checkpoint_failed" => crate::tr(
+            "Запись не началась. Не удалось подготовить аварийный снимок. Проверьте свободное место и права на папку сессии.",
+        ),
+        "record_journal_failed" => crate::tr(
+            "Запись не началась. Не удалось создать журнал восстановления. Проверьте папку сессии и свободное место.",
+        ),
+        "punch_required" => crate::tr("Выделите фрагмент и нажмите [ для задания врезки"),
+        "no_fader_pass" => crate::tr("Сначала начните проход автоматизации"),
+        "wrong_fader" => crate::tr("Проход привязан к другому фейдеру"),
+        "fader_pass_active" => crate::tr("Сначала завершите проход автоматизации"),
+        "linear_playback_required" => {
+            crate::tr("Перед перемоткой остановите петлю, диапазон или сцену")
         }
-        "record_checkpoint_failed" => {
-            "Запись не началась. Не удалось подготовить аварийный снимок. Проверьте свободное место и права на папку сессии."
+        "invalid_speed" => {
+            crate::tr("Выберите скорость от 1/16 до 2 в любом направлении или 0 для остановки")
         }
-        "record_journal_failed" => {
-            "Запись не началась. Не удалось создать журнал восстановления. Проверьте папку сессии и свободное место."
+        "loop_required" => {
+            crate::tr("Задайте петлю клавишей ]. Минимальная длина равна блоку аудио")
         }
-        "punch_required" => "Выделите фрагмент и нажмите [ для задания врезки",
-        "no_fader_pass" => "Сначала начните проход автоматизации",
-        "wrong_fader" => "Проход привязан к другому фейдеру",
-        "fader_pass_active" => "Сначала завершите проход автоматизации",
-        "linear_playback_required" => "Перед перемоткой остановите петлю, диапазон или сцену",
-        "invalid_speed" => "Выберите скорость от 1/16 до 2 в любом направлении или 0 для остановки",
-        "loop_required" => "Задайте петлю клавишей ]. Минимальная длина равна блоку аудио",
-        "connected_route" => "Перед отменой добавления отключите внешние соединения канала",
-        "name_in_use" => "Имя дорожки уже занято",
-        "strip_limit" => "Достигнут предел числа каналов",
-        "route_devices" => "Отключите внешние входы и выходы дорожек перед удалением",
-        "route_solo" => "Перед удалением отключите соло и изоляцию соло на выбранных дорожках",
-        "active_tap" => "Перед удалением закройте анализатор RTA для этой дорожки",
-        "duplicate_sidechain" => {
-            "Выберите дорожки без боковых цепей и внешних посылов. Внутренние посылы на шины поддерживаются"
+        "connected_route" => {
+            crate::tr("Перед отменой добавления отключите внешние соединения канала")
         }
-        "duplicate_unavailable" => "Выберите отдельные дорожки или шины вне групп и VCA",
-        "nonempty_track" => "На дорожке остались регионы",
-        "overlap" => "Выберите свободное место на MIDI-дорожке",
+        "name_in_use" => crate::tr("Имя дорожки уже занято"),
+        "strip_limit" => crate::tr("Достигнут предел числа каналов"),
+        "route_devices" => crate::tr("Отключите внешние входы и выходы дорожек перед удалением"),
+        "route_solo" => {
+            crate::tr("Перед удалением отключите соло и изоляцию соло на выбранных дорожках")
+        }
+        "active_tap" => crate::tr("Перед удалением закройте анализатор RTA для этой дорожки"),
+        "duplicate_sidechain" => crate::tr(
+            "Выберите дорожки без боковых цепей и внешних посылов. Внутренние посылы на шины поддерживаются",
+        ),
+        "duplicate_unavailable" => crate::tr("Выберите отдельные дорожки или шины вне групп и VCA"),
+        "nonempty_track" => crate::tr("На дорожке остались регионы"),
+        "overlap" => crate::tr("Выберите свободное место на MIDI-дорожке"),
         "destination_count" => {
-            "Для вставки выберите первую из достаточного числа видимых аудиодорожек"
+            crate::tr("Для вставки выберите первую из достаточного числа видимых аудиодорожек")
         }
-        "empty_clipboard" => "Сначала скопируйте аудио в этом окне через Ctrl+C",
-        "empty_mix" => "Сцена микшера пуста. Сначала сохраните баланс",
-        "empty_interval" => "В выделенном диапазоне нет аудио",
-        "protected_section" => {
-            "Остановите транспорт и снимите готовность к записи. Монтаж связанных видеосессий отключён"
-        }
-        "section_tempo" => {
-            "Смена темпа или размера внутри проекта пока не поддерживается при перестановке секций"
-        }
-        "section_target" => "Проверьте позицию вставки и конец сессии",
-        "section_locked" => {
-            "В зоне монтажа есть защищённый регион, замороженная дорожка, маркер или эффект региона"
-        }
+        "empty_clipboard" => crate::tr("Сначала скопируйте аудио в этом окне через Ctrl+C"),
+        "empty_mix" => crate::tr("Сцена микшера пуста. Сначала сохраните баланс"),
+        "empty_interval" => crate::tr("В выделенном диапазоне нет аудио"),
+        "protected_section" => crate::tr(
+            "Остановите транспорт и снимите готовность к записи. Монтаж связанных видеосессий отключён",
+        ),
+        "section_tempo" => crate::tr(
+            "Смена темпа или размера внутри проекта пока не поддерживается при перестановке секций",
+        ),
+        "section_target" => crate::tr("Проверьте позицию вставки и конец сессии"),
+        "section_locked" => crate::tr(
+            "В зоне монтажа есть защищённый регион, замороженная дорожка, маркер или эффект региона",
+        ),
         "section_missing" | "section_open" => {
-            "Для секции нужны две последовательные границы без блокировки"
+            crate::tr("Для секции нужны две последовательные границы без блокировки")
         }
         "section_history_changed" => {
-            "Некоторые объекты изменены, транзакцию нельзя воспроизвести полностью"
+            crate::tr("Некоторые объекты изменены, транзакцию нельзя воспроизвести полностью")
         }
-        "section_scene" => "Секцию с переключением сцены микшера скопировать нельзя",
-        "invalid_scene_link" => "Остановите транспорт и выберите вход MIDI для сцен",
-        "invalid_midi_scene" => "Сцену MIDI можно назначить на обычную метку позиции",
-        "duplicate_marker" => "В этой позиции уже есть метка такого типа",
-        "frozen_track" => "Сначала разморозьте дорожку через меню области или дорожки",
+        "section_scene" => crate::tr("Секцию с переключением сцены микшера скопировать нельзя"),
+        "invalid_scene_link" => crate::tr("Остановите транспорт и выберите вход MIDI для сцен"),
+        "invalid_midi_scene" => crate::tr("Сцену MIDI можно назначить на обычную метку позиции"),
+        "duplicate_marker" => crate::tr("В этой позиции уже есть метка такого типа"),
+        "frozen_track" => crate::tr("Сначала разморозьте дорожку через меню области или дорожки"),
         "protected_track" => {
-            "Дорожка недоступна для записи. Проверьте защиту, входы и режим наложения"
+            crate::tr("Дорожка недоступна для записи. Проверьте защиту, входы и режим наложения")
         }
         "session_range_required" | "locked_range" => {
-            "Снимите блокировку границ сессии и проверьте положение головки"
+            crate::tr("Снимите блокировку границ сессии и проверьте положение головки")
         }
         "input_conflict" => {
-            "На дорожку подан другой сигнал. Проверьте подключения в матрице входов"
+            crate::tr("На дорожку подан другой сигнал. Проверьте подключения в матрице входов")
         }
-        "invalid_track" | "invalid_playlist" => "Выберите совместимую аудиодорожку",
-        "empty_curve_buffer" => "Скопируйте участок автоматизации",
-        "incompatible_curve" => "Выберите такой же параметр с той же привязкой времени",
-        "curve_time" => "Проверьте границы автоматизации и конец сессии",
-        "curve_resolution" => "Выберите больший интервал между точками",
-        "curve_full" => "Слишком много точек автоматизации",
-        "incompatible_bounce" => {
-            "Для сведения нужна совместимая цепочка. Проверьте число каналов и задержку вставок"
-        }
+        "invalid_track" | "invalid_playlist" => crate::tr("Выберите совместимую аудиодорожку"),
+        "empty_curve_buffer" => crate::tr("Скопируйте участок автоматизации"),
+        "incompatible_curve" => crate::tr("Выберите такой же параметр с той же привязкой времени"),
+        "curve_time" => crate::tr("Проверьте границы автоматизации и конец сессии"),
+        "curve_resolution" => crate::tr("Выберите больший интервал между точками"),
+        "curve_full" => crate::tr("Слишком много точек автоматизации"),
+        "incompatible_bounce" => crate::tr(
+            "Для сведения нужна совместимая цепочка. Проверьте число каналов и задержку вставок",
+        ),
         "invalid_session_end" => {
-            "Конец должен быть правее начала. Для подгонки нужен хотя бы один регион"
+            crate::tr("Конец должен быть правее начала. Для подгонки нужен хотя бы один регион")
         }
-        "clip_bounds" => "Проверьте конец сессии и длину фрагментов. Минимум 64 сэмпла",
-        "locked_region" => "Правка недоступна для защищённого региона или замороженной дорожки",
-        "shared_playlist" => "Один плейлист назначен нескольким дорожкам. Сделайте отдельную копию",
-        "normalization_gain" => "Требуется усиление выше предела ×16. Уменьшите цель нормализации",
-        "protected_group" => "Защищённая группа или идёт запись",
+        "clip_bounds" => crate::tr("Проверьте конец сессии и длину фрагментов. Минимум 64 сэмпла"),
+        "locked_region" => {
+            crate::tr("Правка недоступна для защищённого региона или замороженной дорожки")
+        }
+        "shared_playlist" => {
+            crate::tr("Один плейлист назначен нескольким дорожкам. Сделайте отдельную копию")
+        }
+        "normalization_gain" => {
+            crate::tr("Требуется усиление выше предела ×16. Уменьшите цель нормализации")
+        }
+        "protected_group" => crate::tr("Защищённая группа или идёт запись"),
         "protected_group_gain" | "protected_group_control" => {
-            "Один из участников группы защищён или читает автоматизацию"
+            crate::tr("Один из участников группы защищён или читает автоматизацию")
         }
-        "invalid_group_name" => "Задайте уникальное имя группы длиной до 128 байт",
-        "group_conflict" => "Дорожка занята другой группой или закреплена",
-        "unknown_group" => "Группа не найдена",
-        "export_busy" => "Сначала завершите экспорт",
-        "export_destination" => "Не удалось создать папку экспорта в рабочей копии",
-        "export_space" => "Недостаточно места для экспорта",
-        "export_routes" => "Выберите до 32 разных полос с аудиовыходом",
-        "export_range" => "Отрезок должен находиться в границах записи",
-        "export_format" => "Проверьте формат, разрядность и дизеринг",
-        "export_name" => "Введите имя без разделителей пути, не более 96 байт",
-        "export_too_long" => "Слишком большой файл. Выберите W64 или CAF",
-        "analysis_timeout" => "Анализ остановлен без изменений. Попробуйте уменьшить выделение",
-        "analysis_limit" => "Сократите выделение до восьми результатов и 300 канало-секунд",
-        "analysis_channels" => "Анализ громкости доступен для моно и стерео",
-        "analysis_failed" => {
-            "Не удалось измерить уровень. Проверьте исходники или отключите дополнительные ограничения"
+        "invalid_group_name" => crate::tr("Задайте уникальное имя группы длиной до 128 байт"),
+        "group_conflict" => crate::tr("Дорожка занята другой группой или закреплена"),
+        "unknown_group" => crate::tr("Группа не найдена"),
+        "export_busy" => crate::tr("Сначала завершите экспорт"),
+        "export_destination" => crate::tr("Не удалось создать папку экспорта в рабочей копии"),
+        "export_space" => crate::tr("Недостаточно места для экспорта"),
+        "export_routes" => crate::tr("Выберите до 32 разных полос с аудиовыходом"),
+        "export_range" => crate::tr("Отрезок должен находиться в границах записи"),
+        "export_format" => crate::tr("Проверьте формат, разрядность и дизеринг"),
+        "export_name" => crate::tr("Введите имя без разделителей пути, не более 96 байт"),
+        "export_too_long" => crate::tr("Слишком большой файл. Выберите W64 или CAF"),
+        "analysis_timeout" => {
+            crate::tr("Анализ остановлен без изменений. Попробуйте уменьшить выделение")
         }
-        "region_limit" => "Достигнут лимит регионов в редакторе",
-        "stale_properties" => "Сессия изменена. Откройте свойства области снова",
-        "stale_onsets" => "Сессия изменилась. Выполните поиск атак ещё раз",
-        "stale_silence" => "Сессия изменилась. Выполните поиск тишины ещё раз",
-        "no_edge" => "Выделите участок с краем хотя бы одной области",
-        "stretch_bounds" => "Задайте длительность от 25 до 400% и проверьте суммарное растяжение",
-        "pitch_bounds" => "Высоту можно менять в пределах двух октав",
+        "analysis_limit" => {
+            crate::tr("Сократите выделение до восьми результатов и 300 канало-секунд")
+        }
+        "analysis_channels" => crate::tr("Анализ громкости доступен для моно и стерео"),
+        "analysis_failed" => crate::tr(
+            "Не удалось измерить уровень. Проверьте исходники или отключите дополнительные ограничения",
+        ),
+        "region_limit" => crate::tr("Достигнут лимит регионов в редакторе"),
+        "stale_properties" => crate::tr("Сессия изменена. Откройте свойства области снова"),
+        "stale_onsets" => crate::tr("Сессия изменилась. Выполните поиск атак ещё раз"),
+        "stale_silence" => crate::tr("Сессия изменилась. Выполните поиск тишины ещё раз"),
+        "no_edge" => crate::tr("Выделите участок с краем хотя бы одной области"),
+        "stretch_bounds" => {
+            crate::tr("Задайте длительность от 25 до 400% и проверьте суммарное растяжение")
+        }
+        "pitch_bounds" => crate::tr("Высоту можно менять в пределах двух октав"),
         "render_failed" | "short_render" | "render_duration" => {
-            "Не удалось создать полный аудиофайл. Исходные регионы сохранены"
+            crate::tr("Не удалось создать полный аудиофайл. Исходные регионы сохранены")
         }
-        "storage" => "Недостаточно места для обработанного звука",
-        "source_bounds" => "Не хватает звука в исходном файле для продления области",
-        "fade_bounds" => "Проверьте длину фейда и границы области",
-        "fades_disabled" => "В сессии отключены фейды регионов",
-        "curve_anchor" => "Крайние точки можно перемещать только по уровню",
-        "inactive_curve" => "Включите воспроизведение автоматизации",
-        "duplicate_send" => "На эту шину уже есть посыл",
-        "invalid_bus" => "Для посыла нужна отдельная аудиошина",
-        "pin_memory_shape" => "Схема не подходит. Проверьте ширину полосы и входы боковой цепи",
-        "pin_memory_occupied" => "Ячейка занята. Для замены удерживайте Shift",
-        "pin_memory_empty" => "Сначала сохраните схему в эту ячейку",
-        "bundle_changed" => "Не удалось вернуть все связи группы. Нажмите F5 и проверьте матрицу",
-        "port_unavailable" => "Порт недоступен. Нажмите F5 и проверьте всю группу",
-        "disarm_filter" => "Перед сменой каналов MIDI снимите готовность к записи",
-        "release_keys" => "Сначала отпустите все клавиши MIDI",
-        "midi_replace_only" => "Для замены выберите одну MIDI-дорожку без петли",
-        "stale_note_mode" => "Режим нот изменился. Проверьте текущее состояние дорожки",
-        "invalid_note_mode" => "Выберите обычные или ударные ноты",
-        "stale_midi_bounds" => "Границы MIDI изменились. Обновите просмотр источника",
-        "unsupported_midi_source" => "Для просмотра исходных нот нужна новая версия движка",
-        "protected_clip" => "В области правки есть защищённый MIDI-регион",
-        "take_conflict" => "Плейлист изменился. Отмена дубля остановлена",
-        "protected_take" => "Остановите запись и выберите исходный плейлист",
-        "unsupported_midi_event" => "Для этих событий MIDI требуется новая версия движка",
-        "invalid_mpe" => "Выберите нижнюю или верхнюю зону MPE",
-        "mpe_interpolation" => "У кривых разная интерполяция. Выберите свободный канал MPE",
-        "mpe_master" => "На общем канале зоны MPE нельзя править отдельный голос",
-        "mpe_polyphony" => "Для MPE нужен отдельный канал для каждой одновременно звучащей ноты",
-        "mpe_occupied" => "В этом месте канал MPE занят другой нотой или её событиями",
-        "mpe_resolution" => "Две точки MPE попадут в один тик. Увеличьте длину ноты",
-        "note_conflict" | "ambiguous_note" => "Исходная нота изменилась. Выберите её заново",
-        "tuning_conflict" => "Таблица строя изменилась или сохранена в другом формате",
-        "invalid_tuning" => "Проверьте ступени SCL и назначение опорной клавиши в KBM",
-        "missing_tuning" => "Файл строя недоступен в папке Import этого проекта",
-        "pattern_conflict" => "Паттерн изменился или сохранён в другом формате",
-        "missing_fluidsynth" => "Эта сборка движка не поддерживает ACE Fluid Synth",
-        "soundfont_missing" => {
-            "Нет банка SoundFont. Выберите другой SF2 в меню инструмента перед сохранением или экспортом"
+        "storage" => crate::tr("Недостаточно места для обработанного звука"),
+        "source_bounds" => crate::tr("Не хватает звука в исходном файле для продления области"),
+        "fade_bounds" => crate::tr("Проверьте длину фейда и границы области"),
+        "fades_disabled" => crate::tr("В сессии отключены фейды регионов"),
+        "curve_anchor" => crate::tr("Крайние точки можно перемещать только по уровню"),
+        "inactive_curve" => crate::tr("Включите воспроизведение автоматизации"),
+        "duplicate_send" => crate::tr("На эту шину уже есть посыл"),
+        "invalid_bus" => crate::tr("Для посыла нужна отдельная аудиошина"),
+        "pin_memory_shape" => {
+            crate::tr("Схема не подходит. Проверьте ширину полосы и входы боковой цепи")
         }
-        "invalid_soundfont" => "Выберите обычный файл SF2 до 512 МиБ в папке Import",
-        "soundfont_copy" => "Не удалось создать копию банка в каталоге инструмента",
+        "pin_memory_occupied" => crate::tr("Ячейка занята. Для замены удерживайте Shift"),
+        "pin_memory_empty" => crate::tr("Сначала сохраните схему в эту ячейку"),
+        "bundle_changed" => {
+            crate::tr("Не удалось вернуть все связи группы. Нажмите F5 и проверьте матрицу")
+        }
+        "port_unavailable" => crate::tr("Порт недоступен. Нажмите F5 и проверьте всю группу"),
+        "disarm_filter" => crate::tr("Перед сменой каналов MIDI снимите готовность к записи"),
+        "release_keys" => crate::tr("Сначала отпустите все клавиши MIDI"),
+        "midi_replace_only" => crate::tr("Для замены выберите одну MIDI-дорожку без петли"),
+        "stale_note_mode" => crate::tr("Режим нот изменился. Проверьте текущее состояние дорожки"),
+        "invalid_note_mode" => crate::tr("Выберите обычные или ударные ноты"),
+        "stale_midi_bounds" => crate::tr("Границы MIDI изменились. Обновите просмотр источника"),
+        "unsupported_midi_source" => {
+            crate::tr("Для просмотра исходных нот нужна новая версия движка")
+        }
+        "protected_clip" => crate::tr("В области правки есть защищённый MIDI-регион"),
+        "take_conflict" => crate::tr("Плейлист изменился. Отмена дубля остановлена"),
+        "protected_take" => crate::tr("Остановите запись и выберите исходный плейлист"),
+        "unsupported_midi_event" => {
+            crate::tr("Для этих событий MIDI требуется новая версия движка")
+        }
+        "invalid_mpe" => crate::tr("Выберите нижнюю или верхнюю зону MPE"),
+        "mpe_interpolation" => {
+            crate::tr("У кривых разная интерполяция. Выберите свободный канал MPE")
+        }
+        "mpe_master" => crate::tr("На общем канале зоны MPE нельзя править отдельный голос"),
+        "mpe_polyphony" => {
+            crate::tr("Для MPE нужен отдельный канал для каждой одновременно звучащей ноты")
+        }
+        "mpe_occupied" => crate::tr("В этом месте канал MPE занят другой нотой или её событиями"),
+        "mpe_resolution" => crate::tr("Две точки MPE попадут в один тик. Увеличьте длину ноты"),
+        "note_conflict" | "ambiguous_note" => {
+            crate::tr("Исходная нота изменилась. Выберите её заново")
+        }
+        "tuning_conflict" => crate::tr("Таблица строя изменилась или сохранена в другом формате"),
+        "invalid_tuning" => crate::tr("Проверьте ступени SCL и назначение опорной клавиши в KBM"),
+        "missing_tuning" => crate::tr("Файл строя недоступен в папке Import этого проекта"),
+        "pattern_conflict" => crate::tr("Паттерн изменился или сохранён в другом формате"),
+        "missing_fluidsynth" => crate::tr("Эта сборка движка не поддерживает ACE Fluid Synth"),
+        "soundfont_missing" => crate::tr(
+            "Нет банка SoundFont. Выберите другой SF2 в меню инструмента перед сохранением или экспортом",
+        ),
+        "invalid_soundfont" => crate::tr("Выберите обычный файл SF2 до 512 МиБ в папке Import"),
+        "soundfont_copy" => crate::tr("Не удалось создать копию банка в каталоге инструмента"),
         "soundfont_duplicate" => {
-            "Для второй копии создайте MIDI-дорожку и назначьте ей банк SF2 отдельно"
+            crate::tr("Для второй копии создайте MIDI-дорожку и назначьте ей банк SF2 отдельно")
         }
-        "soundfont_state" => "В проекте нет сохранённого банка ACE Fluid Synth",
-        "soundfont_load" => "ACE Fluid Synth не удалось загрузить банк SF2",
-        "invalid_pattern" => "Проверьте параметры ряда и длину раздела",
-        "empty_pattern" => "В разделе нет шагов с нотами",
-        "pattern_tail" => "Конец раздела обрезает ноту. Увеличьте длину раздела",
-        "pattern_limit" => "За одну операцию можно вставить до 1024 нот",
-        "note_overlap" => "Перекрытие нот одной высоты и канала",
-        "outside_clip" => "Ноты выходят за границу MIDI-региона",
-        "release_velocity" => "Сохраните исходную скорость отпускания ноты",
-        "invalid_expression" => "Проверьте вид события MIDI, канал и номер ноты",
-        "bank_requires_program" => "Укажите банк и программу вместе в выборе программы MIDI",
-        "midi_lane" => "Выберите полосу с событиями непрерывного контроллера или давления",
+        "soundfont_state" => crate::tr("В проекте нет сохранённого банка ACE Fluid Synth"),
+        "soundfont_load" => crate::tr("ACE Fluid Synth не удалось загрузить банк SF2"),
+        "invalid_pattern" => crate::tr("Проверьте параметры ряда и длину раздела"),
+        "empty_pattern" => crate::tr("В разделе нет шагов с нотами"),
+        "pattern_tail" => crate::tr("Конец раздела обрезает ноту. Увеличьте длину раздела"),
+        "pattern_limit" => crate::tr("За одну операцию можно вставить до 1024 нот"),
+        "note_overlap" => crate::tr("Перекрытие нот одной высоты и канала"),
+        "outside_clip" => crate::tr("Ноты выходят за границу MIDI-региона"),
+        "release_velocity" => crate::tr("Сохраните исходную скорость отпускания ноты"),
+        "invalid_expression" => crate::tr("Проверьте вид события MIDI, канал и номер ноты"),
+        "bank_requires_program" => {
+            crate::tr("Укажите банк и программу вместе в выборе программы MIDI")
+        }
+        "midi_lane" => {
+            crate::tr("Выберите полосу с событиями непрерывного контроллера или давления")
+        }
         "midi_lane_changed" => {
-            "Способ воспроизведения уже изменился. Проверьте полосу и повторите выбор"
+            crate::tr("Способ воспроизведения уже изменился. Проверьте полосу и повторите выбор")
         }
         "ambiguous_program" | "ambiguous_cc" => {
-            "В этой точке несколько событий. Выберите другую позицию"
+            crate::tr("В этой точке несколько событий. Выберите другую позицию")
         }
-        "invalid_midi_chase" => "Для возобновления нот выберите MIDI-дорожку",
-        "invalid_midi_filter" => "Выберите каналы MIDI-дорожки. Для перевода нужен один канал",
-        "strict_wiring" => {
-            "Для смены режима нужны автоматические моно- или стереовставки без боковых цепей и стереовыход полосы"
+        "invalid_midi_chase" => crate::tr("Для возобновления нот выберите MIDI-дорожку"),
+        "invalid_midi_filter" => {
+            crate::tr("Выберите каналы MIDI-дорожки. Для перевода нужен один канал")
         }
-        "output_fixed" => "Число выходов задано режимом полосы или последним процессором",
-        "output_busy" => {
-            "На последнем выходе есть связь или сохранённое назначение. Сначала отключите его"
+        "strict_wiring" => crate::tr(
+            "Для смены режима нужны автоматические моно- или стереовставки без боковых цепей и стереовыход полосы",
+        ),
+        "output_fixed" => {
+            crate::tr("Число выходов задано режимом полосы или последним процессором")
         }
+        "output_busy" => crate::tr(
+            "На последнем выходе есть связь или сохранённое назначение. Сначала отключите его",
+        ),
         "io_fx_connected" => {
-            "Сначала отсоедините источник или приёмник эффекта в меню входа или выхода"
+            crate::tr("Сначала отсоедините источник или приёмник эффекта в меню входа или выхода")
         }
-        "insert_protected" => {
-            "Сначала отключите внешнюю вставку и её связи. Для дублирования удалите вставку"
+        "insert_protected" => crate::tr(
+            "Сначала отключите внешнюю вставку и её связи. Для дублирования удалите вставку",
+        ),
+        "insert_connected" => {
+            crate::tr("Сначала выключите внешнюю вставку и отсоедините обе стороны")
         }
-        "insert_connected" => "Сначала выключите внешнюю вставку и отсоедините обе стороны",
-        "insert_wiring" => {
-            "Выключите вставку. Проверьте посыл и возврат каждого канала, снимите готовность к записи"
+        "insert_wiring" => crate::tr(
+            "Выключите вставку. Проверьте посыл и возврат каждого канала, снимите готовность к записи",
+        ),
+        "insert_measure" => crate::tr(
+            "Нет устойчивого возврата. Проверьте первый канал и полярность. Прежняя задержка сохранена",
+        ),
+        "insert_realtime" => {
+            crate::tr("Запишите живой возврат и выключите внешнюю вставку перед экспортом")
         }
-        "insert_measure" => {
-            "Нет устойчивого возврата. Проверьте первый канал и полярность. Прежняя задержка сохранена"
-        }
-        "insert_realtime" => "Запишите живой возврат и выключите внешнюю вставку перед экспортом",
-        "send_connected" => "Перед удалением отсоедините выходы посыла в меню JACK",
-        "duplicate_key" => "С этой полосы уже есть посыл на выбранный вход",
-        "occupied_sidechain" => "Для посыла выберите свободный вход боковой цепи",
-        "patch_conflict" => {
-            "Старая связь изменилась или новая уже есть. Обновите матрицу и повторите выбор"
-        }
-        "bank_width" => {
-            "Для всей группы не хватает каналов. Выберите первый канал или уменьшите группу"
-        }
-        "feedback_loop" => "Это соединение создаст петлю обратной связи",
-        "invalid_port" | "patch_failed" => "Проверьте канал и обновите список портов",
+        "send_connected" => crate::tr("Перед удалением отсоедините выходы посыла в меню JACK"),
+        "duplicate_key" => crate::tr("С этой полосы уже есть посыл на выбранный вход"),
+        "occupied_sidechain" => crate::tr("Для посыла выберите свободный вход боковой цепи"),
+        "patch_conflict" => crate::tr(
+            "Старая связь изменилась или новая уже есть. Обновите матрицу и повторите выбор",
+        ),
+        "bank_width" => crate::tr(
+            "Для всей группы не хватает каналов. Выберите первый канал или уменьшите группу",
+        ),
+        "feedback_loop" => crate::tr("Это соединение создаст петлю обратной связи"),
+        "invalid_port" | "patch_failed" => crate::tr("Проверьте канал и обновите список портов"),
         "unsupported_pin_map" => {
-            "Для этой операции с портами или инструментом обновите хост Radour"
+            crate::tr("Для этой операции с портами или инструментом обновите хост Radour")
         }
-        "instrument_wiring" => {
-            "Отключите выходы 3–16 и проверьте вставки, посылы и режим ввода-вывода после инструмента"
+        "instrument_wiring" => crate::tr(
+            "Отключите выходы 3–16 и проверьте вставки, посылы и режим ввода-вывода после инструмента",
+        ),
+        "pin_conflict" => crate::tr("Выход уже занят другим пином или сквозным MIDI"),
+        "incompatible_pins" => {
+            crate::tr("Несовместимые входы или выходы. Выберите другое место в цепочке")
         }
-        "pin_conflict" => "Выход уже занят другим пином или сквозным MIDI",
-        "incompatible_pins" => "Несовместимые входы или выходы. Выберите другое место в цепочке",
-        "plugin_channels" => "Для этой области нужен эффект с другим числом каналов",
-        "unsupported_plugin" | "missing_plugin" => "Эффект отсутствует в проверенном каталоге",
-        "protected_sidechain" => {
-            "Отключите источник или сохранённый порт. Перед отключением боковой цепи уберите дополнительные входы"
+        "plugin_channels" => crate::tr("Для этой области нужен эффект с другим числом каналов"),
+        "unsupported_plugin" | "missing_plugin" => {
+            crate::tr("Эффект отсутствует в проверенном каталоге")
         }
-        "unknown_target" | "unknown_effect" => "Цепочка изменилась. Выберите вставку заново",
-        "snapshot_exists" => "Снимок с таким именем уже существует или имя занято другим файлом",
-        "invalid_name" | "protected_name" => "Проверьте имя и доступность переименования",
+        "protected_sidechain" => crate::tr(
+            "Отключите источник или сохранённый порт. Перед отключением боковой цепи уберите дополнительные входы",
+        ),
+        "unknown_target" | "unknown_effect" => {
+            crate::tr("Цепочка изменилась. Выберите вставку заново")
+        }
+        "snapshot_exists" => {
+            crate::tr("Снимок с таким именем уже существует или имя занято другим файлом")
+        }
+        "invalid_name" | "protected_name" => {
+            crate::tr("Проверьте имя и доступность переименования")
+        }
         _ => return None,
     })
 }
@@ -2237,7 +2385,7 @@ impl Job {
         let mut file = match &self.source {
             Source::Existing(source) => {
                 if source.with_file_name(recovery::JOURNAL).exists() {
-                    return Err("Есть незавершённая запись. Сначала проверьте журнал .dawlab-recording.json и файлы восстановления в копии".into());
+                    return Err(crate::tr("Есть незавершённая запись. Сначала проверьте журнал .dawlab-recording.json и файлы восстановления в копии").into());
                 }
                 copy_session(source, &self.output)?
             }
@@ -2246,7 +2394,7 @@ impl Job {
         eprintln!("Рабочая копия · {}", file.display());
         self.tx
             .send(Event::Copy(file.clone()))
-            .map_err(|_| "Окно закрыто")?;
+            .map_err(|_| crate::tr("Окно закрыто"))?;
         loop {
             let problem = match self.connected(&mut file) {
                 Ok(()) => return Ok(()),
@@ -2260,19 +2408,19 @@ impl Job {
                 return Err(problem);
             }
             let message=match recovery::salvage(&file)?{
-                Some(path)=>format!("JACK отключён. Проверьте незавершённый дубль в {}",path.display()),
-                None=>"Нет соединения с JACK. При повторном подключении откроется последняя сохранённая копия".into(),
+                Some(path)=>crate::i18n::message("JACK отключён. Проверьте незавершённый дубль в {}", &[format_args!("{}",path.display())]),
+                None=>crate::tr("Нет соединения с JACK. При повторном подключении откроется последняя сохранённая копия").into(),
             };
             eprintln!("{message}");
             self.tx
                 .send(Event::Offline(message))
-                .map_err(|_| "Окно закрыто")?;
+                .map_err(|_| crate::tr("Окно закрыто"))?;
             loop {
                 match self.rx.recv_timeout(Duration::from_millis(100)) {
                     Ok(Action::Restart) => break,
                     Ok(Action::Close) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
                     Ok(Action::Remote((_, _, reply))) => {
-                        let _ = reply.send(Err("Нет соединения с JACK".into()));
+                        let _ = reply.send(Err(crate::tr("Нет соединения с JACK").into()));
                     }
                     _ => (),
                 }
@@ -2284,11 +2432,15 @@ impl Job {
         d.bind(&self.film)?;
         d.publish(&self.tx)?;
         let hint = if d.state.film.is_some() {
-            "F7 — монитор   ·   Shift + ← → — кадр   ·   Alt + Shift + S — разрез   ·   Монтаж сохраняется в копии"
+            crate::tr(
+                "F7 — монитор   ·   Shift + ← → — кадр   ·   Alt + Shift + S — разрез   ·   Монтаж сохраняется в копии",
+            )
         } else if d.state.music.clips.is_empty() {
-            "Вход подключается только во время записи. Используйте наушники"
+            crate::tr("Вход подключается только во время записи. Используйте наушники")
         } else {
-            "Пробел — пуск и стоп    ·    Home — начало    ·    Связанные повторы редактируются вместе"
+            crate::tr(
+                "Пробел — пуск и стоп    ·    Home — начало    ·    Связанные повторы редактируются вместе",
+            )
         };
         self.tx.send(Event::Done(hint.into())).ok();
         let mut observer: Vec<(String, String, bool)> = Vec::new();
@@ -2346,13 +2498,15 @@ impl Job {
                 Ok(Action::PianoKey(note)) => {
                     let msg = match d.engine.piano_audition(&d.state.snap.version, note) {
                         Ok(true) => continue,
-                        Ok(false) => "Этот канал отключён фильтром воспроизведения",
+                        Ok(false) => crate::tr("Этот канал отключён фильтром воспроизведения"),
                         Err(engine::Error::Rejected { code, .. })
                             if code == "unsupported_note_mode" =>
                         {
-                            "Обновите движок для прослушивания нот"
+                            crate::tr("Обновите движок для прослушивания нот")
                         }
-                        Err(_) => "Проверьте дорожку и остановите транспорт перед прослушиванием",
+                        Err(_) => crate::tr(
+                            "Проверьте дорожку и остановите транспорт перед прослушиванием",
+                        ),
                     };
                     self.tx.send(Event::PianoKeyError(msg)).ok();
                 }
@@ -2414,7 +2568,7 @@ impl Job {
                     }
                     self.tx
                         .send(Event::Workspace(request))
-                        .map_err(|_| "Окно закрыто")?;
+                        .map_err(|_| crate::tr("Окно закрыто"))?;
                     if last_meter.elapsed() < interval {
                         continue;
                     }
@@ -2422,7 +2576,9 @@ impl Job {
                 Ok(Action::Remote(request)) => remote = Some(request),
                 Ok(Action::Close) if exporting => break,
                 Ok(cmd) if exporting && !matches!(cmd, Action::Export(None)) => {
-                    self.tx.send(Event::Done("Идёт экспорт аудио".into())).ok();
+                    self.tx
+                        .send(Event::Done(crate::tr("Идёт экспорт аудио").into()))
+                        .ok();
                 }
                 Ok(Action::Sample(pending)) => {
                     let sample = pending.lock().unwrap().take();
@@ -2468,7 +2624,7 @@ impl Job {
                 {
                     self.tx
                         .send(Event::Done(
-                            "Завершите запись автоматизации пробелом".into(),
+                            crate::tr("Завершите запись автоматизации пробелом").into(),
                         ))
                         .ok();
                 }
@@ -2476,14 +2632,18 @@ impl Job {
                     if d.state.punch.is_some()
                         && !matches!(cmd, Action::Stop | Action::AbortCapture) =>
                 {
-                    self.tx.send(Event::Done("Идёт запись".into())).ok();
+                    self.tx
+                        .send(Event::Done(crate::tr("Идёт запись").into()))
+                        .ok();
                 }
                 Ok(cmd) => {
                     let recording = d.state.punch.is_some();
                     let cmd = if let Action::Release(revision, edit) = cmd {
                         if d.state.snap.version.revision != revision {
                             self.tx
-                                .send(Event::Done("Микшер изменился во время жеста".into()))
+                                .send(Event::Done(
+                                    crate::tr("Микшер изменился во время жеста").into(),
+                                ))
                                 .ok();
                             continue;
                         }
@@ -2522,23 +2682,23 @@ impl Job {
                     let saved = stopping && result.is_ok() && d.last_capture_xruns == 0;
                     let msg = match capture_notice(result) {
                         Ok(msg) => {
-                            if let Some(edit)=preset {self.tx.send(Event::Preset(edit)).map_err(|_|"Окно закрыто")?;}
+                            if let Some(edit)=preset {self.tx.send(Event::Preset(edit)).map_err(|_|crate::tr("Окно закрыто"))?;}
                             msg
                         },
                         Err(engine_error) if engine_error.downcast_ref::<engine::Error>().is_some_and(|e|
                             matches!(e,engine::Error::Rejected{code,..} if code == "stop_first")) && !recording => {
-                            "Сначала остановите воспроизведение пробелом".into()
+                            crate::tr("Сначала остановите воспроизведение пробелом").into()
                         }
                         Err(e) if !recording && matches!(e.downcast_ref::<engine::Error>(),
                             Some(engine::Error::Rejected{code,..}) if code=="bank_changed") => {
                             d.state.ports = d.engine.live_ports()?;
                             d.state.music = Arc::new(d.engine.music(&d.state.snap.version)?);
-                            "Входы изменились. Проверьте подключения и выберите группу заново".into()
+                            crate::tr("Входы изменились. Проверьте подключения и выберите группу заново").into()
                         }
                         Err(e) if !recording && matches!(e.downcast_ref::<engine::Error>(),
                             Some(engine::Error::Rejected{code,..}) if matches!(code.as_str(),"no_output"|"no_input"|"output_connect")) => {
                             d.state.ports = d.engine.live_ports()?;
-                            "Проверьте соединения JACK и выберите доступные вход и выход".into()
+                            crate::tr("Проверьте соединения JACK и выберите доступные вход и выход").into()
                         }
                         Err(e) if (cue || preset.is_some()) && e.downcast_ref::<engine::Error>().is_none() => {
                             e.to_string()
@@ -2560,7 +2720,7 @@ impl Job {
                         } else {
                             Event::Done(msg)
                         })
-                        .map_err(|_| "Окно закрыто")?;
+                        .map_err(|_| crate::tr("Окно закрыто"))?;
                 }
                 Err(RecvTimeoutError::Timeout) => (),
             }
@@ -2577,8 +2737,9 @@ impl Job {
                     let saved = capture_notice(d.finish())?;
                     d.publish(&self.tx)?;
                     self.tx
-                        .send(Event::Done(format!(
-                            "Вход отключён. {saved}. Проверьте конец записи"
+                        .send(Event::Done(crate::i18n::message(
+                            "Вход отключён. {saved}. Проверьте конец записи",
+                            &[format_args!("{saved}")],
                         )))
                         .ok();
                     continue;
@@ -2623,7 +2784,7 @@ impl Job {
                     {
                         d.remote(&id, a).map_err(|e| e.to_string())
                     } else {
-                        Err("Транспорт уже завершил проход".to_owned())
+                        Err(crate::tr("Транспорт уже завершил проход").to_owned())
                     };
                     let _ = reply.send(result);
                 }
@@ -2633,7 +2794,10 @@ impl Job {
                 let saved = capture_notice(d.finish())?;
                 d.publish(&self.tx)?;
                 self.tx
-                    .send(Event::Done(format!("Запись прервана. {saved}")))
+                    .send(Event::Done(crate::i18n::message(
+                        "Запись прервана. {saved}",
+                        &[format_args!("{saved}")],
+                    )))
                     .ok();
                 continue;
             }
@@ -2644,17 +2808,22 @@ impl Job {
             if exporting && !meter.exporting() {
                 let msg = match meter.export() {
                     Some(job) if job.format == "analysis" => match job.state.as_str() {
-                        "finished" => "Громкость мастера измерена".into(),
-                        "cancelled" => "Анализ отменён".into(),
-                        _ => "Не удалось измерить громкость".into(),
+                        "finished" => crate::tr("Громкость мастера измерена").into(),
+                        "cancelled" => crate::tr("Анализ отменён").into(),
+                        _ => crate::tr("Не удалось измерить громкость").into(),
                     },
-                    Some(job) if job.state == "finished" => format!(
+                    Some(job) if job.state == "finished" => crate::i18n::message(
                         "Экспорт завершён   ·   export/{}   ·   файлов {}",
-                        job.folder.as_deref().unwrap_or(""),
-                        job.files.len()
+                        &[
+                            format_args!("{}", job.folder.as_deref().unwrap_or("")),
+                            format_args!("{}", job.files.len()),
+                        ],
                     ),
-                    Some(job) if job.state == "cancelled" => "Экспорт отменён".into(),
-                    _ => "Не удалось завершить экспорт. Проверьте формат и свободное место".into(),
+                    Some(job) if job.state == "cancelled" => crate::tr("Экспорт отменён").into(),
+                    _ => crate::tr(
+                        "Не удалось завершить экспорт. Проверьте формат и свободное место",
+                    )
+                    .into(),
                 };
                 self.tx.send(Event::Done(msg)).ok();
             }
@@ -2669,7 +2838,7 @@ impl Job {
                 {
                     self.tx
                         .send(Event::Preset(edit))
-                        .map_err(|_| "Окно закрыто")?;
+                        .map_err(|_| crate::tr("Окно закрыто"))?;
                 }
                 let changed = result.is_ok()
                     && id != "session.status"
@@ -2720,7 +2889,7 @@ pub(crate) fn run(
 ) -> DawResult<()> {
     let host = take::host()?;
     if !output.is_dir() {
-        return Err("Нет каталога для копий".into());
+        return Err(crate::tr("Нет каталога для копий").into());
     }
     let (tx, events) = mpsc::sync_channel(8);
     // A single outstanding request from each producer. Lua/MCP wakes the
@@ -2762,6 +2931,8 @@ pub(crate) fn run(
             let _ = job.tx.send(event);
         })?;
     view::run(commands, events, residual, movie, montage, studio);
-    owner.join().map_err(|_| "Сбой потока управления")?;
+    owner
+        .join()
+        .map_err(|_| crate::tr("Сбой потока управления"))?;
     Ok(())
 }

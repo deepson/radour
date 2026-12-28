@@ -196,7 +196,7 @@ impl Motion {
         if !self.current(v) {
             self.pointer = None;
             if finish {
-                v.status = "Сессия изменилась. Повторите жест".into();
+                v.status = crate::tr("Сессия изменилась. Повторите жест").into();
             }
             return;
         }
@@ -311,7 +311,7 @@ impl Live {
             .state
             .as_ref()
             .and_then(|s| s.music.console.iter().find(|r| r.id == route))
-            .ok_or("Нет канала")?;
+            .ok_or(crate::tr("Нет канала"))?;
         let mut keys = vec![];
         match mode {
             "hide" => (),
@@ -324,15 +324,16 @@ impl Live {
                     })
                     .collect();
                 if keys.is_empty() {
-                    return Err("Нет подходящих полос автоматизации".into());
+                    return Err(crate::tr("Нет подходящих полос автоматизации").into());
                 }
                 if keys.len() > 128 {
-                    return Err(
-                        "Больше 128 полос. Покажите записанные или воспользуйтесь поиском".into(),
-                    );
+                    return Err(crate::tr(
+                        "Больше 128 полос. Покажите записанные или воспользуйтесь поиском",
+                    )
+                    .into());
                 }
             }
-            _ => return Err("Неизвестный набор полос".into()),
+            _ => return Err(crate::tr("Неизвестный набор полос").into()),
         }
         let master = r.master;
         self.knobs.clear_matching(route, None);
@@ -365,7 +366,7 @@ impl Live {
             .state
             .as_ref()
             .and_then(|s| s.music.console.iter().find(|r| r.id == route))
-            .ok_or("Нет канала")?;
+            .ok_or(crate::tr("Нет канала"))?;
         if !show
             && self
                 .edit
@@ -376,11 +377,11 @@ impl Live {
             self.edit.curve = None;
         }
         if show && key.find(r).is_none() {
-            return Err("Параметр защищён или не поддерживает автоматизацию".into());
+            return Err(crate::tr("Параметр защищён или не поддерживает автоматизацию").into());
         }
         let current = self.views.tracks.automation(route);
         if show && current.len() >= 128 && !current.contains(&key) {
-            return Err("Сначала скройте часть полос".into());
+            return Err(crate::tr("Сначала скройте часть полос").into());
         }
         let master = r.master;
         let gain = key
@@ -581,7 +582,7 @@ impl Live {
             _ => None,
         };
         let name = if fx.kind == "fader" {
-            "Канал".into()
+            crate::tr("Канал").into()
         } else if fx.alias.is_empty() {
             fx.name.clone()
         } else {
@@ -605,16 +606,16 @@ impl Live {
             }).w(px(21.)))
             .when(temporary,|bar|bar.child(self.panel_tool(cx,SharedString::from(format!("pin-{id}")),"+",true,{
             let route=r.id.clone();let key=key.clone();
-            move|v,_,_|{let _=v.show_fx_lane(&route,key.clone(),true);v.status="Полоса закреплена".into();}
+            move|v,_,_|{let _=v.show_fx_lane(&route,key.clone(),true);v.status=crate::tr("Полоса закреплена").into();}
         }).w(px(20.))))
         .child(if gain {self.level(cx,r)}else{self.control_bar(cx,&r.id,&key.slot,p,Some((r,fx,preview.map(|d|d.unit))))}))
             .child(pack().child(stack().flex_1().overflow_hidden()
                 .child(label(name,if temporary{hint}else if modern{colors.sub}else{MUTED}).italic().text_size(px(10.)).line_height(px(14.)).truncate())
                 .child(label(p.label.clone(),if modern{colors.text}else{INK}).italic().text_size(px(10.)).line_height(px(14.)).truncate()))
-                .child(if ride_gain{self.gain_lane_mode(cx,r,play).into_any_element()}else if !gain{ self.port_menu_button(cx,port_pass::Target{route:r.id.clone(),slot:key.slot.clone(),index:key.index},Some(play)).into_any_element() }else{self.panel_tool(cx,SharedString::from(format!("mode-{id}")),if play{"Чтение"}else{"Вручную"},play,{
+                .child(if ride_gain{self.gain_lane_mode(cx,r,play).into_any_element()}else if !gain{ self.port_menu_button(cx,port_pass::Target{route:r.id.clone(),slot:key.slot.clone(),index:key.index},Some(play)).into_any_element() }else{self.panel_tool(cx,SharedString::from(format!("mode-{id}")),if play{crate::tr("Чтение")}else{crate::tr("Вручную")},play,{
                     let route=r.id.clone();let key=key.clone();
                     move|v,_,_|{
-                        if !filled{v.status="Щёлкните на полосе, чтобы добавить первую точку".into();}
+                        if !filled{v.status=crate::tr("Щёлкните на полосе, чтобы добавить первую точку").into();}
                         else{
                             v.send(key.edit(&route,json!({"op":"console.curve_mode","mode":if play{"manual"}else{"play"}})));
                         }
@@ -624,7 +625,7 @@ impl Live {
         let storage = key.storage();
         let header = header
             .when(height > 78., |b| {
-                b.child(label("Ctrl + щелчок  ·  ступень", hint).text_size(px(11.)))
+                b.child(label(crate::tr("Ctrl + щелчок  ·  ступень"), hint).text_size(px(11.)))
             })
             .child(
                 div()
@@ -652,9 +653,10 @@ impl Live {
                                     height as u16,
                                     v.views.tracks.clone(),
                                 ));
-                                v.status =
-                                    "Высота автоматизации   ·   двойной щелчок сбрасывает высоту"
-                                        .into();
+                                v.status = crate::tr(
+                                    "Высота автоматизации   ·   двойной щелчок сбрасывает высоту",
+                                )
+                                .into();
                             }
                             cx.notify();
                         }),
@@ -727,7 +729,7 @@ impl Live {
                     if button==MouseButton::Middle && hit.is_none(){return;}
                     let range=if e.modifiers.shift && hit.is_none(){
                         let Some(span)=armed.filter(|&span|span.1<=end && curve_selection::ramp_fits(span)) else {
-                            v.status="В режиме R выберите участок длиной хотя бы 3 отсчёта".into();
+                            v.status=crate::tr("В режиме R выберите участок длиной хотя бы 3 отсчёта").into();
                             cx.notify();return;
                         };
                         Some(span)
@@ -759,7 +761,7 @@ impl Live {
                     }else if let Some(i)=hit{
                         let end=v.state.as_ref().map_or(0,|s|s.snap.session.end);
                         rulers::points::Pending::new(right_address.clone(),right_title.clone(),data.iter().map(|p|p.0).collect(),i,data[i].2,limits,db,integer,0,end,armed,e).present(v);
-                    }else{v.status="ПКМ на точке открывает меню. Shift + щелчок задаёт уровень выделенного диапазона".into();}
+                    }else{v.status=crate::tr("ПКМ на точке открывает меню. Shift + щелчок задаёт уровень выделенного диапазона").into();}
                     cx.notify();
                 }
             }));

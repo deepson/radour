@@ -4,17 +4,20 @@ use super::*;
 
 fn buffer_hint(block: u32, recorded: bool) -> String {
     let mut hint = if block > 0 {
-        format!("Текущий буфер JACK — {block} отсч.")
+        crate::i18n::message(
+            "Текущий буфер JACK — {block} отсч.",
+            &[format_args!("{block}")],
+        )
     } else {
-        "Текущий размер буфера JACK неизвестен.".into()
+        crate::tr("Текущий размер буфера JACK неизвестен.").into()
     };
     if recorded {
-        hint.push_str("\nПропуски возможны и без плагинов. Проверьте запись у отметок.");
+        hint.push_str(crate::tr(
+            "\nПропуски возможны и без плагинов. Проверьте запись у отметок.",
+        ));
         if (1..256).contains(&block) {
             let next = if block < 128 { 128 } else { 256 };
-            hint.push_str(&format!(
-                "\nСначала остановите запись и транспорт. Затем попробуйте\nбуфер JACK {next} отсч. и сделайте пробный дубль."
-            ));
+            hint.push_str(&crate::i18n::message("\nСначала остановите запись и транспорт. Затем попробуйте\nбуфер JACK {next} отсч. и сделайте пробный дубль.", &[format_args!("{next}")]));
         }
     }
     hint
@@ -46,9 +49,9 @@ fn nearest(
 
 impl Live {
     pub(super) fn select_xrun(&mut self, forward: bool) -> Result<i64, String> {
-        let s = self.state.as_ref().ok_or("Нет сессии")?;
+        let s = self.state.as_ref().ok_or(crate::tr("Нет сессии"))?;
         if self.arming || s.punch.is_some() || self.fader_pass().is_some() {
-            return Err("Сначала завершите запись".into());
+            return Err(crate::tr("Сначала завершите запись").into());
         }
         let visible: HashSet<_> = self.audio_ids().into_iter().collect();
         let here = s.snap.session.transport.sample;
@@ -68,10 +71,14 @@ impl Live {
             )?;
             Some((frame, i))
         });
-        let (frame, rows) = nearest(points, here, forward)
-            .ok_or("На видимых аудиодорожках нет сохранённых отметок XRUN")?;
+        let (frame, rows) = nearest(points, here, forward).ok_or(crate::tr(
+            "На видимых аудиодорожках нет сохранённых отметок XRUN",
+        ))?;
         if rows.len() > 256 {
-            return Err("В этом месте больше 256 регионов с XRUN. Скройте часть дорожек".into());
+            return Err(crate::tr(
+                "В этом месте больше 256 регионов с XRUN. Скройте часть дорожек",
+            )
+            .into());
         }
         let ids = rows
             .iter()
@@ -87,9 +94,9 @@ impl Live {
         {
             self.camera.scroll((frame - scale.span / 8).max(0));
         }
-        self.status = format!(
+        self.status = crate::i18n::message(
             "XRUN  ·  отсчёт {frame}  ·  затронуто регионов {}",
-            rows.len()
+            &[format_args!("{frame}"), format_args!("{}", rows.len())],
         );
         Ok(frame)
     }
@@ -105,7 +112,13 @@ impl Live {
         let text = if compact {
             format!("XRUN  {}", self.xruns)
         } else {
-            format!("XRUN  {}    Запись  {}   ", self.xruns, self.recorded)
+            crate::i18n::message(
+                "XRUN  {}    Запись  {}   ",
+                &[
+                    format_args!("{}", self.xruns),
+                    format_args!("{}", self.recorded),
+                ],
+            )
         };
         let ink = match (compact, self.recorded > 0 || count > 0, self.xruns > 0) {
             (true, false, false) => c.sub,
@@ -114,10 +127,7 @@ impl Live {
             (false, false, true) => GOLD,
             _ => INK,
         };
-        let hint: SharedString = format!(
-            "XRUN движка {}  ·  при записи {}  ·  с отметками в проекте {}\nЩелчок — следующий пропуск на видимых дорожках. Shift — предыдущий.\n{}",
-            self.xruns,self.recorded,count,buffer_hint(s.snap.session.block_size,self.recorded > 0)
-        ).into();
+        let hint: SharedString = crate::i18n::message("XRUN движка {}  ·  при записи {}  ·  с отметками в проекте {}\nЩелчок — следующий пропуск на видимых дорожках. Shift — предыдущий.\n{}", &[format_args!("{}",self.xruns),format_args!("{}",self.recorded),format_args!("{}",count),format_args!("{}",buffer_hint(s.snap.session.block_size,self.recorded > 0))]).into();
         label(text, ink)
             .id(if compact { "xrun-bottom" } else { "xrun-top" })
             .tooltip(move |_, app| app.new(|_| icons::Hint(hint.clone())).into())

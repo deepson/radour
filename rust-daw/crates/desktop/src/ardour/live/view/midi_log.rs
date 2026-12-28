@@ -78,14 +78,14 @@ impl Kind {
 
     fn label(self) -> &'static str {
         match self {
-            Self::All => "Все события",
-            Self::Notes => "Ноты",
-            Self::Cc => "Контроллеры",
-            Self::Pressure => "Давление",
-            Self::Pitch => "Бендер",
-            Self::Program => "Программы",
+            Self::All => crate::tr("Все события"),
+            Self::Notes => crate::tr("Ноты"),
+            Self::Cc => crate::tr("Контроллеры"),
+            Self::Pressure => crate::tr("Давление"),
+            Self::Pitch => crate::tr("Бендер"),
+            Self::Program => crate::tr("Программы"),
             Self::Sysex => "SysEx",
-            Self::System => "Системные",
+            Self::System => crate::tr("Системные"),
         }
     }
 
@@ -207,11 +207,12 @@ impl Default for Journal {
 impl Journal {
     pub(super) fn filter(&mut self, a: &Value) -> Result<(), String> {
         if !self.panel.visible {
-            return Err("Журнал MIDI закрыт".into());
+            return Err(crate::tr("Журнал MIDI закрыт").into());
         }
-        let filter = serde_json::from_value::<Filter>(a.clone()).map_err(|_| "Параметр журнала")?;
+        let filter = serde_json::from_value::<Filter>(a.clone())
+            .map_err(|_| crate::tr("Параметр журнала"))?;
         if !(-1..=15).contains(&filter.channel) || (filter.channel_free() && filter.channel != -1) {
-            return Err("Для системных событий выберите все каналы".into());
+            return Err(crate::tr("Для системных событий выберите все каналы").into());
         }
         self.filter = filter;
         Ok(())
@@ -220,11 +221,11 @@ impl Journal {
         self.items.iter().filter(|item| self.filter.accepts(item))
     }
     pub(super) fn configure(&mut self, a: &Value, s: &State) -> Result<(), String> {
-        let port = serde_json::from_value::<Port>(a.clone()).map_err(|_| "Порт MIDI")?;
+        let port = serde_json::from_value::<Port>(a.clone()).map_err(|_| crate::tr("Порт MIDI"))?;
         if port.caption(s).is_none() {
-            return Err("Порт не найден".into());
+            return Err(crate::tr("Порт не найден").into());
         }
-        let flag = |name: &str| a[name].as_bool().ok_or("Параметр журнала");
+        let flag = |name: &str| a[name].as_bool().ok_or(crate::tr("Параметр журнала"));
         let (visible, enabled, decimal, delta, follow) = (
             flag("visible")?,
             flag("enabled")?,
@@ -235,7 +236,7 @@ impl Journal {
         let lines = a["lines"]
             .as_u64()
             .filter(|n| (20..=2000).contains(n))
-            .ok_or("Размер журнала")?;
+            .ok_or(crate::tr("Размер журнала"))?;
         if port != self.port || self.lost {
             self.select(port)
         }
@@ -284,7 +285,7 @@ impl Journal {
     }
     pub(super) fn events(&self) -> Result<Value, String> {
         if !self.panel.visible {
-            return Err("Журнал MIDI закрыт".into());
+            return Err(crate::tr("Журнал MIDI закрыт").into());
         }
         Ok(
             json!({"port":self.port,"sequence":self.sequence,"events":self.items,"dropped":self.dropped}),
@@ -311,7 +312,7 @@ impl Journal {
             self.last = None;
         }
         if self.step_port.is_some() && self.lost {
-            return Err("Вход MIDI потерян или переполнен");
+            return Err(crate::tr("Вход MIDI потерян или переполнен"));
         }
         Ok((self.step_port.is_some() && self.ready).then(|| std::mem::take(&mut self.step_events)))
     }
@@ -444,9 +445,19 @@ impl Message {
         if status == 0xf0 {
             let size = self.1;
             return if self.2.len() as u64 == size {
-                format!("{stamp:>12}   SysEx · {size} Б")
+                crate::i18n::message(
+                    "{stamp:>12}   SysEx · {size} Б",
+                    &[format_args!("{stamp:>12}"), format_args!("{size}")],
+                )
             } else {
-                format!("{stamp:>12}   SysEx · первые {} из {size} Б", self.2.len())
+                crate::i18n::message(
+                    "{stamp:>12}   SysEx · первые {} из {size} Б",
+                    &[
+                        format_args!("{stamp:>12}"),
+                        format_args!("{}", self.2.len()),
+                        format_args!("{size}"),
+                    ],
+                )
             };
         }
         let kind = match status {
@@ -485,7 +496,10 @@ impl Message {
             .collect::<Vec<_>>()
             .join(" ");
         if self.1 > self.2.len() as u64 {
-            values.push_str(&format!(" … ({} Б)", self.1))
+            values.push_str(&crate::i18n::message(
+                " … ({} Б)",
+                &[format_args!("{}", self.1)],
+            ))
         }
         format!("{stamp:>12}   {kind:>14}  {ch}  {values}")
     }
@@ -574,26 +588,29 @@ impl Tracer {
             start = end;
         }
         let status = if j.lost {
-            "Порт потерян".into()
+            crate::tr("Порт потерян").into()
         } else if j.paused {
-            "Пауза".into()
+            crate::tr("Пауза").into()
         } else if j.dropped > 0 {
-            format!("Потеряно {}", j.dropped)
+            crate::i18n::message("Потеряно {}", &[format_args!("{}", j.dropped)])
         } else if shown != j.items.len() {
-            format!("Показано {shown} из {}", j.items.len())
+            crate::i18n::message(
+                "Показано {shown} из {}",
+                &[format_args!("{shown}"), format_args!("{}", j.items.len())],
+            )
         } else {
-            format!("События · {shown}")
+            crate::i18n::message("События · {shown}", &[format_args!("{shown}")])
         };
         let title = ui
             .bar(23.)
-            .child(ui.title("Журнал MIDI-событий"))
+            .child(ui.title(crate::tr("Журнал MIDI-событий")))
             .child(label(status, if j.lost { ui.alert() } else { ui.sub }).text_size(px(11.)))
             .child(ui.close());
         let mut footer = pack()
             .h(px(23.))
             .w_full()
             .items_center()
-            .child(label("Строк", ui.text).text_size(px(11.)))
+            .child(label(crate::tr("Строк"), ui.text).text_size(px(11.)))
             .child(
                 field_button(ui, j.lines.to_string(), false)
                     .on_mouse_down(
@@ -623,10 +640,10 @@ impl Tracer {
                     })),
             );
         for (i, (name, active)) in [
-            ("Разница во времени", j.delta),
-            ("Десятичный", j.decimal),
-            ("Включено", j.enabled),
-            ("Автопрокрутка", j.follow),
+            (crate::tr("Разница во времени"), j.delta),
+            (crate::tr("Десятичный"), j.decimal),
+            (crate::tr("Включено"), j.enabled),
+            (crate::tr("Автопрокрутка"), j.follow),
         ]
         .into_iter()
         .enumerate()
@@ -660,8 +677,8 @@ impl Tracer {
                 )
         };
         let channel = match j.filter.channel {
-            -1 => "Все каналы".to_string(),
-            n => format!("Канал {}", n + 1),
+            -1 => crate::tr("Все каналы").to_string(),
+            n => crate::i18n::message("Канал {}", &[format_args!("{}", n + 1)]),
         };
         let ports = Port::all(s);
         let here = ports.iter().position(|p| p == &j.port).unwrap_or(0);
@@ -677,13 +694,15 @@ impl Tracer {
                     .items_center()
                     .h(px(23.))
                     .w_full()
-                    .child(label("Порт", ui.text).text_size(px(12.)))
+                    .child(label(crate::tr("Порт"), ui.text).text_size(px(12.)))
                     .child(
                         field_button(
                             ui,
                             format!(
                                 "{}    ▾",
-                                j.port.caption(s).unwrap_or_else(|| "Выберите порт".into())
+                                j.port
+                                    .caption(s)
+                                    .unwrap_or_else(|| crate::tr("Выберите порт").into())
                             ),
                             self.picker.is_some(),
                         )
@@ -711,10 +730,14 @@ impl Tracer {
                 pack()
                     .h(px(23.))
                     .w_full()
-                    .child(field_button(ui, "Очистить", false).flex_1().on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|v, _, _, cx| v.update(cx, Journal::clear)),
-                    ))
+                    .child(
+                        field_button(ui, crate::tr("Очистить"), false)
+                            .flex_1()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|v, _, _, cx| v.update(cx, Journal::clear)),
+                            ),
+                    )
                     .child(
                         label("◢", ui.sub)
                             .w(px(17.))

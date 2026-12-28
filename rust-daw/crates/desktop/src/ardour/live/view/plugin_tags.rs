@@ -15,7 +15,7 @@ pub(super) fn maker(e: &Effect) -> &str {
         return "EQ10Q";
     }
     if name.is_empty() {
-        "Без автора"
+        crate::tr("Без автора")
     } else {
         name
     }
@@ -33,9 +33,9 @@ pub(super) fn kind(e: &Effect) -> &'static str {
         "генератор",
         "инструмент",
     ]) {
-        "Инструмент"
+        crate::tr("Инструмент")
     } else if has(&["de-ess", "deess", "de ess", "де-эсс"]) {
-        "Деэссер"
+        crate::tr("Деэссер")
     } else if has(&[
         "noise",
         "de-click",
@@ -53,9 +53,9 @@ pub(super) fn kind(e: &Effect) -> &'static str {
         "breath control",
         "restoration",
     ]) {
-        "Реставрация"
+        crate::tr("Реставрация")
     } else if has(&["compres", "compress", "компресс", " comp "]) {
-        "Компрессор"
+        crate::tr("Компрессор")
     } else if has(&[
         "equaliz",
         "equalis",
@@ -65,11 +65,11 @@ pub(super) fn kind(e: &Effect) -> &'static str {
         "эквалай",
         "pro-q",
     ]) {
-        "Эквалайзер"
+        crate::tr("Эквалайзер")
     } else if has(&["limit", "maximiz", "лимитер"]) {
-        "Лимитер"
+        crate::tr("Лимитер")
     } else if has(&["gate", "expand", "экспанд"]) {
-        "Гейт / экспандер"
+        crate::tr("Гейт / экспандер")
     } else if has(&[
         "clipper",
         "saturat",
@@ -80,25 +80,25 @@ pub(super) fn kind(e: &Effect) -> &'static str {
         "waveshap",
         "harmonic",
     ]) {
-        "Насыщение"
+        crate::tr("Насыщение")
     } else if has(&["reverb", "reverber", "реверб", "convolution"]) {
-        "Ревербератор"
+        crate::tr("Ревербератор")
     } else if has(&["delay", "echo", "задерж"]) {
-        "Дилей"
+        crate::tr("Дилей")
     } else if has(&["meter", "analy", "spectrum", "loudness", "visual", "анализ"]) {
-        "Анализатор"
+        crate::tr("Анализатор")
     } else if has(&["filter", "фильтр", " lowpass", " highpass"]) {
-        "Фильтр"
+        crate::tr("Фильтр")
     } else if has(&["pitch", "tune", "vocal", "vocoder"]) {
-        "Высота тона"
+        crate::tr("Высота тона")
     } else if has(&["chorus", "flanger", "phas", "modulat", "tremolo"]) {
-        "Модуляция"
+        crate::tr("Модуляция")
     } else if has(&["dynamics", "transient", "динамик"]) {
-        "Динамика"
+        crate::tr("Динамика")
     } else if has(&["gain", "amplifier", "utility", "pan ", "width", "tools"]) {
-        "Утилита"
+        crate::tr("Утилита")
     } else {
-        "Прочее"
+        crate::tr("Прочее")
     }
 }
 pub(super) struct Tags {

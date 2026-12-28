@@ -45,14 +45,15 @@ struct Report {
 }
 impl Report {
     fn decode(mut v: Value) -> Result<Self, String> {
-        for row in v["rows"].as_array_mut().ok_or("Нет измерений")? {
+        for row in v["rows"].as_array_mut().ok_or(crate::tr("Нет измерений"))? {
             // No master output gain applies to a playlist read.
             if !row.is_object() {
-                return Err("Нет данных источника".into());
+                return Err(crate::tr("Нет данных источника").into());
             }
             row["output_db"] = json!(0.);
         }
-        let report: Self = serde_json::from_value(v).map_err(|_| "Неполный ответ анализатора")?;
+        let report: Self =
+            serde_json::from_value(v).map_err(|_| crate::tr("Неполный ответ анализатора"))?;
         if !(1..=8).contains(&report.rows.len())
             || report.rate == 0
             || report.rows.iter().any(|r| {
@@ -67,7 +68,7 @@ impl Report {
                     || r.freq_y.iter().any(|y| *y > HEIGHT)
             })
         {
-            return Err("Не удалось измерить всё выделение".into());
+            return Err(crate::tr("Не удалось измерить всё выделение").into());
         }
         Ok(report)
     }
@@ -120,7 +121,7 @@ impl Measurements {
             let reply = match rx.try_recv() {
                 Ok(v) => v,
                 Err(mpsc::TryRecvError::Empty) => return,
-                Err(_) => Err("Движок не ответил".into()),
+                Err(_) => Err(crate::tr("Движок не ответил").into()),
             };
             self.request = None;
             match reply.and_then(Report::decode) {
@@ -143,14 +144,16 @@ impl Measurements {
 }
 impl Live {
     pub(super) fn configure_measurements(&mut self, a: &Value) -> Result<(), String> {
-        let visible = a["visible"].as_bool().ok_or("Видимость")?;
-        let refresh = a["refresh"].as_bool().ok_or("Повтор измерения")?;
+        let visible = a["visible"].as_bool().ok_or(crate::tr("Видимость"))?;
+        let refresh = a["refresh"]
+            .as_bool()
+            .ok_or(crate::tr("Повтор измерения"))?;
         let tab = a["tab"]
             .as_u64()
             .filter(|i| *i < 8)
-            .ok_or("Номер вкладки")? as usize;
+            .ok_or(crate::tr("Номер вкладки"))? as usize;
         if !visible && refresh {
-            return Err("Сначала откройте отчёт".into());
+            return Err(crate::tr("Сначала откройте отчёт").into());
         }
         if visible && (refresh || (self.measurements.report.is_none() && !self.measurements.busy()))
         {
@@ -160,13 +163,13 @@ impl Live {
                     * query["tracks"].as_array().unwrap().len(),
             );
             if tab >= n {
-                return Err("Нет такой вкладки".into());
+                return Err(crate::tr("Нет такой вкладки").into());
             }
             query["graphs"] = json!(true);
             let (tx, rx) = mpsc::channel();
             self.tx
                 .try_send(Action::Remote(("clip.loudness".into(), query, tx)))
-                .map_err(|_| "Движок занят")?;
+                .map_err(|_| crate::tr("Движок занят"))?;
             self.measurements.request = Some(rx);
             self.measurements.report = None;
             self.measurements.error = None;
@@ -177,7 +180,7 @@ impl Live {
                 .as_ref()
                 .is_some_and(|r| tab >= r.rows.len())
         {
-            return Err("Нет такой вкладки".into());
+            return Err(crate::tr("Нет такой вкладки").into());
         }
         let m = &mut self.measurements;
         m.panel.visible = visible;
@@ -294,7 +297,7 @@ fn histogram(t: &Source) -> Div {
             .flex()
             .items_center()
             .justify_center()
-            .child(label("Нет кратковременных замеров", MUTED));
+            .child(label(crate::tr("Нет кратковременных замеров"), MUTED));
     }
     for i in (0..=45).step_by(5) {
         let x = (i as f32 + 6.) / 54.;
@@ -360,8 +363,8 @@ fn checks(ui: Chrome, t: &Source) -> Div {
         for &(name, level) in group {
             let (word, color) = match level {
                 Some(0) => ("✓", ui.mint()),
-                Some(-1) => ("↓ тише", ui.accent),
-                Some(_) => ("↑ выше", ui.alert()),
+                Some(-1) => (crate::tr("↓ тише"), ui.accent),
+                Some(_) => (crate::tr("↑ выше"), ui.alert()),
                 None => ("—", ui.sub),
             };
             col = col.child(
@@ -433,16 +436,18 @@ impl WindowReport {
     }
     fn contents(&mut self, cx: &Context<Self>, v: &Live, s: &State, w: &mut Window) -> Div {
         let m = &v.measurements;
-        let mut title = "Анализ громкости".to_owned();
+        let mut title = crate::tr("Анализ громкости").to_owned();
         if let Some(r) = &m.report {
             if r.revision != s.snap.version.revision {
-                title.push_str("   ·   Сессия изменилась");
+                title.push_str(crate::tr("   ·   Сессия изменилась"));
             }
             let row = &r.rows[m.tab];
-            title.push_str(&format!(
+            title.push_str(&crate::i18n::message(
                 "     ·     {}     ·     {:.3} с",
-                row.name,
-                (row.end - row.start) as f64 / r.rate as f64
+                &[
+                    format_args!("{}", row.name),
+                    format_args!("{:.3}", (row.end - row.start) as f64 / r.rate as f64),
+                ],
             ));
         }
         let close = |v: &mut Live| v.measurements.panel.visible = false;
@@ -493,12 +498,12 @@ impl WindowReport {
                     .flex_none()
                     .child(readout(
                         ui,
-                        "Пиковое значение",
+                        crate::tr("Пиковое значение"),
                         display(levels.sample_dbfs, "dBFS"),
                         if t.true_peak_source.as_deref() == Some("radour") {
-                            "Истинный пик · Radour"
+                            crate::tr("Истинный пик · Radour")
                         } else {
-                            "Истинный пик"
+                            crate::tr("Истинный пик")
                         },
                         display(levels.true_dbtp, "dBTP"),
                     ))
@@ -508,13 +513,13 @@ impl WindowReport {
                         if t.integrated_source.as_deref() == Some("radour") {
                             "LUFS-I · Radour"
                         } else {
-                            "Средняя громкость"
+                            crate::tr("Средняя громкость")
                         },
                         display(levels.integrated_lufs, "LUFS"),
                         if t.range_source.as_deref() == Some("radour") {
                             "LRA · Radour"
                         } else {
-                            "Диапазон громкости"
+                            crate::tr("Диапазон громкости")
                         },
                         display(levels.range_lu, "LU"),
                     )),
@@ -600,14 +605,16 @@ impl WindowReport {
                             })),
                     ),
                 )
-                .child(row("Гц").child(spec).child(legend))
+                .child(row(crate::tr("Гц")).child(spec).child(legend))
                 .child(checks(ui, t));
             bottom = bottom.child(
                 label(
-                    format!(
+                    crate::i18n::message(
                         "Макс. S / M     {}  /  {}",
-                        display(levels.short_lufs, "LUFS"),
-                        display(levels.momentary_lufs, "LUFS")
+                        &[
+                            format_args!("{}", display(levels.short_lufs, "LUFS")),
+                            format_args!("{}", display(levels.momentary_lufs, "LUFS")),
+                        ],
                     ),
                     ui.text,
                 )
@@ -624,7 +631,7 @@ impl WindowReport {
                     .child(label(
                         m.error
                             .clone()
-                            .unwrap_or_else(|| "Измеряю выделение…".to_owned()),
+                            .unwrap_or_else(|| crate::tr("Измеряю выделение…").to_owned()),
                         if m.error.is_some() {
                             ui.alert()
                         } else {
@@ -638,12 +645,12 @@ impl WindowReport {
             bottom = bottom.child(Self::button(
                 ui,
                 cx,
-                "Повторить   F5",
+                crate::tr("Повторить   F5"),
                 false,
                 Live::open_measurements,
             ));
         }
-        root.child(bottom.child(Self::button(ui, cx, "Закрыть", false, close)))
+        root.child(bottom.child(Self::button(ui, cx, crate::tr("Закрыть"), false, close)))
             .child(
                 label("◢", ui.sub)
                     .absolute()

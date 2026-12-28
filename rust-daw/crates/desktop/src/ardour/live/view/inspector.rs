@@ -87,20 +87,29 @@ fn number(text: &str, p: &Parameter) -> Result<f64, String> {
         .replace(',', ".")
         .replace('−', "-")
         .parse::<f64>()
-        .map_err(|_| "Введите число")?;
+        .map_err(|_| crate::tr("Введите число"))?;
     if p.entry_steps > 0 {
         let steps = f64::from(p.entry_steps);
         if value.fract() != 0. || !(0. ..=steps).contains(&value) {
-            return Err(format!("Введите целое число от 0 до {}", p.entry_steps));
+            return Err(crate::i18n::message(
+                "Введите целое число от 0 до {}",
+                &[format_args!("{}", p.entry_steps)],
+            ));
         }
         return Ok(value / steps);
     }
     if !value.is_finite() || !(p.min..=p.max).contains(&value) {
-        Err(format!("Диапазон от {} до {}", p.min, p.max))
+        Err(crate::i18n::message(
+            "Диапазон от {} до {}",
+            &[format_args!("{}", p.min), format_args!("{}", p.max)],
+        ))
     } else if p.integer && value.fract() != 0. {
-        Err("Нужно целое число".into())
+        Err(crate::tr("Нужно целое число").into())
     } else if p.toggle && value != p.min && value != p.max {
-        Err(format!("Выберите {} или {}", p.min, p.max))
+        Err(crate::i18n::message(
+            "Выберите {} или {}",
+            &[format_args!("{}", p.min), format_args!("{}", p.max)],
+        ))
     } else {
         Ok(value)
     }
@@ -156,7 +165,7 @@ impl Live {
             && !self.panel_visible(route, id)
             && !self.editor_visible(route, id)
         {
-            return Err("Открыто восемь окон плагинов. Закройте одно из них".into());
+            return Err(crate::tr("Открыто восемь окон плагинов. Закройте одно из них").into());
         }
         Ok(())
     }
@@ -195,7 +204,7 @@ impl Live {
         query: &str,
     ) -> Result<(), String> {
         if self.inline_slot(route, slot).is_some_and(|p| p.frozen) {
-            return Err("Сначала разморозьте дорожку".into());
+            return Err(crate::tr("Сначала разморозьте дорожку").into());
         }
         self.editor_capacity(route, slot)?;
         if self.panel_visible(route, slot) {
@@ -228,15 +237,15 @@ impl Live {
             presets: None,
             last_preset: String::new(),
         };
-        p.instance(self.state.as_ref().ok_or("Нет сессии")?)
-            .ok_or("Нет эффекта в этом канале")?;
+        p.instance(self.state.as_ref().ok_or(crate::tr("Нет сессии"))?)
+            .ok_or(crate::tr("Нет эффекта в этом канале"))?;
         if let Some(index) = self
             .native_ui
             .iter()
             .position(|e| e.target() == (route, slot))
         {
             if self.native_ui[index].pending() {
-                return Err("Завершите изменение параметра".into());
+                return Err(crate::tr("Завершите изменение параметра").into());
             }
             self.native_ui.remove(index);
         }
@@ -378,12 +387,12 @@ impl Live {
             .is_some_and(|c| c.ports.contains(&index));
         let target = (route.to_owned(), slot.to_owned());
         let action = if visible {
-            "Скрыть регулятор на полосе микшера"
+            crate::tr("Скрыть регулятор на полосе микшера")
         } else {
-            "Показать регулятор на полосе микшера"
+            crate::tr("Показать регулятор на полосе микшера")
         };
         let hint: SharedString = format!("{action}\n{}", p.label).into();
-        label("М", if visible { GREEN } else { MUTED })
+        label(crate::tr("М"), if visible { GREEN } else { MUTED })
             .id(("mixer-param", index as usize))
             .flex_none()
             .w(px(18.))
@@ -783,7 +792,11 @@ impl Panel {
             .child(tool(
                 cx,
                 "inspector-enable",
-                if enabled { "Вкл" } else { "Обход" },
+                if enabled {
+                    crate::tr("Вкл")
+                } else {
+                    crate::tr("Обход")
+                },
                 enabled,
                 move |v, _, _| {
                     v.send(Action::Console(
@@ -794,11 +807,16 @@ impl Panel {
             .child(
                 label(
                     if fx.latency > 0 {
-                        format!(
+                        crate::i18n::message(
                             "{:.1} мс  ·  {}  ·  {}",
-                            fx.latency as f64 * 1000. / s.model.rate as f64,
-                            r.name,
-                            name
+                            &[
+                                format_args!(
+                                    "{:.1}",
+                                    fx.latency as f64 * 1000. / s.model.rate as f64
+                                ),
+                                format_args!("{}", r.name),
+                                format_args!("{}", name),
+                            ],
                         )
                     } else {
                         format!("{}    ·    {}", r.name, name)
@@ -831,11 +849,11 @@ impl Panel {
                     cx,
                     "native-ui",
                     if fx.windows {
-                        "Окно VST"
+                        crate::tr("Окно VST")
                     } else if fx.vst3 {
-                        "Окно VST3"
+                        crate::tr("Окно VST3")
                     } else {
-                        "Окно LV2"
+                        crate::tr("Окно LV2")
                     },
                     false,
                     move |v, _, _| {
@@ -851,7 +869,7 @@ impl Panel {
                 title.child(tool(
                     cx,
                     "inspector-pins",
-                    "Порты",
+                    crate::tr("Порты"),
                     false,
                     move |v, _, _| v.open_pins(&route, &slot),
                 ))
@@ -883,7 +901,7 @@ impl Panel {
             )))
             .overflow_y_scroll();
         if controls.is_empty() {
-            rows = rows.child(label("Параметры не найдены", MUTED).pl_1());
+            rows = rows.child(label(crate::tr("Параметры не найдены"), MUTED).pl_1());
         }
         // Keep a dedicated switch column for plugin families with many
         // toggles. Small panels and filtered searches keep the one-column list.
@@ -962,8 +980,8 @@ impl Panel {
                 });
                 let title = match meta.label.as_str() {
                     "Gain Reduction" => "GR",
-                    "Input Level" => "Вход",
-                    "Output Level" => "Выход",
+                    "Input Level" => crate::tr("Вход"),
+                    "Output Level" => crate::tr("Выход"),
                     name => name,
                 };
                 let db = matches!(
@@ -1033,7 +1051,7 @@ impl Panel {
         }
         let editing = matches!(self.input, Some(Input::Filter));
         let filter = if self.query.is_empty() && !editing {
-            "Поиск параметра    Ctrl+F".into()
+            crate::tr("Поиск параметра    Ctrl+F").into()
         } else {
             format!("{}{}", self.query, if editing { "│" } else { "" })
         };
@@ -1043,7 +1061,7 @@ impl Panel {
                 tool(
                     cx,
                     "auto-touch",
-                    "А при касании",
+                    crate::tr("А при касании"),
                     v.views.current.follow_knob,
                     |v, _, _| v.change(|p| p.follow_knob = !p.follow_knob),
                 )
@@ -1052,7 +1070,13 @@ impl Panel {
             .h(px(26.))
             .flex_none()
             .child(label(
-                format!("Управление   {}/{}   ", controls.len(), fx.controls.len()),
+                crate::i18n::message(
+                    "Управление   {}/{}   ",
+                    &[
+                        format_args!("{}", controls.len()),
+                        format_args!("{}", fx.controls.len()),
+                    ],
+                ),
                 MUTED,
             ))
             .child(
@@ -1083,7 +1107,7 @@ impl Panel {
                     bar.child(tool(
                         cx,
                         "inspector-response",
-                        "АЧХ",
+                        crate::tr("АЧХ"),
                         probe,
                         move |v, _, _| {
                             v.probe.toggle(&route, &slot);
@@ -1094,7 +1118,7 @@ impl Panel {
             .child(tool(
                 cx,
                 "inspector-clear",
-                "Очистить",
+                crate::tr("Очистить"),
                 false,
                 |v, _, _| {
                     if let Some(p) = v.inspector.as_mut() {
@@ -1108,13 +1132,19 @@ impl Panel {
         } else if let Some(Input::Value { index, .. }) = self.input
             && let Some(p) = fx.controls.iter().find(|p| p.index == index)
         {
-            format!(
+            crate::i18n::message(
                 "{}   [{} … {}]    Enter — применить    Esc — отменить",
-                p.label, p.min, p.max
+                &[
+                    format_args!("{}", p.label),
+                    format_args!("{}", p.min),
+                    format_args!("{}", p.max),
+                ],
             )
         } else {
-            "М — микшер    A — автоматизация    Shift — точно    Ctrl — сброс    Число — ввод"
-                .into()
+            crate::tr(
+                "М — микшер    A — автоматизация    Shift — точно    Ctrl — сброс    Число — ввод",
+            )
+            .into()
         };
         stack()
             .absolute()

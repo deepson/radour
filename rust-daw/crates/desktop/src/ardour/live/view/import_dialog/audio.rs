@@ -38,11 +38,13 @@ impl Audio {
     }
     fn error(&self) -> Option<&str> {
         match self {
-            Self::Multiple => Some("Для выбора звуковой дорожки отметьте только один контейнер"),
+            Self::Multiple => Some(crate::tr(
+                "Для выбора звуковой дорожки отметьте только один контейнер",
+            )),
             Self::Failed(_, e) => Some(e.as_str()),
-            Self::Ready(p) if !p.selected().supported => {
-                Some("Кодек не поддерживается. Выберите другую дорожку")
-            }
+            Self::Ready(p) if !p.selected().supported => Some(crate::tr(
+                "Кодек не поддерживается. Выберите другую дорожку",
+            )),
             _ => None,
         }
     }
@@ -67,7 +69,7 @@ impl Audio {
             return row.child(
                 label(
                     self.error()
-                        .unwrap_or("Проверяю звуковые дорожки…")
+                        .unwrap_or(crate::tr("Проверяю звуковые дорожки…"))
                         .to_owned(),
                     if self.error().is_some() { GOLD } else { MUTED },
                 )
@@ -77,19 +79,33 @@ impl Audio {
             );
         };
         let t = p.selected();
-        let text = format!(
+        let text = crate::i18n::message(
             "#{}  ·  {}  ·  {} кан.  ·  {} Гц  ·  {}  ·  {}",
-            t.index,
-            t.codec,
-            t.channels,
-            t.rate,
-            t.language.as_deref().unwrap_or("Язык не указан"),
-            t.title.as_deref().unwrap_or("Без названия")
+            &[
+                format_args!("{}", t.index),
+                format_args!("{}", t.codec),
+                format_args!("{}", t.channels),
+                format_args!("{}", t.rate),
+                format_args!(
+                    "{}",
+                    t.language.as_deref().unwrap_or(crate::tr("Язык не указан"))
+                ),
+                format_args!(
+                    "{}",
+                    t.title.as_deref().unwrap_or(crate::tr("Без названия"))
+                ),
+            ],
         );
         row.child(tool(
             cx,
             "import-stream",
-            format!("Звук {}/{} · A", p.position() + 1, p.count()),
+            crate::i18n::message(
+                "Звук {}/{} · A",
+                &[
+                    format_args!("{}", p.position() + 1),
+                    format_args!("{}", p.count()),
+                ],
+            ),
             true,
             |v, _, _| {
                 if let Some(d) = &mut v.import_dialog {
@@ -106,14 +122,16 @@ impl Audio {
     }
     pub(super) fn hint(&self) -> &str {
         match self {
-            Self::Failed(..) => {
-                "Проверьте файл и поддержку fd: в FFmpeg и ffprobe. Снимите отметку для повтора"
-            }
-            Self::Multiple => "Снимите лишние отметки пробелом или щелчком",
+            Self::Failed(..) => crate::tr(
+                "Проверьте файл и поддержку fd: в FFmpeg и ffprobe. Снимите отметку для повтора",
+            ),
+            Self::Multiple => crate::tr("Снимите лишние отметки пробелом или щелчком"),
             Self::Ready(p) if !p.selected().supported => {
-                "Кодек не поддерживается. Выберите другую дорожку клавишей A"
+                crate::tr("Кодек не поддерживается. Выберите другую дорожку клавишей A")
             }
-            _ => "A / Shift+A  ·  Сменить звук     WAV float  ·  Без сдвига по времени видео",
+            _ => crate::tr(
+                "A / Shift+A  ·  Сменить звук     WAV float  ·  Без сдвига по времени видео",
+            ),
         }
     }
 }

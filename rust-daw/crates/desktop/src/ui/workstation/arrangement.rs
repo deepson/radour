@@ -44,7 +44,11 @@ impl Editor {
             .bg(rgb(0x171719))
             .p_1()
             .gap_1()
-            .child(label("Дорожки и шины", TEXT, 13.).p_1().bg(rgb(PANEL)));
+            .child(
+                label(crate::tr("Дорожки и шины"), TEXT, 13.)
+                    .p_1()
+                    .bg(rgb(PANEL)),
+            );
         for (i, title) in HEADS.into_iter().enumerate() {
             list = list.child(
                 btn(
@@ -69,18 +73,35 @@ impl Editor {
             .truncate()
         };
         list.child(div().flex_1())
-            .child(label("Сигнал  ·  моно", FAINT, 12.))
+            .child(label(crate::tr("Сигнал  ·  моно"), FAINT, 12.))
             .child(label(format!("PCM  ·  {}", self.name), TEXT, 13.).truncate())
             .child(slot(0))
             .child(slot(1))
             .when(edit.bypass, |s| {
-                s.child(label("Вставки в обход", AMBER, 12.))
+                s.child(label(crate::tr("Вставки в обход"), AMBER, 12.))
             })
             .child(label(self.route_state(0), TEXT, 12.))
-            .child(label(format!("MIDI  ·  {} нот", p.notes.len()), TEXT, 13.).mt_2())
-            .child(label("↓  Синтезатор", MINT, 12.))
+            .child(
+                label(
+                    crate::i18n::message("MIDI  ·  {} нот", &[format_args!("{}", p.notes.len())]),
+                    TEXT,
+                    13.,
+                )
+                .mt_2(),
+            )
+            .child(label(crate::tr("↓  Синтезатор"), MINT, 12.))
             .child(label(self.route_state(1), TEXT, 12.))
-            .child(label(format!("∑  Мастер  {:+} дБ", self.level(2)), TEXT, 13.).mt_2())
+            .child(
+                label(
+                    crate::i18n::message(
+                        "∑  Мастер  {:+} дБ",
+                        &[format_args!("{:+}", self.level(2))],
+                    ),
+                    TEXT,
+                    13.,
+                )
+                .mt_2(),
+            )
             .child(label(format!("↓  {}", self.output_name()), MINT, 13.))
             .child(div().h(px(10.)))
     }
@@ -99,16 +120,22 @@ impl Editor {
                 row()
                     .gap(px(2.))
                     .child(
-                        btn(cx, ("m", i), "М", false, move |v, _| {
+                        btn(cx, ("m", i), crate::tr("М"), false, move |v, _| {
                             v.track = i;
                             v.change(|e| e.pattern.muted[i] = !e.pattern.muted[i])
                         })
                         .when(p.muted[i], |s| s.bg(rgb(0xe4c617)).text_color(rgb(BASE))),
                     )
-                    .child(btn(cx, ("s", i), "С", p.solo[i], move |v, _| {
-                        v.track = i;
-                        v.change(|e| e.pattern.solo[i] = !e.pattern.solo[i])
-                    })),
+                    .child(btn(
+                        cx,
+                        ("s", i),
+                        crate::tr("С"),
+                        p.solo[i],
+                        move |v, _| {
+                            v.track = i;
+                            v.change(|e| e.pattern.solo[i] = !e.pattern.solo[i])
+                        },
+                    )),
             )
         }
         let db = self.level(i);
@@ -117,11 +144,15 @@ impl Editor {
             .gap(px(3.))
             .child(btn(cx, ("down", i), "−", false, set(-1)))
             .child(
-                label(format!("{db:+} дБ"), TEXT, 12.)
-                    .p_1()
-                    .text_center()
-                    .bg(rgb(0x202021))
-                    .flex_1(),
+                label(
+                    crate::i18n::message("{db:+} дБ", &[format_args!("{db:+}")]),
+                    TEXT,
+                    12.,
+                )
+                .p_1()
+                .text_center()
+                .bg(rgb(0x202021))
+                .flex_1(),
             )
             .child(btn(cx, ("up", i), "+", false, set(1)));
         let mut group = panel()
@@ -142,20 +173,23 @@ impl Editor {
                 })
                 .child(
                     row().gap(px(2.)).children(
-                        [(Param::Gain, "Уровень 1"), (Param::Drive, "Драйв 2")]
-                            .into_iter()
-                            .map(|(param, title)| {
-                                btn(
-                                    cx,
-                                    ("automation", param as usize),
-                                    title,
-                                    self.param == param,
-                                    move |v, _| v.act(Action::Focus(param)),
-                                )
-                                .px_1()
-                                .text_size(px(11.))
-                                .flex_1()
-                            }),
+                        [
+                            (Param::Gain, crate::tr("Уровень 1")),
+                            (Param::Drive, crate::tr("Драйв 2")),
+                        ]
+                        .into_iter()
+                        .map(|(param, title)| {
+                            btn(
+                                cx,
+                                ("automation", param as usize),
+                                title,
+                                self.param == param,
+                                move |v, _| v.act(Action::Focus(param)),
+                            )
+                            .px_1()
+                            .text_size(px(11.))
+                            .flex_1()
+                        }),
                     ),
                 )
         }
@@ -273,9 +307,9 @@ impl Editor {
             .px_2()
             .text_right()
             .justify_between()
-            .child(label("Минуты:Секунды", FAINT, 12.))
-            .child(label("Такты", FAINT, 12.))
-            .child(label("Маркеры областей", FAINT, 12.));
+            .child(label(crate::tr("Минуты:Секунды"), FAINT, 12.))
+            .child(label(crate::tr("Такты"), FAINT, 12.))
+            .child(label(crate::tr("Маркеры областей"), FAINT, 12.));
         div()
             .flex()
             .flex_row()
@@ -419,7 +453,7 @@ impl Editor {
             .child(panel().w(px(COL)).flex_none().justify_center().child(btn(
                 cx,
                 "monitor",
-                "Видеолинейка   ↗",
+                crate::tr("Видеолинейка   ↗"),
                 false,
                 |v, _| v.show("video"),
             )))
@@ -445,7 +479,9 @@ impl Editor {
         let title = self
             .editing
             .as_ref()
-            .map(|t| format!("Новое имя    {t}│    Enter / Esc"))
+            .map(|t| {
+                crate::i18n::message("Новое имя    {t}│    Enter / Esc", &[format_args!("{t}")])
+            })
             .unwrap_or_else(|| self.p.edit.labels[action].clone());
         let edit = row()
             .px_1()
@@ -456,17 +492,33 @@ impl Editor {
             .child(label(title, TEXT, 13.).truncate().flex_1())
             .child(button(cx, "dec", "−", false, Action::Level(-1)))
             .child(
-                label(format!("{db:+} дБ"), TEXT, 12.)
-                    .w(px(45.))
-                    .text_center(),
+                label(
+                    crate::i18n::message("{db:+} дБ", &[format_args!("{db:+}")]),
+                    TEXT,
+                    12.,
+                )
+                .w(px(45.))
+                .text_center(),
             )
             .child(button(cx, "inc", "+", false, Action::Level(1)))
-            .child(button(cx, "boost", "+3 дБ", false, Action::Level(3)))
-            .child(button(cx, "rename-lane", "Имя  F2", false, Action::Rename))
+            .child(button(
+                cx,
+                "boost",
+                crate::tr("+3 дБ"),
+                false,
+                Action::Level(3),
+            ))
+            .child(button(
+                cx,
+                "rename-lane",
+                crate::tr("Имя  F2"),
+                false,
+                Action::Rename,
+            ))
             .child(button(
                 cx,
                 "skip",
-                "Обход",
+                crate::tr("Обход"),
                 self.p.edit.bypass,
                 Action::Bypass,
             ));

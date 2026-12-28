@@ -113,14 +113,14 @@ impl Tools {
 impl Roll {
     pub(crate) fn piano_select(&mut self, a: &Value, s: &State, busy: bool) -> Result<(), String> {
         if !self.enabled || busy {
-            return Err("Откройте F8 и завершите жест".into());
+            return Err(crate::tr("Откройте F8 и завершите жест").into());
         }
         let c = self
             .clip(s)
             .filter(|c| a["clip"] == c.id)
-            .ok_or("Выберите активный регион F8")?;
-        let notes: Vec<MusicNote> =
-            serde_json::from_value(a["notes"].clone()).map_err(|_| "Неверные MIDI-данные")?;
+            .ok_or(crate::tr("Выберите активный регион F8"))?;
+        let notes: Vec<MusicNote> = serde_json::from_value(a["notes"].clone())
+            .map_err(|_| crate::tr("Неверные MIDI-данные"))?;
         let keys: BTreeSet<_> = notes.iter().copied().collect();
         if keys.len() != notes.len()
             || note_edit::picked_rows(&c.notes, &keys, None).len() != notes.len()
@@ -139,7 +139,7 @@ impl Roll {
 
 fn chord(input: &[MusicNote], op: usize) -> Result<Vec<MusicNote>, &'static str> {
     if input.is_empty() || input.len() > 16 {
-        return Err("Выберите ноту или аккорд до 16 голосов");
+        return Err(crate::tr("Выберите ноту или аккорд до 16 голосов"));
     }
     let mut notes = input.to_vec();
     notes.sort_unstable_by_key(|r| r[1]);
@@ -149,7 +149,9 @@ fn chord(input: &[MusicNote], op: usize) -> Result<Vec<MusicNote>, &'static str>
         .any(|r| r[4] != root[4] || r[0].abs_diff(root[0]) > 15)
         || notes.windows(2).any(|p| p[0][1] == p[1][1])
     {
-        return Err("Нужны разные высоты одного канала с разбросом до 15 тиков");
+        return Err(crate::tr(
+            "Нужны разные высоты одного канала с разбросом до 15 тиков",
+        ));
     }
     let top = notes.len() - 1;
     if let Some((_, intervals)) = SHAPES.get(op) {
@@ -166,7 +168,7 @@ fn chord(input: &[MusicNote], op: usize) -> Result<Vec<MusicNote>, &'static str>
             .collect()
     } else {
         if top < 1 {
-            return Err("Для обращения выберите аккорд");
+            return Err(crate::tr("Для обращения выберите аккорд"));
         }
         let shift = (1 + (notes[top][1] - root[1]) / 12) * 12;
         match op - SHAPES.len() {
@@ -178,11 +180,11 @@ fn chord(input: &[MusicNote], op: usize) -> Result<Vec<MusicNote>, &'static str>
                 notes[top - 1][1] -= 12;
                 notes[top - 3][1] -= 12;
             }
-            _ => return Err("Недостаточно голосов для Drop"),
+            _ => return Err(crate::tr("Недостаточно голосов для Drop")),
         }
     }
     if notes.iter().any(|r| !(0..=127).contains(&r[1])) {
-        return Err("Аккорд выходит за диапазон MIDI");
+        return Err(crate::tr("Аккорд выходит за диапазон MIDI"));
     }
     Ok(notes)
 }
@@ -195,12 +197,13 @@ impl Live {
         let before = self.roll.picked(c);
         if !self.note_editable(c) || before.is_empty() || before.len() > 1024 {
             self.status =
-                "Для квантизации выделите до 1024 нот при остановленном транспорте".into();
+                crate::tr("Для квантизации выделите до 1024 нот при остановленном транспорте")
+                    .into();
             return;
         }
         let opts = &self.roll.tools;
         if !opts.enabled[0] && !opts.enabled[1] {
-            self.status = "Включите привязку начала или конца".into();
+            self.status = crate::tr("Включите привязку начала или конца").into();
             return;
         }
         let mut args = json!({"op":"music.quantize","clip":c.id,"before":before,
@@ -338,7 +341,7 @@ impl Live {
             .gap_0()
             .px(px(6.))
             .py(px(6.))
-            .child(header(0, "Аккорды"));
+            .child(header(0, crate::tr("Аккорды")));
         if t.groups[0] {
             let notes = self.roll.picked(c);
             let mut pitches: Vec<_> = notes.iter().map(|n| n[1]).collect();
@@ -356,9 +359,9 @@ impl Live {
             };
             for i in (0..SHAPES.len()).step_by(2) {
                 if let Some(category) = match i {
-                    0 => Some("Трезвучия"),
-                    6 => Some("Четыре голоса"),
-                    18 => Some("Расширенные"),
+                    0 => Some(crate::tr("Трезвучия")),
+                    6 => Some(crate::tr("Четыре голоса")),
+                    18 => Some(crate::tr("Расширенные")),
                     _ => None,
                 } {
                     items = items.child(label(category, MUTED).h(px(19.)).text_size(px(11.)))
@@ -374,7 +377,7 @@ impl Live {
             let count = SHAPES.len();
             items = items
                 .child(
-                    label("Обращения и Drop", MUTED)
+                    label(crate::tr("Обращения и Drop"), MUTED)
                         .h(px(19.))
                         .text_size(px(11.)),
                 )
@@ -382,8 +385,8 @@ impl Live {
                     row()
                         .gap_0()
                         .flex_none()
-                        .child(voice(count, "Вверх", false))
-                        .child(voice(count + 1, "Вниз", false)),
+                        .child(voice(count, crate::tr("Вверх"), false))
+                        .child(voice(count + 1, crate::tr("Вниз"), false)),
                 )
                 .child(
                     row()
@@ -394,19 +397,19 @@ impl Live {
                 )
                 .child(voice(count + 4, "Drop 2 + 4", true));
         }
-        items = items.child(header(1, "Квантизация"));
+        items = items.child(header(1, crate::tr("Квантизация")));
         if t.groups[1] {
             items = items
-                .child(self.rhythm_setting(cx, 0, "Начало", GRIDS[t.grid[0]].0.into()))
-                .child(self.rhythm_setting(cx, 1, "Конец", GRIDS[t.grid[1]].0.into()))
-                .child(self.rhythm_setting(cx, 2, "Порог", format!("{}", t.threshold)))
-                .child(self.rhythm_setting(cx, 3, "Сила", format!("{}%", t.strength)))
-                .child(self.rhythm_setting(cx, 4, "Свинг", format!("{}", t.amount)))
+                .child(self.rhythm_setting(cx, 0, crate::tr("Начало"), GRIDS[t.grid[0]].0.into()))
+                .child(self.rhythm_setting(cx, 1, crate::tr("Конец"), GRIDS[t.grid[1]].0.into()))
+                .child(self.rhythm_setting(cx, 2, crate::tr("Порог"), format!("{}", t.threshold)))
+                .child(self.rhythm_setting(cx, 3, crate::tr("Сила"), format!("{}%", t.strength)))
+                .child(self.rhythm_setting(cx, 4, crate::tr("Свинг"), format!("{}", t.amount)))
                 .child(
                     btn(
                         cx,
                         "note-quantize",
-                        "К сетке   Q",
+                        crate::tr("К сетке   Q"),
                         false,
                         |v, _, _| v.quantize(),
                     )
@@ -414,22 +417,22 @@ impl Live {
                     .w_full(),
                 )
                 .child(
-                    label("Shift + колесо · по 1", MUTED)
+                    label(crate::tr("Shift + колесо · по 1"), MUTED)
                         .text_size(px(11.))
                         .h(px(20.)),
                 );
         }
-        items = items.child(header(2, "Регион"));
+        items = items.child(header(2, crate::tr("Регион")));
         if t.groups[2] {
             let start = c.start;
             for (name, value) in [
-                ("Название", c.region_name.clone()),
-                ("Дорожка", c.name.clone()),
-                ("Начало", c.start.to_string()),
-                ("Длина", c.length.to_string()),
-                ("В файле", c.offset.to_string()),
-                ("Ноты", c.notes.len().to_string()),
-                ("Связано", linked.to_string()),
+                (crate::tr("Название"), c.region_name.clone()),
+                (crate::tr("Дорожка"), c.name.clone()),
+                (crate::tr("Начало"), c.start.to_string()),
+                (crate::tr("Длина"), c.length.to_string()),
+                (crate::tr("В файле"), c.offset.to_string()),
+                (crate::tr("Ноты"), c.notes.len().to_string()),
+                (crate::tr("Связано"), linked.to_string()),
             ] {
                 items = items.child(
                     row()
@@ -443,7 +446,7 @@ impl Live {
                 btn(
                     cx,
                     "piano-home",
-                    "К началу региона",
+                    crate::tr("К началу региона"),
                     false,
                     move |v, _, _| v.send(Action::Locate(start)),
                 )

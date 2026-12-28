@@ -128,15 +128,15 @@ impl Panel {
     }
     fn request(&mut self, revision: u64) -> Option<Action> {
         if revision != self.revision {
-            self.error = Some("Выделение устарело. Откройте снова");
+            self.error = Some(crate::tr("Выделение устарело. Откройте снова"));
             return None;
         }
         let Some(n) = self.duration() else {
-            self.error = Some("25–400%, минимум 64 отсчёта");
+            self.error = Some(crate::tr("25–400%, минимум 64 отсчёта"));
             return None;
         };
         let Some(cents) = self.cents() else {
-            self.error = Some("До ±2 октав, сотые от −100 до 100");
+            self.error = Some(crate::tr("До ±2 октав, сотые от −100 до 100"));
             return None;
         };
         Some(Action::Clip(
@@ -174,9 +174,9 @@ impl Panel {
                     .child(
                         label(
                             if self.pitch {
-                                "Высота тона"
+                                crate::tr("Высота тона")
                             } else {
-                                "Длительность"
+                                crate::tr("Длительность")
                             },
                             INK,
                         )
@@ -199,9 +199,13 @@ impl Panel {
                     ),
             );
         let names: &[&str] = if self.pitch {
-            &["Октавы", "Полутона", "Сотые"]
+            &[
+                crate::tr("Октавы"),
+                crate::tr("Полутона"),
+                crate::tr("Сотые"),
+            ]
         } else {
-            &["Длительность, отсч.", "Проценты"]
+            &[crate::tr("Длительность, отсч."), crate::tr("Проценты")]
         };
         for (i, title) in names.iter().enumerate() {
             let focused = i == self.focus;
@@ -248,15 +252,20 @@ impl Panel {
             );
         }
         let (flag, title) = if self.pitch {
-            (self.formants, "Сохранить форманты")
+            (self.formants, crate::tr("Сохранить форманты"))
         } else {
-            (self.fixed, "Зафиксировать конец")
+            (self.fixed, crate::tr("Зафиксировать конец"))
         };
         let hint = if self.pitch {
-            self.cents().map(|n| format!("{n:+.1} цента"))
+            self.cents()
+                .map(|n| crate::i18n::message("{n:+.1} цента", &[format_args!("{n:+.1}")]))
         } else {
-            self.duration()
-                .map(|n| format!("{}  →  {n} отсч.", self.length))
+            self.duration().map(|n| {
+                crate::i18n::message(
+                    "{}  →  {n} отсч.",
+                    &[format_args!("{}", self.length), format_args!("{n}")],
+                )
+            })
         };
         panel
             .child(
@@ -293,7 +302,7 @@ impl Panel {
                     .child(btn(
                         cx,
                         "cancel-stretch",
-                        "Отменить",
+                        crate::tr("Отмена"),
                         false,
                         |v, _, _| v.floating = None,
                     ))
@@ -301,9 +310,9 @@ impl Panel {
                         cx,
                         "apply-stretch",
                         if self.pitch {
-                            "Сдвиг"
+                            crate::tr("Сдвиг")
                         } else {
-                            "Изменить"
+                            crate::tr("Изменить")
                         },
                         false,
                         |v, _, _| v.apply_timefx(),
@@ -314,7 +323,7 @@ impl Panel {
 impl Live {
     pub(in super::super) fn reverse_regions(&mut self) {
         let Some((tracks, regions)) = self.region_address() else {
-            self.status = "Выберите аудиорегионы".into();
+            self.status = crate::tr("Выберите аудиорегионы").into();
             return;
         };
         self.send(Action::Clip(
@@ -323,7 +332,7 @@ impl Live {
     }
     pub(in super::super) fn open_timefx(&mut self, pitch: bool, target: Option<(i64, bool)>) {
         let Some((tracks, mut ids)) = self.region_address() else {
-            self.status = "Выберите аудиорегионы".into();
+            self.status = crate::tr("Выберите аудиорегионы").into();
             return;
         };
         let Some((state, r, _)) = self.active_clip() else {

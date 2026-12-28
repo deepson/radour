@@ -39,7 +39,7 @@ fn port_effect_label(r: &Strip, input: bool) -> Option<String> {
         .ports
         .first()
         .map(|name| audio_port_name(name))
-        .unwrap_or("нет связи");
+        .unwrap_or(crate::tr("нет связи"));
     Some(format!("EQ {} · {endpoint}", point.channel + 1))
 }
 
@@ -61,7 +61,7 @@ fn db(g: f64) -> String {
 }
 fn title(r: &Strip) -> String {
     if r.master {
-        "Мастер".into()
+        crate::tr("Мастер").into()
     } else {
         r.name.clone()
     }
@@ -79,18 +79,30 @@ fn slot_color(s: &Slot) -> u32 {
 }
 fn slot_name(s: &Slot) -> String {
     if s.kind == "meter" {
-        "Индикатор".into()
+        crate::tr("Индикатор").into()
     } else if s.kind == "fader" {
         "Fader".into()
     } else if s.aux.as_ref().is_some_and(|a| a.target.starts_with("SC:")) {
         format!(">SC {}", s.name)
     } else if let Some(pi) = &s.port_insert {
         if pi.returns < pi.width {
-            format!("! Возврат {}/{}", pi.returns, pi.width)
+            crate::i18n::message(
+                "! Возврат {}/{}",
+                &[format_args!("{}", pi.returns), format_args!("{}", pi.width)],
+            )
         } else if pi.sends < pi.width {
-            format!("! Посыл {}/{}", pi.sends, pi.width)
+            crate::i18n::message(
+                "! Посыл {}/{}",
+                &[format_args!("{}", pi.sends), format_args!("{}", pi.width)],
+            )
         } else {
-            format!("JACK ↔ {} · {} сэмп.", pi.width, pi.measured)
+            crate::i18n::message(
+                "JACK ↔ {} · {} сэмп.",
+                &[
+                    format_args!("{}", pi.width),
+                    format_args!("{}", pi.measured),
+                ],
+            )
         }
     } else if let Some(jack) = s.aux.as_ref().and_then(|a| a.jack.as_ref()) {
         let mark = if !jack.connected.is_empty() {
@@ -102,7 +114,7 @@ fn slot_name(s: &Slot) -> String {
         };
         format!("JACK {mark} {}", s.name)
     } else if s.soundfont_missing {
-        format!("! Нет SF2 · {}", s.soundfont)
+        crate::i18n::message("! Нет SF2 · {}", &[format_args!("{}", s.soundfont)])
     } else if !s.soundfont.is_empty() {
         format!("SF2 · {}", s.soundfont)
     } else if !s.alias.is_empty() {
@@ -162,10 +174,10 @@ impl Live {
         let route = r.id.clone();
         let patch = route.clone();
         let title = match (bit, short) {
-            (1, true) => "В",
-            (1, false) => "Вход",
-            (_, true) => "Д",
-            _ => "Диск",
+            (1, true) => monitor_input_initial(),
+            (1, false) => crate::tr("Вход"),
+            (_, true) => crate::tr("Д"),
+            _ => crate::tr("Диск"),
         };
         let explicit = r.monitor & bit != 0;
         let choice = r.monitor ^ bit;
@@ -180,7 +192,7 @@ impl Live {
                 cx.stop_propagation();
                 v.focus.focus(w,cx);
                 cx.notify();
-                if !writable {v.status="Мониторинг этой дорожки защищён".into();return;}
+                if !writable {v.status=crate::tr("Мониторинг этой дорожки защищён").into();return;}
                 let mut ids=Vec::new();
                 let scope=if (e.modifiers.control||e.modifiers.platform)&&e.modifiers.shift{"all"}
                     else if e.modifiers.shift{"inverse"}
@@ -209,10 +221,10 @@ impl Live {
         let id = r.id.clone();
         let on = if solo { r.solo } else { self.strip_muted(r) };
         let name = match (solo, short) {
-            (true, true) => "С",
-            (true, false) => "Соло",
-            (false, true) => "М",
-            _ => "Молча",
+            (true, true) => crate::tr("С"),
+            (true, false) => crate::tr("Соло"),
+            (false, true) => crate::tr("М"),
+            _ => crate::tr("Молча"),
         };
         let locked = solo && r.safe;
         let tone = if solo { 0x65cf66 } else { 0xecd829 };
@@ -264,7 +276,7 @@ impl Live {
                     else if v.selected_lane(&route)&&v.marked_lanes().len()>1{"selection"}
                     else{"normal"};
                 if locked&&scope!="all"{
-                    v.status="Соло заблокировано · снимите «Блок» на этой полосе".into();return;
+                    v.status=crate::tr("Соло заблокировано · снимите «Блок» на этой полосе").into();return;
                 }
                 let cmd=if scope=="normal"&&key==MouseButton::Left{
                     json!({"op":if solo{"console.solo"}else{"console.mute"},"route":route,"enabled":!on})
@@ -428,7 +440,9 @@ impl Live {
             return;
         };
         if slot.frozen {
-            self.status = "Эта вставка уже в звуке. Для редактирования разморозьте дорожку.".into();
+            self.status =
+                crate::tr("Эта вставка уже в звуке. Для редактирования разморозьте дорожку.")
+                    .into();
             return;
         }
         if mods.shift && !self.views.current.lab_keys && slot.inline_display {
@@ -771,7 +785,7 @@ impl Live {
                     .cursor_pointer()
                     .group("add-insert")
                     .child(
-                        label("＋  Плагин", MUTED)
+                        label(crate::tr("＋  Плагин"), MUTED)
                             .pl_1()
                             .pt(px(3.))
                             .text_size(px(10.))
@@ -839,10 +853,10 @@ impl Live {
                     audio_port_name(ports[1])
                 )
             } else {
-                format!("Входы 1–{}", ports.len())
+                crate::i18n::message("Входы 1–{}", &[format_args!("{}", ports.len())])
             }
         } else if r.input.is_empty() {
-            format!("Вход  × {}", r.inputs)
+            crate::i18n::message("Вход  × {}", &[format_args!("{}", r.inputs)])
         } else {
             r.input.clone()
         };
@@ -853,9 +867,9 @@ impl Live {
         } else if r.output.is_empty() && r.outputs == 0 && r.midi_outputs > 0 {
             format!("MIDI × {}", r.midi_outputs)
         } else if r.output.is_empty() {
-            format!("Вых. × {}", r.outputs)
+            crate::i18n::message("Вых. × {}", &[format_args!("{}", r.outputs)])
         } else if r.name == "Octet" && r.outputs == 16 {
-            "8 × стерео".into()
+            crate::tr("8 × стерео").into()
         } else {
             r.output.clone()
         };
@@ -897,7 +911,7 @@ impl Live {
                     cx,
                     SharedString::from(format!("width-{key}")),
                     Icon::Strip,
-                    "Изменить ширину полосы",
+                    crate::tr("Изменить ширину полосы"),
                     narrow,
                     move |v| v.channel_view(&key, |l| l.narrow = !l.narrow),
                 )
@@ -1015,9 +1029,9 @@ impl Live {
                     cx,
                     SharedString::from(format!("cue-mute-{}", send.id)),
                     if send.enabled {
-                        "Посыл"
+                        crate::tr("Посыл")
                     } else {
-                        "Выкл."
+                        crate::tr("Выкл.")
                     },
                     send.enabled,
                     move |v, _, _| v.send(Action::Console(toggle.clone())),
@@ -1035,11 +1049,11 @@ impl Live {
             } else {
                 lower = lower.child(
                     field(if r.outputs > 2 {
-                        "Многоканал"
+                        crate::tr("Многоканал")
                     } else if r.outputs == 1 {
-                        "Моно"
+                        crate::tr("Моно")
                     } else {
-                        "Стерео"
+                        crate::tr("Стерео")
                     })
                     .h(px(if tall { 34. } else { 20. })),
                 );
@@ -1079,7 +1093,7 @@ impl Live {
                                 self.panel_tool(
                                     cx,
                                     SharedString::from(format!("take-port-{route}")),
-                                    "Входы",
+                                    crate::tr("Входы"),
                                     false,
                                     move |v, _, _| {
                                         let at = v.pointer.unwrap_or(point(px(260.), px(190.)));
@@ -1098,7 +1112,7 @@ impl Live {
                                 .h(px(20.)),
                             )
                             .child(
-                                label("Шина", MUTED)
+                                label(crate::tr("Шина"), MUTED)
                                     .text_center()
                                     .text_size(px(11.))
                                     .w_full()
@@ -1117,10 +1131,22 @@ impl Live {
             for (op, title, on) in [
                 (
                     "console.isolate",
-                    if narrow { "И" } else { "Изо." },
+                    if narrow {
+                        crate::tr("И")
+                    } else {
+                        crate::tr("Изо.")
+                    },
                     r.isolate,
                 ),
-                ("console.safe", if narrow { "Б" } else { "Блок" }, r.safe),
+                (
+                    "console.safe",
+                    if narrow {
+                        crate::tr("Б")
+                    } else {
+                        crate::tr("Блок")
+                    },
+                    r.safe,
+                ),
             ] {
                 let route = r.id.clone();
                 guards = guards.child(
@@ -1200,9 +1226,16 @@ impl Live {
                     .h(px(12.))
                     .mt(px(-4.))
                     .child(if let Some(send) = cue {
-                        label(if send.post { "После" } else { "До" }, 0x9bd3f4)
-                            .text_size(px(9.))
-                            .flex_1()
+                        label(
+                            if send.post {
+                                crate::tr("После")
+                            } else {
+                                crate::tr("До")
+                            },
+                            0x9bd3f4,
+                        )
+                        .text_size(px(9.))
+                        .flex_1()
                     } else {
                         self.fader_badge(cx, &r.id, narrow)
                     })
@@ -1267,9 +1300,9 @@ impl Live {
                             cx,
                             SharedString::from(format!("note-{note}")),
                             if r.outputs > 0 {
-                                "Заметка"
+                                crate::tr("Заметка")
                             } else {
-                                "Комментарии"
+                                crate::tr("Комментарии")
                             },
                             !r.comment.is_empty(),
                             move |v, w, _| v.open_strip_info(&note, w.mouse_position(), false),
@@ -1380,7 +1413,8 @@ impl Live {
                             .h(px(if grouped { 41. } else { 22. }))
                             .px_2()
                             .child(
-                                label("Каналы", self.colors().text).font_weight(FontWeight::MEDIUM),
+                                label(crate::tr("Каналы"), self.colors().text)
+                                    .font_weight(FontWeight::MEDIUM),
                             )
                             .child(label(
                                 format!(
@@ -1398,8 +1432,8 @@ impl Live {
                 .when(!self.cinema(), |b| {
                     b.child(
                         pack()
-                            .child(self.strip_caption("Показать"))
-                            .child(self.strip_caption("Каналы")),
+                            .child(self.strip_caption(crate::tr("Показать")))
+                            .child(self.strip_caption(crate::tr("Каналы"))),
                     )
                 });
             let mut list = stack().flex_1().id("mixer-routes").overflow_y_scroll();
@@ -1508,13 +1542,13 @@ impl Live {
             routes = routes.child(list).child(self.panel_tool(
                 cx,
                 "all",
-                "Показать все",
+                crate::tr("Показать все"),
                 false,
                 |v, _, _| v.reveal_all(),
             ));
             if !s.music.scenes.is_empty() {
                 let mut scenes = pack().h(px(29.)).child(label(
-                    "Сцены",
+                    crate::tr("Сцены"),
                     if self.cinema() {
                         self.colors().sub
                     } else {
@@ -1628,12 +1662,12 @@ impl Live {
                         .line_height(px(51.)),
                 )
                 .child(
-                    label("Двойной щелчок", self.colors().sub)
+                    label(crate::tr("Двойной щелчок"), self.colors().sub)
                         .truncate()
                         .max_w_full(),
                 )
                 .child(
-                    label("Дорожка, шина или VCA", self.colors().sub)
+                    label(crate::tr("Дорожка, шина или VCA"), self.colors().sub)
                         .truncate()
                         .max_w_full(),
                 )
@@ -1641,10 +1675,13 @@ impl Live {
             .when(!self.cinema(), |b| {
                 b.child(label("+", 0x5b5b5b).text_size(px(82.)).line_height(px(71.)))
                     .child(
-                        label("Двойной щелчок или правая кнопка мыши", 0x999999)
+                        label(crate::tr("Двойной щелчок или правая кнопка мыши"), 0x999999)
                             .whitespace_nowrap(),
                     )
-                    .child(label("добавят дорожку, шину или VCA", 0x999999).whitespace_nowrap())
+                    .child(
+                        label(crate::tr("добавят дорожку, шину или VCA"), 0x999999)
+                            .whitespace_nowrap(),
+                    )
             })
             .on_mouse_down(
                 MouseButton::Left,
@@ -1824,7 +1861,7 @@ impl Live {
                 );
             if slot.kind == "fx" && !folded && !slot.frozen {
                 let active = slot.enabled;
-                top=top.child(self.panel_tool(cx,("power",i),if active{"Вкл"}else{"Выкл"},active,{let id=id.clone();let key=key.clone();move|v,_,_|v.send(Action::Console(json!({"op":"console.enable","route":id,"slot":key,"enabled":!active})))}));
+                top=top.child(self.panel_tool(cx,("power",i),if active{crate::tr("Вкл")}else{crate::tr("Выкл")},active,{let id=id.clone();let key=key.clone();move|v,_,_|v.send(Action::Console(json!({"op":"console.enable","route":id,"slot":key,"enabled":!active})))}));
                 for (j, before, txt) in [(0, true, "‹"), (1, false, "›")] {
                     let route = id.clone();
                     let slot = key.clone();
@@ -1851,7 +1888,7 @@ impl Live {
                 .overflow_hidden()
                 .child(top);
             if slot.frozen {
-                card = card.child(label("Заморожено", fg).px_1());
+                card = card.child(label(crate::tr("Заморожено"), fg).px_1());
             } else if !folded {
                 let compact = |text: String, color: u32| {
                     label(text, color)
@@ -1885,9 +1922,12 @@ impl Live {
                 }
                 if slot.latency > 0 {
                     info = info.child(compact(
-                        format!(
+                        crate::i18n::message(
                             "{:.2} мс",
-                            1000. * slot.latency as f64 / s.model.rate as f64
+                            &[format_args!(
+                                "{:.2}",
+                                1000. * slot.latency as f64 / s.model.rate as f64
+                            )],
                         ),
                         GOLD,
                     ));
@@ -1905,7 +1945,7 @@ impl Live {
                         self.panel_tool(
                             cx,
                             ("device-pins", i),
-                            "Пины",
+                            crate::tr("Пины"),
                             false,
                             move |v, _, _| v.open_pins(&route, &slot_id),
                         )
@@ -1919,7 +1959,7 @@ impl Live {
                     let mut bar = pack().h(px(23.)).flex_none().child(self.panel_tool(
                         cx,
                         ("device-params", i),
-                        "Параметры",
+                        crate::tr("Параметры"),
                         self.panel_visible(&id, &key),
                         move |v, _, _| {
                             if let Err(e) = v.open_panel(&route, &slot_id, "") {
@@ -1933,7 +1973,7 @@ impl Live {
                         bar = bar.child(self.panel_tool(
                             cx,
                             ("device-window", i),
-                            "Окно",
+                            crate::tr("Окно"),
                             self.editor_visible(&id, &key) && !inside,
                             move |v, _, _| {
                                 if let Err(e) = v.native_editor(&route, &slot_id, true) {
@@ -1948,9 +1988,9 @@ impl Live {
                             cx,
                             ("device-rack", i),
                             if inside {
-                                "Свернуть"
+                                crate::tr("Свернуть")
                             } else {
-                                "В цепи"
+                                crate::tr("В цепи")
                             },
                             inside,
                             move |v, _, cx| {
@@ -1971,7 +2011,7 @@ impl Live {
                         bar = bar.child(self.panel_tool(
                             cx,
                             ("device-snapshot", i),
-                            "Снимок",
+                            crate::tr("Снимок"),
                             false,
                             move |v, _, _| v.save_preview(&r, &k),
                         ));
@@ -1982,11 +2022,11 @@ impl Live {
                         let mode = if sc > 0 {
                             format!("SC ×{sc}")
                         } else if detectors > 0 {
-                            "SC выкл".into()
+                            crate::tr("SC выкл").into()
                         } else if pins.manual {
-                            "Вручную".into()
+                            crate::tr("Вручную").into()
                         } else {
-                            "Авто".into()
+                            crate::tr("Авто").into()
                         };
                         bar = bar.child(compact(
                             mode,
@@ -2028,20 +2068,25 @@ impl Live {
                     };
                     for (n, (ins, outs)) in pins.incoming.iter().zip(&pins.outgoing).enumerate() {
                         mapping = mapping.child(compact(
-                            format!(
+                            crate::i18n::message(
                                 "#{}    [ {} ]  →  {} вх. / {} вых.  →  [ {} ]",
-                                n + 1,
-                                pins_text(ins, true),
-                                ins.len(),
-                                outs.len(),
-                                pins_text(outs, false)
+                                &[
+                                    format_args!("{}", n + 1),
+                                    format_args!("{}", pins_text(ins, true)),
+                                    format_args!("{}", ins.len()),
+                                    format_args!("{}", outs.len()),
+                                    format_args!("{}", pins_text(outs, false)),
+                                ],
                             ),
                             INK,
                         ));
                     }
                     if pins.thru.iter().any(Option::is_some) {
                         mapping = mapping.child(compact(
-                            format!("Сквозные   {}", pins_text(&pins.thru, false)),
+                            crate::i18n::message(
+                                "Сквозные   {}",
+                                &[format_args!("{}", pins_text(&pins.thru, false))],
+                            ),
                             GOLD,
                         ));
                     }
@@ -2055,7 +2100,10 @@ impl Live {
                         if let Some(keys) = pins.keys.get(n) {
                             for (src, _) in keys {
                                 if let Some(from) = s.music.console.iter().find(|r| &r.id == src) {
-                                    names.push(format!("посыл {}", title(from)));
+                                    names.push(crate::i18n::message(
+                                        "посыл {}",
+                                        &[format_args!("{}", title(from))],
+                                    ));
                                 }
                             }
                         }
@@ -2064,7 +2112,7 @@ impl Live {
                                 "SC {}   ←   {}",
                                 n + 1,
                                 if names.is_empty() {
-                                    "нет связи".into()
+                                    crate::tr("нет связи").into()
                                 } else {
                                     names.join(", ")
                                 }
@@ -2098,16 +2146,29 @@ impl Live {
                         })
                         .unwrap_or_else(|| slot.name.clone());
                     let mode = if send.jack.is_some() {
-                        "Внешний посыл"
+                        crate::tr("Внешний посыл")
                     } else if send.target.starts_with("SC:") {
-                        "Сайдчейн"
+                        crate::tr("Сайдчейн")
                     } else {
-                        "Посыл"
+                        crate::tr("Посыл")
                     };
                     let pre = r.slots[..i].iter().all(|x| x.kind != "fader");
                     params = params
                         .child(compact(
-                            format!("{mode}  ·  {} фейдера", if pre { "до" } else { "после" }),
+                            crate::i18n::message(
+                                "{mode}  ·  {} фейдера",
+                                &[
+                                    format_args!("{mode}"),
+                                    format_args!(
+                                        "{}",
+                                        if pre {
+                                            crate::tr("до")
+                                        } else {
+                                            crate::tr("после")
+                                        }
+                                    ),
+                                ],
+                            ),
                             if modern { colors.needle } else { GOLD },
                         ))
                         .child(compact(format!("→ {target}"), fg))
@@ -2188,11 +2249,24 @@ impl Live {
         for input in [true, false] {
             let route = r.id.clone();
             let text = if let Some(label) = port_effect_label(r, input) {
-                format!("{} · {label}", if input { "Вх." } else { "Вых." })
+                format!(
+                    "{} · {label}",
+                    if input {
+                        crate::tr("Вх.")
+                    } else {
+                        crate::tr("Вых.")
+                    }
+                )
             } else if input {
-                format!("Вход {} · {}", r.inputs, r.input)
+                crate::i18n::message(
+                    "Вход {} · {}",
+                    &[format_args!("{}", r.inputs), format_args!("{}", r.input)],
+                )
             } else {
-                format!("Выход {} · {}", r.outputs, r.output)
+                crate::i18n::message(
+                    "Выход {} · {}",
+                    &[format_args!("{}", r.outputs), format_args!("{}", r.output)],
+                )
             };
             channel = channel.child(
                 self.panel_tool(
@@ -2217,17 +2291,36 @@ impl Live {
         let count = r.slots.iter().filter(|p| p.kind == "fx").count();
         let sends = r.slots.iter().filter(|p| p.kind == "send").count();
         channel = channel
-            .child(label(format!("Вставки {count}   Посылы {sends}"), secondary).text_size(px(11.)))
             .child(
-                self.panel_tool(cx, "device-add", "+ Плагин", false, move |v, _, _| {
-                    v.choose_chain(route.clone(), false, String::new())
-                })
+                label(
+                    crate::i18n::message(
+                        "Вставки {count}   Посылы {sends}",
+                        &[format_args!("{count}"), format_args!("{sends}")],
+                    ),
+                    secondary,
+                )
+                .text_size(px(11.)),
+            )
+            .child(
+                self.panel_tool(
+                    cx,
+                    "device-add",
+                    crate::tr("+ Плагин"),
+                    false,
+                    move |v, _, _| v.choose_chain(route.clone(), false, String::new()),
+                )
                 .flex_none(),
             )
             .child(
-                self.panel_tool(cx, "device-send", "+ Посыл", false, move |v, w, _| {
-                    v.pick(patchbay::Picker::Sends(send.clone()), w.mouse_position())
-                })
+                self.panel_tool(
+                    cx,
+                    "device-send",
+                    crate::tr("+ Посыл"),
+                    false,
+                    move |v, w, _| {
+                        v.pick(patchbay::Picker::Sends(send.clone()), w.mouse_position())
+                    },
+                )
                 .flex_none(),
             )
             .when(
@@ -2242,7 +2335,7 @@ impl Live {
                         self.panel_tool(
                             cx,
                             "chain-open",
-                            "Раскрыть все",
+                            crate::tr("Раскрыть все"),
                             false,
                             move |v, _, cx| {
                                 if let Err(e) = v.show_chain(&all, true) {
@@ -2258,7 +2351,7 @@ impl Live {
                             self.panel_tool(
                                 cx,
                                 "chain-close",
-                                "Свернуть все",
+                                crate::tr("Свернуть все"),
                                 false,
                                 move |v, _, cx| {
                                     if let Err(e) = v.show_chain(&collapse, false) {
@@ -2289,11 +2382,17 @@ impl Live {
                     .flex_none()
                     .child(scroll_button("‹", -1.))
                     .child(
-                        self.panel_tool(cx, "chain-fit", "Вписать", fit, move |v, _, cx| {
-                            v.host.scroll.set_offset(point(px(0.), px(0.)));
-                            v.change(|p| p.fit_chain = !fit);
-                            cx.notify();
-                        })
+                        self.panel_tool(
+                            cx,
+                            "chain-fit",
+                            crate::tr("Вписать"),
+                            fit,
+                            move |v, _, cx| {
+                                v.host.scroll.set_offset(point(px(0.), px(0.)));
+                                v.change(|p| p.fit_chain = !fit);
+                                cx.notify();
+                            },
+                        )
                         .w(px(86.))
                         .flex_none(),
                     )
@@ -2301,9 +2400,13 @@ impl Live {
             })
             .when(!modern || self.views.current.page != Page::Editor, |b| {
                 b.child(
-                    self.panel_tool(cx, "hide-tray", "Скрыть   F6", false, |v, _, _| {
-                        v.change(|p| p.devices = false)
-                    })
+                    self.panel_tool(
+                        cx,
+                        "hide-tray",
+                        crate::tr("Скрыть   F6"),
+                        false,
+                        |v, _, _| v.change(|p| p.devices = false),
+                    )
                     .flex_none(),
                 )
             });
@@ -2339,7 +2442,7 @@ impl Live {
             return;
         };
         if solo && (r.safe || r.master) {
-            self.status = "На этой полосе недоступно соло".into();
+            self.status = crate::tr("На этой полосе недоступно соло").into();
             return;
         }
         let active = if solo { r.solo } else { self.strip_muted(r) };
@@ -2354,21 +2457,25 @@ impl Live {
         self.check_writer(id, false)
     }
     pub(super) fn check_writer(&self, id: &str, grouped: bool) -> Result<(), String> {
-        let s = self.state.as_ref().ok_or("Нет сессии")?;
+        let s = self.state.as_ref().ok_or(crate::tr("Нет сессии"))?;
         let r = s
             .music
             .console
             .iter()
             .find(|r| r.id == id)
-            .ok_or("Дорожка записи отсутствует")?;
+            .ok_or(crate::tr("Дорожка записи отсутствует"))?;
         if r.record_safe {
-            return Err("Защита от записи включена. Проверьте меню кнопки записи дорожки".into());
+            return Err(crate::tr(
+                "Защита от записи включена. Проверьте меню кнопки записи дорожки",
+            )
+            .into());
         }
         if r.midi_track {
             if !r.recordable {
-                return Err(
-                    "Нужна активная MIDI-дорожка с одним входом и доступным плейлистом".into(),
-                );
+                return Err(crate::tr(
+                    "Нужна активная MIDI-дорожка с одним входом и доступным плейлистом",
+                )
+                .into());
             }
             if r.midi_external_in.is_empty()
                 && !s
@@ -2377,38 +2484,45 @@ impl Live {
                     .iter()
                     .any(|src| src.midi_patch.iter().any(|(_, to, _)| to == id))
             {
-                return Err("Подключите MIDI-вход дорожки через Alt+K или Alt+Shift+M".into());
+                return Err(
+                    crate::tr("Подключите MIDI-вход дорожки через Alt+K или Alt+Shift+M").into(),
+                );
             }
             return Ok(());
         }
         if r.io_processors.iter().any(|p| p.input && !p.connected) {
-            return Err("Подключите источник к эффекту на входе".into());
+            return Err(crate::tr("Подключите источник к эффекту на входе").into());
         }
         if !r.recordable {
-            return Err("Проверьте доступность дорожки и подключение аудиовходов".into());
+            return Err(
+                crate::tr("Проверьте доступность дорожки и подключение аудиовходов").into(),
+            );
         }
         if s.music
             .console
             .iter()
             .any(|src| src.patch.iter().any(|(_, to, _)| to == id))
         {
-            return Err(
-                "На дорожку подан сигнал другой полосы. Для дубля нужны отдельные внешние входы"
-                    .into(),
-            );
+            return Err(crate::tr(
+                "На дорожку подан сигнал другой полосы. Для дубля нужны отдельные внешние входы",
+            )
+            .into());
         }
         if r.inputs > 1 {
-            return take_ports(r).map(|_|()).ok_or_else(||"Подключите по одному источнику на каждый вход. Нажмите на вход полосы и выберите группу или матрицу".into());
+            return take_ports(r).map(|_|()).ok_or_else(||crate::tr("Подключите по одному источнику на каждый вход. Нажмите на вход полосы и выберите группу или матрицу").into());
         }
         if grouped {
             if r.inputs != 1 || r.external_in.len() != 1 || r.external_in[0].0 != 0 {
-                return Err(
-                    "Для совместной записи подключите ровно один источник к каждому входу".into(),
-                );
+                return Err(crate::tr(
+                    "Для совместной записи подключите ровно один источник к каждому входу",
+                )
+                .into());
             }
         } else if !r.external_in.is_empty() && (r.external_in.len() != 1 || r.external_in[0].0 != 0)
         {
-            return Err("Для дубля подключите один источник к монофоническому входу".into());
+            return Err(
+                crate::tr("Для дубля подключите один источник к монофоническому входу").into(),
+            );
         }
         Ok(())
     }

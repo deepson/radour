@@ -116,16 +116,16 @@ impl Live {
             },
         };
         let Some(s) = self.state.as_ref() else {
-            return Err("Нет сессии".into());
+            return Err(crate::tr("Нет сессии").into());
         };
         let r = s
             .music
             .console
             .iter()
             .find(|r| r.id == route)
-            .ok_or("Нет канала")?;
+            .ok_or(crate::tr("Нет канала"))?;
         if target.key.find(r).is_none() {
-            return Err("Параметр защищён или не поддерживает автоматизацию".into());
+            return Err(crate::tr("Параметр защищён или не поддерживает автоматизацию").into());
         }
         let master = r.master;
         self.knobs.touch(&target);
@@ -138,7 +138,7 @@ impl Live {
         let pinned = self.views.tracks.automation(route);
         let explicit = pinned.contains(&target.key);
         if !explicit && pinned.len() >= 128 {
-            return Err("Сначала скройте часть полос".into());
+            return Err(crate::tr("Сначала скройте часть полос").into());
         }
         let old = self.knobs.transient.take();
         if let Some(a) = old

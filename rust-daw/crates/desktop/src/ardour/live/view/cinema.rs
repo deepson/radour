@@ -36,11 +36,11 @@ impl Default for Tabs {
 impl Tabs {
     fn visible(self) -> impl Iterator<Item = (Page, &'static str, &'static str)> {
         [
-            (self.editor, Page::Editor, "edit", "Редактор"),
-            (self.mixer, Page::Mixer, "mixer", "Микшер"),
-            (self.recorder, Page::Recorder, "mic", "Рекордер"),
-            (self.cues, Page::Cues, "queue", "Очередь"),
-            (self.piano, Page::Piano, "piano", "Пианоролл"),
+            (self.editor, Page::Editor, "edit", crate::tr("Редактор")),
+            (self.mixer, Page::Mixer, "mixer", crate::tr("Микшер")),
+            (self.recorder, Page::Recorder, "mic", crate::tr("Рекордер")),
+            (self.cues, Page::Cues, "queue", crate::tr("Очередь")),
+            (self.piano, Page::Piano, "piano", crate::tr("Пианоролл")),
         ]
         .into_iter()
         .filter(|x| x.0)
@@ -210,7 +210,7 @@ impl Live {
                     cx,
                     "main-menu",
                     "menu",
-                    "Главное меню",
+                    crate::tr("Главное меню"),
                     self.menu == Some(MAIN),
                     |v, _, _| {
                         if v.menu == Some(MAIN) {
@@ -238,11 +238,11 @@ impl Live {
                 b.child(tool(
                     cx,
                     "retry",
-                    "Подключить JACK",
+                    crate::tr("Подключить JACK"),
                     true,
                     |v, _, _| {
                         v.send(Action::Restart);
-                        v.status = "Подключаю JACK…".into()
+                        v.status = crate::tr("Подключаю JACK…").into()
                     },
                 ))
             })
@@ -255,7 +255,13 @@ impl Live {
                 };
                 b.child(
                     label(
-                        format!("{rate} кГц   ·   {} отсч.", s.snap.session.block_size),
+                        crate::i18n::message(
+                            "{rate} кГц   ·   {} отсч.",
+                            &[
+                                format_args!("{rate}"),
+                                format_args!("{}", s.snap.session.block_size),
+                            ],
+                        ),
                         self.colors().sub,
                     )
                     .text_size(px(12.))
@@ -268,7 +274,7 @@ impl Live {
                     cx,
                     "prefs",
                     "gear",
-                    "Параметры  ·  ПКМ — оформление и вкладки",
+                    crate::tr("Параметры  ·  ПКМ — оформление и вкладки"),
                     self.preferences.is_some(),
                     |v, _, _| v.show_preferences(0),
                 )
@@ -286,7 +292,7 @@ impl Live {
                     cx,
                     "patchbay",
                     "route",
-                    "Коммутация аудио  ·  ПКМ — MIDI",
+                    crate::tr("Коммутация аудио  ·  ПКМ — MIDI"),
                     false,
                     |v, w, cx| v.run_shortcut(5, 9, w, cx),
                 )
@@ -303,7 +309,7 @@ impl Live {
                 cx,
                 "plugins",
                 "fx",
-                "Менеджер плагинов",
+                crate::tr("Менеджер плагинов"),
                 self.manager.is_some(),
                 |v, _, _| v.show_manager(),
             ))
@@ -312,7 +318,7 @@ impl Live {
                     cx,
                     "files",
                     "folder",
-                    "Импорт аудио и MIDI",
+                    crate::tr("Импорт аудио и MIDI"),
                     false,
                     |v, w, cx| v.run_shortcut(0, 8, w, cx),
                 ))
@@ -322,7 +328,7 @@ impl Live {
                     cx,
                     "keys",
                     "key",
-                    "Сочетания клавиш",
+                    crate::tr("Сочетания клавиш"),
                     false,
                     |v, _, _| v.show_preferences(3),
                 ))
@@ -358,26 +364,34 @@ impl Live {
             );
         }
         bar.child(self.divider_chrome())
-            .child(
-                self.button(cx, "min", "minus", "Свернуть", false, |_, w, _| {
-                    w.minimize_window()
-                }),
-            )
+            .child(self.button(
+                cx,
+                "min",
+                "minus",
+                crate::tr("Свернуть"),
+                false,
+                |_, w, _| w.minimize_window(),
+            ))
             .child(self.button(
                 cx,
                 "max",
                 "win",
-                "Развернуть или восстановить",
+                crate::tr("Развернуть или восстановить"),
                 false,
                 |_, w, _| w.zoom_window(),
             ))
-            .child(
-                self.button(cx, "close", "close", "Закрыть", false, |v, w, _| {
+            .child(self.button(
+                cx,
+                "close",
+                "close",
+                crate::tr("Закрыть"),
+                false,
+                |v, w, _| {
                     if v.close() {
                         w.remove_window()
                     }
-                }),
-            )
+                },
+            ))
     }
     pub(super) fn cinema_transport(
         &self,
@@ -392,12 +406,16 @@ impl Live {
         let editor = matches!(p.page, Page::Editor | Page::Split);
         let edge = |end: bool| {
             let (id, icon, tip) = if end {
-                ("end", "next", "Конец сессии  ·  ПКМ к следующему региону")
+                (
+                    "end",
+                    "next",
+                    crate::tr("Конец сессии  ·  ПКМ к следующему региону"),
+                )
             } else {
                 (
                     "home",
                     "prev",
-                    "Начало сессии  ·  ПКМ к предыдущему региону",
+                    crate::tr("Начало сессии  ·  ПКМ к предыдущему региону"),
                 )
             };
             self.button(cx, id, icon, tip, false, move |v, _, _| v.session_edge(end))
@@ -428,7 +446,7 @@ impl Live {
                         cx,
                         "stop",
                         "stop",
-                        "Стоп  ·  Пробел",
+                        crate::tr("Стоп  ·  Пробел"),
                         false,
                         |v, _, _| v.send(Action::Stop),
                     ))
@@ -436,7 +454,7 @@ impl Live {
                         cx,
                         "play",
                         "play",
-                        "Воспроизведение  ·  Пробел",
+                        crate::tr("Воспроизведение  ·  Пробел"),
                         t.rolling,
                         |v, _, _| v.toggle(),
                     ))
@@ -445,7 +463,7 @@ impl Live {
                             cx,
                             "record",
                             "rec",
-                            "Запись  ·  Shift+Space  ·  ПКМ режим записи",
+                            crate::tr("Запись  ·  Shift+Space  ·  ПКМ режим записи"),
                             rec,
                             |v, _, _| v.record(),
                         )
@@ -471,7 +489,7 @@ impl Live {
                                 cx,
                                 "loop",
                                 "loop",
-                                "Петля",
+                                crate::tr("Петля"),
                                 a.is_some_and(|x| x.loop_play),
                                 |v, _, _| v.transport_action("loop"),
                             )
@@ -481,7 +499,7 @@ impl Live {
                             cx,
                             "click",
                             "metro",
-                            "Метроном",
+                            crate::tr("Метроном"),
                             a.is_some_and(|x| x.click),
                             |v, _, _| v.transport_action("click"),
                         ))
@@ -521,12 +539,22 @@ impl Live {
             use edit::Mode;
             if width >= 880. {
                 for (id, icon, caption, mode) in [
-                    ("smart", "smart", "Универсальный инструмент", Mode::Smart),
-                    ("objects", "pointer", "Объекты", Mode::Object),
-                    ("range", "select", "Выделение времени", Mode::Range),
-                    ("cut", "cut", "Разрезать область", Mode::Cut),
-                    ("points", "pen", "Рисовать огибающую", Mode::Draw),
-                    ("stretch", "stretch", "Растяжение", Mode::Stretch),
+                    (
+                        "smart",
+                        "smart",
+                        crate::tr("Универсальный инструмент"),
+                        Mode::Smart,
+                    ),
+                    ("objects", "pointer", crate::tr("Объекты"), Mode::Object),
+                    (
+                        "range",
+                        "select",
+                        crate::tr("Выделение времени"),
+                        Mode::Range,
+                    ),
+                    ("cut", "cut", crate::tr("Разрезать область"), Mode::Cut),
+                    ("points", "pen", crate::tr("Рисовать огибающую"), Mode::Draw),
+                    ("stretch", "stretch", crate::tr("Растяжение"), Mode::Stretch),
                 ] {
                     let active = self.edit.mode == mode && !self.edit.is_automation();
                     bar = bar.child(self.button(cx, id, icon, caption, active, move |v, _, _| {
@@ -545,7 +573,7 @@ impl Live {
                         cx,
                         "snap",
                         "magnet",
-                        "Привязка к сетке",
+                        crate::tr("Привязка к сетке"),
                         p.timing.snap,
                         |v, _, _| v.change(|p| p.timing.snap = !p.timing.snap),
                     ))
@@ -558,15 +586,18 @@ impl Live {
                         cx,
                         "undo",
                         "undo",
-                        "Отменить",
+                        crate::tr("Отменить"),
                         false,
                         |v, _, _| v.send(Action::Undo),
                     ))
-                    .child(
-                        self.button(cx, "redo", "redo", "Вернуть", false, |v, _, _| {
-                            v.send(Action::Redo)
-                        }),
-                    )
+                    .child(self.button(
+                        cx,
+                        "redo",
+                        "redo",
+                        crate::tr("Вернуть"),
+                        false,
+                        |v, _, _| v.send(Action::Redo),
+                    ))
                     .child(self.divider_chrome())
                 })
                 .when(width >= 1110., |b| {
@@ -574,7 +605,7 @@ impl Live {
                         cx,
                         "less-z",
                         "minus",
-                        "Отдалить",
+                        crate::tr("Отдалить"),
                         false,
                         |v, _, _| v.zoom(-1),
                     ))
@@ -582,7 +613,7 @@ impl Live {
                         cx,
                         "full-z",
                         "fit",
-                        "Показать всю сессию",
+                        crate::tr("Показать всю сессию"),
                         false,
                         |v, _, _| v.go_view("all"),
                     ))
@@ -590,7 +621,7 @@ impl Live {
                         cx,
                         "more-z",
                         "plus",
-                        "Приблизить",
+                        crate::tr("Приблизить"),
                         false,
                         |v, _, _| v.zoom(1),
                     ))
@@ -600,7 +631,7 @@ impl Live {
                     cx,
                     "track-auto",
                     "curve",
-                    "Автоматизация фейдера  ·  A",
+                    crate::tr("Автоматизация фейдера  ·  A"),
                     self.edit.is_automation(),
                     |v, _, _| v.toggle_lane(),
                 ))
@@ -608,7 +639,7 @@ impl Live {
                     cx,
                     "video-line",
                     "video",
-                    "Видеолинейка",
+                    crate::tr("Видеолинейка"),
                     p.ruler,
                     |v, _, _| v.change(|p| p.ruler = !p.ruler),
                 ))
@@ -616,7 +647,7 @@ impl Live {
                     cx,
                     "cue-line",
                     "cue",
-                    "Реплики на линейке",
+                    crate::tr("Реплики на линейке"),
                     p.timing.dialogue,
                     |v, _, _| {
                         v.change(|p| {
@@ -632,7 +663,7 @@ impl Live {
                     cx,
                     "strip-tab",
                     "panel",
-                    "Полоса канала",
+                    crate::tr("Полоса канала"),
                     p.strip,
                     |v, _, _| v.change(|p| p.strip = !p.strip),
                 ))
@@ -640,7 +671,7 @@ impl Live {
                     cx,
                     "split",
                     "bottom",
-                    "Микшер снизу",
+                    crate::tr("Микшер снизу"),
                     p.page == Page::Split && !p.mixer_top,
                     |v, _, _| v.change(|p| p.bottom_mixer(p.page != Page::Split || p.mixer_top)),
                 ))
@@ -648,7 +679,7 @@ impl Live {
                     cx,
                     "strip-details",
                     "chain",
-                    "Цепочка канала  ·  F6",
+                    crate::tr("Цепочка канала  ·  F6"),
                     p.devices,
                     |v, _, _| v.toggle_devices(),
                 ))
@@ -656,7 +687,7 @@ impl Live {
                     cx,
                     "v-panel",
                     "panelR",
-                    "Монитор и реплики  ·  F7",
+                    crate::tr("Монитор и реплики  ·  F7"),
                     p.video,
                     |v, _, _| v.toggle_video(),
                 ))
@@ -665,7 +696,7 @@ impl Live {
                         cx,
                         "browser",
                         "folder",
-                        "Списки редактора",
+                        crate::tr("Списки редактора"),
                         p.regions,
                         |v, _, _| v.change(|p| p.regions = !p.regions),
                     ))
@@ -676,7 +707,7 @@ impl Live {
                     cx,
                     "strip-tab",
                     "panel",
-                    "Список каналов",
+                    crate::tr("Список каналов"),
                     p.routes,
                     |v, _, _| v.change(|p| p.routes = !p.routes),
                 ))
@@ -684,7 +715,7 @@ impl Live {
                     cx,
                     "restore-strips",
                     "grid",
-                    "Показать все каналы",
+                    crate::tr("Показать все каналы"),
                     false,
                     |v, _, _| v.reveal_all(),
                 ))
@@ -692,7 +723,7 @@ impl Live {
                     cx,
                     "strip-details",
                     "chain",
-                    "Цепочка канала  ·  F6",
+                    crate::tr("Цепочка канала  ·  F6"),
                     p.devices,
                     |v, _, _| v.toggle_devices(),
                 ));
@@ -701,10 +732,10 @@ impl Live {
     }
     pub(super) fn cinema_dock(&self, cx: &Context<Self>, s: &State, mixer: bool) -> Div {
         let name = self.selected_strip(s).map_or_else(
-            || "Канал".to_string(),
+            || crate::tr("Канал").to_string(),
             |r| {
                 if r.master {
-                    "Мастер".to_string()
+                    crate::tr("Мастер").to_string()
                 } else {
                     r.name.clone()
                 }
@@ -724,8 +755,8 @@ impl Live {
                     .text_size(px(13.)),
             );
         for (id, title, active) in [
-            ("dock-chain", "Цепочка", !mixer),
-            ("dock-mixer", "Микшер", mixer),
+            ("dock-chain", crate::tr("Цепочка"), !mixer),
+            ("dock-mixer", crate::tr("Микшер"), mixer),
         ] {
             bar = bar.child(
                 div()
@@ -774,7 +805,7 @@ impl Live {
             cx,
             "dock-close",
             "down",
-            "Свернуть нижнюю панель",
+            crate::tr("Свернуть нижнюю панель"),
             false,
             move |v, _, _| {
                 v.change(|p| {
@@ -789,9 +820,9 @@ impl Live {
     }
     pub(super) fn cinema_peak(&self, s: &State, width: f32) -> Div {
         let (source, value) = if s.punch.is_some() {
-            ("Вход", self.input_peak)
+            (crate::tr("Вход"), self.input_peak)
         } else {
-            ("Мастер", s.snap.session.transport.master_peak_db)
+            (crate::tr("Мастер"), s.snap.session.transport.master_peak_db)
         };
         let db = value.unwrap_or(-100.);
         let span = if width > 1350. { 155. } else { 76. };

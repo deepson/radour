@@ -167,7 +167,7 @@ impl Editor {
             .justify_between()
             .child(label(
                 if drums {
-                    "Пошаговый секвенсор"
+                    crate::tr("Пошаговый секвенсор")
                 } else {
                     "Piano Roll"
                 },
@@ -175,7 +175,10 @@ impl Editor {
                 18.,
             ))
             .child(label(
-                format!("1 такт   /   4⁄4   /   1⁄16    ·    {} нот", p.notes.len()),
+                crate::i18n::message(
+                    "1 такт   /   4⁄4   /   1⁄16    ·    {} нот",
+                    &[format_args!("{}", p.notes.len())],
+                ),
                 FAINT,
                 13.,
             ))
@@ -194,7 +197,7 @@ impl Editor {
             .child(btn(
                 cx,
                 "midi-export",
-                "Экспорт MIDI",
+                crate::tr("Экспорт MIDI"),
                 false,
                 |v, _| v.write_midi(),
             ));
@@ -206,7 +209,7 @@ impl Editor {
             .child(head)
             .child(self.pattern_grid(cx, drums, false))
             .child(label(
-                "Щелчок ставит или снимает ноту. Паттерн повторяется до конца проекта.",
+                crate::tr("Щелчок ставит или снимает ноту. Паттерн повторяется до конца проекта."),
                 FAINT,
                 13.,
             ))
@@ -215,9 +218,9 @@ impl Editor {
     fn strip(&self, cx: &Context<Self>, i: usize, compact: bool) -> Div {
         let p = &self.p.edit.pattern;
         let (name, color) = [
-            ("Аудио 1", 0xab6361),
+            (crate::tr("Аудио 1"), 0xab6361),
             ("MIDI 1", 0x899f73),
-            ("Мастер", 0x8292a8),
+            (crate::tr("Мастер"), 0x8292a8),
         ][i];
         let db = self.level(i);
         let top = 1. - ardour::db_to_slider(db as f32);
@@ -305,7 +308,7 @@ impl Editor {
                     btn(
                         cx,
                         "instrument",
-                        "●  Синтезатор",
+                        crate::tr("●  Синтезатор"),
                         false,
                         |v, _| {
                             v.track = 1;
@@ -316,7 +319,17 @@ impl Editor {
                     .text_size(px(11.))
                     .bg(rgb(0x475f36)),
                 )
-                .child(label(format!("{} нот  ·  1/16", p.notes.len()), FAINT, 11.).text_center())
+                .child(
+                    label(
+                        crate::i18n::message(
+                            "{} нот  ·  1/16",
+                            &[format_args!("{}", p.notes.len())],
+                        ),
+                        FAINT,
+                        11.,
+                    )
+                    .text_center(),
+                )
         }
         inserts = inserts.child(
             label("●  Fader", TEXT, 11.)
@@ -343,7 +356,12 @@ impl Editor {
             )
             .when(!compact, |s| {
                 s.child(
-                    label(["PCM  ·  1", "MIDI  ·  1", "Аудио + MIDI"][i], FAINT, 11.).text_center(),
+                    label(
+                        ["PCM  ·  1", "MIDI  ·  1", crate::tr("Аудио + MIDI")][i],
+                        FAINT,
+                        11.,
+                    )
+                    .text_center(),
                 )
                 .child(inserts)
             })
@@ -352,30 +370,48 @@ impl Editor {
                     .gap(px(2.))
                     .justify_between()
                     .child(
-                        btn(cx, ("mute", i), "Молча", false, move |v, _| {
-                            v.track = i;
-                            v.change(|e| e.pattern.muted[i] = !e.pattern.muted[i])
-                        })
+                        btn(
+                            cx,
+                            ("mute", i),
+                            crate::tr("Молча"),
+                            false,
+                            move |v, _| {
+                                v.track = i;
+                                v.change(|e| e.pattern.muted[i] = !e.pattern.muted[i])
+                            },
+                        )
                         .text_size(px(11.))
                         .px_1()
                         .flex_1()
                         .when(p.muted[i], |s| s.bg(rgb(0xe0c91c)).text_color(rgb(BASE))),
                     )
                     .child(
-                        btn(cx, ("solo", i), "Соло", p.solo[i], move |v, _| {
-                            v.track = i;
-                            v.change(|e| e.pattern.solo[i] = !e.pattern.solo[i])
-                        })
+                        btn(
+                            cx,
+                            ("solo", i),
+                            crate::tr("Соло"),
+                            p.solo[i],
+                            move |v, _| {
+                                v.track = i;
+                                v.change(|e| e.pattern.solo[i] = !e.pattern.solo[i])
+                            },
+                        )
                         .px_1()
                         .text_size(px(11.))
                         .flex_1(),
                     )
             } else {
                 row().child(
-                    btn(cx, "unity", "Сброс · 0 дБ", false, |v, _| {
-                        v.track = 2;
-                        v.change(|e| e.output_db = 0)
-                    })
+                    btn(
+                        cx,
+                        "unity",
+                        crate::tr("Сброс · 0 дБ"),
+                        false,
+                        |v, _| {
+                            v.track = 2;
+                            v.change(|e| e.output_db = 0)
+                        },
+                    )
                     .text_size(px(11.))
                     .flex_1(),
                 )
@@ -407,7 +443,11 @@ impl Editor {
                     .gap(px(1.))
                     .justify_between()
                     .child(btn(cx, ("fdn", i), "−", false, delta(-1)))
-                    .child(label(format!("{db:+} дБ"), TEXT, 11.))
+                    .child(label(
+                        crate::i18n::message("{db:+} дБ", &[format_args!("{db:+}")]),
+                        TEXT,
+                        11.,
+                    ))
                     .child(btn(cx, ("fup", i), "+", false, delta(1))),
             )
             .child(
@@ -415,9 +455,9 @@ impl Editor {
                     if i == 2 {
                         self.output_name()
                     } else if !p.audible(i) {
-                        "Отключено"
+                        crate::tr("Отключено")
                     } else {
-                        "→ Мастер"
+                        crate::tr("→ Мастер")
                     },
                     FAINT,
                     12.,
@@ -449,7 +489,7 @@ impl Editor {
                     .child(btn(
                         cx,
                         ("sample", i),
-                        "Открыть в новом окне",
+                        crate::tr("Открыть в новом окне"),
                         false,
                         move |v, _| {
                             let run = || -> media::Result<_> {
@@ -469,7 +509,7 @@ impl Editor {
                                     std::thread::spawn(move || {
                                         let _ = child.wait();
                                     });
-                                    v.status = "Открывается отдельный проект…".into()
+                                    v.status = crate::tr("Открывается отдельный проект…").into()
                                 }
                                 Err(e) => v.status = e.to_string(),
                             }
@@ -477,8 +517,8 @@ impl Editor {
                     )),
             );
         }
-        panel().flex_1().p_3().gap_3().child(label(format!("Библиотека сэмплов    ·    {} WAV",self.samples.len()),TEXT,18.))
-     .child(label("Выбор каталога при запуске через --samples DIR. Первые 500 файлов, до 180 с каждый.",FAINT,13.)).child(body)
+        panel().flex_1().p_3().gap_3().child(label(crate::i18n::message("Библиотека сэмплов    ·    {} WAV", &[format_args!("{}",self.samples.len())]),TEXT,18.))
+     .child(label(crate::tr("Выбор каталога при запуске через --samples DIR. Первые 500 файлов, до 180 с каждый."),FAINT,13.)).child(body)
     }
     fn video_panel(&self, cx: &Context<Self>) -> Div {
         let Some(video) = &self.video else {
@@ -487,9 +527,13 @@ impl Editor {
                 .justify_center()
                 .items_center()
                 .gap_3()
-                .child(label("Видеомонитор    /    FilmCraft", TEXT, 20.))
                 .child(label(
-                    "Укажи --video с файлом видео или проектом .fcproj при запуске",
+                    crate::tr("Видеомонитор    /    FilmCraft"),
+                    TEXT,
+                    20.,
+                ))
+                .child(label(
+                    crate::tr("Укажи --video с файлом видео или проектом .fcproj при запуске"),
                     FAINT,
                     14.,
                 ))
@@ -498,14 +542,14 @@ impl Editor {
         let info = &video.info;
         let mut edits = row().gap_1();
         for (id, title, op, edge) in [
-            ("split", "Разрез", "split", ""),
-            ("in", "Начало здесь", "trim", "in"),
-            ("out", "Конец здесь", "trim", "out"),
+            ("split", crate::tr("Разрез"), "split", ""),
+            ("in", crate::tr("Начало здесь"), "trim", "in"),
+            ("out", crate::tr("Конец здесь"), "trim", "out"),
             ("undo-f", "↶", "undo", ""),
             ("redo-f", "↷", "redo", ""),
-            ("save-f", "Сохранить .fcproj", "save", ""),
-            ("mp4", "MP4 · оригинал", "mp4", ""),
-            ("mix-video", "MP4 · микс", "mix", ""),
+            ("save-f", crate::tr("Сохранить .fcproj"), "save", ""),
+            ("mp4", crate::tr("MP4 · оригинал"), "mp4", ""),
+            ("mix-video", crate::tr("MP4 · микс"), "mix", ""),
         ] {
             edits = edits.child(btn(cx, id, title, false, move |v, _| {
                 if v.playing() {
@@ -522,13 +566,15 @@ impl Editor {
                 if let Some(video) = &mut v.video {
                     let audio = if op == "mix" {
                         if v.pending {
-                            v.status = "Дождись пересчёта звука".into();
+                            v.status = crate::tr("Дождись пересчёта звука").into();
                             return;
                         }
                         if video.info["seconds"].as_f64().unwrap_or(0.)
                             > v.p.frames as f64 / v.p.rate as f64 + 0.001
                         {
-                            v.status = "Микс короче видеоряда. Подготовь WAV на всю длину".into();
+                            v.status =
+                                crate::tr("Микс короче видеоряда. Подготовь WAV на всю длину")
+                                    .into();
                             return;
                         }
                         Some((v.render.samples.clone(), v.p.rate, v.p.edit.output_db))
@@ -562,25 +608,27 @@ impl Editor {
             .map(|c| c.text.as_str())
             .collect::<Vec<_>>()
             .join("   /   ");
-        let line = format!(
+        let line = crate::i18n::message(
             "FilmCraft     {} × {}    ·    {:.3} fps    ·    {:.3} с    ·    клипов {}",
-            info["width"],
-            info["height"],
-            info["fps"].as_f64().unwrap_or(0.),
-            info["seconds"].as_f64().unwrap_or(0.),
-            info["video"].as_array().map_or(0, Vec::len)
+            &[
+                format_args!("{}", info["width"]),
+                format_args!("{}", info["height"]),
+                format_args!("{:.3}", info["fps"].as_f64().unwrap_or(0.)),
+                format_args!("{:.3}", info["seconds"].as_f64().unwrap_or(0.)),
+                format_args!("{}", info["video"].as_array().map_or(0, Vec::len)),
+            ],
         );
-        panel().flex_1().min_w_0().p_2().gap_2().child(row().justify_between().child(label(line,TEXT,14.)).child(label(if video.busy{"Обработка…"}else{"Готово"},MINT,12.)))
+        panel().flex_1().min_w_0().p_2().gap_2().child(row().justify_between().child(label(line,TEXT,14.)).child(label(if video.busy{crate::tr("Обработка…")}else{crate::tr("Готово")},MINT,12.)))
     .child(screen).child(label(sub.replace('\n'," "),TEXT,14.).truncate().text_center()).child(edits)
-    .child(label("Оригинал — звук секвенции. Микс — мастер DAW от нуля. Звук для прослушивания загружается при открытии.",FAINT,12.).truncate())
+    .child(label(crate::tr("Оригинал — звук секвенции. Микс — мастер DAW от нуля. Звук для прослушивания загружается при открытии."),FAINT,12.).truncate())
     .child(div().h(px(124.)).flex().flex_col().flex_none().child(self.wave(cx)))
     }
     fn timeline(&self, cx: &Context<Self>) -> Div {
         let cue = self.target();
         let sel = if self.range.is_some() {
-            "Выделение".into()
+            crate::tr("Выделение").into()
         } else {
-            format!("Регион {:02}", self.selected + 1)
+            crate::i18n::message("Регион {:02}", &[format_args!("{:02}", self.selected + 1)])
         };
         let text = if self.playing() {
             session::playback_cues(&self.p.cues, self.pos()).0
@@ -615,7 +663,7 @@ impl Editor {
                 row()
                     .justify_between()
                     .child(label(stamp(self.origin as u64, self.p.rate), FAINT, 11.))
-                    .child(label("Сумма до мастера   /   MONO", FAINT, 11.))
+                    .child(label(crate::tr("Сумма до мастера   /   MONO"), FAINT, 11.))
                     .child(label(
                         stamp((self.origin + self.frame_width()) as u64, self.p.rate),
                         FAINT,
@@ -628,15 +676,15 @@ impl Editor {
                     .justify_between()
                     .child(label(
                         if self.param == Param::Gain {
-                            "Усиление  ·  дБ"
+                            crate::tr("Усиление  ·  дБ")
                         } else {
-                            "Насыщение  ·  дБ"
+                            crate::tr("Насыщение  ·  дБ")
                         },
                         AMBER,
                         12.,
                     ))
                     .child(label(
-                        "Выдели диапазон мышью, затем измени уровень",
+                        crate::tr("Выдели диапазон мышью, затем измени уровень"),
                         FAINT,
                         12.,
                     )),
@@ -668,7 +716,7 @@ impl Render for Editor {
                             .flex_none(),
                     )
                     .when(w.viewport_size().width >= px(1240.), |s| {
-                        s.child(label("на основе Ardour 9.8", FAINT, 12.).flex_none())
+                        s.child(label(crate::tr("на основе Ardour 9.8"), FAINT, 12.).flex_none())
                     })
                     .child(label(format!("   /    {}", self.name), TEXT, 13.).truncate()),
             )
@@ -679,14 +727,20 @@ impl Render for Editor {
                 cx,
                 "save",
                 if w.viewport_size().width < px(1180.) {
-                    "Сохранить"
+                    crate::tr("Сохранить")
                 } else {
-                    "Сохранить аудиопроект"
+                    crate::tr("Сохранить аудиопроект")
                 },
                 false,
                 Save(false),
             ))
-            .child(button(cx, "export", "Экспорт WAV", false, Save(true)))
+            .child(button(
+                cx,
+                "export",
+                crate::tr("Экспорт WAV"),
+                false,
+                Save(true),
+            ))
             .child(btn(cx, "min", "—", false, |_, w| w.minimize_window()))
             .child(btn(cx, "max", "□", false, |_, w| w.zoom_window()))
             .child(btn(cx, "close", "×", false, |_, w| w.remove_window()));
@@ -764,7 +818,7 @@ impl Render for Editor {
                     .bottom(px(1.))
                     .w_full()
                     .px_1()
-                    .child(label("Начало", FAINT, 10.))
+                    .child(label(crate::tr("Начало"), FAINT, 10.))
                     .child(label(stamp(self.p.frames, self.p.rate), FAINT, 10.)),
             );
         let tr = row()
@@ -797,8 +851,14 @@ impl Render for Editor {
                     .child(
                         row()
                             .gap(px(2.))
-                            .child(button(cx, "loop", "Петля", self.looping, Loop))
-                            .child(button(cx, "zoom", "Следить · 8 с", self.zoom, Zoom)),
+                            .child(button(cx, "loop", crate::tr("Петля"), self.looping, Loop))
+                            .child(button(
+                                cx,
+                                "zoom",
+                                crate::tr("Следить · 8 с"),
+                                self.zoom,
+                                Zoom,
+                            )),
                     ),
             )
             .child(
@@ -815,9 +875,9 @@ impl Render for Editor {
                 stack().child(clock(stamp(self.pos(), self.p.rate))).child(
                     label(
                         if self.playing() {
-                            "▶    Играет    ·    4/4"
+                            crate::tr("▶    Играет    ·    4/4")
                         } else {
-                            "■    Стоп    ·    4/4"
+                            crate::tr("■    Стоп    ·    4/4")
                         },
                         TEXT,
                         12.,
@@ -830,13 +890,13 @@ impl Render for Editor {
             .child(overview)
             .child(
                 stack()
-                    .child(tab("samples", "Сэмплы"))
-                    .child(tab("video", "Видео")),
+                    .child(tab("samples", crate::tr("Сэмплы")))
+                    .child(tab("video", crate::tr("Видео"))),
             )
             .child(
                 stack()
                     .child(tab("piano", "Piano Roll"))
-                    .child(tab("sequencer", "Секвенсор")),
+                    .child(tab("sequencer", crate::tr("Секвенсор"))),
             );
         let caption = if self.view.panel == "editor" && self.playing() {
             session::playback_cues(&self.p.cues, self.pos()).0
@@ -854,8 +914,14 @@ impl Render for Editor {
                 row()
                     .gap_1()
                     .child(self.dock_buttons(cx))
-                    .child(button(cx, "quick-search", "Поиск   /", false, Find))
-                    .child(label("Выделение", FAINT, 12.))
+                    .child(button(
+                        cx,
+                        "quick-search",
+                        crate::tr("Поиск   /"),
+                        false,
+                        Find,
+                    ))
+                    .child(label(crate::tr("Выделение"), FAINT, 12.))
                     .child(label(
                         format!(
                             "{}  —  {}",
@@ -875,11 +941,11 @@ impl Render for Editor {
             .child(
                 label(
                     if self.pending {
-                        "  Расчёт…"
+                        crate::tr("  Расчёт…")
                     } else if self.render.hit {
-                        "  Из кэша"
+                        crate::tr("  Из кэша")
                     } else {
-                        "  В памяти"
+                        crate::tr("  В памяти")
                     },
                     FAINT,
                     11.,
@@ -888,9 +954,10 @@ impl Render for Editor {
             );
         let errors = self.t.errors.load(Acquire);
         let message = match self.gesture {
-            Some(Gesture::Fader { db, .. }) => {
-                format!("Фейдер  {db:+} дБ    ·    Отпусти для применения    ·    Esc отменяет")
-            }
+            Some(Gesture::Fader { db, .. }) => crate::i18n::message(
+                "Фейдер  {db:+} дБ    ·    Отпусти для применения    ·    Esc отменяет",
+                &[format_args!("{db:+}")],
+            ),
             Some(Gesture::Resize(which, _, _)) => {
                 let window = w.viewport_size();
                 let fit = self
@@ -903,7 +970,10 @@ impl Render for Editor {
                     Divider::Mixer => fit.mixer,
                     Divider::Routes => fit.routes,
                 };
-                format!("Размер  {pixels} px    ·    Отпусти для сохранения    ·    Esc отменяет")
+                crate::i18n::message(
+                    "Размер  {pixels} px    ·    Отпусти для сохранения    ·    Esc отменяет",
+                    &[format_args!("{pixels}")],
+                )
             }
             None => self.status.clone(),
         };
@@ -912,15 +982,20 @@ impl Render for Editor {
             .flex_none()
             .child(
                 label(
-                    format!(
+                    crate::i18n::message(
                         "{}    ·    {} Гц    ·    ошибок {}",
-                        if self.device.is_none() {
-                            "Без звука"
-                        } else {
-                            &self.backend
-                        },
-                        self.p.rate,
-                        errors
+                        &[
+                            format_args!(
+                                "{}",
+                                if self.device.is_none() {
+                                    crate::tr("Без звука")
+                                } else {
+                                    &self.backend
+                                }
+                            ),
+                            format_args!("{}", self.p.rate),
+                            format_args!("{}", errors),
+                        ],
                     ),
                     if self.device.is_none() || errors > 0 {
                         AMBER

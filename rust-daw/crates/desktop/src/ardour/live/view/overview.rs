@@ -65,9 +65,19 @@ impl Live {
     // gtk2_ardour/editor.cc Editor::scroll_press and Editor::scroll_release.
     fn screen_button(&self, cx: &Context<Self>, right: bool) -> Stateful<Div> {
         let (id, symbol, cmd, tip) = if right {
-            ("screen-next", "›", "screen_forward", "На экран вправо")
+            (
+                "screen-next",
+                "›",
+                "screen_forward",
+                crate::tr("На экран вправо"),
+            )
         } else {
-            ("screen-prev", "‹", "screen_back", "На экран влево")
+            (
+                "screen-prev",
+                "‹",
+                "screen_back",
+                crate::tr("На экран влево"),
+            )
         };
         let pressed = self.screen_hold.is_some_and(|(r, _)| r == right);
         tool(cx, id, symbol, pressed, |_, _, _| {})
@@ -124,7 +134,7 @@ impl Live {
                 cx,
                 "less-z",
                 Icon::ZoomOut,
-                "Отдалить",
+                crate::tr("Отдалить"),
                 false,
                 |v| v.zoom(-1),
             ))
@@ -132,7 +142,7 @@ impl Live {
                 cx,
                 "more-z",
                 Icon::ZoomIn,
-                "Приблизить",
+                crate::tr("Приблизить"),
                 false,
                 |v| v.zoom(1),
             ))
@@ -140,7 +150,7 @@ impl Live {
                 cx,
                 "unity",
                 Icon::Full,
-                "Вся сессия",
+                crate::tr("Вся сессия"),
                 false,
                 |v| v.zoom(0),
             ))
@@ -156,7 +166,7 @@ impl Live {
         tool(
             cx,
             "zoom-anchor",
-            name,
+            crate::tr(name),
             self.menu == Some(14),
             move |v, w, _| {
                 v.floating = None;
@@ -309,8 +319,8 @@ impl Live {
                 .map(|t| Self::mini_label(s, mode, t))
                 .collect::<Vec<_>>();
             let mut marks = vec![
-                (s.music.origin, String::from("Начало")),
-                (full, String::from("Конец")),
+                (s.music.origin, String::from(crate::tr("Начало"))),
+                (full, String::from(crate::tr("Конец"))),
             ];
             marks.extend(
                 s.music

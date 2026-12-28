@@ -28,7 +28,8 @@ struct Report {
 }
 impl Report {
     fn decode(value: Value) -> Result<Self, String> {
-        let r: Self = serde_json::from_value(value).map_err(|_| "Не удалось прочитать спектр")?;
+        let r: Self =
+            serde_json::from_value(value).map_err(|_| crate::tr("Не удалось прочитать спектр"))?;
         if r.size != 16384
             || r.rate == 0
             || !(1..=8).contains(&r.rows.len())
@@ -36,7 +37,7 @@ impl Report {
                 t.windows == 0 || [&t.min, &t.max, &t.mean].iter().any(|v| v.len() != 8191)
             })
         {
-            return Err("Неполные данные спектра".into());
+            return Err(crate::tr("Неполные данные спектра").into());
         }
         Ok(r)
     }
@@ -92,7 +93,7 @@ impl Comparison {
             let reply = match rx.try_recv() {
                 Ok(value) => value,
                 Err(mpsc::TryRecvError::Empty) => return,
-                Err(_) => Err("Нет ответа движка".into()),
+                Err(_) => Err(crate::tr("Нет ответа движка").into()),
             };
             self.request = None;
             match reply.and_then(Report::decode) {
@@ -109,32 +110,34 @@ impl Comparison {
 }
 impl Live {
     pub(super) fn analysis_query(&self, loudness: bool) -> Result<Value, String> {
-        let s = self.state.as_ref().ok_or("Нет сессии")?;
+        let s = self.state.as_ref().ok_or(crate::tr("Нет сессии"))?;
         if self.waiting
             || s.punch.is_some()
             || !s.snap.session.transport.stopped
             || s.snap.session.transport.exporting()
         {
-            return Err("Остановите транспорт для анализа".into());
+            return Err(crate::tr("Остановите транспорт для анализа").into());
         }
         if self.fft.request.is_some() || self.measurements.busy() {
-            return Err("Подождите окончания анализа".into());
+            return Err(crate::tr("Подождите окончания анализа").into());
         }
         let ranges = self.edit.spans();
         if self.edit.is_automation() {
-            return Err("Выберите звуковую область или выделите время на дорожке".into());
+            return Err(
+                crate::tr("Выберите звуковую область или выделите время на дорожке").into(),
+            );
         }
         let (tracks, regions) = if !ranges.is_empty() {
             (self.audio_lanes(), vec![])
         } else {
             self.region_address()
-                .ok_or("Выберите области или диапазоны")?
+                .ok_or(crate::tr("Выберите области или диапазоны"))?
         };
         if !(1..=8).contains(&tracks.len()) || regions.len() > 8 || ranges.len() > 32 {
-            return Err("Выберите до восьми звуковых дорожек или областей".into());
+            return Err(crate::tr("Выберите до восьми звуковых дорожек или областей").into());
         }
         if loudness && ranges.len() * tracks.len() > 8 {
-            return Err("Выберите не более 8 сочетаний дорожек и диапазонов".into());
+            return Err(crate::tr("Выберите не более 8 сочетаний дорожек и диапазонов").into());
         }
         Ok(json!({"tracks":tracks,"regions":regions,"ranges":ranges}))
     }
@@ -146,7 +149,7 @@ impl Live {
         let (tx, rx) = mpsc::channel();
         self.tx
             .try_send(Action::Remote(("clip.spectrum".into(), query, tx)))
-            .map_err(|_| "Движок занят")?;
+            .map_err(|_| crate::tr("Движок занят"))?;
         self.fft.request = Some(rx);
         self.fft.panel.visible = true;
         self.fft.problem = None;
@@ -159,14 +162,20 @@ impl Live {
         }
     }
     pub(super) fn configure_compare(&mut self, args: &Value) -> Result<(), String> {
-        let visible = args["visible"].as_bool().ok_or("Видимость")?;
-        let refresh = args["refresh"].as_bool().ok_or("Обновить")?;
+        let visible = args["visible"].as_bool().ok_or(crate::tr("Видимость"))?;
+        let refresh = args["refresh"].as_bool().ok_or(crate::tr("Обновить"))?;
         if !visible && refresh {
-            return Err("Сначала откройте анализатор".into());
+            return Err(crate::tr("Сначала откройте анализатор").into());
         }
         let mut hidden = 0u8;
-        for n in args["hidden"].as_array().ok_or("Скрытые строки")? {
-            let i = n.as_u64().filter(|i| *i < 8).ok_or("Номер строки")?;
+        for n in args["hidden"]
+            .as_array()
+            .ok_or(crate::tr("Скрытые строки"))?
+        {
+            let i = n
+                .as_u64()
+                .filter(|i| *i < 8)
+                .ok_or(crate::tr("Номер строки"))?;
             hidden |= 1 << i;
         }
         if visible && (refresh || self.fft.report.is_none() && self.fft.request.is_none()) {
@@ -383,8 +392,8 @@ impl Graph {
                     Some(((f32::from(e.position.x) - SIDE - PAD) / width.max(1.)).clamp(0., 1.));
                 cx.notify();
             }));
-        let mut source = "Источник сигнала".to_owned();
-        let mut title = "Спектральный анализ".to_owned();
+        let mut source = crate::tr("Источник сигнала").to_owned();
+        let mut title = crate::tr("Спектральный анализ").to_owned();
         if let Some(r) = &fft.report {
             let key = (
                 fft.generation,
@@ -400,12 +409,15 @@ impl Graph {
                 .cursor
                 .map(|x| (2. * (x * 12.).exp2()).round() as usize);
             if let Some(bin) = bins {
-                title.push_str(&format!("     {:.1} Гц", bin.min(8190) as f32 * step));
+                title.push_str(&crate::i18n::message(
+                    "     {:.1} Гц",
+                    &[format_args!("{:.1}", bin.min(8190) as f32 * step)],
+                ));
             }
             source = if r.rows[0].region.is_empty() {
-                "Выбранные диапазоны"
+                crate::tr("Выбранные диапазоны")
             } else {
-                "Выделенные области"
+                crate::tr("Выделенные области")
             }
             .into();
             let mut used = HashSet::new();
@@ -528,7 +540,7 @@ impl Graph {
             graph = graph.child(
                 label(
                     if opts.pink {
-                        "дБ · розовый"
+                        crate::tr("дБ · розовый")
                     } else {
                         "dBFS"
                     },
@@ -539,14 +551,14 @@ impl Graph {
                 .bottom(px(-18.)),
             );
             if r.revision != s.snap.version.revision {
-                title.push_str("     ·     Сессия изменилась");
+                title.push_str(crate::tr("     ·     Сессия изменилась"));
             }
         }
         if fft.request.is_some() {
-            title.push_str("     ·     Вычисляю…");
+            title.push_str(crate::tr("     ·     Вычисляю…"));
         }
         if let Some(message) = &fft.problem {
-            title = format!("Спектр · {message}");
+            title = crate::i18n::message("Спектр · {message}", &[format_args!("{message}")]);
         }
         let header = ui
             .bar(24.)
@@ -566,12 +578,12 @@ impl Graph {
                     .px_1()
                     .w_full()
                     .h(px(20.))
-                    .child(label("Источник", ui.text).flex_1())
+                    .child(label(crate::tr("Источник"), ui.text).flex_1())
                     .child(label(
                         if self.cursor.is_some() {
-                            "дБ"
+                            crate::tr("дБ")
                         } else {
-                            "Окон"
+                            crate::tr("Окон")
                         },
                         ui.sub,
                     )),
@@ -579,7 +591,7 @@ impl Graph {
             .child(rows)
             .child(label(source, ui.sub).text_center().py_1())
             .child(
-                ui.control("Повторить анализ", false)
+                ui.control(crate::tr("Повторить анализ"), false)
                     .h(px(24.))
                     .line_height(px(22.))
                     .mx_1()
@@ -595,7 +607,7 @@ impl Graph {
             .child(Self::check(
                 ui,
                 cx,
-                "Уместить диапазон децибелов",
+                crate::tr("Уместить диапазон децибелов"),
                 ui.text,
                 opts.fit,
                 |v| v.fft.options.fit ^= true,
@@ -603,7 +615,7 @@ impl Graph {
             .child(Self::check(
                 ui,
                 cx,
-                "Разброс мощности",
+                crate::tr("Разброс мощности"),
                 ui.text,
                 opts.bands,
                 |v| v.fft.options.bands ^= true,
@@ -611,7 +623,7 @@ impl Graph {
             .child(Self::check(
                 ui,
                 cx,
-                "Пропорционально, −18 дБ",
+                crate::tr("Пропорционально, −18 дБ"),
                 ui.text,
                 opts.pink,
                 |v| v.fft.options.pink ^= true,

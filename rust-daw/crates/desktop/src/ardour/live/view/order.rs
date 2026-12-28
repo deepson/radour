@@ -40,7 +40,7 @@ impl Live {
                 .iter()
                 .any(|r| r.master && ids.contains(&r.id))
         }) {
-            self.status = "Мастер закреплён".into();
+            self.status = crate::tr("Мастер закреплён").into();
             return;
         }
         self.send(Action::Console(

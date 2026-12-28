@@ -8,7 +8,7 @@ version=$(git show HEAD:VERSION)
 [[ "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
 if [[ -n ${GITHUB_REF_NAME:-} && ${GITHUB_REF_TYPE:-} == tag ]]; then
     test "$GITHUB_REF_NAME" = "v$version"
-    test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+    test "$(git rev-parse HEAD)" = "$(git rev-parse --verify "${GITHUB_SHA}^{commit}")"
 fi
 dest=${1:-dist}
 mkdir -p "$dest"

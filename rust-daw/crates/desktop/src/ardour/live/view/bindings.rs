@@ -125,7 +125,7 @@ impl Entry {
         matches!(self.1, (18, 1..=3) | (1, 27) | (3, 12))
     }
     fn title(&self) -> &'static str {
-        Live::captions(self.1.0)[self.1.1].0
+        crate::tr(Live::captions(self.1.0)[self.1.1].0)
     }
     fn standard(&self) -> u16 {
         let key = match self.1 {
@@ -220,7 +220,7 @@ fn name(value: u16, ru: bool) -> String {
         out.push_str("Shift+")
     }
     out.push_str(match (ru, key) {
-        (true, "space") => "Пробел",
+        (true, "space") => crate::tr("Пробел"),
         (true, "up") => "↑",
         (true, "down") => "↓",
         (true, "left") => "←",
@@ -279,7 +279,7 @@ impl TryFrom<Saved> for Bindings {
             let i = index(&id)?;
             let n = parse(&s)
                 .filter(|k| permitted(*k))
-                .ok_or("Недопустимая клавиша")?;
+                .ok_or(crate::tr("Недопустимая клавиша"))?;
             if n != ENTRIES[i].standard() {
                 keys.0[i] = n
             }
@@ -295,7 +295,7 @@ fn index(id: &str) -> Result<usize, String> {
     ENTRIES
         .iter()
         .position(|e| e.0 == id)
-        .ok_or("Нет такого действия".into())
+        .ok_or(crate::tr("Нет такого действия").into())
 }
 impl Bindings {
     fn effective(&self, i: usize) -> u16 {
@@ -308,15 +308,18 @@ impl Bindings {
     fn check(&self, i: usize, value: u16) -> Result<(), String> {
         if value > NONE {
             if !permitted(value) {
-                return Err(
-                    "Зарезервировано. Попробуйте F12, Shift+F1…F12 или Ctrl+Alt+буква".into(),
-                );
+                return Err(crate::tr(
+                    "Зарезервировано. Попробуйте F12, Shift+F1…F12 или Ctrl+Alt+буква",
+                )
+                .into());
             }
             if let Some(j) = (0..ENTRIES.len()).find(|&j| j != i && self.effective(j) == value) {
-                return Err(format!(
+                return Err(crate::i18n::message(
                     "{} уже назначено · {}",
-                    name(value, true),
-                    ENTRIES[j].title()
+                    &[
+                        format_args!("{}", name(value, true)),
+                        format_args!("{}", ENTRIES[j].title()),
+                    ],
                 ));
             }
         }
@@ -334,29 +337,51 @@ impl Bindings {
         if let Some(k) = ENTRIES.iter().position(|e| e.1 == pair)
             && self.0[k] != DEFAULT
         {
-            name(self.0[k], true).into()
+            name(self.0[k], crate::i18n::code() == "ru").into()
         } else {
-            old.into()
+            crate::tr(old).into()
         }
     }
     pub(super) fn tooltip(&self, id: &str, old: &'static str) -> SharedString {
         if self.0.iter().all(|k| *k == DEFAULT) {
-            return old.into();
+            return crate::tr(old).into();
         }
         let (cmd, title, tail) = match id {
-            "click" => ("metronome", "Метроном", ""),
-            "home" => ("start", "В начало сессии", "  ·  ПКМ к предыдущему региону"),
-            "end" => ("end", "В конец сессии", "  ·  ПКМ к следующему региону"),
-            "loop" => ("loop", "Петля", "  ·  Границы по выделению  ]"),
+            "click" => ("metronome", crate::tr("Метроном"), ""),
+            "home" => (
+                "start",
+                crate::tr("В начало сессии"),
+                crate::tr("  ·  ПКМ к предыдущему региону"),
+            ),
+            "end" => (
+                "end",
+                crate::tr("В конец сессии"),
+                crate::tr("  ·  ПКМ к следующему региону"),
+            ),
+            "loop" => (
+                "loop",
+                crate::tr("Петля"),
+                crate::tr("  ·  Границы по выделению  ]"),
+            ),
             "midi-panic" => ("panic", old, ""),
-            "play-selection" => ("play_selection", "Воспроизвести выделение", ""),
-            "play" => ("toggle", "Воспроизведение", ""),
-            "stop" => ("toggle", "Стоп", ""),
-            "auto" => ("auto_play", "Автовоспроизведение после перехода", ""),
-            "record" => ("record", "Запись", "  ·  ПКМ для режима"),
-            _ => return old.into(),
+            "play-selection" => ("play_selection", crate::tr("Воспроизвести выделение"), ""),
+            "play" => ("toggle", crate::tr("Воспроизведение"), ""),
+            "stop" => ("toggle", crate::tr("Стоп"), ""),
+            "auto" => (
+                "auto_play",
+                crate::tr("Автовоспроизведение после перехода"),
+                "",
+            ),
+            "record" => (
+                "record",
+                crate::tr("Запись"),
+                crate::tr("  ·  ПКМ для режима"),
+            ),
+            _ => return crate::tr(old).into(),
         };
-        let Ok(i) = index(cmd) else { return old.into() };
+        let Ok(i) = index(cmd) else {
+            return crate::tr(old).into();
+        };
         format!("{title}  {}{tail}", name(self.effective(i), true)).into()
     }
     fn lookup(&self, n: u16) -> Option<Option<Command>> {
@@ -413,18 +438,18 @@ impl Editor {
 }
 impl Live {
     pub(super) fn bind_key(&mut self, a: &Value) -> Result<(), String> {
-        let i = index(a["id"].as_str().ok_or("Действие")?)?;
+        let i = index(a["id"].as_str().ok_or(crate::tr("Действие"))?)?;
         if ENTRIES[i].local() {
-            return Err("Назначения для записи изменяются только в окне клавиш".into());
+            return Err(crate::tr("Назначения для записи изменяются только в окне клавиш").into());
         }
         let mut keys = self.views.current.bindings;
-        let s = a["key"].as_str().ok_or("Клавиши")?;
+        let s = a["key"].as_str().ok_or(crate::tr("Клавиши"))?;
         keys.set(
             i,
             if s == "default" {
                 DEFAULT
             } else {
-                parse(s).ok_or("Неизвестное сочетание")?
+                parse(s).ok_or(crate::tr("Неизвестное сочетание"))?
             },
         )?;
         self.change(|p| p.bindings = keys);
@@ -469,7 +494,7 @@ impl Live {
                     "{} · {}",
                     ENTRIES[i].title(),
                     if map.effective(i) == NONE {
-                        "сочетание снято".into()
+                        crate::tr("сочетание снято").into()
                     } else {
                         name(map.effective(i), true)
                     }
@@ -494,7 +519,7 @@ impl Live {
             } else if let Some(v) = event(k) {
                 self.assign(i, v)
             } else {
-                b.message = "Эта клавиша недоступна".into()
+                b.message = crate::tr("Эта клавиша недоступна").into()
             }
             return true;
         }
@@ -534,12 +559,18 @@ impl Live {
         let mut tabs = pack().h(px(26.)).flex_none();
         for (i, t) in GROUPS.iter().enumerate() {
             tabs = tabs.child(
-                tool(cx, ("key-group", i), *t, b.group == i, move |v, _, _| {
-                    v.key_editor = Editor {
-                        group: i,
-                        ..Default::default()
-                    };
-                })
+                tool(
+                    cx,
+                    ("key-group", i),
+                    crate::tr(t),
+                    b.group == i,
+                    move |v, _, _| {
+                        v.key_editor = Editor {
+                            group: i,
+                            ..Default::default()
+                        };
+                    },
+                )
                 .min_w_0()
                 .truncate(),
             );
@@ -553,7 +584,7 @@ impl Live {
                         if b.searching {
                             "│"
                         } else {
-                            "Найти действие или клавиши · Ctrl+F"
+                            crate::tr("Найти действие или клавиши · Ctrl+F")
                         }
                         .to_owned()
                     } else {
@@ -640,7 +671,7 @@ impl Live {
                             cx,
                             ("key-bind", i),
                             if hot {
-                                "Нажмите…".into()
+                                crate::tr("Нажмите…").into()
                             } else if key == NONE {
                                 "—".to_owned()
                             } else {
@@ -670,14 +701,14 @@ impl Live {
             visible += 1;
         }
         if visible == 0 {
-            rows = rows.child(label("Ничего не найдено", MUTED).p_2());
+            rows = rows.child(label(crate::tr("Ничего не найдено"), MUTED).p_2());
         }
         let message = if !b.message.is_empty() {
             b.message.as_str()
         } else if b.capture.is_some() {
-            "Нажмите сочетание · Esc для отмены · Delete для удаления"
+            crate::tr("Нажмите сочетание · Esc для отмены · Delete для удаления")
         } else {
-            "Нажмите на действие   ·   ×  удалить сочетание   ·   ↺  исходное"
+            crate::tr("Нажмите на действие   ·   ×  удалить сочетание   ·   ↺  исходное")
         };
         content
             .child(tabs)
@@ -696,14 +727,23 @@ impl Live {
                 pack()
                     .h(px(26.))
                     .flex_none()
-                    .child(label(format!("{visible} из {}", ENTRIES.len()), MUTED).flex_1())
+                    .child(
+                        label(
+                            crate::i18n::message(
+                                "{visible} из {}",
+                                &[format_args!("{visible}"), format_args!("{}", ENTRIES.len())],
+                            ),
+                            MUTED,
+                        )
+                        .flex_1(),
+                    )
                     .child(tool(
                         cx,
                         "reset-bindings",
                         if b.reset {
-                            "Подтвердить сброс"
+                            crate::tr("Подтвердить сброс")
                         } else {
-                            "Вернуть исходные сочетания"
+                            crate::tr("Вернуть исходные сочетания")
                         },
                         b.reset,
                         |v, _, _| {

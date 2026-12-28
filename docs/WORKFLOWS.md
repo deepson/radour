@@ -1,4 +1,4 @@
-# Radour 0.4 workflows
+# Radour 0.4.1 workflows
 
 **English** · [Русский](WORKFLOWS.ru.md) <!-- languages -->
 

@@ -118,23 +118,27 @@ impl Roll {
 
 impl Live {
     pub(super) fn source_button(&self, cx: &Context<Self>) -> Stateful<Div> {
-        btn(cx, "piano-source", "Источник", false, |v, _, _| {
-            v.open_source()
-        })
+        btn(
+            cx,
+            "piano-source",
+            crate::tr("Источник"),
+            false,
+            |v, _, _| v.open_source(),
+        )
     }
     fn open_source(&mut self) {
         if self.waiting || self.closing {
             return;
         }
         if self.roll.entry.is_some() {
-            self.status = "Сначала завершите пошаговый ввод".into();
+            self.status = crate::tr("Сначала завершите пошаговый ввод").into();
             return;
         }
         let Some(s) = self.state.as_deref() else {
             return;
         };
         if s.snap.session.transport.rolling || s.snap.session.transport.record_enabled {
-            self.status = "Для просмотра исходных нот остановите транспорт".into();
+            self.status = crate::tr("Для просмотра исходных нот остановите транспорт").into();
             return;
         }
         let Some(c) = self.roll.clip(s) else { return };
@@ -142,7 +146,7 @@ impl Live {
             && editor.clip != c.id
         {
             self.roll.source = None;
-            self.status = "Регион изменился. Выберите его заново".into();
+            self.status = crate::tr("Регион изменился. Выберите его заново").into();
             return;
         }
         let id = c.id.clone();
@@ -170,7 +174,7 @@ impl Live {
             return;
         };
         let Some(src) = editor.check(s) else {
-            self.status = "Обновите просмотр источника".into();
+            self.status = crate::tr("Обновите просмотр источника").into();
             return;
         };
         if editor.pending {
@@ -184,7 +188,7 @@ impl Live {
             return;
         }
         if s.snap.session.transport.rolling || s.snap.session.transport.record_enabled {
-            self.status = "Остановите транспорт перед изменением границ".into();
+            self.status = crate::tr("Остановите транспорт перед изменением границ").into();
             return;
         }
         if !s
@@ -193,7 +197,7 @@ impl Live {
             .iter()
             .any(|c| c.id == src.clip && c.source == src.source && !c.locked && !c.position_locked)
         {
-            self.status = "Регион защищён или изменился".into();
+            self.status = crate::tr("Регион защищён или изменился").into();
             return;
         }
         let edit = json!({"op":"music.crop","clip":src.clip,"source":src.source,
@@ -236,16 +240,18 @@ impl Live {
             .h(px(40.))
             .bg(rgb(BAR))
             .px_2()
-            .child(button("escape", "‹ К нотам", false))
-            .child(label("Источник MIDI", CYAN))
-            .child(button("refresh", "Обновить", false));
+            .child(button("escape", crate::tr("‹ К нотам"), false))
+            .child(label(crate::tr("Источник MIDI"), CYAN))
+            .child(button("refresh", crate::tr("Обновить"), false));
         let Some(src) = editor.check(s) else {
             let text = if self.waiting {
-                "Читаю исходные события…"
+                crate::tr("Читаю исходные события…")
             } else if s.snap.version.revision != editor.revision {
-                "Сессия изменилась. Обновите просмотр перед изменением границ."
+                crate::tr("Сессия изменилась. Обновите просмотр перед изменением границ.")
             } else {
-                "Не удалось прочитать источник. Проверьте готовность к записи и версию движка."
+                crate::tr(
+                    "Не удалось прочитать источник. Проверьте готовность к записи и версию движка.",
+                )
             };
             return stack().flex_1().child(top).child(label(text, GOLD).p_3());
         };
@@ -254,33 +260,55 @@ impl Live {
         let [start, end] = src.allowed;
         let changed = src.bounds != editor.draft;
         top = top
-            .child(label(format!("В регионе    {a}–{b}"), MUTED))
+            .child(label(
+                crate::i18n::message(
+                    "В регионе    {a}–{b}",
+                    &[format_args!("{a}"), format_args!("{b}")],
+                ),
+                MUTED,
+            ))
             .child(div().flex_1())
-            .child(button("first", &format!("Начало  {lo}"), editor.edge == 0))
-            .child(button("last", &format!("Конец  {hi}"), editor.edge == 1))
-            .child(button("all", "Раскрыть", false))
-            .child(button("reset", "Сбросить", false))
-            .child(button("enter", "Применить", changed));
+            .child(button(
+                "first",
+                &crate::i18n::message("Начало  {lo}", &[format_args!("{lo}")]),
+                editor.edge == 0,
+            ))
+            .child(button(
+                "last",
+                &crate::i18n::message("Конец  {hi}", &[format_args!("{hi}")]),
+                editor.edge == 1,
+            ))
+            .child(button("all", crate::tr("Раскрыть"), false))
+            .child(button("reset", crate::tr("Сбросить"), false))
+            .child(button("enter", crate::tr("Применить"), changed));
         let bar = row()
             .h(px(38.))
             .bg(rgb(0x282d31))
             .px_2()
             .child(label(
-                format!(
+                crate::i18n::message(
                     "№ {}   ·   {} нот   ·   {} событий",
-                    src.source,
-                    src.notes.len(),
-                    src.events.len()
+                    &[
+                        format_args!("{}", src.source),
+                        format_args!("{}", src.notes.len()),
+                        format_args!("{}", src.events.len()),
+                    ],
                 ),
                 INK,
             ))
-            .child(label(format!("   Доступно   {start}–{end}"), MUTED))
+            .child(label(
+                crate::i18n::message(
+                    "   Доступно   {start}–{end}",
+                    &[format_args!("{start}"), format_args!("{end}")],
+                ),
+                MUTED,
+            ))
             .child(div().flex_1())
             .child(button("home", "|‹", false))
             .child(button("pageup", "‹", false))
             .child(button(
                 "grid",
-                &format!("Сетка 1/{}", 7680 / editor.step),
+                &crate::i18n::message("Сетка 1/{}", &[format_args!("{}", 7680 / editor.step)]),
                 false,
             ))
             .child(button("pagedown", "›", false))
@@ -289,7 +317,7 @@ impl Live {
             .h(px(26.))
             .gap_0()
             .bg(rgb(0x191c20))
-            .child(label("  Тики", MUTED).w(px(100.)));
+            .child(label(crate::tr("  Тики"), MUTED).w(px(100.)));
         let col = (f32::from(w.viewport_size().width) - 100.) / 16.;
         for i in 0..16 {
             let tick = editor.base + i * editor.step;
@@ -326,8 +354,13 @@ impl Live {
             );
         }
         let mut marks = stack().w(px(100.)).h_full().bg(rgb(BAR));
-        for label_text in ["CC", "Бендер", "Давление", "Программа", "SysEx"]
-        {
+        for label_text in [
+            "CC",
+            crate::tr("Бендер"),
+            crate::tr("Давление"),
+            crate::tr("Программа"),
+            "SysEx",
+        ] {
             marks = marks.child(
                 label(format!("   {label_text}"), MUTED)
                     .text_size(px(12.))
@@ -348,9 +381,9 @@ impl Live {
             .child(self.source_rows(cx, src, editor, None));
         stack().flex_1().child(top).child(bar).child(ruler).child(body).child(events)
             .child(row().h(px(27.)).bg(rgb(0x282d31)).px_2()
-                .child(label("Щелчок · выбранный край     ПКМ · конец     Tab · сменить край     ← → · шаг     Shift · по тику",INK).text_size(px(12.))))
+                .child(label(crate::tr("Щелчок · выбранный край     ПКМ · конец     Tab · сменить край     ← → · шаг     Shift · по тику"),INK).text_size(px(12.))))
             .child(row().h(px(26.)).bg(rgb(0x1e2226)).px_2()
-                .child(label("Серые события за границами сохраняются. Меняются только границы этого региона.",GOLD).text_size(px(12.))))
+                .child(label(crate::tr("Серые события за границами сохраняются. Меняются только границы этого региона."),GOLD).text_size(px(12.))))
     }
 
     fn source_rows(

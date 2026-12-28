@@ -172,7 +172,7 @@ impl Layout {
         }
         Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Повреждённая или неизвестная раскладка",
+            crate::tr("Повреждённая или неизвестная раскладка"),
         ))
     }
 
@@ -216,12 +216,15 @@ impl Workspace {
         let layout = match path.as_deref().map(Layout::load) {
             Some(Ok(layout)) => layout,
             Some(Err(e)) => {
-                *status = format!("Раскладка · {e}. Для перезаписи нажми «Сброс вида»");
+                *status = crate::i18n::message(
+                    "Раскладка · {e}. Для перезаписи нажми «Сброс вида»",
+                    &[format_args!("{e}")],
+                );
                 path = None;
                 Layout::default()
             }
             None => {
-                *status = "Нет каталога для сохранения раскладки".into();
+                *status = crate::tr("Нет каталога для сохранения раскладки").into();
                 Layout::default()
             }
         };
@@ -235,10 +238,15 @@ impl Workspace {
     pub fn save(&self, status: &mut String) {
         if let Some(path) = &self.path {
             if let Err(e) = self.layout.save(path) {
-                *status = format!("Не удалось сохранить раскладку · {e}");
+                *status = crate::i18n::message(
+                    "Не удалось сохранить раскладку · {e}",
+                    &[format_args!("{e}")],
+                );
             }
         } else {
-            *status = "Раскладка только в памяти. Для повторной записи нажми «Сброс вида»".into();
+            *status =
+                crate::tr("Раскладка только в памяти. Для повторной записи нажми «Сброс вида»")
+                    .into();
         }
     }
 
@@ -251,7 +259,7 @@ impl Workspace {
     pub fn reset(&mut self, path: Option<PathBuf>, status: &mut String) {
         self.path = path;
         self.layout = Layout::default();
-        *status = "Восстановлен вид по умолчанию".into();
+        *status = crate::tr("Восстановлен вид по умолчанию").into();
         self.select(Mode::Editor, status);
     }
 }

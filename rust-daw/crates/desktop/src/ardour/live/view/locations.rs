@@ -130,7 +130,7 @@ fn send_bounds(v: &mut Live, m: &Marker, field: Field, n: i64) -> bool {
         return false;
     };
     let Some((a, b)) = field.bounds(m, n, s.snap.session.end) else {
-        v.status = "Проверьте границы и длину диапазона".into();
+        v.status = crate::tr("Проверьте границы и длину диапазона").into();
         return false;
     };
     if m.frame == a && m.end == b {
@@ -159,7 +159,11 @@ fn create(v: &mut Live, range: bool) {
     } else {
         (here, here)
     };
-    let prefix = if range { "Диапазон " } else { "mark" };
+    let prefix = if range {
+        crate::tr("Диапазон ")
+    } else {
+        "mark"
+    };
     let taken = s
         .music
         .markers
@@ -431,21 +435,28 @@ impl Locations {
             .child(Self::button(
                 ui,
                 cx,
-                "Перейти",
+                crate::tr("Перейти"),
                 50.,
                 false,
                 move |v| v.send(Action::Seek(sample)),
             ))
             .child(self.cell(ui, cx, m, field, clock_label(bbt, sample, self.samples)))
             .child(if m.editable {
-                Self::button(ui, cx, "По указателю", 80., false, move |v| {
-                    if let Some(s) = &v.state {
-                        let now = s.snap.session.transport.sample;
-                        send_bounds(v, &old, field, now);
-                    }
-                })
+                Self::button(
+                    ui,
+                    cx,
+                    crate::tr("По указателю"),
+                    80.,
+                    false,
+                    move |v| {
+                        if let Some(s) = &v.state {
+                            let now = s.snap.session.transport.sample;
+                            send_bounds(v, &old, field, now);
+                        }
+                    },
+                )
             } else {
-                label("По указателю", ui.sub)
+                label(crate::tr("По указателю"), ui.sub)
                     .text_center()
                     .w(px(80.))
                     .text_size(px(11.))
@@ -475,7 +486,7 @@ impl Locations {
             line = line.child(Self::button(
                 ui,
                 cx,
-                "Выделить",
+                crate::tr("Выделить"),
                 58.,
                 false,
                 move |v| {
@@ -487,7 +498,7 @@ impl Locations {
         }
         if m.kind == MarkerKind::Position && (m.configurable || m.midi_scene.is_some()) {
             let text = m.midi_scene.as_ref().map_or_else(
-                || "Сцена MIDI…".into(),
+                || crate::tr("Сцена MIDI…").into(),
                 |sc| format!("MIDI · {}", scene_text(sc)),
             );
             line = line.child(self.cell(ui, cx, m, Field::MidiScene, text));
@@ -503,7 +514,7 @@ impl Locations {
                 ),
                 (
                     "section",
-                    "Аранж.",
+                    crate::tr("Аранж."),
                     46.,
                     m.kind == MarkerKind::Section,
                     m.cd_info.is_none(),
@@ -527,8 +538,10 @@ impl Locations {
             }
         }
         if m.configurable {
-            for (key, name, on) in [("hidden", "Скрыть", m.hidden), ("locked", "Блок", m.locked)]
-            {
+            for (key, name, on) in [
+                ("hidden", crate::tr("Скрыть"), m.hidden),
+                ("locked", crate::tr("Блок"), m.locked),
+            ] {
                 let id = m.id.clone();
                 line = line.child(Self::button(ui, cx, name, 46., on, move |v| {
                     v.send(Action::Music(
@@ -554,16 +567,18 @@ impl Locations {
         };
         for (caption, key) in [
             ("ISRC", "isrc"),
-            ("Исполнитель", "performer"),
-            ("Композитор", "composer"),
+            (crate::tr("Исполнитель"), "performer"),
+            (crate::tr("Композитор"), "composer"),
         ] {
             let field = Field::Disc(key);
             line = line
                 .child(label(caption, ui.text).text_size(px(11.)))
                 .child(self.cell(ui, cx, m, field, field.value(m)));
         }
-        for (caption, key, width) in [("SCMS", "scms", 42.), ("Пред. акцент", "preemph", 86.)]
-        {
+        for (caption, key, width) in [
+            ("SCMS", "scms", 42.),
+            (crate::tr("Пред. акцент"), "preemph", 86.),
+        ] {
             let id = m.id.clone();
             let on = info.contains_key(key);
             line = line.child(if m.editable {
@@ -595,17 +610,22 @@ impl Locations {
         let cap = lines.saturating_sub(rows);
         let first = self.scroll[slot].min(cap);
         let name = if range {
-            "Диапазоны"
+            crate::tr("Диапазоны")
         } else {
-            "Пометки"
+            crate::tr("Пометки")
         };
         let caption = if cap == 0 {
             format!("{name}  ·  {count}")
         } else {
-            format!(
+            crate::i18n::message(
                 "{name}  ·  {count}     Строки {}–{} из {lines}",
-                first + 1,
-                first + rows
+                &[
+                    format_args!("{name}"),
+                    format_args!("{count}"),
+                    format_args!("{}", first + 1),
+                    format_args!("{}", first + rows),
+                    format_args!("{lines}"),
+                ],
             )
         };
         if range && first == 0 {
@@ -618,7 +638,7 @@ impl Locations {
                     .child(Self::button(
                         ui,
                         cx,
-                        "Перейти",
+                        crate::tr("Перейти"),
                         50.,
                         false,
                         move |v| v.session_edge(false),
@@ -633,11 +653,11 @@ impl Locations {
                         .text_center()
                         .bg(rgb(ui.dark)),
                     )
-                    .child(label("Начало", ui.sub).w(px(80.)))
+                    .child(label(crate::tr("Начало"), ui.sub).w(px(80.)))
                     .child(Self::button(
                         ui,
                         cx,
-                        "Перейти",
+                        crate::tr("Перейти"),
                         50.,
                         false,
                         move |v| v.session_edge(true),
@@ -652,7 +672,7 @@ impl Locations {
                         .text_center()
                         .bg(rgb(ui.dark)),
                     )
-                    .child(label("Конец", ui.sub).w(px(80.)))
+                    .child(label(crate::tr("Конец"), ui.sub).w(px(80.)))
                     .child(
                         label((end - start).to_string(), ui.mint())
                             .w(px(82.))
@@ -660,11 +680,11 @@ impl Locations {
                             .text_center()
                             .bg(rgb(ui.dark)),
                     )
-                    .child(label("Сессия", ui.text).flex_1())
+                    .child(label(crate::tr("Сессия"), ui.text).flex_1())
                     .child(Self::button(
                         ui,
                         cx,
-                        "Выделить",
+                        crate::tr("Выделить"),
                         58.,
                         false,
                         move |v| {
@@ -714,9 +734,9 @@ impl Locations {
         let mut line = pack().h(px(23.)).flex_none().child(
             label(
                 if looping {
-                    "Петля"
+                    crate::tr("Петля")
                 } else {
-                    "Врезка"
+                    crate::tr("Врезка")
                 },
                 ui.text,
             )
@@ -736,12 +756,12 @@ impl Locations {
                     (view.end - view.frame).to_string(),
                 ));
         } else {
-            line = line.child(label("Границы не заданы", ui.sub).flex_1());
+            line = line.child(label(crate::tr("Границы не заданы"), ui.sub).flex_1());
         }
         line.child(Self::button(
             ui,
             cx,
-            "По выделению",
+            crate::tr("По выделению"),
             94.,
             false,
             move |v| v.transport_action(if looping { "set_loop" } else { "set_punch" }),
@@ -775,13 +795,13 @@ impl Render for Locations {
             .on_key_down(cx.listener(|v, k: &KeyDownEvent, w, cx| v.keys(&k.keystroke, w, cx)))
             .child(
                 ui.bar(25.)
-                    .child(ui.title("Позиции   ·   Диапазоны петель и врезок"))
+                    .child(ui.title(crate::tr("Позиции   ·   Диапазоны петель и врезок")))
                     .child(
                         label(
                             if self.samples {
-                                "Сэмплы"
+                                crate::tr("Сэмплы")
                             } else {
-                                "Такты:Доли"
+                                crate::tr("Такты:Доли")
                             },
                             ui.mint(),
                         )
@@ -808,15 +828,19 @@ impl Render for Locations {
             .max(48.);
         let status = if let Some(d) = self.draft.as_ref() {
             if d.error {
-                "Проверьте значение и границы. Если метка изменилась, нажмите Esc и выберите её заново."
+                crate::tr(
+                    "Проверьте значение и границы. Если метка изменилась, нажмите Esc и выберите её заново.",
+                )
             } else if d.field == Field::MidiScene {
-                "Сцена MIDI   ·   канал 1–16   банк 0–16384   программа 0–128   ·   Разделяйте пробелом. 0 пропускает команду, два нуля снимают сцену."
+                crate::tr(
+                    "Сцена MIDI   ·   канал 1–16   банк 0–16384   программа 0–128   ·   Разделяйте пробелом. 0 пропускает команду, два нуля снимают сцену.",
+                )
             } else if matches!(d.field, Field::Disc(_)) {
-                "Сведения о CD   ·   Enter применить   ·   Esc отменить"
+                crate::tr("Сведения о CD   ·   Enter применить   ·   Esc отменить")
             } else if d.field == Field::Name {
-                "Имя   ·   Enter применить   ·   Esc отменить"
+                crate::tr("Имя   ·   Enter применить   ·   Esc отменить")
             } else {
-                "Точное значение в сэмплах   ·   Enter применить   ·   Esc отменить"
+                crate::tr("Точное значение в сэмплах   ·   Enter применить   ·   Esc отменить")
             }
         } else {
             live.status.as_str()
@@ -844,14 +868,26 @@ impl Render for Locations {
                     .h(px(25.))
                     .flex_none()
                     .child(
-                        Self::button(ui, cx, "Вставить маркер", 158., false, |v| {
-                            create(v, false)
-                        })
+                        Self::button(
+                            ui,
+                            cx,
+                            crate::tr("Вставить маркер"),
+                            158.,
+                            false,
+                            |v| create(v, false),
+                        )
                         .flex_1(),
                     )
                     .child(
-                        Self::button(ui, cx, "Создать диапазон", 158., false, |v| create(v, true))
-                            .flex_1(),
+                        Self::button(
+                            ui,
+                            cx,
+                            crate::tr("Создать диапазон"),
+                            158.,
+                            false,
+                            |v| create(v, true),
+                        )
+                        .flex_1(),
                     )
                     .child(
                         label("◢", ui.sub)

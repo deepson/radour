@@ -68,15 +68,15 @@ impl Live {
         self.audio_ids().into_iter().find(|t| t == id)
     }
     pub(super) fn select_dialogue(&mut self, first: usize, count: usize) -> Result<(), String> {
-        let s = self.state.as_ref().ok_or("Нет сессии")?;
-        let c = s.cues.as_ref().ok_or("Нет субтитров")?;
+        let s = self.state.as_ref().ok_or(crate::tr("Нет сессии"))?;
+        let c = s.cues.as_ref().ok_or(crate::tr("Нет субтитров"))?;
         let end = first
             .checked_add(count)
             .filter(|n| *n <= c.ids.len() && (1..=128).contains(&count))
-            .ok_or("Выберите от 1 до 128 реплик")?;
+            .ok_or(crate::tr("Выберите от 1 до 128 реплик"))?;
         let route = self
             .dialogue_track(c)
-            .ok_or("Выберите видимую аудиодорожку")?;
+            .ok_or(crate::tr("Выберите видимую аудиодорожку"))?;
         let spans = (first..end)
             .map(|i| c.span(i, s.snap.session.end, None))
             .collect::<Result<Vec<_>, _>>()?;
@@ -93,12 +93,15 @@ impl Live {
         {
             self.camera.scroll((focus - scale.span / 8).max(0));
         }
-        self.status = format!("Реплик в выделении   ·   {count}");
+        self.status = crate::i18n::message(
+            "Реплик в выделении   ·   {count}",
+            &[format_args!("{count}")],
+        );
         Ok(())
     }
     pub(super) fn dialogue_action(&mut self, j: usize) {
         let Some((s, c, i)) = self.target_line() else {
-            self.status = "Список реплик изменился".into();
+            self.status = crate::tr("Список реплик изменился").into();
             return;
         };
         match j {

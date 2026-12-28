@@ -23,7 +23,9 @@ fn picture(image: Option<&Arc<RenderImage>>, caption: &str) -> Div {
                     .object_fit(ObjectFit::Contain),
             )
         })
-        .when(image.is_none(), |d| d.child(label("Ожидание кадра", MUTED)))
+        .when(image.is_none(), |d| {
+            d.child(label(crate::tr("Ожидание кадра"), MUTED))
+        })
         .when(!caption.is_empty(), |d| {
             d.child(
                 label(caption.to_owned(), 0xffffff)
@@ -94,12 +96,13 @@ impl Live {
                     p.page = Page::Editor;
                 }
             });
-            self.status = "Видео возвращено в редактор".into();
+            self.status = crate::tr("Видео возвращено в редактор").into();
             self.focus.focus(w, cx);
             return;
         }
         if self.video.is_none() {
-            self.status = "Для видео выберите файл через --video или откройте --workspace".into();
+            self.status =
+                crate::tr("Для видео выберите файл через --video или откройте --workspace").into();
             return;
         }
         let current = w.display(cx).map(|d| d.id());
@@ -123,7 +126,7 @@ impl Live {
                 ..Default::default()
             },
             move |w, cx| {
-                w.set_window_title("Radour · Видео");
+                w.set_window_title(crate::tr("Radour · Видео"));
                 cx.new(|cx| {
                     let focus = cx.focus_handle();
                     focus.focus(w, cx);
@@ -145,11 +148,14 @@ impl Live {
                             let _ = old.update(cx, |_, w, _| w.remove_window());
                         }
                         v.change(|p| p.video = true);
-                        v.status =
-                            "Видео в отдельном окне    •    F11 или двойной щелчок для возврата"
-                                .into();
+                        v.status = crate::tr(
+                            "Видео в отдельном окне    •    F11 или двойной щелчок для возврата",
+                        )
+                        .into();
                     }
-                    Err(e) => v.status = format!("Окно видео · {e}"),
+                    Err(e) => {
+                        v.status = crate::i18n::message("Окно видео · {e}", &[format_args!("{e}")])
+                    }
                 }
                 cx.notify();
             });
@@ -170,9 +176,9 @@ impl Live {
             let _ = handle.update(cx, |_, w, _| w.remove_window());
             self.float = None;
             self.status = if p.video {
-                "Видео в редакторе"
+                crate::tr("Видео в редакторе")
             } else {
-                "Видеомонитор закрыт"
+                crate::tr("Видеомонитор закрыт")
             }
             .into();
             self.focus.focus(w, cx);
@@ -233,7 +239,7 @@ impl Live {
                 .h(px(if modern { 36. } else { 25. }))
                 .bg(rgb(if modern { c.panel } else { BAR }))
                 .child(
-                    label("Видеомонитор", if modern { c.text } else { INK })
+                    label(crate::tr("Видеомонитор"), if modern { c.text } else { INK })
                         .flex_1()
                         .truncate()
                         .pl_1(),
@@ -252,11 +258,10 @@ impl Live {
             } else if s.film.is_some() {
                 picture(None, &subtitle(s, self.visible_head(self.display_sample)))
             } else {
-                div()
-                    .size_full()
-                    .bg(rgb(BLACK))
-                    .p_2()
-                    .child(label("Откройте сессию с параметром --video ФАЙЛ", MUTED))
+                div().size_full().bg(rgb(BLACK)).p_2().child(label(
+                    crate::tr("Откройте сессию с параметром --video ФАЙЛ"),
+                    MUTED,
+                ))
             };
             panel = panel.child(top).child(
                 div()
@@ -280,7 +285,7 @@ impl Live {
                 let seek = |k: usize| clips.get(k).and_then(|c| c["start"].as_i64());
                 let (left, right) = (seek(prev), seek(i + 1));
                 let title = current.map_or_else(
-                    || "Конец видео".to_string(),
+                    || crate::tr("Конец видео").to_string(),
                     |c| {
                         format!(
                             "{} / {}   {}",
@@ -315,14 +320,14 @@ impl Live {
                 panel = panel.child(bar);
                 for commands in [
                     &[
-                        ("in", "Срез слева"),
-                        ("split", "Разрез"),
-                        ("out", "Срез справа"),
+                        ("in", crate::tr("Срез слева")),
+                        ("split", crate::tr("Разрез")),
+                        ("out", crate::tr("Срез справа")),
                     ][..],
                     &[
                         ("left", "←"),
                         ("right", "→"),
-                        ("remove", "Убрать"),
+                        ("remove", crate::tr("Убрать")),
                         ("undo", "↶"),
                         ("redo", "↷"),
                     ][..],
@@ -366,7 +371,7 @@ impl Live {
     }
     pub(super) fn dialogue(&self, cx: &Context<Self>, s: &State) -> Div {
         let Some(c) = &s.cues else {
-            return label("   В сессии нет реплик", MUTED);
+            return label(crate::tr("   В сессии нет реплик"), MUTED);
         };
         let rows = uniform_list(
             "lines",
@@ -462,28 +467,37 @@ impl Live {
                     pack()
                         .h(px(36.))
                         .child(
-                            label(format!("Реплики   ·   {}", c.ids.len()), self.colors().text)
-                                .flex_1()
-                                .pl_1(),
+                            label(
+                                crate::i18n::message(
+                                    "Реплики   ·   {}",
+                                    &[format_args!("{}", c.ids.len())],
+                                ),
+                                self.colors().text,
+                            )
+                            .flex_1()
+                            .pl_1(),
                         )
                         .child(self.panel_tool(
                             cx,
                             "cue-prefs",
-                            "Роли…",
+                            crate::tr("Роли…"),
                             false,
                             |v, _, _| v.show_preferences(6),
                         )),
                 )
             })
             .when(!self.cinema(), |b| {
-                b.child(field(format!("Журнал реплик   ·   {}", c.ids.len())))
+                b.child(field(crate::i18n::message(
+                    "Журнал реплик   ·   {}",
+                    &[format_args!("{}", c.ids.len())],
+                )))
             })
             .child(rows)
     }
     pub(super) fn cues_page(&self, cx: &Context<Self>, s: &State) -> Div {
         let mut page = div().flex().min_h_0().flex_1().gap(px(4.));
         if !s.music.scenes.is_empty() {
-            let mut scenes = stack().flex_1().child(field("Сцены"));
+            let mut scenes = stack().flex_1().child(field(crate::tr("Сцены")));
             for &n in &s.music.scenes {
                 let mut line = pack().h(px(56.)).px_2().child(
                     tool(
@@ -514,7 +528,7 @@ impl Live {
             page = page.child(scenes.child(tool(
                 cx,
                 "stop-scenes",
-                "■  Остановить сцены",
+                crate::tr("■  Остановить сцены"),
                 false,
                 |v, _, _| v.send(Action::Scene(-1)),
             )));

@@ -176,10 +176,15 @@ impl Editor {
                     )
                     .child(
                         label(
-                            format!(
+                            crate::i18n::message(
                                 "    /    {}{}    ·    Монтаж",
-                                self.session.name,
-                                if self.session.dirty() { " *" } else { "" }
+                                &[
+                                    format_args!("{}", self.session.name),
+                                    format_args!(
+                                        "{}",
+                                        if self.session.dirty() { " *" } else { "" }
+                                    ),
+                                ],
                             ),
                             INK,
                         )
@@ -187,7 +192,13 @@ impl Editor {
                     ),
             )
             .child(label(
-                format!("{} Гц    ·    {}    ", self.session.rate, self.backend),
+                crate::i18n::message(
+                    "{} Гц    ·    {}    ",
+                    &[
+                        format_args!("{}", self.session.rate),
+                        format_args!("{}", self.backend),
+                    ],
+                ),
                 DIM,
             ))
             .when(self.input.is_some(), |b| {
@@ -196,9 +207,11 @@ impl Editor {
                         cx,
                         "take",
                         match self.input {
-                            Some(Input::Mic { guide: None, .. }) => "● Записать дубль",
-                            Some(Input::Mic { guide: Some(_), .. }) => "● Под фонограмму",
-                            _ => "+ Дубль из WAV",
+                            Some(Input::Mic { guide: None, .. }) => crate::tr("● Записать дубль"),
+                            Some(Input::Mic { guide: Some(_), .. }) => {
+                                crate::tr("● Под фонограмму")
+                            }
+                            _ => crate::tr("+ Дубль из WAV"),
                         },
                         false,
                         |v, _, _| v.take_action(),
@@ -210,9 +223,9 @@ impl Editor {
                 cx,
                 "save",
                 if self.saving.is_some() {
-                    "Копирование…"
+                    crate::tr("Копирование…")
                 } else {
-                    "Сохранить копию"
+                    crate::tr("Сохранить копию")
                 },
                 self.session.dirty(),
                 |v, _, _| v.save(),
@@ -235,9 +248,9 @@ impl Editor {
                 cx,
                 "play",
                 if self.playing() {
-                    "Ⅱ  Пауза"
+                    crate::tr("Ⅱ  Пауза")
                 } else {
-                    "▶  Пуск"
+                    crate::tr("▶  Пуск")
                 },
                 self.playing(),
                 |v, _, _| v.play(!v.playing()),
@@ -256,20 +269,23 @@ impl Editor {
             )
             .child(label(
                 if self.solo.is_none() {
-                    "   Сухая сумма"
+                    crate::tr("   Сухая сумма")
                 } else {
-                    "   Соло дорожки"
+                    crate::tr("   Соло дорожки")
                 },
                 AMBER,
             ))
-            .child(label(" · моно без плагинов", DIM))
+            .child(label(crate::tr(" · моно без плагинов"), DIM))
             .child(div().flex_1())
             .child(btn(
                 cx,
                 "hidden",
-                format!(
+                crate::i18n::message(
                     "Скрытые · {}",
-                    self.session.tracks.iter().filter(|t| t.hidden).count()
+                    &[format_args!(
+                        "{}",
+                        self.session.tracks.iter().filter(|t| t.hidden).count()
+                    )],
                 ),
                 self.show_hidden,
                 |v, _, _| {
@@ -302,7 +318,9 @@ impl Editor {
             ))
             .child(btn(cx, "out", "−", false, |v, _, _| v.zoom(false)))
             .child(btn(cx, "in", "+", false, |v, _, _| v.zoom(true)))
-            .child(btn(cx, "fit", "Всё", false, |v, _, _| v.fit()))
+            .child(btn(cx, "fit", crate::tr("Всё"), false, |v, _, _| {
+                v.fit()
+            }))
     }
     fn tools(&self, cx: &Context<Self>) -> Div {
         let r = &self.session.regions[self.selected];
@@ -323,26 +341,58 @@ impl Editor {
                     .min_w_0()
                     .truncate(),
             )
-            .child(label(format!("  {} кан.    ", r.channels.len()), DIM))
-            .child(op("earlier", "−10 мс", "region.nudge", json!({"ms":-10})))
-            .child(op("later", "+10 мс", "region.nudge", json!({"ms":10})))
-            .child(op("lower", "−1 дБ", "region.gain", json!({"delta_db":-1})))
+            .child(label(
+                crate::i18n::message("  {} кан.    ", &[format_args!("{}", r.channels.len())]),
+                DIM,
+            ))
+            .child(op(
+                "earlier",
+                crate::tr("−10 мс"),
+                "region.nudge",
+                json!({"ms":-10}),
+            ))
+            .child(op(
+                "later",
+                crate::tr("+10 мс"),
+                "region.nudge",
+                json!({"ms":10}),
+            ))
+            .child(op(
+                "lower",
+                crate::tr("−1 дБ"),
+                "region.gain",
+                json!({"delta_db":-1}),
+            ))
             .child(
                 label(
-                    format!("{:+.1} дБ", 20. * r.state.gain.abs().log10()),
+                    crate::i18n::message(
+                        "{:+.1} дБ",
+                        &[format_args!("{:+.1}", 20. * r.state.gain.abs().log10())],
+                    ),
                     GREEN,
                 )
                 .px_2(),
             )
-            .child(op("higher", "+1 дБ", "region.gain", json!({"delta_db":1})))
-            .child(btn(cx, "mute", "Молча", r.state.muted, |v, _, _| {
-                v.perform(
-                    "region.mute",
-                    json!({"muted":!v.session.regions[v.selected].state.muted}),
-                )
-            }))
-            .child(op("undo", "Отменить", "edit.undo", json!({})))
-            .child(op("redo", "Вернуть", "edit.redo", json!({})))
+            .child(op(
+                "higher",
+                crate::tr("+1 дБ"),
+                "region.gain",
+                json!({"delta_db":1}),
+            ))
+            .child(btn(
+                cx,
+                "mute",
+                crate::tr("Молча"),
+                r.state.muted,
+                |v, _, _| {
+                    v.perform(
+                        "region.mute",
+                        json!({"muted":!v.session.regions[v.selected].state.muted}),
+                    )
+                },
+            ))
+            .child(op("undo", crate::tr("Отменить"), "edit.undo", json!({})))
+            .child(op("redo", crate::tr("Вернуть"), "edit.redo", json!({})))
     }
     fn ruler(&self, cx: &Context<Self>, scale: Scale) -> Div {
         let mut ruler = div()
@@ -380,10 +430,12 @@ impl Editor {
                     .px_3()
                     .bg(rgb(BAR))
                     .child(label(
-                        format!(
+                        crate::i18n::message(
                             "Дорожки  {}     Регионы  {}",
-                            self.session.tracks.len(),
-                            self.session.regions.len()
+                            &[
+                                format_args!("{}", self.session.tracks.len()),
+                                format_args!("{}", self.session.regions.len()),
+                            ],
                         ),
                         DIM,
                     )),
@@ -467,7 +519,7 @@ impl Editor {
             )
             .size_full();
             let name = if offline {
-                format!("Нет PCM · {}", r.name)
+                crate::i18n::message("Нет PCM · {}", &[format_args!("{}", r.name)])
             } else if r.state.muted {
                 format!("M · {}", r.name)
             } else {
@@ -550,10 +602,19 @@ impl Editor {
                     ))
                     .child(label(if t.muted { " M " } else { "   " }, AMBER))
                     .child(label(
-                        format!(
+                        crate::i18n::message(
                             "{} рег. {}",
-                            t.regions.len(),
-                            if t.hidden { "· скрыта" } else { "" }
+                            &[
+                                format_args!("{}", t.regions.len()),
+                                format_args!(
+                                    "{}",
+                                    if t.hidden {
+                                        crate::tr("· скрыта")
+                                    } else {
+                                        ""
+                                    }
+                                ),
+                            ],
                         ),
                         DIM,
                     )),
@@ -591,11 +652,14 @@ impl Render for Editor {
                 .items_center()
                 .justify_center()
                 .gap_3()
-                .child(label("Подготовка фонограммы   ·   Микрофон выключен", INK))
+                .child(label(
+                    crate::tr("Подготовка фонограммы   ·   Микрофон выключен"),
+                    INK,
+                ))
                 .child(btn(
                     cx,
                     "cancel-mix",
-                    "Отменить   ·   Пробел",
+                    crate::tr("Отменить   ·   Пробел"),
                     false,
                     |v, _, _| v.take_action(),
                 ));
@@ -640,7 +704,13 @@ impl Render for Editor {
             .px_2()
             .bg(rgb(0x202123))
             .when(self.audio.missing > 0, |bar| {
-                bar.child(label(format!("Без PCM · {}   ", self.audio.missing), AMBER))
+                bar.child(label(
+                    crate::i18n::message(
+                        "Без PCM · {}   ",
+                        &[format_args!("{}", self.audio.missing)],
+                    ),
+                    AMBER,
+                ))
             })
             .child(
                 label(
@@ -660,9 +730,9 @@ impl Render for Editor {
                         .as_ref()
                         .is_some_and(|p| p.extension().is_some_and(|v| v == "wav"))
                     {
-                        "Путь к WAV"
+                        crate::tr("Путь к WAV")
                     } else {
-                        "Скопировать путь"
+                        crate::tr("Скопировать путь")
                     },
                     false,
                     |v, _, cx| {
@@ -679,7 +749,7 @@ impl Render for Editor {
             }));
         let editor=div().flex().flex_col().size_full().child(self.title(cx)).child(self.transport(cx))
             .child(self.tools(cx)).child(self.ruler(cx,scale)).child(rows)
-            .child(row().px_2().h(px(28.)).bg(rgb(BG)).child(label("Пробел   Пуск / пауза       ← →   Регион       ↑ ↓   Усиление       Shift + ← →   Сдвиг       M   Молча       Ctrl + S   Копия",DIM).text_size(px(12.))))
+            .child(row().px_2().h(px(28.)).bg(rgb(BG)).child(label(crate::tr("Пробел   Пуск / пауза       ← →   Регион       ↑ ↓   Усиление       Shift + ← →   Сдвиг       M   Молча       Ctrl + S   Копия"),DIM).text_size(px(12.))))
             .child(footer);
         if self.importing.is_some() {
             root.flex()
@@ -690,9 +760,9 @@ impl Render for Editor {
                 .child(
                     label(
                         if self.input.as_ref().is_some_and(Input::bwf) {
-                            "Сохранение WAV с меткой времени"
+                            crate::tr("Сохранение WAV с меткой времени")
                         } else {
-                            "libardour   ·   Проверка новой дорожки"
+                            crate::tr("libardour   ·   Проверка новой дорожки")
                         },
                         GREEN,
                     )
@@ -705,27 +775,27 @@ impl Render for Editor {
                 .items_center()
                 .justify_center()
                 .gap_3()
-                .child(label("Есть несохранённые правки", INK).text_size(px(19.)))
+                .child(label(crate::tr("Есть несохранённые правки"), INK).text_size(px(19.)))
                 .child(
                     row()
                         .child(btn(
                             cx,
                             "back",
-                            "Продолжить монтаж",
+                            crate::tr("Продолжить монтаж"),
                             false,
                             |v, _, _| v.confirm = false,
                         ))
                         .child(btn(
                             cx,
                             "discard",
-                            "Закрыть без сохранения",
+                            crate::tr("Закрыть без сохранения"),
                             false,
                             |_, w, _| w.remove_window(),
                         ))
                         .child(btn(
                             cx,
                             "commit",
-                            "Сохранить копию",
+                            crate::tr("Сохранить копию"),
                             true,
                             |v, _, _| v.save(),
                         )),

@@ -4,3 +4,7 @@
 *.png binary
 *.wav binary
 *.mp4 binary
+
+# The two original Russian planning tables use CSV record endings.
+/rust-daw/docs/parity.csv whitespace=cr-at-eol
+/rust-daw/docs/backlog.csv whitespace=cr-at-eol

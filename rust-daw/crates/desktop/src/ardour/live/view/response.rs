@@ -129,7 +129,7 @@ impl Probe {
             a["route"].as_str().unwrap_or_default(),
             a["slot"].as_str().unwrap_or_default(),
         ) {
-            return Err("Откройте частотный анализ этой вставки".into());
+            return Err(crate::tr("Откройте частотный анализ этой вставки").into());
         }
         let mut r = self.status();
         if let Some(data) = &self.data {
@@ -217,11 +217,11 @@ impl Probe {
 }
 impl Live {
     pub(super) fn configure_response(&mut self, a: &Value) -> Result<(), String> {
-        let route = a["route"].as_str().ok_or("Канал")?;
-        let slot = a["slot"].as_str().ok_or("Вставка")?;
+        let route = a["route"].as_str().ok_or(crate::tr("Канал"))?;
+        let slot = a["slot"].as_str().ok_or(crate::tr("Вставка"))?;
         if a["visible"] == false {
             if !self.probe.matches(route, slot) {
-                return Err("Нет анализа этой вставки".into());
+                return Err(crate::tr("Нет анализа этой вставки").into());
             }
             self.probe.target(None);
             return Ok(());
@@ -229,12 +229,12 @@ impl Live {
         let mode = MODES
             .iter()
             .position(|m| a["signal"] == *m)
-            .ok_or("Живой сигнал")?;
+            .ok_or(crate::tr("Живой сигнал"))?;
         let range = RANGES
             .iter()
             .position(|r| a["range_db"] == *r)
-            .ok_or("Диапазон")?;
-        let phase = a["phase"].as_bool().ok_or("Фаза")?;
+            .ok_or(crate::tr("Диапазон"))?;
+        let phase = a["phase"].as_bool().ok_or(crate::tr("Фаза"))?;
         let ok = self.state.as_ref().is_some_and(|s| {
             s.music.console.iter().any(|r| {
                 r.id == route
@@ -244,7 +244,7 @@ impl Live {
             })
         });
         if !ok {
-            return Err("Нужна аудиовставка канала".into());
+            return Err(crate::tr("Нужна аудиовставка канала").into());
         }
         if !self.panel_visible(route, slot) {
             self.open_panel(route, slot, "")?;
@@ -344,11 +344,13 @@ impl Packet {
             let at = (x * XMAX).round() as i32;
             let nearest = |n: i32| (n - at).abs();
             let p = self.impulse.iter().min_by_key(|p| nearest(p[0])).unwrap();
-            let mut info = format!(
+            let mut info = crate::i18n::message(
                 "{:.1} Гц    {:+.2} дБ    {:+.1}°",
-                hz(p[0] as f32 / XMAX, self.rate as f32),
-                p[1] as f32 / 100.,
-                p[2] as f32 / 10.
+                &[
+                    format_args!("{:.1}", hz(p[0] as f32 / XMAX, self.rate as f32)),
+                    format_args!("{:+.2}", p[1] as f32 / 100.),
+                    format_args!("{:+.1}", p[2] as f32 / 10.),
+                ],
             );
             if mode != 0
                 && let Some((i, o)) = self
@@ -357,21 +359,26 @@ impl Packet {
                     .zip(&self.output)
                     .min_by_key(|(i, _)| nearest(i[0]))
             {
-                info.push_str(&format!(
+                info.push_str(&crate::i18n::message(
                     "     {}   {:+.1} дБ",
-                    LABELS[mode],
-                    live(mode, i[1] as f32 / 100., o[1] as f32 / 100.)
+                    &[
+                        format_args!("{}", crate::tr(LABELS[mode])),
+                        format_args!("{:+.1}", live(mode, i[1] as f32 / 100., o[1] as f32 / 100.)),
+                    ],
                 ));
             }
             info
         } else if !self.enabled {
-            "Обход   ·   виден отклик отдельной копии эффекта".to_owned()
+            crate::tr("Обход   ·   виден отклик отдельной копии эффекта").to_owned()
         } else if mode != 0 && self.input.is_empty() {
-            "Импульс   ·   ожидание сигнала".into()
+            crate::tr("Импульс   ·   ожидание сигнала").into()
         } else {
-            format!(
+            crate::i18n::message(
                 "Импульс   ·   {} Гц   ·   задержка {} отсч.",
-                self.rate, self.latency
+                &[
+                    format_args!("{}", self.rate),
+                    format_args!("{}", self.latency),
+                ],
             )
         }
     }
@@ -385,12 +392,14 @@ impl Probe {
         let range = RANGES[self.range];
         let rate = data.as_ref().map_or(48000., |p| p.rate as f32);
         let info = if self.failed {
-            "Измерение недоступно".into()
+            crate::tr("Измерение недоступно").into()
         } else if self.paused {
-            "Измерение приостановлено".into()
+            crate::tr("Измерение приостановлено").into()
         } else {
-            data.as_ref()
-                .map_or_else(|| "Измерение…".to_owned(), |p| p.info(self.cursor, mode))
+            data.as_ref().map_or_else(
+                || crate::tr("Измерение…").to_owned(),
+                |p| p.info(self.cursor, mode),
+            )
         };
         let mut graph = div()
             .flex_1()
@@ -420,7 +429,7 @@ impl Probe {
             let tag = if freq < 1000 {
                 freq.to_string()
             } else {
-                format!("{}к", freq / 1000)
+                crate::i18n::message("{}к", &[format_args!("{}", freq / 1000)])
             };
             graph = graph
                 .child(
@@ -523,7 +532,7 @@ impl Probe {
                     .h(px(19.))
                     .flex_none()
                     .child(
-                        label("Частотный анализ", INK)
+                        label(crate::tr("Частотный анализ"), INK)
                             .text_size(px(11.))
                             .flex_none(),
                     )
@@ -541,13 +550,13 @@ impl Probe {
                     .px_1()
                     .flex_none()
                     .when(width >= 445., |b| {
-                        b.child(label("Диапазон", MUTED).text_size(px(11.)))
+                        b.child(label(crate::tr("Диапазон"), MUTED).text_size(px(11.)))
                     })
                     .child(
                         tool(
                             cx,
                             "probe-rng",
-                            format!("±{range} дБ  ▸"),
+                            crate::i18n::message("±{range} дБ  ▸", &[format_args!("{range}")]),
                             false,
                             |v, _, _| {
                                 v.probe.range = (v.probe.range + 1) % RANGES.len();
@@ -556,13 +565,17 @@ impl Probe {
                         .w(px(70.)),
                     )
                     .when(width >= 445., |b| {
-                        b.child(label("Живой сигнал", CYAN).ml_1().text_size(px(11.)))
+                        b.child(
+                            label(crate::tr("Живой сигнал"), CYAN)
+                                .ml_1()
+                                .text_size(px(11.)),
+                        )
                     })
                     .child(
                         tool(
                             cx,
                             "probe-mode",
-                            format!("{}  ▸", LABELS[mode]),
+                            format!("{}  ▸", crate::tr(LABELS[mode])),
                             mode != 0,
                             |v, _, _| {
                                 v.probe.mode((v.probe.mode + 1) % MODES.len());
@@ -574,9 +587,9 @@ impl Probe {
                         cx,
                         "probe-phase",
                         if width > 505. {
-                            "Показывать фазу"
+                            crate::tr("Показывать фазу")
                         } else {
-                            "Фаза"
+                            crate::tr("Фаза")
                         },
                         phase,
                         |v, _, _| {

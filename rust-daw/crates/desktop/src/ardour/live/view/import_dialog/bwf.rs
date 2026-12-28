@@ -38,7 +38,7 @@ impl Placement {
     pub(super) fn hint(&self, note: &str) -> Option<String> {
         match self {
             Self::Off => None,
-            Self::Loading => Some("Проверяю метки BWF…".into()),
+            Self::Loading => Some(crate::tr("Проверяю метки BWF…").into()),
             Self::Error(error) => {
                 // Leave room for the reason even with a long recording name.
                 // Keep the full diagnostic available through status().
@@ -63,19 +63,24 @@ impl Placement {
                     format!("{first} … {last}")
                 };
                 let action = match note {
-                    super::channels::RESET => "Каналы снова как в файле",
-                    "" if *relative => "Shift+B отключает сдвиг",
-                    "" => "B отключает метки",
+                    super::channels::RESET => crate::tr("Каналы снова как в файле"),
+                    "" if *relative => crate::tr("Shift+B отключает сдвиг"),
+                    "" => crate::tr("B отключает метки"),
                     message => return Some(message.to_owned()),
                 };
                 let mode = if *relative {
-                    "BWF от точки"
+                    crate::tr("BWF от точки")
                 } else {
-                    "Метки BWF"
+                    crate::tr("Метки BWF")
                 };
-                Some(format!(
+                Some(crate::i18n::message(
                     "{mode} · {}   Начало в сэмплах · {range}   {action}",
-                    positions.len()
+                    &[
+                        format_args!("{mode}"),
+                        format_args!("{}", positions.len()),
+                        format_args!("{range}"),
+                        format_args!("{action}"),
+                    ],
                 ))
             }
         }
@@ -118,7 +123,7 @@ impl Dialog {
                             first,
                             last,
                         },
-                        None => Placement::Error("Отметьте файл с меткой BWF".into()),
+                        None => Placement::Error(crate::tr("Отметьте файл с меткой BWF").into()),
                     },
                     Err(message) => Placement::Error(message),
                 }
@@ -133,9 +138,12 @@ impl Dialog {
                     .map(|i| &self.choices[i])
                 {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
-                    Placement::Error(format!("{name} · нужен WAV или RF64 с меткой BWF"))
+                    Placement::Error(crate::i18n::message(
+                        "{name} · нужен WAV или RF64 с меткой BWF",
+                        &[format_args!("{name}")],
+                    ))
                 } else {
-                    Placement::Error("Отметьте файл с меткой BWF".into())
+                    Placement::Error(crate::tr("Отметьте файл с меткой BWF").into())
                 }
             }
         }

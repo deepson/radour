@@ -83,13 +83,13 @@ impl Group {
 impl Live {
     pub(in super::super) fn select_objects(&mut self, ids: Vec<String>) -> Result<(), String> {
         if self.gesture.is_some() {
-            return Err("Завершите жест".into());
+            return Err(crate::tr("Завершите жест").into());
         }
         let audible = self.audio_ids();
-        let s = self.state.as_ref().ok_or("Нет сессии")?;
+        let s = self.state.as_ref().ok_or(crate::tr("Нет сессии"))?;
         let requested: HashSet<_> = ids.iter().collect();
         if ids.is_empty() || ids.len() > 256 || requested.len() != ids.len() {
-            return Err("Выберите от 1 до 256 разных регионов".into());
+            return Err(crate::tr("Выберите от 1 до 256 разных регионов").into());
         }
         let found: Vec<_> = s
             .regions
@@ -97,12 +97,12 @@ impl Live {
             .filter(|r| requested.contains(&r.id) && audible.contains(&r.track_id))
             .collect();
         if found.len() != ids.len() {
-            return Err("Нужны видимые аудиодорожки".into());
+            return Err(crate::tr("Нужны видимые аудиодорожки").into());
         }
         let focus = found
             .iter()
             .find(|r| Some(&r.id) == ids.last())
-            .ok_or("Регион не найден")?;
+            .ok_or(crate::tr("Регион не найден"))?;
         let previous = (self.selected.clone(), self.edit.clone());
         self.selected = focus.track_id.clone();
         self.edit.mode(Mode::Object);
@@ -168,7 +168,7 @@ impl Live {
                     .is_some_and(|h| groups.contains(&h.rgroup))
             {
                 if ids.len() + extra.len() >= 256 {
-                    return Err("В группе больше 256 регионов");
+                    return Err(crate::tr("В группе больше 256 регионов"));
                 }
                 extra.push(r.id.clone())
             }
@@ -178,11 +178,11 @@ impl Live {
     }
     pub(in super::super) fn link_regions(&mut self, group: bool) {
         let Some((tracks, regions)) = self.region_address() else {
-            self.status = "Выберите регионы на видимых аудиодорожках".into();
+            self.status = crate::tr("Выберите регионы на видимых аудиодорожках").into();
             return;
         };
         if group && regions.len() < 2 {
-            self.status = "Выберите минимум две области с Ctrl".into();
+            self.status = crate::tr("Выберите минимум две области с Ctrl").into();
             return;
         }
         if self.waiting {
@@ -198,7 +198,7 @@ impl Live {
     }
     pub(super) fn group_action(&mut self, op: Op) {
         let Some(g) = self.group() else {
-            self.status = "Проверьте видимость выбранных дорожек".into();
+            self.status = crate::tr("Проверьте видимость выбранных дорожек").into();
             return;
         };
         let mut cmd = match op {
@@ -226,7 +226,7 @@ impl Live {
                 let copy = matches!(op, Op::Duplicate);
                 let id = preview.track.clone();
                 let Some(cmd) = self.relocate_group(&g, &mut preview, &id, delta, copy) else {
-                    self.status = "Группа выходит за границы сессии".into();
+                    self.status = crate::tr("Группа выходит за границы сессии").into();
                     return;
                 };
                 if !self.waiting
@@ -243,7 +243,7 @@ impl Live {
                 return;
             }
             _ => {
-                self.status = "Для этого действия выберите один регион".into();
+                self.status = crate::tr("Для этого действия выберите один регион").into();
                 return;
             }
         };
@@ -254,7 +254,7 @@ impl Live {
 
     pub(super) fn group_stash(&mut self, cut: bool) {
         let Some(g) = self.group() else {
-            self.status = "Проверьте видимость выбранных дорожек".into();
+            self.status = crate::tr("Проверьте видимость выбранных дорожек").into();
             return;
         };
         self.send(Action::Clip(json!({"op":"clip.objects","tracks":g.tracks,"regions":self.edit.objects(),"mode":if cut{"cut"}else{"copy"}})));
@@ -355,7 +355,7 @@ impl Live {
             ids.retain(|id| id != &d.src.id);
             ids.push(d.src.id.clone());
             if ids.len() > 256 {
-                self.status = "Выберите до 256 регионов".into();
+                self.status = crate::tr("Выберите до 256 регионов").into();
                 self.edit = d.previous.clone();
                 self.selected = d.previous_route.clone();
                 return;

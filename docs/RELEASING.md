@@ -7,7 +7,7 @@ To move to a new computer, clone the [main repository](https://github.com/deepso
 ## Preparation
 
 1. Review the [roadmap](../ROADMAP.md), [credits](../CREDITS.md), and [distribution terms](../LICENSES/README.md). Record the type of distribution, tested platforms, limitations, and date of the changes.
-2. Update `VERSION`, `rust-daw/Cargo.toml`, `Cargo.lock`, the README, version references in the help text, the checks, and `docs/release/<версия>.md` (replace the placeholder with the release version). For release 0.4, use tag `v0.4`, crate version `0.4.0`, and engine ABI 9.8. Keep the session format version unchanged.
+2. Update `VERSION`, `rust-daw/Cargo.toml`, `Cargo.lock`, the README, version references in the help text, the checks, and `docs/release/<version>.md` (replace the placeholder with the release version). For release 0.4.1, use tag `v0.4.1`, crate version `0.4.1`, and engine ABI 9.8. Keep the session format version unchanged.
 3. With cmark-gfm installed, rebuild the local manual using `python3 -B tools/lab/book.py`. Compare the Cargo dependency inventory as described in the [instructions](../LICENSES/README.md). Check the GitHub Actions workflows with actionlint.
 4. In a clean clone, run `tools/release/check.sh`, build the application, and run `--smoke`. Document any run that reuses a previous Waf build separately. The manually triggered [Full Linux source build](../.github/workflows/linux.yml) workflow checks the full build cycle on Ubuntu 24.04. For UI changes, repeat the [isolated tests](../tools/lab/engine/AGENTS.md). List outstanding checks explicitly in the release notes.
 

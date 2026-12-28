@@ -153,7 +153,10 @@ impl Settings {
             .iter()
             .enumerate()
             .filter(|(_, (name, words))| {
-                name.to_lowercase().contains(&query) || words.contains(&query)
+                [name, words].iter().any(|key| {
+                    crate::tr(key).to_lowercase().contains(&query)
+                        || key.to_lowercase().contains(&query)
+                })
             })
             .map(|(i, _)| i)
             .collect()
@@ -251,7 +254,8 @@ impl Live {
                             let Some(samples) = offset(&d.text, p.frames, p.drop, s.model.rate)
                             else {
                                 d.message =
-                                    "Введите сэмплы или ЧЧ:ММ:СС:КК в пределах суток".into();
+                                    crate::tr("Введите сэмплы или ЧЧ:ММ:СС:КК в пределах суток")
+                                        .into();
                                 return true;
                             };
                             Some(json!({"op":"session.timecode_offset","samples":samples}))
@@ -316,7 +320,7 @@ impl Settings {
         let caption = if editing {
             self.text.clone()
         } else if text.is_empty() && f == Field::Query {
-            "Найти…   Ctrl+F".into()
+            crate::tr("Найти…   Ctrl+F").into()
         } else {
             text.clone()
         };
@@ -371,7 +375,7 @@ impl Settings {
         for &i in &pages {
             let active = i == self.tab;
             nav = nav.child(
-                label(PAGES[i].0, INK)
+                label(crate::tr(PAGES[i].0), INK)
                     .h(px(21.))
                     .w_full()
                     .pl_2()
@@ -465,9 +469,9 @@ impl Settings {
         let choice = |kind: Choice, name: &'static str| {
             let index = kind.index(p);
             let label = if kind == Choice::File && p.file.is_empty() {
-                "Другой"
+                crate::tr("Другой")
             } else {
-                kind.items(p)[index].1
+                crate::tr(kind.items(p)[index].1)
             };
             let caption = format!("{label}    ▾");
             pack().h(px(26.)).child(row_title(name)).child(
@@ -485,67 +489,67 @@ impl Settings {
         };
         let mut pane = stack().flex_1().px(px(11.)).pt(px(12.)).gap(px(2.));
         if pages.is_empty() {
-            pane = pane.child(help("Ничего не найдено. Очистите поле поиска."));
+            pane = pane.child(help(crate::tr("Ничего не найдено. Очистите поле поиска.")));
         } else {
             pane=match self.tab{
-                0=>pane.child(title("Настройки тайм-кода"))
-                    .child(choice(Choice::Rate,"Кадров в секунду"))
-                    .child(pack().h(px(26.)).child(row_title("Смещение на шкале")).child(self.edit_box(cx,"project-offset",Field::Offset,p.offset.to_string(),147.)))
-                    .child(help("Введите сэмплы или ЧЧ:ММ:СС:КК и нажмите Enter."))
-                    .child(pack().pt(px(14.)).child(row_title("В начале шкалы")).child(field(rulers::origin_clock(s)).w(px(147.)).text_color(dialog_style::mint(0x97df44)).bg(dialog_style::entry(BLACK))))
-                    .child(help("Смещение меняет показания часов и шкалы. Положение аудио сохраняется.")),
-                1=>pane.child(title("Аудиофейды"))
-                    .child(check("transport_fades","Убирать щелчки при пуске и остановке",p.transport_fades))
-                    .child(check("monitor_fades","Убирать щелчки при смене мониторинга",p.monitor_fades))
-                    .child(check("region_fades","Применять фейды регионов",p.region_fades))
-                    .child(check("show_fades","Показывать фейды регионов",p.show_fades))
-                    .child(help("Если скрыть ручки, на форме волны останется слышимый результат.")),
-                2=>pane.child(title("Формат новых аудиофайлов"))
-                    .child(choice(Choice::Bits,"Разрядность")).child(choice(Choice::File,"Тип файла"))
-                    .child(help("Выбор относится к новым записям. Уже записанные файлы сохраняют исходный формат."))
-                    .child(help(match p.file.as_str(){"flac"=>"FLAC поддерживает 16 и 24 бита.","wav"|"bwf"=>"Размер файла ограничен 4 ГБ.",_=>"Формат экспорта задаётся отдельно."})),
-                3=>pane.child(title("Имена файлов"))
-                    .child(check("number","Добавлять номер дорожки",p.number))
-                    .child(check("take","Добавлять имя дубля",p.take))
-                    .child(pack().h(px(26.)).child(row_title("Следующий дубль"))
+                0=>pane.child(title(crate::tr("Настройки тайм-кода")))
+                    .child(choice(Choice::Rate,crate::tr("Кадров в секунду")))
+                    .child(pack().h(px(26.)).child(row_title(crate::tr("Смещение на шкале"))).child(self.edit_box(cx,"project-offset",Field::Offset,p.offset.to_string(),147.)))
+                    .child(help(crate::tr("Введите сэмплы или ЧЧ:ММ:СС:КК и нажмите Enter.")))
+                    .child(pack().pt(px(14.)).child(row_title(crate::tr("В начале шкалы"))).child(field(rulers::origin_clock(s)).w(px(147.)).text_color(dialog_style::mint(0x97df44)).bg(dialog_style::entry(BLACK))))
+                    .child(help(crate::tr("Смещение меняет показания часов и шкалы. Положение аудио сохраняется."))),
+                1=>pane.child(title(crate::tr("Аудиофейды")))
+                    .child(check("transport_fades",crate::tr("Убирать щелчки при пуске и остановке"),p.transport_fades))
+                    .child(check("monitor_fades",crate::tr("Убирать щелчки при смене мониторинга"),p.monitor_fades))
+                    .child(check("region_fades",crate::tr("Применять фейды регионов"),p.region_fades))
+                    .child(check("show_fades",crate::tr("Показывать фейды регионов"),p.show_fades))
+                    .child(help(crate::tr("Если скрыть ручки, на форме волны останется слышимый результат."))),
+                2=>pane.child(title(crate::tr("Формат новых аудиофайлов")))
+                    .child(choice(Choice::Bits,crate::tr("Разрядность"))).child(choice(Choice::File,crate::tr("Тип файла")))
+                    .child(help(crate::tr("Выбор относится к новым записям. Уже записанные файлы сохраняют исходный формат.")))
+                    .child(help(match p.file.as_str(){"flac"=>crate::tr("FLAC поддерживает 16 и 24 бита."),"wav"|"bwf"=>crate::tr("Размер файла ограничен 4 ГБ."),_=>crate::tr("Формат экспорта задаётся отдельно.")})),
+                3=>pane.child(title(crate::tr("Имена файлов")))
+                    .child(check("number",crate::tr("Добавлять номер дорожки"),p.number))
+                    .child(check("take",crate::tr("Добавлять имя дубля"),p.take))
+                    .child(pack().h(px(26.)).child(row_title(crate::tr("Следующий дубль")))
                         .child(self.edit_box(cx,"project-prefix",Field::Prefix,p.prefix.clone(),165.)))
-                    .child(help("После записи число в конце имени увеличится. Нажмите Enter, чтобы применить новое имя.")),
-                4=>pane.child(title("Мониторинг"))
-                    .child(check("auto_input","Автовход в зависимости от состояния транспорта",p.auto_input))
-                    .child(check("monitor","Использовать секцию мониторинга в этой сессии",p.monitor))
-                    .child(help("Переключатели «Вход» и «Диск» на дорожке имеют приоритет. Автовоспроизведение при переходе к реплике настраивается отдельно.")),
+                    .child(help(crate::tr("После записи число в конце имени увеличится. Нажмите Enter, чтобы применить новое имя."))),
+                4=>pane.child(title(crate::tr("Мониторинг")))
+                    .child(check("auto_input",crate::tr("Автовход в зависимости от состояния транспорта"),p.auto_input))
+                    .child(check("monitor",crate::tr("Использовать секцию мониторинга в этой сессии"),p.monitor))
+                    .child(help(crate::tr("Переключатели «Вход» и «Диск» на дорожке имеют приоритет. Автовоспроизведение при переходе к реплике настраивается отдельно."))),
                 5=>if let Some(b)=p.meterbridge.as_ref(){
                     pane.pt(px(5.)).gap(px(1.))
-                        .child(title("Панель индикаторов · Alt+B"))
-                        .child(check("bridge_midi","Показывать MIDI-дорожки",b.midi).h(px(21.)))
-                        .child(check("bridge_busses","Показывать шины",b.busses).h(px(21.)))
-                        .child(check("bridge_master","Включить мастер",b.master).h(px(21.)))
-                        .child(title("Кнопки полосы"))
-                        .child(check("bridge_rec","Готовность к записи",b.rec).h(px(21.)))
-                        .child(check("bridge_mute","Молчать",b.mute).h(px(21.)))
-                        .child(check("bridge_solo","Соло",b.solo).h(px(21.)))
-                        .child(check("bridge_monitor","Вход и диск",b.monitor).h(px(21.)))
-                        .child(check("bridge_fader","Регулятор усиления",b.fader).h(px(21.)))
-                        .child(title("Подписи"))
-                        .child(check("bridge_name","Названия дорожек",b.name).h(px(21.)))
-                }else{pane.child(help("Настройки индикаторов недоступны в этой версии движка."))},
-                6=>pane.child(title("Параметры MIDI"))
-                    .child(check("midi_opaque","Карандаш создаёт непрозрачные MIDI-регионы",p.midi_opaque))
-                    .child(help("В непрозрачной области нижний слой дорожки не звучит.")),
+                        .child(title(crate::tr("Панель индикаторов · Alt+B")))
+                        .child(check("bridge_midi",crate::tr("Показывать MIDI-дорожки"),b.midi).h(px(21.)))
+                        .child(check("bridge_busses",crate::tr("Показывать шины"),b.busses).h(px(21.)))
+                        .child(check("bridge_master",crate::tr("Включить мастер"),b.master).h(px(21.)))
+                        .child(title(crate::tr("Кнопки полосы")))
+                        .child(check("bridge_rec",crate::tr("Готовность к записи"),b.rec).h(px(21.)))
+                        .child(check("bridge_mute",crate::tr("Молчать"),b.mute).h(px(21.)))
+                        .child(check("bridge_solo",crate::tr("Соло"),b.solo).h(px(21.)))
+                        .child(check("bridge_monitor",crate::tr("Вход и диск"),b.monitor).h(px(21.)))
+                        .child(check("bridge_fader",crate::tr("Регулятор усиления"),b.fader).h(px(21.)))
+                        .child(title(crate::tr("Подписи")))
+                        .child(check("bridge_name",crate::tr("Названия дорожек"),b.name).h(px(21.)))
+                }else{pane.child(help(crate::tr("Настройки индикаторов недоступны в этой версии движка.")))},
+                6=>pane.child(title(crate::tr("Параметры MIDI")))
+                    .child(check("midi_opaque",crate::tr("Карандаш создаёт непрозрачные MIDI-регионы"),p.midi_opaque))
+                    .child(help(crate::tr("В непрозрачной области нижний слой дорожки не звучит."))),
                 7=>if let Some(scale)=p.key.as_ref(){
                     pane.pt(px(6.)).child(self.scale.draw(cx,scale,s.snap.version.revision,width))
-                }else{pane.child(help("Нет доступной двенадцатитоновой гаммы."))},
-                _=>pane.child(title("Метроном"))
-                    .child(check("count_in","Всегда начинать запись с отсчёта",p.count_in))
-                    .child(help("Для записи с предварительным проигрыванием отключите постоянный отсчёт.")),
+                }else{pane.child(help(crate::tr("Нет доступной двенадцатитоновой гаммы.")))},
+                _=>pane.child(title(crate::tr("Метроном")))
+                    .child(check("count_in",crate::tr("Всегда начинать запись с отсчёта"),p.count_in))
+                    .child(help(crate::tr("Для записи с предварительным проигрыванием отключите постоянный отсчёт."))),
             };
         }
         let message = if !self.message.is_empty() {
             self.message.clone()
         } else if !v.can_measure() {
-            "Для изменения свойств остановите транспорт".into()
+            crate::tr("Для изменения свойств остановите транспорт").into()
         } else if v.waiting {
-            "Применение…".into()
+            crate::tr("Применение…").into()
         } else {
             v.status.clone()
         };
@@ -566,7 +570,7 @@ impl Settings {
                 pack()
                     .h(px(27.))
                     .flex_none()
-                    .child(v.dialog_caption(cx, "Свойства сессии"))
+                    .child(v.dialog_caption(cx, crate::tr("Свойства сессии")))
                     .child(v.dialog_close(cx, |v| v.settings = None)),
             )
             .child(div().flex().flex_1().min_h_0().child(nav).child(pane))
@@ -578,7 +582,7 @@ impl Settings {
                     .child(tool(
                         cx,
                         "session-options-done",
-                        "Закрыть",
+                        crate::tr("Закрыть"),
                         false,
                         |v, _, _| v.settings = None,
                     )),
@@ -595,6 +599,7 @@ impl Settings {
                 .when_some(dialog_style::current(), |b, _| b.rounded(px(7.)))
                 .shadow_lg();
             for (i, (_, name)) in kind.items(p).iter().enumerate() {
+                let name = crate::tr(name);
                 let mark = if kind.index(p) == i { "✓" } else { "  " };
                 list = list.child(
                     label(format!(" {mark}  {name}"), INK)

@@ -14,9 +14,12 @@ impl Dialog {
     }
     pub(super) fn render(&self, v: &Live, cx: &Context<Live>) -> Div {
         let prompt = if self.ids.len() == 1 {
-            format!("Удалить «{}» из сессии?", self.names)
+            crate::i18n::message("Удалить «{}» из сессии?", &[format_args!("{}", self.names)])
         } else {
-            format!("Удалить выбранные дорожки и шины ({})?", self.ids.len())
+            crate::i18n::message(
+                "Удалить выбранные дорожки и шины ({})?",
+                &[format_args!("{}", self.ids.len())],
+            )
         };
         let offset = v.dialog_offset(450., 150., true);
         let dialog = stack()
@@ -24,9 +27,11 @@ impl Dialog {
             .left(offset.x)
             .top(offset.y)
             .when(v.cinema(), |b| {
-                b.child(v.dialog_title(cx, "Удаление дорожек и шин", |v| {
-                    v.removing = None
-                }))
+                b.child(v.dialog_title(
+                    cx,
+                    crate::tr("Удаление дорожек и шин"),
+                    |v| v.removing = None,
+                ))
             })
             .p(px(12.))
             .gap(px(7.))
@@ -43,19 +48,22 @@ impl Dialog {
             })
             .child(
                 label(
-                    "Файлы останутся на диске. Плейлисты перейдут в неиспользуемые.",
+                    crate::tr("Файлы останутся на диске. Плейлисты перейдут в неиспользуемые."),
                     INK,
                 )
                 .text_size(px(12.)),
             )
-            .child(label("Ctrl+Z вернёт дорожки до закрытия сессии.", MUTED))
+            .child(label(
+                crate::tr("Ctrl+Z вернёт дорожки до закрытия сессии."),
+                MUTED,
+            ))
             .child(
                 pack()
                     .child(div().flex_1())
                     .child(tool(
                         cx,
                         "keep-tracks",
-                        "Нет, ничего не делать",
+                        crate::tr("Нет, ничего не делать"),
                         !self.yes,
                         |v, _, _| v.removing = None,
                     ))
@@ -63,7 +71,7 @@ impl Dialog {
                         tool(
                             cx,
                             "remove-tracks",
-                            "Да, удалить",
+                            crate::tr("Да, удалить"),
                             false,
                             |v, _, _| v.submit_remove(),
                         )
@@ -107,7 +115,7 @@ impl Live {
         self.menu = None;
         self.floating = None;
         if self.arming || self.waiting || s.punch.is_some() || !s.snap.session.transport.stopped {
-            self.status = "Остановите транспорт перед удалением".into();
+            self.status = crate::tr("Остановите транспорт перед удалением").into();
             return;
         }
         let mut ids = self.marked_lanes();
@@ -123,7 +131,7 @@ impl Live {
             }
         }
         if ids.is_empty() || ids.len() > 16 || ids.len() != names.len() {
-            self.status = "Выберите до 16 дорожек или шин без мастера".into();
+            self.status = crate::tr("Выберите до 16 дорожек или шин без мастера").into();
             return;
         }
         let names = names.join(", ");

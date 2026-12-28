@@ -60,19 +60,22 @@ fn inserts(s: &State) -> impl Iterator<Item = (&Strip, &Slot)> {
 type Item<'a> = (&'a Strip, &'a Slot, Option<[f64; 4]>);
 impl Monitor {
     pub(super) fn configure(&mut self, a: &Value) -> Result<(), String> {
-        self.order = serde_json::from_value(a["sort"].clone()).map_err(|_| "Порядок измерений")?;
-        self.panel.visible = a["visible"].as_bool().ok_or("Показывать замеры?")?;
+        self.order = serde_json::from_value(a["sort"].clone())
+            .map_err(|_| crate::tr("Порядок измерений"))?;
+        self.panel.visible = a["visible"]
+            .as_bool()
+            .ok_or(crate::tr("Показывать замеры?"))?;
         Ok(())
     }
     pub(super) fn clear(&mut self, s: &State, slot: &str) -> Result<(), String> {
         if !self.panel.visible || paused(s) {
-            return Err("Откройте замеры вне записи и экспорта".into());
+            return Err(crate::tr("Откройте замеры вне записи и экспорта").into());
         }
         if !slot.is_empty() && !inserts(s).any(|(_, p)| p.id == slot) {
-            return Err("Вставка не найдена".into());
+            return Err(crate::tr("Вставка не найдена").into());
         }
         if self.clear.is_some() {
-            return Err("Дождитесь сброса статистики".into());
+            return Err(crate::tr("Дождитесь сброса статистики").into());
         }
         self.clear = Some(if slot.is_empty() {
             "*".into()
@@ -179,7 +182,7 @@ impl Monitor {
             .as_ref()
             .filter(|_| self.panel.visible && !paused(s))
         else {
-            return Err("Нет готового замера".into());
+            return Err(crate::tr("Нет готового замера").into());
         };
         let items: Vec<_> = self
             .items(s)
@@ -369,22 +372,24 @@ impl Loads {
         let cycle = m.data.as_ref().map(|f| f.cycle_us);
         let scale = Scale::new(cycle.unwrap_or(0));
         let status = if m.pause {
-            "Приостановлено".into()
+            crate::tr("Приостановлено").into()
         } else if m.error {
-            "Ошибка замера".into()
+            crate::tr("Ошибка замера").into()
         } else if items.is_empty() {
-            "Нет вставок".into()
+            crate::tr("Нет вставок").into()
         } else if let Some(us) = cycle {
-            format!(
+            crate::i18n::message(
                 "{}–{} из {}  ·  цикл {:.2} мс",
-                first + 1,
-                (first + visible).min(items.len()),
-                items.len(),
-                us as f64 / 1000.
+                &[
+                    format_args!("{}", first + 1),
+                    format_args!("{}", (first + visible).min(items.len())),
+                    format_args!("{}", items.len()),
+                    format_args!("{:.2}", us as f64 / 1000.),
+                ],
             )
             .replace('.', ",")
         } else {
-            "Ожидание…".into()
+            crate::tr("Ожидание…").into()
         };
         let mut rows = stack()
             .flex_1()
@@ -403,9 +408,14 @@ impl Loads {
             }));
         for (r, p, values) in items.into_iter().skip(first).take(visible) {
             let mut numbers = stack().w(px(123.)).flex_none();
-            for (i, name) in ["Минимум", "Максимум", "Среднее", "Стд. откл."]
-                .iter()
-                .enumerate()
+            for (i, name) in [
+                crate::tr("Минимум"),
+                crate::tr("Максимум"),
+                crate::tr("Среднее"),
+                crate::tr("Стд. откл."),
+            ]
+            .iter()
+            .enumerate()
             {
                 let reading = values.map_or_else(
                     || "—".into(),
@@ -425,10 +435,13 @@ impl Loads {
                         .w_full()
                         .child(label(*name, ui.text).text_size(px(11.)))
                         .child(
-                            label(format!("{reading} мс"), ui.text)
-                                .flex_1()
-                                .text_size(px(11.))
-                                .text_right(),
+                            label(
+                                crate::i18n::message("{reading} мс", &[format_args!("{reading}")]),
+                                ui.text,
+                            )
+                            .flex_1()
+                            .text_size(px(11.))
+                            .text_right(),
                         ),
                 );
             }
@@ -460,7 +473,7 @@ impl Loads {
                             .child(numbers)
                             .child(scale.graph(ui, (width - 223.).max(60.), values))
                             .child(
-                                button("Сбросить", false)
+                                button(crate::tr("Сбросить"), false)
                                     .w(px(68.))
                                     .flex_none()
                                     .on_mouse_down(
@@ -473,9 +486,9 @@ impl Loads {
         }
         let mut foot = pack().h(px(32.)).w_full().items_center().px(px(4.));
         for (order, name) in [
-            (Order::Route, "По каналам"),
-            (Order::Peak, "По максимуму"),
-            (Order::Mean, "По среднему"),
+            (Order::Route, crate::tr("По каналам")),
+            (Order::Peak, crate::tr("По максимуму")),
+            (Order::Mean, crate::tr("По среднему")),
         ] {
             foot = foot.child(button(name, m.order == order).on_mouse_down(
                 MouseButton::Left,
@@ -485,13 +498,13 @@ impl Loads {
                 }),
             ));
         }
-        let right = button("Обнулить статистику", false).on_mouse_down(
+        let right = button(crate::tr("Обнулить статистику"), false).on_mouse_down(
             MouseButton::Left,
             cx.listener(|v, _, _, cx| v.clear(cx, "")),
         );
         let head = ui
             .bar(30.)
-            .child(ui.title("Загрузка процессора плагинами"))
+            .child(ui.title(crate::tr("Загрузка процессора плагинами")))
             .child(label(status, ui.sub).text_size(px(11.)))
             .child(ui.close());
         stack().size_full().child(head).child(rows).child(

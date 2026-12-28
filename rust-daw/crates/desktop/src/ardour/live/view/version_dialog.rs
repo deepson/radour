@@ -13,13 +13,19 @@ impl Dialog {
     pub fn draw(&self, v: &Live, s: &State, cx: &Context<Live>) -> Div {
         let error = s.check_name(&self.name).err();
         let action = if self.activate {
-            "Продолжить в новом снимке"
+            crate::tr("Продолжить в новом снимке")
         } else {
-            "Остаться в текущем снимке"
+            crate::tr("Остаться в текущем снимке")
         };
-        let note = error
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("{action}   ·   Сейчас {}", s.active_version()));
+        let note = error.map(str::to_owned).unwrap_or_else(|| {
+            crate::i18n::message(
+                "{action}   ·   Сейчас {}",
+                &[
+                    format_args!("{action}"),
+                    format_args!("{}", s.active_version()),
+                ],
+            )
+        });
         let mut name = field(if self.selected {
             self.name.clone()
         } else {
@@ -47,7 +53,9 @@ impl Dialog {
             .relative()
             .left(v.modal_shift.x)
             .top(v.modal_shift.y)
-            .child(v.dialog_title(cx, "Снимок сессии", |v| v.version_dialog = None))
+            .child(v.dialog_title(cx, crate::tr("Снимок сессии"), |v| {
+                v.version_dialog = None
+            }))
             .p_2()
             .gap_1()
             .w(px(408.))
@@ -59,7 +67,7 @@ impl Dialog {
             .border_color(dialog_style::edge(BLACK))
             .child(
                 pack()
-                    .child(label("Название нового снимка", INK))
+                    .child(label(crate::tr("Название нового снимка"), INK))
                     .child(name),
             )
             .child(
@@ -73,14 +81,14 @@ impl Dialog {
                     .child(tool(
                         cx,
                         "version-cancel",
-                        "Отменить",
+                        crate::tr("Отмена"),
                         false,
                         |v, _, _| v.version_dialog = None,
                     ))
                     .child(tool(
                         cx,
                         "version-save",
-                        "Сохранить",
+                        crate::tr("Сохранить"),
                         error.is_none(),
                         |v, _, _| v.save_version(),
                     )),
@@ -103,7 +111,7 @@ impl Live {
             return;
         }
         let name = (1..)
-            .map(|i| format!("Снимок {i}"))
+            .map(|i| crate::i18n::message("Снимок {i}", &[format_args!("{i}")]))
             .find(|n| !s.versions.contains(n))
             .unwrap();
         self.dismiss_menu();

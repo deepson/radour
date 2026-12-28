@@ -85,7 +85,7 @@ impl Live {
             tool(
                 cx,
                 "monitor-sends",
-                "Показывать посылы",
+                crate::tr("Показывать посылы"),
                 on,
                 move |v, _, _| v.foldback.select(&id, !on),
             )
@@ -108,7 +108,11 @@ impl Live {
         compact: bool,
     ) -> Div {
         let Some(pan) = send.pan else {
-            return if compact { div() } else { field("Посыл") };
+            return if compact {
+                div()
+            } else {
+                field(crate::tr("Посыл"))
+            };
         };
         self.send_pan_strip(cx, r, &send.id, pan, compact)
     }
@@ -156,7 +160,7 @@ impl Live {
                 .child(
                     label(
                         if value == 0 {
-                            "Центр".into()
+                            crate::tr("Центр").into()
                         } else {
                             format!("{value:+}%")
                         },
@@ -174,7 +178,7 @@ impl Live {
                         v.send(Action::Console(reset.clone()));
                     } else {
                         motion.start(v,e.position,if e.modifiers.shift{960.}else{120.});
-                        v.status="Панорама посыла · влево и вправо, Shift точнее, двойной щелчок по центру".into();
+                        v.status=crate::tr("Панорама посыла · влево и вправо, Shift точнее, двойной щелчок по центру").into();
                     }
                     cx.notify()
                 }),
@@ -241,9 +245,16 @@ impl Live {
                         ),
                 )
                 .child(
-                    label(if send.post { "после" } else { "до" }, 0x9eaab6)
-                        .flex_none()
-                        .text_size(px(8.)),
+                    label(
+                        if send.post {
+                            crate::tr("после")
+                        } else {
+                            crate::tr("до")
+                        },
+                        0x9eaab6,
+                    )
+                    .flex_none()
+                    .text_size(px(8.)),
                 )
                 .child(self.cue_pan_strip(cx, r, send, true));
             list = list.child(
@@ -263,11 +274,14 @@ impl Live {
         }
         if empty {
             list = list.child(
-                label("Выделите дорожки и нажмите здесь правой кнопкой", MUTED)
-                    .whitespace_normal()
-                    .p(px(4.))
-                    .text_center()
-                    .text_size(px(10.)),
+                label(
+                    crate::tr("Выделите дорожки и нажмите здесь правой кнопкой"),
+                    MUTED,
+                )
+                .whitespace_normal()
+                .p(px(4.))
+                .text_center()
+                .text_size(px(10.)),
             );
         }
         div()

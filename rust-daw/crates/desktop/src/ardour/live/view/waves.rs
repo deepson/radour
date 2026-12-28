@@ -175,7 +175,7 @@ struct Block {
 impl Block {
     fn new(data: Vec<f32>) -> Result<Self> {
         if data.iter().any(|v| !v.is_finite()) {
-            return Err("Некорректный PCM".into());
+            return Err(crate::tr("Некорректный PCM").into());
         }
         let summaries = data
             .as_chunks::<GROUP>()
@@ -252,7 +252,7 @@ impl Cache {
         }
         let block = &mut self.blocks.front_mut().unwrap().4;
         if j >= block.raw.data.len() {
-            return Err("Регион выходит за границы PCM".into());
+            return Err(crate::tr("Регион выходит за границы PCM").into());
         }
         // Count raw and gain-adjusted data against the same PCM budget.
         // Apply the sample gain before min/max and RMS, even for one-sample peaks.
@@ -280,7 +280,7 @@ impl Cache {
 
     fn project(&mut self, job: &Job) -> Result<Arc<[Column]>> {
         if job.guard.load(Ordering::Relaxed) {
-            return Err("Отмена".into());
+            return Err(crate::tr("Отмена").into());
         }
         if self.generation != job.generation {
             // A new work copy may reuse both region IDs and source paths.
@@ -306,9 +306,9 @@ impl Cache {
         let mut reader = None;
         while at < stop {
             if job.guard.load(Ordering::Relaxed) {
-                return Err("Отмена".into());
+                return Err(crate::tr("Отмена").into());
             }
-            let absolute = grid.offset.checked_add(at).ok_or("Позиция")?;
+            let absolute = grid.offset.checked_add(at).ok_or(crate::tr("Позиция"))?;
             let origin = absolute / BLOCK * BLOCK;
             let j = (absolute - origin) as usize;
             let (block, mut j) = self.get(job, &mut reader, at, origin, j, stop)?;
@@ -410,20 +410,27 @@ impl Probe {
         };
         let peak = db(self.low.abs().max(self.high.abs()));
         if self.end - self.start == 1 {
-            format!(
+            crate::i18n::message(
                 "Кан. {}   ·   {}   ·   {:+.7}   ·   {} dBFS",
-                self.channel, self.start, self.low, peak
+                &[
+                    format_args!("{}", self.channel),
+                    format_args!("{}", self.start),
+                    format_args!("{:+.7}", self.low),
+                    format_args!("{}", peak),
+                ],
             )
         } else {
-            format!(
+            crate::i18n::message(
                 "Кан. {}   ·   {}…{}   ·   {:+.4} / {:+.4}   ·   пик {}   RMS {} dBFS",
-                self.channel,
-                self.start,
-                self.end - 1,
-                self.low,
-                self.high,
-                peak,
-                db(self.rms)
+                &[
+                    format_args!("{}", self.channel),
+                    format_args!("{}", self.start),
+                    format_args!("{}", self.end - 1),
+                    format_args!("{:+.4}", self.low),
+                    format_args!("{:+.4}", self.high),
+                    format_args!("{}", peak),
+                    format_args!("{}", db(self.rms)),
+                ],
             )
         }
     }
@@ -852,7 +859,7 @@ impl Pool {
                         cx.notify();
                     }
                 })),
-            Some(Err(_)) => lane.child(label("Нет PCM", RED).text_size(px(10.))),
+            Some(Err(_)) => lane.child(label(crate::tr("Нет PCM"), RED).text_size(px(10.))),
             None => {
                 if let Some((old, data)) = &e.preview {
                     lane.child(plot(*old, data.clone(), style, Some(grid)))

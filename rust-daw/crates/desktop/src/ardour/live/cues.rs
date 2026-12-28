@@ -265,7 +265,11 @@ impl Sheet {
         settings: Arc<HashMap<String, Settings>>,
     ) -> DawResult<Self> {
         if rows.len() > daw_cues::MAX_CUES {
-            return Err(format!("В списке больше {} реплик", daw_cues::MAX_CUES).into());
+            return Err(crate::i18n::message(
+                "В списке больше {} реплик",
+                &[format_args!("{}", daw_cues::MAX_CUES)],
+            )
+            .into());
         }
         Ok(Self {
             actors: Arc::new(Actors::new(&rows)),
@@ -308,7 +312,7 @@ impl Sheet {
             use std::io::Read;
             let file = std::fs::File::open(path)?;
             if !file.metadata()?.is_file() {
-                return Err("Укажите файл субтитров".into());
+                return Err(crate::tr("Укажите файл субтитров").into());
             }
             file.take(daw_cues::MAX_BYTES as u64 + 1)
                 .read_to_end(&mut raw)?;
@@ -318,11 +322,11 @@ impl Sheet {
                 if child.has_tag_name("Chunk") {
                     let data = child.text().unwrap_or("").trim();
                     if data.len() > 262144 || data.is_empty() {
-                        return Err("Повреждён фрагмент субтитров".into());
+                        return Err(crate::tr("Повреждён фрагмент субтитров").into());
                     }
                     BASE64_STANDARD.decode_vec(data, &mut raw)?;
                     if raw.len() > daw_cues::MAX_BYTES {
-                        return Err("Слишком большие субтитры".into());
+                        return Err(crate::tr("Слишком большие субтитры").into());
                     }
                 } else if child.has_tag_name("Track")
                     && let Some(id) = child.attribute("id").filter(|s| !s.is_empty())
@@ -334,7 +338,7 @@ impl Sheet {
         if options.path.is_none() && raw.is_empty() {
             if options.pattern.is_some() && !doc.descendants().any(|n| n.has_tag_name("DAWLabFilm"))
             {
-                return Err("Нет субтитров для фильтра роли".into());
+                return Err(crate::tr("Нет субтитров для фильтра роли").into());
             }
             return Ok(None);
         }
@@ -362,7 +366,7 @@ impl Sheet {
         name: &str,
     ) -> DawResult<Self> {
         let mut rows = Vec::new();
-        for r in captions.as_array().ok_or("Нет дорожки реплик")? {
+        for r in captions.as_array().ok_or(crate::tr("Нет дорожки реплик"))? {
             let start_ms = r["start_ms"].as_i64().ok_or("start_ms")?;
             let end_ms = r["end_ms"].as_i64().ok_or("end_ms")?;
             if end_ms > start_ms {
@@ -466,15 +470,15 @@ impl Sheet {
     }
     pub fn span(&self, i: usize, limit: i64, tail_ms: Option<u32>) -> Result<(i64, i64), String> {
         if i >= self.ids.len() {
-            return Err("Нет такой реплики".into());
+            return Err(crate::tr("Нет такой реплики").into());
         }
         let (start, end, locate) = self.bounds(i);
         if start >= end || end > limit {
-            return Err("Реплика выходит за границы сессии".into());
+            return Err(crate::tr("Реплика выходит за границы сессии").into());
         }
         if let Some(tail) = tail_ms {
             if tail > 30000 {
-                return Err("Отступ после реплики не более 30 с".into());
+                return Err(crate::tr("Отступ после реплики не более 30 с").into());
             }
             return Ok((
                 locate,
@@ -653,7 +657,7 @@ fn filename(path: &std::path::Path) -> DawResult<&str> {
     path.file_name()
         .and_then(|s| s.to_str())
         .filter(|s| allowed(s))
-        .ok_or_else(|| "Выберите файл ASS, SSA или SRT".into())
+        .ok_or_else(|| crate::tr("Выберите файл ASS, SSA или SRT").into())
 }
 impl Change {
     pub fn read(file: &std::path::Path, id: &str, a: &Value) -> DawResult<Self> {
@@ -672,7 +676,7 @@ impl Change {
             let path = inbox(file)?
                 .into_iter()
                 .find(|p| filename(p).ok() == Some(name))
-                .ok_or("Нет субтитров с этим именем в Import")?;
+                .ok_or(crate::tr("Нет субтитров с этим именем в Import"))?;
             return Ok(Self::Import(path));
         }
         let track = a["track"].as_str().ok_or("track")?;
@@ -689,10 +693,10 @@ impl Change {
 impl Settings {
     pub fn check(&self) -> Result<(), String> {
         if self.lead > 30_000 || !(-86_400_000..=86_400_000).contains(&self.offset) {
-            return Err("Проверьте смещение и отступ".into());
+            return Err(crate::tr("Проверьте смещение и отступ").into());
         }
         if self.pattern.chars().any(char::is_control) {
-            return Err("Шаблон роли должен быть однострочным".into());
+            return Err(crate::tr("Шаблон роли должен быть однострочным").into());
         }
         daw_cues::filter(&self.pattern, &[]).map(|_| ())
     }
@@ -708,7 +712,7 @@ fn stage(
         let data = BASE64_STANDARD.encode(chunk);
         let size = data.len();
         if engine.cue_push(version, at, data)? != at + size {
-            return Err("Неполная передача субтитров".into());
+            return Err(crate::tr("Неполная передача субтитров").into());
         }
         at += size;
     }
@@ -721,10 +725,13 @@ impl super::Desk {
         let s = &self.state;
         let snap = &s.snap;
         if s.film.is_some() {
-            return Err("Реплики связаны с видеомонтажом".into());
+            return Err(crate::tr("Реплики связаны с видеомонтажом").into());
         }
         if !snap.session.transport.stopped || s.punch.is_some() || s.pending_fader.is_some() {
-            return Err("Для правки реплик остановите транспорт и завершите проход фейдера".into());
+            return Err(crate::tr(
+                "Для правки реплик остановите транспорт и завершите проход фейдера",
+            )
+            .into());
         }
         let before = snap.session.cue_version;
         let (next, params, warning) = match change {
@@ -732,7 +739,7 @@ impl super::Desk {
                 let source = filename(&path)?;
                 let meta = path.symlink_metadata()?;
                 if !meta.is_file() || meta.len() > daw_cues::MAX_BYTES as u64 {
-                    return Err("Нужен обычный файл до 32 МиБ".into());
+                    return Err(crate::tr("Нужен обычный файл до 32 МиБ").into());
                 }
                 let mut raw = Vec::new();
                 fs::File::open(&path)?
@@ -745,7 +752,7 @@ impl super::Desk {
                     String::new()
                 };
                 if report.cues.is_empty() {
-                    return Err("Не найдено ни одной реплики".into());
+                    return Err(crate::tr("Не найдено ни одной реплики").into());
                 }
                 let policy = Settings::default();
                 let mut params = serde_json::to_value(&policy)?;
@@ -765,17 +772,19 @@ impl super::Desk {
                 (sheet, params, warning)
             }
             Change::Replace { index, token, text } => {
-                let mut sheet = s.cues.clone().ok_or("Нет субтитров")?;
+                let mut sheet = s.cues.clone().ok_or(crate::tr("Нет субтитров"))?;
                 let data = sheet
                     .embedded
                     .as_ref()
-                    .ok_or("Сначала импортируйте субтитры в сессию")?;
+                    .ok_or(crate::tr("Сначала импортируйте субтитры в сессию"))?;
                 if sheet
                     .token(index, &snap.version.instance, before)
                     .as_deref()
                     != Some(token.as_str())
                 {
-                    return Err("Реплика или выборка изменилась. Откройте её заново".into());
+                    return Err(
+                        crate::tr("Реплика или выборка изменилась. Откройте её заново").into(),
+                    );
                 }
                 let row = sheet.ids[index];
                 let (raw, report) =
@@ -791,9 +800,10 @@ impl super::Desk {
             Change::Configure(track, policy) => {
                 policy.check()?;
                 if self.options.path.is_some() && before == 0 {
-                    return Err(
-                        "Сначала импортируйте внешний файл субтитров в рабочую сессию".into(),
-                    );
+                    return Err(crate::tr(
+                        "Сначала импортируйте внешний файл субтитров в рабочую сессию",
+                    )
+                    .into());
                 }
                 let name = if track.is_empty() {
                     ""
@@ -803,10 +813,10 @@ impl super::Desk {
                         .tracks
                         .iter()
                         .find(|t| t.audio && t.id == track)
-                        .ok_or("Нет такой аудиодорожки")?
+                        .ok_or(crate::tr("Нет такой аудиодорожки"))?
                         .name
                 };
-                let mut sheet = s.cues.clone().ok_or("Нет субтитров")?;
+                let mut sheet = s.cues.clone().ok_or(crate::tr("Нет субтитров"))?;
                 let mut params = serde_json::to_value(&policy)?;
                 Arc::make_mut(&mut sheet.settings).insert(track.clone(), policy);
                 sheet.scope(&track, name)?;
@@ -826,7 +836,10 @@ impl super::Desk {
         let count = next.ids.len();
         self.state.snap = saved;
         self.state.cues = Some(next);
-        Ok(format!("Реплик в выборке   ·   {count}{warning}"))
+        Ok(crate::i18n::message(
+            "Реплик в выборке   ·   {count}{warning}",
+            &[format_args!("{count}"), format_args!("{warning}")],
+        ))
     }
 }
 

@@ -34,13 +34,13 @@ pub(super) fn run(
     let t = Arc::new(Transport::default());
     let capture_backend = backend.clone();
     let (device, backend) = if backend == "silent" {
-        (None, "Без звука".to_string())
+        (None, crate::tr("Без звука").to_string())
     } else {
         match Device::open(&backend, session.rate, Arc::from([]), t.clone()) {
             Ok(d) => (Some(d), backend),
             Err(e) => {
                 eprintln!("Нет аудиовыхода · {e}");
-                (None, "Нет аудиовыхода".into())
+                (None, crate::tr("Нет аудиовыхода").into())
             }
         }
     };
@@ -61,16 +61,16 @@ pub(super) fn run(
         .unwrap_or(0);
     t.seek(session.start(&session.regions[selected]));
     let status = if session.recovery {
-        "Есть файл восстановления. Открыта сохранённая версия .ardour".to_owned()
+        crate::tr("Есть файл восстановления. Открыта сохранённая версия .ardour").to_owned()
     } else if let Some(ref action) = input {
         match action {
-            Input::File(file)=>format!("Дубль из {}   ·   Выберите позицию и нажмите «+ Дубль из WAV». Откроется новая копия",file.display()),
-            Input::Mic{bwf:true,..}=>"Отдельный WAV с позицией курсора   ·   Используйте наушники   ·   Стоп пробелом".into(),
-            Input::Mic{guide:Some(correction),..}=>format!("Запись под фонограмму   ·   Используйте наушники   ·   Поправка {correction:+} отсч.   ·   Стоп пробелом"),
-            Input::Mic{..}=>"Вход включится по кнопке записи. Остановка пробелом. Дубль и проект сохраняются отдельно".into()
+            Input::File(file)=>crate::i18n::message("Дубль из {}   ·   Выберите позицию и нажмите «+ Дубль из WAV». Откроется новая копия", &[format_args!("{}",file.display())]),
+            Input::Mic{bwf:true,..}=>crate::tr("Отдельный WAV с позицией курсора   ·   Используйте наушники   ·   Стоп пробелом").into(),
+            Input::Mic{guide:Some(correction),..}=>crate::i18n::message("Запись под фонограмму   ·   Используйте наушники   ·   Поправка {correction:+} отсч.   ·   Стоп пробелом", &[format_args!("{correction:+}")]),
+            Input::Mic{..}=>crate::tr("Вход включится по кнопке записи. Остановка пробелом. Дубль и проект сохраняются отдельно").into()
         }
     } else {
-        "Исходный проект открыт только для чтения".into()
+        crate::tr("Исходный проект открыт только для чтения").into()
     };
     let name = session.name.clone();
     gpui_platform::application().run(move |cx: &mut App| {
@@ -90,7 +90,10 @@ pub(super) fn run(
                 ..Default::default()
             },
             move |w, cx| {
-                w.set_window_title(&format!("{name} · Radour · Монтаж"));
+                w.set_window_title(&crate::i18n::message(
+                    "{name} · Radour · Монтаж",
+                    &[format_args!("{name}")],
+                ));
                 cx.new(|cx: &mut Context<Editor>| {
                     let focus = cx.focus_handle();
                     focus.focus(w, cx);
@@ -175,7 +178,7 @@ fn job<T: Send + 'static>(
 fn finished<T>(job: &mut Option<Receiver<DawResult<T>>>) -> Option<DawResult<T>> {
     let value = match job.as_ref()?.try_recv() {
         Ok(value) => value,
-        Err(TryRecvError::Disconnected) => Err("Фоновая операция прервана".into()),
+        Err(TryRecvError::Disconnected) => Err(crate::tr("Фоновая операция прервана").into()),
         Err(TryRecvError::Empty) => return None,
     };
     *job = None;
@@ -303,49 +306,52 @@ impl Editor {
             return;
         }
         self.confirm = false;
-        self.status = "Копирую медиа и проверяю новый снимок…".into();
+        self.status = crate::tr("Копирую медиа и проверяю новый снимок…").into();
         let (snapshot, output) = (self.session.clone(), self.output.clone());
         self.saving = Some(job(move || snapshot.save_copy(&output)));
     }
     fn change(&mut self, change: Change) -> DawResult<()> {
         if self.saving.is_some() {
-            return Err("Дождитесь сохранения".into());
+            return Err(crate::tr("Дождитесь сохранения").into());
         }
         self.stop();
         self.session.edit(self.selected, change)?;
         if matches!(change, Change::Nudge(_)) {
             self.select(self.selected)
         }
-        self.status = "Правка в памяти   ·   Ctrl+S создаст отдельный проект".into();
+        self.status = crate::tr("Правка в памяти   ·   Ctrl+S создаст отдельный проект").into();
         Ok(())
     }
     fn history(&mut self, redo: bool) -> DawResult<()> {
         if self.saving.is_some() {
-            return Err("Дождитесь сохранения".into());
+            return Err(crate::tr("Дождитесь сохранения").into());
         }
         self.stop();
-        let i = self.session.history(redo).ok_or("История пуста")?;
+        let i = self
+            .session
+            .history(redo)
+            .ok_or(crate::tr("История пуста"))?;
         self.select(i);
         self.status = if redo {
-            "Правка повторена"
+            crate::tr("Правка повторена")
         } else {
-            "Правка отменена"
+            crate::tr("Правка отменена")
         }
         .into();
         Ok(())
     }
     fn command(&mut self, id: &str, args: Value) -> DawResult<Value> {
         if (self.recording.is_some() || self.importing.is_some()) && id != "session.status" {
-            return Err("Выполняется запись или импорт".into());
+            return Err(crate::tr("Выполняется запись или импорт").into());
         }
         if self.confirm {
-            return Err("Завершите диалог закрытия".into());
+            return Err(crate::tr("Завершите диалог закрытия").into());
         }
         let signed = |key: &str| {
             args[key]
                 .as_i64()
                 .and_then(|v| i32::try_from(v).ok())
-                .ok_or("Нужно целое число")
+                .ok_or(crate::tr("Нужно целое число"))
         };
         match id {
             "session.status" => (),
@@ -369,14 +375,14 @@ impl Editor {
                     .as_u64()
                     .and_then(|x| usize::try_from(x).ok())
                     .filter(|&i| i < self.session.regions.len())
-                    .ok_or("Нет региона")?;
+                    .ok_or(crate::tr("Нет региона"))?;
                 self.select(i)
             }
             "transport.seek" => {
                 let frame = args["frame"]
                     .as_u64()
                     .filter(|&i| i <= self.end(true))
-                    .ok_or("За пределами сессии")?;
+                    .ok_or(crate::tr("За пределами сессии"))?;
                 self.seek(frame)
             }
             "transport.play" => self.play(args["playing"].as_bool().ok_or("playing")?),
@@ -384,7 +390,7 @@ impl Editor {
             "region.nudge" => self.change(Change::Nudge(signed("ms")?))?,
             "region.gain" => self.change(Change::Gain(signed("delta_db")?))?,
             "edit.redo" | "edit.undo" => self.history(id == "edit.redo")?,
-            _ => return Err("Нет такой команды".into()),
+            _ => return Err(crate::tr("Нет такой команды").into()),
         }
         let r = &self.session.regions[self.selected];
         let preparing = matches!(self.recording, Some(Recording::Preparing { .. }));
@@ -414,11 +420,17 @@ impl Editor {
             match result {
                 Ok(path) => {
                     self.session.mark_saved();
-                    self.status = format!("Создана копия   ·   {}", path.display());
+                    self.status = crate::i18n::message(
+                        "Создана копия   ·   {}",
+                        &[format_args!("{}", path.display())],
+                    );
                     eprintln!("{}", self.status);
                     self.last_copy = Some(path);
                 }
-                Err(e) => self.status = format!("Копия не создана   ·   {e}"),
+                Err(e) => {
+                    self.status =
+                        crate::i18n::message("Копия не создана   ·   {e}", &[format_args!("{e}")])
+                }
             }
         }
         if let Some(d) = &mut self.device {
@@ -452,7 +464,7 @@ impl Editor {
         }
         if self.t.errors.swap(0, Release) > 0 {
             self.stop();
-            self.status = "Сбой аудиовыхода".into()
+            self.status = crate::tr("Сбой аудиовыхода").into()
         }
         if self.playing() {
             self.center()

@@ -155,12 +155,16 @@ pub(super) fn load(engine: &mut Engine, v: &engine::Version) -> DawResult<Arc<Ma
     loop {
         let page: Page = engine.clip_shape_page(v, first)?;
         if page.more && page.rows.is_empty() {
-            return Err("Пустая страница регионов".into());
+            return Err(crate::tr("Пустая страница регионов").into());
         }
         first += page.rows.len();
         map.rendered.extend(page.rendered);
         let data: Vec<_> = page.curves.into_iter().map(Arc::new).collect();
-        let get = |i: usize| data.get(i).cloned().ok_or("Отсутствует кривая региона");
+        let get = |i: usize| {
+            data.get(i)
+                .cloned()
+                .ok_or(crate::tr("Отсутствует кривая региона"))
+        };
         for lane in page.lanes {
             map.lanes.insert(
                 lane.track,
@@ -219,7 +223,7 @@ pub(super) fn load(engine: &mut Engine, v: &engine::Version) -> DawResult<Arc<Ma
     loop {
         let page: Sources = serde_json::from_value(engine.source_page(v, map.parents.len())?)?;
         if page.more && page.rows.is_empty() {
-            return Err("Пустая страница источников".into());
+            return Err(crate::tr("Пустая страница источников").into());
         }
         map.parents.extend(page.rows);
         if !page.more {
@@ -235,28 +239,36 @@ impl Map {
                 .get(id)
                 .is_some_and(|b| a.enabled == b.enabled && a.curve.same(&b.curve, false))
             {
-                return Err(format!("Не совпадает автоматизация фейдера {id}").into());
+                return Err(crate::i18n::message(
+                    "Не совпадает автоматизация фейдера {id}",
+                    &[format_args!("{id}")],
+                )
+                .into());
             }
         }
         for (id, a) in &self.regions {
-            let b = other.get(id).ok_or("Нет региона после открытия")?;
+            let b = other
+                .get(id)
+                .ok_or(crate::tr("Нет региона после открытия"))?;
             if a.in_on != b.in_on
                 || a.out_on != b.out_on
                 || a.enabled != b.enabled
                 || a.fades != b.fades
                 || a.show_fades != b.show_fades
             {
-                return Err(
-                    format!("Не совпадает включение фейдов или огибающей региона {id}").into(),
-                );
+                return Err(crate::i18n::message(
+                    "Не совпадает включение фейдов или огибающей региона {id}",
+                    &[format_args!("{id}")],
+                )
+                .into());
             }
             for (field, left, right, env) in [
-                ("начальный фейд", &a.fade_in, &b.fade_in, false),
-                ("конечный фейд", &a.fade_out, &b.fade_out, false),
-                ("огибающая", &a.env, &b.env, true),
+                (crate::tr("начальный фейд"), &a.fade_in, &b.fade_in, false),
+                (crate::tr("конечный фейд"), &a.fade_out, &b.fade_out, false),
+                (crate::tr("огибающая"), &a.env, &b.env, true),
             ] {
                 if !left.same(right, env) {
-                    return Err(format!("Не совпадает {field} региона {id}. Точек до сохранения {}, после открытия {}",left.points.len(),right.points.len()).into());
+                    return Err(crate::i18n::message("Не совпадает {field} региона {id}. Точек до сохранения {}, после открытия {}", &[format_args!("{field}"),format_args!("{id}"),format_args!("{}",left.points.len()),format_args!("{}",right.points.len())]).into());
                 }
             }
         }

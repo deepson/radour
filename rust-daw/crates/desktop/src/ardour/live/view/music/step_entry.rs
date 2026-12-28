@@ -64,7 +64,7 @@ impl Input {
             "filter" if filter.mask & (1 << channel) == 0 => return Ok(()),
             "filter" => channel,
             "force" if filter.mask.count_ones() == 1 => filter.mask.trailing_zeros() as u8,
-            _ => return Err("Проверьте фильтр MIDI-входа"),
+            _ => return Err(crate::tr("Проверьте фильтр MIDI-входа")),
         };
         let tone = (channel, key);
         let attack = status & 240 == 0x90 && velocity != 0;
@@ -78,7 +78,7 @@ impl Input {
             return Ok(());
         }
         if self.steps.len() >= 128 || self.chord.len() > 1024 {
-            return Err("Слишком много нот на входе");
+            return Err(crate::tr("Слишком много нот на входе"));
         }
         self.steps.push_back(
             std::mem::take(&mut self.chord)
@@ -117,7 +117,7 @@ impl Entry {
     }
     fn advance(&mut self, next: i64, end: i64) -> Result<(), &'static str> {
         if !(0..=end).contains(&next) {
-            return Err("За границей MIDI-региона");
+            return Err(crate::tr("За границей MIDI-региона"));
         }
         if next != self.cursor {
             self.last.clear();
@@ -128,7 +128,7 @@ impl Entry {
     fn edit(&mut self, c: &Clip, tie: bool) -> Result<Value, &'static str> {
         let length = self.settings.ticks();
         if self.cursor + length > c.length {
-            return Err("Шаг выходит за границу региона");
+            return Err(crate::tr("Шаг выходит за границу региона"));
         }
         let mut after;
         let mut before = vec![];
@@ -139,7 +139,7 @@ impl Entry {
                     .iter()
                     .any(|n| n[0] + n[2] != self.cursor || !c.notes.contains(n))
             {
-                return Err("Сначала введите ноту или аккорд");
+                return Err(crate::tr("Сначала введите ноту или аккорд"));
             }
             before = self.last.clone();
             after = before.clone();
@@ -147,7 +147,7 @@ impl Entry {
                 n[2] += length;
             }
         } else {
-            after = self.input.steps.pop_front().ok_or("Нет нот")?;
+            after = self.input.steps.pop_front().ok_or(crate::tr("Нет нот"))?;
             for n in &mut after {
                 n[0] = self.cursor;
                 n[2] = length;
@@ -174,19 +174,22 @@ impl Roll {
 
 impl Live {
     pub(crate) fn step_command(&mut self, a: &Value) -> Result<(), String> {
-        let s = self.state.as_deref().ok_or("Нет сессии")?;
+        let s = self.state.as_deref().ok_or(crate::tr("Нет сессии"))?;
         let c = self
             .roll
             .clip(s)
             .filter(|c| a["clip"] == c.id)
-            .ok_or("Выберите регион в F8")?;
-        let tick = a["tick"].as_i64().ok_or("Укажите позицию шага")?;
-        let settings: Settings = serde_json::from_value(a.clone()).map_err(|_| "Параметры шага")?;
-        let action = a["action"].as_str().ok_or("Укажите действие")?;
+            .ok_or(crate::tr("Выберите регион в F8"))?;
+        let tick = a["tick"]
+            .as_i64()
+            .ok_or(crate::tr("Укажите позицию шага"))?;
+        let settings: Settings =
+            serde_json::from_value(a.clone()).map_err(|_| crate::tr("Параметры шага"))?;
+        let action = a["action"].as_str().ok_or(crate::tr("Укажите действие"))?;
         if !(0..=c.length).contains(&tick)
             || !matches!(settings.denominator, 1 | 2 | 4 | 8 | 16 | 32 | 64)
         {
-            return Err("Проверьте позицию и длительность шага".into());
+            return Err(crate::tr("Проверьте позицию и длительность шага").into());
         }
         if action != "configure"
             && self
@@ -195,7 +198,7 @@ impl Live {
                 .as_ref()
                 .is_none_or(|e| e.clip != c.id || tick != e.cursor || e.settings != settings)
         {
-            return Err("Позиция шага изменилась".into());
+            return Err(crate::tr("Позиция шага изменилась").into());
         }
         if action == "stop" {
             self.roll.entry = None;
@@ -213,25 +216,27 @@ impl Live {
             || transport.exporting()
             || s.punch.is_some()
         {
-            return Err("Для пошагового ввода откройте F8 и остановите транспорт".into());
+            return Err(
+                crate::tr("Для пошагового ввода откройте F8 и остановите транспорт").into(),
+            );
         }
         if self.roll.source.is_some() {
-            return Err("Закройте просмотр источника для пошагового ввода".into());
+            return Err(crate::tr("Закройте просмотр источника для пошагового ввода").into());
         }
         if self.roll.tuning.is_some() {
-            return Err("Закройте таблицу строя для пошагового ввода".into());
+            return Err(crate::tr("Закройте таблицу строя для пошагового ввода").into());
         }
         if self.roll.seq.open {
-            return Err("Закройте паттерны для пошагового ввода".into());
+            return Err(crate::tr("Закройте паттерны для пошагового ввода").into());
         }
         if self.midi_log.panel.visible {
-            return Err("Закройте журнал MIDI для пошагового ввода".into());
+            return Err(crate::tr("Закройте журнал MIDI для пошагового ввода").into());
         }
         if self.roll.channels.zone.is_some() {
-            return Err("Отключите MPE перед вводом обычных нот".into());
+            return Err(crate::tr("Отключите MPE перед вводом обычных нот").into());
         }
         if c.locked || s.music.ppqn != 1920 {
-            return Err("Этот регион недоступен для ввода нот".into());
+            return Err(crate::tr("Этот регион недоступен для ввода нот").into());
         }
         if self.roll.entry.is_none() {
             let input = s
@@ -240,7 +245,7 @@ impl Live {
                 .iter()
                 .find(|r| r.id == c.track && r.active && r.midi_inputs == 1 && !r.frozen)
                 .and_then(|r| r.midi_filter.as_ref())
-                .ok_or("Нужна дорожка с одним MIDI-входом")?;
+                .ok_or(crate::tr("Нужна дорожка с одним MIDI-входом"))?;
             self.roll.entry = Some(Entry {
                 clip: c.id.clone(),
                 route: c.track.clone(),
@@ -261,7 +266,7 @@ impl Live {
             || !e.input.held.is_empty()
             || !e.input.steps.is_empty()
         {
-            return Err("Отпустите клавиши и дождитесь завершения шага".into());
+            return Err(crate::tr("Отпустите клавиши и дождитесь завершения шага").into());
         }
         match action {
             "configure" => {
@@ -272,7 +277,7 @@ impl Live {
             "bar" => {
                 let at = next_bar(c.start, tick, s.music.meter)
                     .filter(|_| s.music.simple)
-                    .ok_or("Для перехода нужен постоянный размер и темп")?;
+                    .ok_or(crate::tr("Для перехода нужен постоянный размер и темп"))?;
                 e.advance(at, c.length)?;
             }
             "tie" => {
@@ -280,7 +285,7 @@ impl Live {
                 self.send(Action::Music(cmd));
                 return Ok(());
             }
-            _ => return Err("Неизвестный шаг".into()),
+            _ => return Err(crate::tr("Неизвестный шаг").into()),
         }
         self.roll.follow_step(c.length);
         Ok(())
@@ -291,12 +296,12 @@ impl Live {
             self.midi_log.steps(None)?;
             return Ok(false);
         };
-        let s = self.state.as_deref().ok_or("Нет сессии")?;
+        let s = self.state.as_deref().ok_or(crate::tr("Нет сессии"))?;
         let c = self
             .roll
             .clip(s)
             .filter(|c| c.id == e.clip && c.track == e.route && !c.locked)
-            .ok_or("Регион изменился")?;
+            .ok_or(crate::tr("Регион изменился"))?;
         let t = &s.snap.session.transport;
         if !self.roll.enabled
             || self.roll.channels.zone.is_some()
@@ -308,7 +313,7 @@ impl Live {
             || self.closing
             || self.offline
         {
-            return Err("Пошаговый ввод завершён");
+            return Err(crate::tr("Пошаговый ввод завершён"));
         }
         let e = self.roll.entry.as_mut().unwrap();
         let was = e.ready;
@@ -331,7 +336,7 @@ impl Live {
                 return Ok(true);
             }
             if s.snap.version.revision != e.rev + 1 || !notes.iter().all(|n| c.notes.contains(n)) {
-                return Err("Не удалось подтвердить шаг. Ввод завершён");
+                return Err(crate::tr("Не удалось подтвердить шаг. Ввод завершён"));
             }
             e.rev += 1;
             e.cursor += e.settings.ticks();
@@ -341,7 +346,7 @@ impl Live {
             return Ok(true);
         }
         if e.rev != s.snap.version.revision {
-            return Err("Сессия изменена. Ввод завершён");
+            return Err(crate::tr("Сессия изменена. Ввод завершён"));
         }
         if !e.input.steps.is_empty() {
             match e.edit(c, false) {
@@ -395,7 +400,7 @@ impl Live {
         btn(
             cx,
             "step-entry",
-            "По шагам",
+            crate::tr("По шагам"),
             active,
             move |v, _, _| v.step_action(&cmd),
         )
@@ -415,9 +420,12 @@ impl Live {
                 move |v, _, _| v.step_action(&cmd),
             ));
         }
-        for (i, (caption, shape)) in [("С точкой", Shape::Dotted), ("Триоль", Shape::Triplet)]
-            .into_iter()
-            .enumerate()
+        for (i, (caption, shape)) in [
+            (crate::tr("С точкой"), Shape::Dotted),
+            (crate::tr("Триоль"), Shape::Triplet),
+        ]
+        .into_iter()
+        .enumerate()
         {
             let active = e.settings.shape == shape;
             let mut cmd = e.status();
@@ -432,10 +440,10 @@ impl Live {
             ));
         }
         for (action, caption) in [
-            ("configure", "Аккорд"),
-            ("rest", "Пауза"),
-            ("tie", "Продлить"),
-            ("bar", "К такту"),
+            ("configure", crate::tr("Аккорд")),
+            ("rest", crate::tr("Пауза")),
+            ("tie", crate::tr("Продлить")),
+            ("bar", crate::tr("К такту")),
         ] {
             let mut cmd = e.status();
             cmd["action"] = json!(action);
@@ -452,9 +460,9 @@ impl Live {
         }
         Some(row.child(label(
             if !e.ready {
-                "Вход…".to_owned()
+                crate::tr("Вход…").to_owned()
             } else if !e.input.held.is_empty() {
-                format!("Зажато {}", e.input.held.len())
+                crate::i18n::message("Зажато {}", &[format_args!("{}", e.input.held.len())])
             } else {
                 format!("{}  +{}", e.cursor, e.settings.ticks())
             },

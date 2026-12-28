@@ -57,10 +57,10 @@ impl ExternalRuntime {
         let proton = match entry.file_name().and_then(|n| n.to_str()) {
             Some("wine" | "wine64") => false,
             Some("proton") => true,
-            _ => return Err("Выберите bin/wine, bin/wine64 или файл proton.".into()),
+            _ => return Err(crate::tr("Выберите bin/wine, bin/wine64 или файл proton.").into()),
         };
         if !entry.is_absolute() || !entry.is_file() || entry.to_str().is_none() {
-            return Err("Проверьте путь к загрузчику.".into());
+            return Err(crate::tr("Проверьте путь к загрузчику.").into());
         }
         Ok(Self {
             entry: entry.to_owned(),
@@ -70,7 +70,10 @@ impl ExternalRuntime {
 
     fn apply(&self, command: &mut Command, job: &Job, managed: bool) -> Result<(), String> {
         if managed || matches!(job, Job::Install(_)) {
-            return Err("Для своего Wine выберите отдельный готовый префикс и поиск VST.".into());
+            return Err(crate::tr(
+                "Для своего Wine выберите отдельный готовый префикс и поиск VST.",
+            )
+            .into());
         }
         command
             .arg(if self.proton { "--proton" } else { "--wine" })
@@ -94,9 +97,12 @@ fn home_prefix() -> Option<PathBuf> {
 }
 
 fn existing_prefix(path: &Path) -> Result<PathBuf, String> {
-    let path = path
-        .canonicalize()
-        .map_err(|_| format!("Не удалось открыть папку {}", path.display()))?;
+    let path = path.canonicalize().map_err(|_| {
+        crate::i18n::message(
+            "Не удалось открыть папку {}",
+            &[format_args!("{}", path.display())],
+        )
+    })?;
     if !path
         .to_str()
         .is_some_and(|s| !s.contains([':', ';']) && !s.chars().any(char::is_control))
@@ -105,9 +111,10 @@ fn existing_prefix(path: &Path) -> Result<PathBuf, String> {
         || path.join("drive_c").is_symlink()
         || !path.join("dosdevices").is_dir()
     {
-        return Err(
-            "Выберите корневую папку префикса Wine с system.reg, drive_c и dosdevices.".into(),
-        );
+        return Err(crate::tr(
+            "Выберите корневую папку префикса Wine с system.reg, drive_c и dosdevices.",
+        )
+        .into());
     }
     Ok(path)
 }
@@ -129,7 +136,9 @@ impl Installer {
         self.clear_choice();
         self.runtime = None;
         let path = match choice {
-            None => managed_prefix().ok_or_else(|| "Нет папки данных для Radour".to_string()),
+            None => {
+                managed_prefix().ok_or_else(|| crate::tr("Нет папки данных для Radour").to_string())
+            }
             Some(path) => existing_prefix(path),
         };
         match path {
@@ -138,7 +147,8 @@ impl Installer {
                 self.note = if self.pending == self.prefix {
                     PENDING_NOTE.into()
                 } else {
-                    "Нажмите «Найти всё». Выбор сохранится после успешной активации.".into()
+                    crate::tr("Нажмите «Найти всё». Выбор сохранится после успешной активации.")
+                        .into()
                 };
             }
             Err(e) => {
@@ -193,7 +203,7 @@ fn native_output(
         .spawn()
         .map_err(|e| e.to_string())?;
     let result = (|| {
-        let mut pipe = child.stdout.take().ok_or("Нет канала сканера")?;
+        let mut pipe = child.stdout.take().ok_or(crate::tr("Нет канала сканера"))?;
         fcntl_getfl(&pipe)
             .and_then(|flags| fcntl_setfl(&pipe, flags | OFlags::NONBLOCK))
             .map_err(|e| e.to_string())?;
@@ -207,12 +217,15 @@ fn native_output(
                         if status.success() {
                             return Ok(bytes);
                         }
-                        return Err(format!("Сбой сканера LV2 и VST3 ({status})"));
+                        return Err(crate::i18n::message(
+                            "Сбой сканера LV2 и VST3 ({status})",
+                            &[format_args!("{status}")],
+                        ));
                     }
                 }
                 Ok(n) => {
                     if bytes.len() + n > limit {
-                        return Err("Слишком большой ответ сканера LV2 и VST3".into());
+                        return Err(crate::tr("Слишком большой ответ сканера LV2 и VST3").into());
                     }
                     bytes.extend_from_slice(&buf[..n]);
                     continue;
@@ -223,7 +236,7 @@ fn native_output(
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        Err("Сканер LV2 и VST3 не ответил вовремя".into())
+        Err(crate::tr("Сканер LV2 и VST3 не ответил вовремя").into())
     })();
     if result.is_err() {
         let _ = child.kill();
@@ -234,14 +247,14 @@ fn native_output(
 
 fn scan_native() -> Result<Vec<daw_control::engine::Effect>, String> {
     let program = host::host_dir()
-        .ok_or("Не найден хост")?
+        .ok_or(crate::tr("Не найден хост"))?
         .join("dawlab-engine");
     let out = native_output(
         Command::new(program).arg("--scan-native"),
         std::time::Duration::from_secs(90),
         8 * 1024 * 1024,
     )?;
-    serde_json::from_slice(&out).map_err(|_| "Нет ответа от нативного сканера".into())
+    serde_json::from_slice(&out).map_err(|_| crate::tr("Нет ответа от нативного сканера").into())
 }
 fn run(
     job: Job,
@@ -252,10 +265,10 @@ fn run(
     let folder = std::env::current_exe()
         .ok()
         .and_then(|path| kit(&path))
-        .ok_or("Откройте Radour из полного комплекта с Wine")?;
+        .ok_or(crate::tr("Откройте Radour из полного комплекта с Wine"))?;
     let managed = managed_prefix().as_deref() == Some(prefix);
     if !managed && existing_prefix(prefix)? != prefix {
-        return Err("Папка префикса изменилась. Выберите её заново.".into());
+        return Err(crate::tr("Папка префикса изменилась. Выберите её заново.").into());
     }
     let mut command = helper(&folder, &job, prefix, managed);
     if let Some(loader) = &runtime {
@@ -263,18 +276,24 @@ fn run(
     }
     if matches!(job, Job::Install(_)) {
         // Keep a potentially long running installer's output out of the DAW's memory.
-        let status = command
-            .stdout(Stdio::null())
-            .status()
-            .map_err(|e| format!("Не удалось запустить комплектный Wine · {e}"))?;
+        let status = command.stdout(Stdio::null()).status().map_err(|e| {
+            crate::i18n::message(
+                "Не удалось запустить комплектный Wine · {e}",
+                &[format_args!("{e}")],
+            )
+        })?;
         return if status.success() {
             Ok(ScanResult {
-                note: "Установщик завершён. Проверьте найденные VST перед включением моста.".into(),
+                note: crate::tr(
+                    "Установщик завершён. Проверьте найденные VST перед включением моста.",
+                )
+                .into(),
                 ..Default::default()
             })
         } else {
-            Err(format!(
-                "Установщик завершился с ошибкой ({status}). Проверьте префикс Wine и журнал терминала."
+            Err(crate::i18n::message(
+                "Установщик завершился с ошибкой ({status}). Проверьте префикс Wine и журнал терминала.",
+                &[format_args!("{status}")],
             ))
         };
     }
@@ -282,7 +301,7 @@ fn run(
     if sync {
         command
             .arg("--review")
-            .arg(review.ok_or("Повторите поиск перед активацией")?);
+            .arg(review.ok_or(crate::tr("Повторите поиск перед активацией"))?);
     }
 
     let isolated = if sync && std::env::var_os("DISPLAY").is_none() {
@@ -296,52 +315,62 @@ fn run(
     let out = command
         .arg("--details")
         .output()
-        .map_err(|e| format!("Поиск недоступен · {e}"))?;
-    let mut report: serde_json::Value =
-        serde_json::from_slice(&out.stdout).map_err(|_| "Не удалось прочитать отчёт сканера")?;
+        .map_err(|e| crate::i18n::message("Поиск недоступен · {e}", &[format_args!("{e}")]))?;
+    let mut report: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .map_err(|_| crate::tr("Не удалось прочитать отчёт сканера"))?;
     if !out.status.success() || report["ok"] != true {
         return Err(report["error"]
             .as_str()
-            .unwrap_or("Проверьте установку Wine и префикс")
+            .unwrap_or(crate::tr("Проверьте установку Wine и префикс"))
             .to_owned());
     }
     if report["prefix"].as_str() != prefix.to_str() {
-        return Err("Префикс сканера изменился. Повторите поиск.".into());
+        return Err(crate::tr("Префикс сканера изменился. Повторите поиск.").into());
     }
     let count = report["candidates"].as_u64().unwrap_or(0);
     let quarantined = report["quarantined"].as_u64().unwrap_or(0);
     let files = serde_json::from_value(report["files"].take())
-        .map_err(|_| "Не удалось прочитать список VST")?;
+        .map_err(|_| crate::tr("Не удалось прочитать список VST"))?;
     if sync {
         if report["activated"] != true {
-            return Err("Профиль не активирован. Повторите поиск.".into());
+            return Err(crate::tr("Профиль не активирован. Повторите поиск.").into());
         }
         let problem = report["errors"][0].as_str().unwrap_or("");
         Ok(ScanResult {
-            note: format!(
+            note: crate::i18n::message(
                 "В каталоге Windows VST · {}. Пропущено · {}. В карантине · {quarantined}. {problem}",
-                report["count"], report["skipped"]
+                &[
+                    format_args!("{}", report["count"]),
+                    format_args!("{}", report["skipped"]),
+                    format_args!("{quarantined}"),
+                    format_args!("{problem}"),
+                ],
             ),
             files,
             ..Default::default()
         })
     } else if report["needs_runtime"] == true {
         Ok(ScanResult {
-            note: "Для этого префикса уже выбран свой Wine или Proton. Укажите его перед поиском."
-                .into(),
+            note: crate::tr(
+                "Для этого префикса уже выбран свой Wine или Proton. Укажите его перед поиском.",
+            )
+            .into(),
             files,
             ..Default::default()
         })
     } else if count == 0 {
         Ok(ScanResult {
-            note: "В этом префиксе плагины не найдены. Проверьте путь или выберите установщик."
-                .into(),
+            note: crate::tr(
+                "В этом префиксе плагины не найдены. Проверьте путь или выберите установщик.",
+            )
+            .into(),
             ..Default::default()
         })
     } else {
         Ok(ScanResult {
-            note: format!(
-                "Файлов VST · {count}. В прошлом сканировании в карантине · {quarantined}. Активируйте только доверенные плагины."
+            note: crate::i18n::message(
+                "Файлов VST · {count}. В прошлом сканировании в карантине · {quarantined}. Активируйте только доверенные плагины.",
+                &[format_args!("{count}"), format_args!("{quarantined}")],
             ),
             can_sync: true,
             quarantined,
@@ -349,7 +378,7 @@ fn run(
             review: Some(
                 report["review"]
                     .as_str()
-                    .ok_or("Повторите поиск VST")?
+                    .ok_or(crate::tr("Повторите поиск VST"))?
                     .to_owned(),
             ),
         })
@@ -395,11 +424,13 @@ impl Live {
             return;
         }
         if d.prefix.is_none() {
-            d.note = "Сначала выберите префикс Wine.".into();
+            d.note = crate::tr("Сначала выберите префикс Wine.").into();
             return;
         }
         if d.runtime.is_some() {
-            d.note = "Со своим Wine и Proton доступны поиск и активация в готовом префиксе.".into();
+            d.note =
+                crate::tr("Со своим Wine и Proton доступны поиск и активация в готовом префиксе.")
+                    .into();
             return;
         }
         if let [file] = files
@@ -410,9 +441,9 @@ impl Live {
             && file.is_file()
         {
             d.exe = Some(file.clone());
-            d.note = "Проверьте путь и источник файла перед запуском.".into();
+            d.note = crate::tr("Проверьте путь и источник файла перед запуском.").into();
         } else {
-            d.note = "Выберите один локальный файл .exe".into();
+            d.note = crate::tr("Выберите один локальный файл .exe").into();
         }
     }
     fn pick_install(&mut self, folder: bool, cx: &mut Context<Self>) {
@@ -431,11 +462,11 @@ impl Live {
             multiple: false,
             prompt: Some(
                 if folder {
-                    "Выбрать префикс Wine"
+                    crate::tr("Выбрать префикс Wine")
                 } else if runtime {
-                    "Выбрать bin/wine, bin/wine64 или proton"
+                    crate::tr("Выбрать bin/wine, bin/wine64 или proton")
                 } else {
-                    "Выбрать установщик Windows"
+                    crate::tr("Выбрать установщик Windows")
                 }
                 .into(),
             ),
@@ -455,7 +486,7 @@ impl Live {
                             if let [path] = files.as_slice() {
                                 match ExternalRuntime::select(path) {
                                     Ok(loader) => {
-                                        d.note = "Проверьте загрузчик и префикс. Поиск не запускает Wine.".into();
+                                        d.note = crate::tr("Проверьте загрузчик и префикс. Поиск не запускает Wine.").into();
                                         d.runtime = Some(loader);
                                     }
                                     Err(e) => d.note = e,
@@ -464,10 +495,10 @@ impl Live {
                         }
                         Ok(Ok(Some(files))) => v.choose_install(&files),
                         Ok(Ok(None)) => (),
-                        _ if runtime => v.installer.note = "Не удалось открыть выбор загрузчика.".into(),
+                        _ if runtime => v.installer.note = crate::tr("Не удалось открыть выбор загрузчика.").into(),
                         _ => {
                             v.installer.note =
-                                "Перетащите сюда папку префикса или установщик EXE.".into()
+                                crate::tr("Перетащите сюда папку префикса или установщик EXE.").into()
                         }
                     }
                     cx.notify()
@@ -491,11 +522,11 @@ impl Live {
                 .as_ref()
                 .is_some_and(|s| s.punch.is_some() || s.snap.session.transport.exporting())
         {
-            d.note = "Сначала завершите запись или экспорт".into();
+            d.note = crate::tr("Сначала завершите запись или экспорт").into();
             return;
         }
         let Some(prefix) = d.prefix.clone() else {
-            d.note = "Сначала выберите префикс Wine.".into();
+            d.note = crate::tr("Сначала выберите префикс Wine.").into();
             return;
         };
         d.busy = true;
@@ -503,10 +534,10 @@ impl Live {
         let review = d.review.take();
         d.clear_choice();
         d.note = match job {
-            Job::Install(_) => "Подготовка Wine и запуск EXE…",
-            Job::Discover => "Параллельный поиск LV2, VST3 и Windows VST…",
-            Job::Sync => "Проверка VST в отдельных процессах Wine…",
-            Job::Retry => "Повторная проверка VST, включая карантин…",
+            Job::Install(_) => crate::tr("Подготовка Wine и запуск EXE…"),
+            Job::Discover => crate::tr("Параллельный поиск LV2, VST3 и Windows VST…"),
+            Job::Sync => crate::tr("Проверка VST в отдельных процессах Wine…"),
+            Job::Retry => crate::tr("Повторная проверка VST, включая карантин…"),
         }
         .into();
         let sync = matches!(job, Job::Sync | Job::Retry);
@@ -516,7 +547,7 @@ impl Live {
             let result = run(job, &prefix, review, runtime);
             let scan = native.map(|t| {
                 t.join()
-                    .unwrap_or_else(|_| Err("Сбой нативного сканера".into()))
+                    .unwrap_or_else(|_| Err(crate::tr("Сбой нативного сканера").into()))
             });
             (prefix, result, scan)
         });
@@ -592,20 +623,24 @@ impl Live {
             .prefix
             .as_ref()
             .map(|p| p.display().to_string())
-            .unwrap_or_else(|| "Выберите папку префикса Wine".into());
+            .unwrap_or_else(|| crate::tr("Выберите папку префикса Wine").into());
         let path = d
             .runtime
             .as_ref()
             .map(|r| {
                 format!(
                     "{} · {}",
-                    if r.proton { "Wine из Proton" } else { "Wine" },
+                    if r.proton {
+                        crate::tr("Wine из Proton")
+                    } else {
+                        "Wine"
+                    },
                     r.entry.display()
                 )
             })
             .or_else(|| d.exe.as_ref().map(|p| p.to_string_lossy().to_string()))
             .unwrap_or_else(|| {
-                "Перетащите сюда папку префикса или установщик Windows (.exe)".into()
+                crate::tr("Перетащите сюда папку префикса или установщик Windows (.exe)").into()
             });
         let target =
             self.state.as_ref().and_then(|s| {
@@ -641,9 +676,9 @@ impl Live {
             .p_3()
             .gap_2()
             .shadow_lg()
-            .child(self.dialog_title(cx, "Поиск плагинов и установка Windows VST", Live::hide_installer))
+            .child(self.dialog_title(cx, crate::tr("Поиск плагинов и установка Windows VST"), Live::hide_installer))
             .child(pack()
-                .child(label("Префикс   ", MUTED))
+                .child(label(crate::tr("Префикс   "), MUTED))
                 .child(tool(cx, "win-standard", "Radour", managed, |v, _, cx| {
                     v.installer.select_prefix(None);
                     cx.notify();
@@ -654,67 +689,67 @@ impl Live {
                     }
                     cx.notify();
                 }))
-                .child(tool(cx, "win-folder", "Другая папка…", d.prefix.is_some() && !managed && !home, |v, _, cx| v.pick_install(true, cx)))
+                .child(tool(cx, "win-folder", crate::tr("Другая папка…"), d.prefix.is_some() && !managed && !home, |v, _, cx| v.pick_install(true, cx)))
                 .when(d.prefix.is_some() && !managed, |b| b.child(div().flex_1())
                     .child(tool(cx, "win-runtime", "Wine / Proton…", d.runtime.is_some(), |v, _, cx| v.pick_windows_file(false, true, cx)))))
             .child(path_label("prefix-path", selected))
             .child(label(if managed {
-                "При поиске файлы читаются. При создании префикса Radour установит DXVK и VKD3D."
+                crate::tr("При поиске файлы читаются. При создании префикса Radour установит DXVK и VKD3D.")
             } else {
-                "Активация и запуск EXE могут изменить префикс Wine. Заранее сделайте копию."
+                crate::tr("Активация и запуск EXE могут изменить префикс Wine. Заранее сделайте копию.")
             }, GOLD).text_size(px(12.)))
-            .child(label("Загрузчик, EXE и плагины получают доступ к файлам Linux. Проверяйте их источник.", INK).text_size(px(12.)))
+            .child(label(crate::tr("Загрузчик, EXE и плагины получают доступ к файлам Linux. Проверяйте их источник."), INK).text_size(px(12.)))
             .child(div().p_2().bg(rgb(surface(BLACK))).border_1()
                 .border_color(rgb(if cinema { c.edge } else { MUTED }))
                 .when(cinema, |b| b.rounded(px(4.)))
                 .child(path_label("installer-path", path)))
             // Keep the search target stationary. A double-click cannot become confirmation.
             .child(pack()
-                .when(d.runtime.is_none(), |b| b.child(tool(cx, "win-pick", "Выбрать EXE…", false, |v, _, cx| v.pick_install(false, cx))))
-                .when(d.runtime.is_some(), |b| b.child(tool(cx, "win-reset-loader", "Wine из комплекта", false, |v, _, cx| {
+                .when(d.runtime.is_none(), |b| b.child(tool(cx, "win-pick", crate::tr("Выбрать EXE…"), false, |v, _, cx| v.pick_install(false, cx))))
+                .when(d.runtime.is_some(), |b| b.child(tool(cx, "win-reset-loader", crate::tr("Wine из комплекта"), false, |v, _, cx| {
                     if !v.installer.busy {
                         v.installer.clear_choice();
                         v.installer.runtime = None;
-                        v.installer.note = "Повторите поиск.".into();
+                        v.installer.note = crate::tr("Повторите поиск.").into();
                         cx.notify();
                     }
                 })))
-                .when(d.exe.is_some(), |b| b.child(tool(cx, "win-install", "Запустить этот EXE", true, |v, _, cx| {
+                .when(d.exe.is_some(), |b| b.child(tool(cx, "win-install", crate::tr("Запустить этот EXE"), true, |v, _, cx| {
                     if let Some(file) = v.installer.exe.clone() {
                         v.start_installer(Job::Install(file), cx)
                     }
                 })))
                 .child(div().flex_1())
-                .child(tool(cx, "win-find", "Найти всё", false, |v, _, cx| v.start_installer(Job::Discover, cx)))
-                .child(tool(cx, "win-sync", "Активировать профиль", false, |v, _, cx| v.start_installer(Job::Sync, cx))
+                .child(tool(cx, "win-find", crate::tr("Найти всё"), false, |v, _, cx| v.start_installer(Job::Discover, cx)))
+                .child(tool(cx, "win-sync", crate::tr("Активировать профиль"), false, |v, _, cx| v.start_installer(Job::Sync, cx))
                     .when(!d.can_sync, |b| b.opacity(0.48).cursor_default())))
             .child(div().id("scan-note").h(px(38.)).overflow_y_scroll()
                 .child(label(note, if d.busy { GREEN } else { GOLD }).text_size(px(12.)).line_height(px(17.))))
             .child(pack().h(px(21.)).when_some(target, |panel, (route, name)| {
-                panel.child(tool(cx, "win-add", format!("Добавить в канал «{name}»…"), true, move |v, _, cx| {
+                panel.child(tool(cx, "win-add", crate::i18n::message("Добавить в канал «{name}»…", &[format_args!("{name}")]), true, move |v, _, cx| {
                     v.hide_installer();
                     v.choose_chain(route.clone(), false, "Windows".into());
                     cx.notify();
                 }))
             }).child(div().flex_1()).when(!d.files.is_empty(), |row| {
-                row.child(tool(cx, "win-report", "Файлы и ошибки…", false, |v, _, cx| {
+                row.child(tool(cx, "win-report", crate::tr("Файлы и ошибки…"), false, |v, _, cx| {
                     v.installer.report = true;
                     cx.notify();
                 }))
             }))
             .child(pack().h(px(20.)).when(d.can_sync && d.quarantined > 0, |panel| {
-                panel.child(tool(cx, "win-retry", "Активировать с перепроверкой карантина", true,
+                panel.child(tool(cx, "win-retry", crate::tr("Активировать с перепроверкой карантина"), true,
                     |v, _, cx| v.start_installer(Job::Retry, cx)))
             }).when(!d.can_sync || d.quarantined == 0, |panel| {
-                panel.child(label("Для открытия окна дважды щёлкните по вставке Windows в микшере.", INK))
+                panel.child(label(crate::tr("Для открытия окна дважды щёлкните по вставке Windows в микшере."), INK))
             }))
             .child(pack().h(px(20.))
                 .child(label(if self.host.settings.thumbnails {
-                    "Для миниатюр при поиске откроются окна нативных плагинов."
+                    crate::tr("Для миниатюр при поиске откроются окна нативных плагинов.")
                 } else {
                     "LV2  ·  VST3  ·  Windows VST2 / VST3 x64"
                 }, MUTED).text_size(px(12.)).flex_1().min_w_0().truncate())
-                .child(tool(cx, "host-settings", "Настроить хост…", false, |v, _, _| v.host.details=true)))
+                .child(tool(cx, "host-settings", crate::tr("Настроить хост…"), false, |v, _, _| v.host.details=true)))
             .drag_over::<ExternalPaths>(move |b, _, _, _| b.bg(rgb(if cinema { c.hot() } else { 0x364c43 })))
             .on_drop(cx.listener(|v, item: &ExternalPaths, _, cx| {
                 v.choose_install(item.paths());
@@ -775,16 +810,19 @@ impl Live {
             .gap_2()
             .bg(rgb(surface(BAR)))
             .shadow_lg()
-            .child(self.dialog_title(cx, "Файлы Windows VST", Live::hide_installer))
+            .child(self.dialog_title(cx, crate::tr("Файлы Windows VST"), Live::hide_installer))
             .child(label(
-                format!("Найдено {count}  ·  Данные последней проверки  ·  Пути от диска C"),
+                crate::i18n::message(
+                    "Найдено {count}  ·  Данные последней проверки  ·  Пути от диска C",
+                    &[format_args!("{count}")],
+                ),
                 MUTED,
             ))
             .child(list)
             .child(pack().child(tool(
                 cx,
                 "scan-back",
-                "Вернуться к поиску",
+                crate::tr("Вернуться к поиску"),
                 true,
                 |v, _, cx| {
                     v.installer.report = false;

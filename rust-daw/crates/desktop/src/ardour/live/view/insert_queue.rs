@@ -162,7 +162,7 @@ impl Queue {
     }
     fn add(&mut self, uri: String) {
         if self.picks.len() >= MAX {
-            self.notice = "В очереди уже 16 вставок".into();
+            self.notice = crate::tr("В очереди уже 16 вставок").into();
             return;
         }
         self.picks.push(uri);
@@ -257,7 +257,7 @@ impl Live {
             self.chain_queue = None;
         } else {
             q.notice = if msg.is_empty() {
-                "Канал изменился. Проверьте очередь".into()
+                crate::tr("Канал изменился. Проверьте очередь").into()
             } else {
                 msg.to_owned()
             };
@@ -283,7 +283,7 @@ impl Live {
             return;
         };
         let Some(strip) = s.music.console.iter().find(|r| r.id == q.route) else {
-            q.notice = "Канал уже удалён".into();
+            q.notice = crate::tr("Канал уже удалён").into();
             return;
         };
         if s.snap.session.transport.record_enabled
@@ -292,7 +292,7 @@ impl Live {
             || writing
         {
             if let Some(q) = &mut self.chain_queue {
-                q.notice = "Завершите запись или экспорт".into();
+                q.notice = crate::tr("Завершите запись или экспорт").into();
             }
             return;
         }
@@ -305,15 +305,15 @@ impl Live {
                 .find(|p| p.kind == "fader")
                 .map(|p| p.id.as_str())
         }) else {
-            q.notice = "На этом канале нет фейдера".into();
+            q.notice = crate::tr("На этом канале нет фейдера").into();
             return;
         };
         if q.picks.is_empty() {
-            q.notice = "Добавьте эффект двойным щелчком".into();
+            q.notice = crate::tr("Добавьте эффект двойным щелчком").into();
             return;
         }
         if strip.slots.len() + q.picks.len() > 128 {
-            q.notice = "Слишком много вставок на одном канале".into();
+            q.notice = crate::tr("Слишком много вставок на одном канале").into();
             return;
         }
         let cmd =
@@ -324,7 +324,7 @@ impl Live {
             if self.waiting {
                 q.pending = Some(old);
             } else {
-                q.notice = "Вставка сейчас недоступна".into();
+                q.notice = crate::tr("Вставка сейчас недоступна").into();
             }
         }
     }
@@ -437,13 +437,15 @@ impl Queue {
         let line = pack()
             .h(px(23.))
             .flex_none()
-            .child(header("Избр.", 37.))
-            .child(label("Имя", MUTED).text_size(px(11.)).flex_1())
-            .when(w >= 690., |b| b.child(header("Назначение", 165.)))
-            .when(w >= 840., |b| b.child(header("Создатель", 148.)))
-            .child(header("Формат", 55.))
-            .child(header("Аудио I/O", 76.))
-            .when(w >= 760., |b| b.child(header("Редактор", 90.)));
+            .child(header(crate::tr("Избр."), 37.))
+            .child(label(crate::tr("Имя"), MUTED).text_size(px(11.)).flex_1())
+            .when(w >= 690., |b| {
+                b.child(header(crate::tr("Назначение"), 165.))
+            })
+            .when(w >= 840., |b| b.child(header(crate::tr("Создатель"), 148.)))
+            .child(header(crate::tr("Формат"), 55.))
+            .child(header(crate::tr("Аудио I/O"), 76.))
+            .when(w >= 760., |b| b.child(header(crate::tr("Редактор"), 90.)));
         let col = |s: String, w: f32, color| {
             label(s, color)
                 .text_size(px(12.))
@@ -458,7 +460,7 @@ impl Queue {
             .child(line);
         if rows.is_empty() {
             return body.child(label(
-                "   Нет совпадений. Сбросьте фильтры или измените поиск",
+                crate::tr("   Нет совпадений. Сбросьте фильтры или измените поиск"),
                 MUTED,
             ));
         }
@@ -546,15 +548,18 @@ impl Queue {
                                                         || native_ui::has_module(&e.uri))
                                                 {
                                                     col(
-                                                        format!(
+                                                        crate::i18n::message(
                                                             "Окно {}",
-                                                            e.format.replace("Windows ", "W·")
+                                                            &[format_args!(
+                                                                "{}",
+                                                                e.format.replace("Windows ", "W·")
+                                                            )],
                                                         ),
                                                         90.,
                                                         GREEN,
                                                     )
                                                 } else {
-                                                    col("Регуляторы".into(), 90., MUTED)
+                                                    col(crate::tr("Регуляторы").into(), 90., MUTED)
                                                 },
                                             )
                                         })
@@ -611,7 +616,7 @@ impl Queue {
             .enumerate()
         {
             let mut name = if n == 0 {
-                "Все".to_string()
+                crate::tr("Все").to_string()
             } else {
                 item.clone()
             };
@@ -640,9 +645,9 @@ impl Queue {
         menu = menu.child(items).child(
             label(
                 if self.facet_search.is_empty() {
-                    "↑ ↓ выбор   ·   Enter применить".to_string()
+                    crate::tr("↑ ↓ выбор   ·   Enter применить").to_string()
                 } else {
-                    format!("Поиск  {}", self.facet_search)
+                    crate::i18n::message("Поиск  {}", &[format_args!("{}", self.facet_search)])
                 },
                 MUTED,
             )
@@ -694,7 +699,10 @@ impl Queue {
             .gap(px(2.))
             .child(
                 label(
-                    format!("Подключаемые плагины   ·   {} / {MAX}", self.picks.len()),
+                    crate::i18n::message(
+                        "Подключаемые плагины   ·   {} / {MAX}",
+                        &[format_args!("{}", self.picks.len()), format_args!("{MAX}")],
+                    ),
                     INK,
                 )
                 .text_size(px(12.))
@@ -705,13 +713,17 @@ impl Queue {
                 pack()
                     .flex_none()
                     .child(
-                        tool(cx, "q-add", "Добавить", false, |v, _, _| {
-                            v.add_choice()
-                        })
+                        tool(
+                            cx,
+                            "q-add",
+                            crate::tr("Добавить"),
+                            false,
+                            |v, _, _| v.add_choice(),
+                        )
                         .flex_1(),
                     )
                     .child(
-                        self.button(cx, "q-remove", "Удалить", |q| q.edit(0))
+                        self.button(cx, "q-remove", crate::tr("Удалить"), |q| q.edit(0))
                             .flex_1(),
                     )
                     .child(self.button(cx, "q-up", "↑", |q| q.edit(-1)).w(px(35.)))
@@ -726,13 +738,13 @@ impl Queue {
             .console
             .iter()
             .find(|r| r.id == self.route)
-            .map_or("Канал удалён", |r| r.name.as_str());
+            .map_or(crate::tr("Канал удалён"), |r| r.name.as_str());
         let search = pack()
             .flex_none()
             .child(
                 label(
                     if self.query.is_empty() {
-                        "Введите название, метку или автора".into()
+                        crate::tr("Введите название, метку или автора").into()
                     } else {
                         self.query.clone()
                     },
@@ -761,23 +773,29 @@ impl Queue {
                     }),
                 ),
             )
-            .child(self.button(cx, "q-clear", "Очистить", |q| {
+            .child(self.button(cx, "q-clear", crate::tr("Очистить"), |q| {
                 q.query.clear();
                 q.replace = false;
                 q.focus(0);
             }));
-        let mut filters = stack()
-            .w(px(156.))
-            .flex_none()
-            .gap(px(3.))
-            .child(label("Фильтр", INK).text_size(px(12.)).flex_none());
+        let mut filters = stack().w(px(156.)).flex_none().gap(px(3.)).child(
+            label(crate::tr("Фильтр"), INK)
+                .text_size(px(12.))
+                .flex_none(),
+        );
         for (i, t) in FILTERS.iter().enumerate() {
             filters = filters.child(
-                tool(cx, ("q-filter", i), *t, self.filter == i, move |v, _, _| {
-                    if let Some(q) = &mut v.chain_queue {
-                        q.reset_filter(i)
-                    }
-                })
+                tool(
+                    cx,
+                    ("q-filter", i),
+                    crate::tr(t),
+                    self.filter == i,
+                    move |v, _, _| {
+                        if let Some(q) = &mut v.chain_queue {
+                            q.reset_filter(i)
+                        }
+                    },
+                )
                 .justify_start(),
             );
         }
@@ -785,7 +803,11 @@ impl Queue {
             .flex_1()
             .gap(px(3.))
             .overflow_hidden()
-            .child(label("Искать", INK).text_size(px(12.)).flex_none())
+            .child(
+                label(crate::tr("Искать"), INK)
+                    .text_size(px(12.))
+                    .flex_none(),
+            )
             .child(search);
         let matches = self.rows(s, &v.views.current);
         let selected = matches.get(self.index.min(matches.len().saturating_sub(1)));
@@ -808,16 +830,16 @@ impl Queue {
                 let uri = e.uri.clone();
                 let mode = v.host.settings.exceptions.get(&uri).copied();
                 let name = match mode {
-                    Some(0) => "Отдельно",
-                    Some(1) => "По автору",
-                    Some(2) => "Общая группа",
-                    _ => "По умолчанию",
+                    Some(0) => crate::tr("Отдельно"),
+                    Some(1) => crate::tr("По автору"),
+                    Some(2) => crate::tr("Общая группа"),
+                    _ => crate::tr("По умолчанию"),
                 };
                 details = details.child(
                     tool(
                         cx,
                         "q-isolation",
-                        format!("Процесс · {name} ↻"),
+                        crate::i18n::message("Процесс · {name} ↻", &[format_args!("{name}")]),
                         mode.is_some(),
                         move |v, _, cx| {
                             v.set_host(|p| match mode {
@@ -839,12 +861,12 @@ impl Queue {
             }
             details = details
                 .child(
-                    label("Двойной щелчок · в очередь", MUTED)
+                    label(crate::tr("Двойной щелчок · в очередь"), MUTED)
                         .text_size(px(11.))
                         .truncate(),
                 )
                 .child(
-                    label("Enter · вставить", MUTED)
+                    label(crate::tr("Enter · вставить"), MUTED)
                         .text_size(px(11.))
                         .truncate(),
                 );
@@ -882,13 +904,17 @@ impl Queue {
                     .flex_1()
                     .min_w_0(),
             )
-            .child(tool(cx, "q-cancel", "Закрыть", false, |v, _, _| {
-                v.chain_queue = None
-            }))
+            .child(tool(
+                cx,
+                "q-cancel",
+                crate::tr("Закрыть"),
+                false,
+                |v, _, _| v.chain_queue = None,
+            ))
             .child(tool(
                 cx,
                 "q-commit",
-                "Вставить плагины",
+                crate::tr("Вставить плагины"),
                 !self.picks.is_empty(),
                 |v, _, _| v.commit_queue(),
             ));
@@ -896,7 +922,14 @@ impl Queue {
             .h(px(26.))
             .flex_none()
             .child(v.dialog_caption(cx, format!("{}   ·   {route}", matches.len())));
-        for (i, name) in ["Назначение", "Автор", "Формат"].iter().enumerate() {
+        for (i, name) in [
+            crate::tr("Назначение"),
+            crate::tr("Автор"),
+            crate::tr("Формат"),
+        ]
+        .iter()
+        .enumerate()
+        {
             let f = &self.filters[i];
             let title_text = if f.is_empty() {
                 name.to_string()
@@ -924,13 +957,16 @@ impl Queue {
                 .overflow_hidden(),
             );
         }
-        title = title.child(self.button(cx, "reset-facets", "Сброс", |q| {
+        title = title.child(self.button(cx, "reset-facets", crate::tr("Сброс"), |q| {
             q.menu = None;
             q.filters = Default::default();
             q.query.clear();
             q.reset_filter(0);
         }));
-        for (i, t) in ["До фейдера", "После фейдера"].into_iter().enumerate() {
+        for (i, t) in [crate::tr("До фейдера"), crate::tr("После фейдера")]
+            .into_iter()
+            .enumerate()
+        {
             title = title.child(tool(
                 cx,
                 ("q-place", i),
@@ -992,7 +1028,7 @@ impl Queue {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(label("Подключаю плагины…", INK)),
+                        .child(label(crate::tr("Подключаю плагины…"), INK)),
                 )
             });
         div()

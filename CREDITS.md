@@ -27,6 +27,10 @@ The relevant file headers list the authors and terms of use. See also the [Ardou
 | Loudness graphs and tool artwork — Robin Gareus | [Measurements](rust-daw/crates/desktop/src/ardour/live/view/measurements.rs), [original icons](libs/widgets/ardour_icon.cc) and [image preparation](tools/lab/engine/render_icons.py) |
 | ACE effects and Reasonable Synth — Damien Zammit, Robin Gareus, Johannes Mueller, Fredrik Kilander, Will Panther and others | [Source code for the built-in LV2 plugins](libs/plugins/) |
 
+## Interface translation
+
+The [GPUI catalogs](rust-daw/crates/desktop/locales) use terminology from [Ardour’s message catalogs](gtk2_ardour/po). We thank the [Ardour translators](TRANSLATORS). Offline models from [Argos Translate](https://github.com/argosopentech/argos-translate) and [M2M-100](https://huggingface.co/facebook/m2m100_1.2B) with [CTranslate2](https://github.com/OpenNMT/CTranslate2) assisted the first translation pass. Radour embeds only the translated text. Terminology still needs human review.
+
 ## User interface, processing and video
 
 - **[GPUI](https://github.com/zed-industries/gpui)** by Zed Industries and project contributors. Radour uses [version 0.3.0](https://docs.rs/crate/gpui/0.3.0) and a [local copy of the Linux backend](rust-daw/vendor/gpui_platform_linux/) under [Apache-2.0](rust-daw/vendor/gpui_platform_linux/LICENSE-APACHE). The changes cover [X11 frame scheduling and key releases](rust-daw/vendor/gpui_platform_linux/DAWLAB.md). The [clipboard implementation](rust-daw/vendor/gpui_platform_linux/src/linux/x11/clipboard.rs) is based in part on the work of [Arboard](https://github.com/1Password/arboard) contributors.

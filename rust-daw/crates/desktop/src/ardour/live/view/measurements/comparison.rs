@@ -34,17 +34,19 @@ impl Measurements {
             return None;
         };
         if report.revision != revision {
-            return Some(Pair::Unavailable(
+            return Some(Pair::Unavailable(crate::tr(
                 "Измерения устарели. Для сравнения нажмите F5",
-            ));
+            )));
         }
         if a.peaks.len() != b.peaks.len() {
-            return Some(Pair::Unavailable(
+            return Some(Pair::Unavailable(crate::tr(
                 "Для сравнения нужно одинаковое число каналов",
-            ));
+            )));
         }
         if a.region.is_empty() != b.region.is_empty() {
-            return Some(Pair::Unavailable("Выберите две области или два диапазона"));
+            return Some(Pair::Unavailable(crate::tr(
+                "Выберите две области или два диапазона",
+            )));
         }
         let measured = |source: &Source| {
             source.levels.integrated_lufs.map(|v| MeasuredLevel {
@@ -53,13 +55,13 @@ impl Measurements {
             })
         };
         let (Some(first), Some(second)) = (measured(a), measured(b)) else {
-            return Some(Pair::Unavailable(
+            return Some(Pair::Unavailable(crate::tr(
                 "Для сравнения нужны два измерения LUFS-I",
-            ));
+            )));
         };
         Some(match match_levels(report.rate, first, second, self.fps) {
             Ok(levels) => Pair::Ready(levels, a.peaks.len()),
-            Err(_) => Pair::Unavailable("Недостаточно данных для сравнения LUFS-I"),
+            Err(_) => Pair::Unavailable(crate::tr("Недостаточно данных для сравнения LUFS-I")),
         })
     }
 }
@@ -114,11 +116,15 @@ impl Pair {
 
 fn side(ui: Chrome, name: &'static str, level: LevelTrim, selected: bool) -> Div {
     let advice = if level.gain_db == 0.0 {
-        "не менять".to_owned()
+        crate::tr("не менять").to_owned()
     } else if level.gain_db > -0.01 {
-        "ослабить < 0,01 дБ".to_owned()
+        crate::tr("ослабить < 0,01 дБ").to_owned()
     } else {
-        format!("ослабить на {:.2} дБ", -level.gain_db).replace('.', ",")
+        crate::i18n::message(
+            "ослабить на {:.2} дБ",
+            &[format_args!("{:.2}", -level.gain_db)],
+        )
+        .replace('.', ",")
     };
     pack()
         .flex_1()
@@ -165,11 +171,13 @@ fn difference(levels: &LevelMatch) -> String {
             format!("{value:+.precision$}").replace('.', ",")
         }
     };
-    let mut line = format!(
+    let mut line = crate::i18n::message(
         "B − A     {} LU    ·    {} отсч.    ·    {} мс",
-        signed(levels.delta_lu, 2),
-        integer(levels.delta_samples),
-        signed(levels.delta_ms, 3)
+        &[
+            format_args!("{}", signed(levels.delta_lu, 2)),
+            format_args!("{}", integer(levels.delta_samples)),
+            format_args!("{}", signed(levels.delta_ms, 3)),
+        ],
     );
     if let (Some(frames), Some([num, den])) = (levels.delta_video_frames, levels.fps) {
         let fps = if den == 1 {
@@ -177,7 +185,10 @@ fn difference(levels: &LevelMatch) -> String {
         } else {
             format!("{num}/{den}")
         };
-        line.push_str(&format!("    ·    {} кадр. при {fps} к/с", integer(frames)));
+        line.push_str(&crate::i18n::message(
+            "    ·    {} кадр. при {fps} к/с",
+            &[format_args!("{}", integer(frames)), format_args!("{fps}")],
+        ));
     }
     line
 }

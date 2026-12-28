@@ -27,6 +27,10 @@ Radour вырос из [Ardour 9.8](https://github.com/Ardour/ardour/tree/22ed86
 | Графики громкости и графика инструментов — Robin Gareus | [Измерения](rust-daw/crates/desktop/src/ardour/live/view/measurements.rs), [оригинальные значки](libs/widgets/ardour_icon.cc) и [подготовка изображений](tools/lab/engine/render_icons.py) |
 | Эффекты ACE и Reasonable Synth — Damien Zammit, Robin Gareus, Johannes Mueller, Fredrik Kilander, Will Panther и соавторы | [Исходники встроенных LV2](libs/plugins/) |
 
+## Перевод интерфейса
+
+В [каталогах GPUI](rust-daw/crates/desktop/locales) использована терминология из [переводов Ardour](gtk2_ardour/po). Спасибо [переводчикам проекта](TRANSLATORS). Для первого перевода применялись локальные модели из [Argos Translate](https://github.com/argosopentech/argos-translate) и [M2M-100](https://huggingface.co/facebook/m2m100_1.2B) с [CTranslate2](https://github.com/OpenNMT/CTranslate2). В Radour входят только тексты переводов. Терминология требует дальнейшей вычитки.
+
 ## Интерфейс, обработка и видео
 
 - **[GPUI](https://github.com/zed-industries/gpui)** от Zed Industries и участников проекта. Используются [версия 0.3.0](https://docs.rs/crate/gpui/0.3.0) и [локальная копия Linux-бэкенда](rust-daw/vendor/gpui_platform_linux/) под [Apache-2.0](rust-daw/vendor/gpui_platform_linux/LICENSE-APACHE). Правки касаются [расписания кадров X11 и отпускания клавиш](rust-daw/vendor/gpui_platform_linux/DAWLAB.md). [Реализация буфера обмена](rust-daw/vendor/gpui_platform_linux/src/linux/x11/clipboard.rs) частично основана на работе участников [Arboard](https://github.com/1Password/arboard).

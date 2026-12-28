@@ -1,4 +1,6 @@
 use gpui::TaskExt;
+mod i18n;
+use i18n::tr;
 mod ardour;
 mod delivery;
 mod music_import;
@@ -659,6 +661,7 @@ fn run() -> media::Result<()> {
 fn main() -> std::process::ExitCode {
     // A failed persist_noclobber returns the temporary file inside the
     // error. Let its destructor unlink the losing export before exiting.
+    i18n::init();
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {

@@ -41,20 +41,20 @@ impl Pipe {
         self.tx.flush()?;
         let mut line = String::new();
         if self.rx.read_line(&mut line)? == 0 {
-            return Err("Остановился процесс видео".into());
+            return Err(crate::tr("Остановился процесс видео").into());
         }
         let mut header: Value = serde_json::from_str(&line)?;
         if header["ok"] != true {
             return Err(header["error"]
                 .as_str()
-                .unwrap_or("Ошибка FilmCraft")
+                .unwrap_or(crate::tr("Ошибка FilmCraft"))
                 .to_string()
                 .into());
         }
         let size = header["bytes"]
             .as_u64()
             .filter(|n| *n <= 1920 * 1080 * 4)
-            .ok_or("Размер кадра")? as usize;
+            .ok_or(crate::tr("Размер кадра"))? as usize;
         let mut bytes = vec![0; size];
         self.rx.read_exact(&mut bytes)?;
         Ok((header["result"].take(), bytes))
@@ -116,7 +116,7 @@ impl Video {
         let seconds = info["seconds"]
             .as_f64()
             .filter(|n| *n > 0.)
-            .ok_or("Пустая секвенция")?;
+            .ok_or(crate::tr("Пустая секвенция"))?;
         let sound = if audio {
             let tmp = tempfile::tempdir()?;
             let wav = tmp.path().join("preview.wav");
@@ -143,9 +143,11 @@ impl Video {
                         let path = tmp.path().join("mix.wav");
                         let clips = media::write(&path, &pcm, rate, db)?;
                         if clips > 0 {
-                            return Err(
-                                format!("Перегрузка в миксе ({clips}). Убавь мастер").into()
-                            );
+                            return Err(crate::i18n::message(
+                                "Перегрузка в миксе ({clips}). Убавь мастер",
+                                &[format_args!("{clips}")],
+                            )
+                            .into());
                         }
                         job["wav"] = json!(path);
                     }
@@ -155,8 +157,8 @@ impl Video {
                         value = pipe.call(&json!({"op":"info"}))?.0;
                         msg = job["path"]
                             .as_str()
-                            .map(|f| format!("Записано · {f}"))
-                            .unwrap_or_else(|| "Монтаж FilmCraft обновлён".into());
+                            .map(|f| crate::i18n::message("Записано · {f}", &[format_args!("{f}")]))
+                            .unwrap_or_else(|| crate::tr("Монтаж FilmCraft обновлён").into());
                     }
                     Ok((value, bytes, msg))
                 })()
@@ -190,17 +192,17 @@ impl Video {
     }
     pub fn edit(&mut self, p: Value, mix: AudioMix) -> String {
         if self.failed {
-            return "Видеопроцесс завершён".into();
+            return crate::tr("Видеопроцесс завершён").into();
         }
         if self.busy {
-            return "Идёт обработка кадра. Повтори команду после паузы".into();
+            return crate::tr("Идёт обработка кадра. Повтори команду после паузы").into();
         }
         let changes_strip = matches!(p["op"].as_str(), Some("split" | "trim" | "undo" | "redo"));
         self.busy = self.tx.send((p, mix)).is_ok();
         self.edit_changes_strip = self.busy.then_some(changes_strip);
         self.last = None;
         self.retried = false;
-        "Видеомонтаж…".into()
+        crate::tr("Видеомонтаж…").into()
     }
     pub fn live(path: &Path) -> media::Result<Self> {
         let (mut video, _) = Self::open(path, false)?;
@@ -250,7 +252,7 @@ impl Video {
                     self.retried = false;
                     return None;
                 }
-                "Не удалось получить запрошенный кадр".to_owned()
+                crate::tr("Не удалось получить запрошенный кадр").to_owned()
             }
             Err(error) => error,
         };
@@ -322,8 +324,10 @@ impl Video {
                             if let Some(tile) = slot {
                                 let frame = decode(&value, bytes);
                                 if frame.is_none() {
-                                    strip_error =
-                                        Some((tile, "Не удалось прочитать миниатюру".to_owned()));
+                                    strip_error = Some((
+                                        tile,
+                                        crate::tr("Не удалось прочитать миниатюру").to_owned(),
+                                    ));
                                 }
                                 self.strip.accept(tile, frame);
                             }
@@ -342,7 +346,7 @@ impl Video {
                     self.failed = true;
                     self.busy = false;
                     self.clear_picture(w);
-                    *message = "Завершился процесс видео".into();
+                    *message = crate::tr("Завершился процесс видео").into();
                     return;
                 }
                 _ => (),
@@ -381,7 +385,7 @@ impl Video {
                 if !self.busy {
                     self.failed = true;
                     self.clear_picture(w);
-                    *message = "Завершился процесс видео".into();
+                    *message = crate::tr("Завершился процесс видео").into();
                     return;
                 }
             }
@@ -502,7 +506,8 @@ impl Reader {
                     .call(&thumbnail(tile, rate))
                     .map_err(|e| e.to_string())
                     .and_then(|(v, bytes)| {
-                        decode(&v, bytes).ok_or_else(|| "Не удалось прочитать миниатюру".to_owned())
+                        decode(&v, bytes)
+                            .ok_or_else(|| crate::tr("Не удалось прочитать миниатюру").to_owned())
                     });
                 if results.send((tile, result)).is_err() {
                     break;

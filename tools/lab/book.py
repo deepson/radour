@@ -56,6 +56,7 @@ CHAPTERS = [
     ]),
     ('Releases and credits', 'Выпуски и авторы', [
         ('release', f'Changes in {VERSION}', f'Изменения {VERSION}', f'docs/release/{VERSION}.md'),
+        ('v04', 'Release 0.4', 'Выпуск 0.4', 'docs/release/0.4.md'),
         ('v03', 'Release 0.3', 'Выпуск 0.3', 'docs/release/0.3.md'),
         ('v02', 'Release 0.2', 'Выпуск 0.2', 'docs/release/0.2.md'),
         ('v01', 'Release 0.1', 'Выпуск 0.1', 'docs/release/0.1.md'),

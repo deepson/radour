@@ -163,9 +163,13 @@ impl Live {
             .h(px(38.))
             .bg(rgb(0x303235))
             .px_2()
-            .child(btn(cx, "arrange", "Дорожки", !show, |v, _, _| {
-                v.show(Page::Editor)
-            }))
+            .child(btn(
+                cx,
+                "arrange",
+                crate::tr("Дорожки"),
+                !show,
+                |v, _, _| v.show(Page::Editor),
+            ))
             .when(!m.clips.is_empty(), |r| {
                 r.child(btn(cx, "roll", "Piano roll", show, |v, _, _| {
                     v.show(Page::Piano)
@@ -215,7 +219,7 @@ impl Live {
             v.send(Action::Music(json!({"op":"music.clock","enabled":!clock})))
         }));
         if !m.scenes.is_empty() {
-            bar = bar.child(label("Сцены", MUTED));
+            bar = bar.child(label(crate::tr("Сцены"), MUTED));
             for &i in m.scenes.iter().take(6) {
                 bar = bar.child(btn(
                     cx,
@@ -228,7 +232,7 @@ impl Live {
             bar = bar.child(btn(
                 cx,
                 "scenes-stop",
-                "■  Сцены",
+                crate::tr("■  Сцены"),
                 false,
                 |v, _, _| v.send(Action::Scene(-1)),
             ));
@@ -238,14 +242,14 @@ impl Live {
             .child(btn(
                 cx,
                 "music-undo",
-                "↶  Отменить",
+                crate::tr("↶  Отменить"),
                 false,
                 |v, _, _| v.send(Action::Undo),
             ))
             .child(btn(
                 cx,
                 "music-redo",
-                "↷  Вернуть",
+                crate::tr("↷  Вернуть"),
                 false,
                 |v, _, _| v.send(Action::Redo),
             ))
@@ -259,7 +263,7 @@ impl Live {
             .flex_none()
             .bg(rgb(0x25272a))
             .child(
-                label("ИНСТРУМЕНТЫ", MUTED)
+                label(crate::tr("ИНСТРУМЕНТЫ"), MUTED)
                     .px_3()
                     .py_2()
                     .text_size(px(11.))
@@ -275,7 +279,10 @@ impl Live {
                 btn(
                     cx,
                     ("inst", i),
-                    format!("{}     {} вых.", t.name, t.outputs),
+                    crate::i18n::message(
+                        "{}     {} вых.",
+                        &[format_args!("{}", t.name), format_args!("{}", t.outputs)],
+                    ),
                     on,
                     move |v, _, _| {
                         if let Some(c) = v.state.as_ref().and_then(|s| s.music.clips.get(i)) {
@@ -312,7 +319,7 @@ impl Live {
         }
         if !s.music.buses.is_empty() {
             col = col.child(
-                label("ШИНЫ   /   дБ", MUTED)
+                label(crate::tr("ШИНЫ   /   дБ"), MUTED)
                     .px_3()
                     .py_2()
                     .text_size(px(11.))
@@ -373,14 +380,17 @@ impl Live {
             }
             col = col
                 .child(
-                    label("RTA    /    МАСТЕР", MUTED)
+                    label(crate::tr("RTA    /    МАСТЕР"), MUTED)
                         .px_3()
                         .py_1()
                         .text_size(px(11.))
                         .font_weight(FontWeight::BOLD),
                 )
                 .child(display)
-                .child(label("   20      100       1k        10k   Гц", MUTED).text_size(px(11.)));
+                .child(
+                    label(crate::tr("   20      100       1k        10k   Гц"), MUTED)
+                        .text_size(px(11.)),
+                );
         }
         div().flex_none().w(px(SIDE_BAR)).h_full().child(
             div()
@@ -397,7 +407,7 @@ impl Live {
                 btn(
                     cx,
                     "note-list",
-                    "Ноты ▴",
+                    crate::tr("Ноты ▴"),
                     self.roll.list.is_some(),
                     |v, _, _| v.open_note_list(),
                 )
@@ -406,7 +416,10 @@ impl Live {
         }
         if let Some(((_, from), (_, to))) = self.piano_drag(c).and_then(|d| d.ramp()) {
             return r.child(label(
-                format!("Velocity  {from} → {to}   ·   Esc — отменить"),
+                crate::i18n::message(
+                    "Velocity  {from} → {to}   ·   Esc — отменить",
+                    &[format_args!("{from}"), format_args!("{to}")],
+                ),
                 GOLD,
             ));
         }
@@ -417,13 +430,15 @@ impl Live {
         {
             r = r.child(
                 label(
-                    format!(
+                    crate::i18n::message(
                         "{}  ·  t {}  ·  длина {}  ·  атака {}  ×{}",
-                        name(n[1]),
-                        n[0],
-                        n[2],
-                        n[3],
-                        self.roll.keys.len().max(1)
+                        &[
+                            format_args!("{}", name(n[1])),
+                            format_args!("{}", n[0]),
+                            format_args!("{}", n[2]),
+                            format_args!("{}", n[3]),
+                            format_args!("{}", self.roll.keys.len().max(1)),
+                        ],
                     ),
                     GOLD,
                 )
@@ -434,12 +449,12 @@ impl Live {
                 "→",
                 "♭",
                 "♯",
-                "Длина −",
-                "Длина +",
-                "Атака −",
-                "Атака +",
-                "К сетке",
-                "Удалить",
+                crate::tr("Длина −"),
+                crate::tr("Длина +"),
+                crate::tr("Атака −"),
+                crate::tr("Атака +"),
+                crate::tr("К сетке"),
+                crate::tr("Удалить"),
             ]
             .into_iter()
             .enumerate()
@@ -456,14 +471,14 @@ impl Live {
                     .any(|(_, kind)| kind == lanes::Lane::Velocity)
             {
                 r = r.child(
-                    label("Alt + протяжка · линия Velocity", MUTED)
+                    label(crate::tr("Alt + протяжка · линия Velocity"), MUTED)
                         .truncate()
                         .text_size(px(11.)),
                 );
             }
         } else {
             r = r.child(label(
-                if drums(c) {"ЛКМ · шаг    ПКМ · действия"}else{"Потяните ноту или её край    ·    Shift · выделение мышью    ·    Ctrl · копия    ·    Alt · без сетки    ·    ПКМ · действия"},
+                if drums(c) {crate::tr("ЛКМ · шаг    ПКМ · действия")}else{crate::tr("Потяните ноту или её край    ·    Shift · выделение мышью    ·    Ctrl · копия    ·    Alt · без сетки    ·    ПКМ · действия")},
                 MUTED,
             ));
         }
@@ -545,18 +560,18 @@ impl Live {
             cx,
             "piano-panel",
             if self.roll.tools.open {
-                "‹ Партии"
+                crate::tr("‹ Партии")
             } else {
-                "Инспектор"
+                crate::tr("Инспектор")
             },
             self.roll.tools.open,
             |v, _, _| v.roll.tools.open = !v.roll.tools.open,
         ));
         top = top.child(label(
             if c.locked {
-                "Только чтение".into()
+                crate::tr("Только чтение").into()
             } else {
-                format!("Связано × {linked}")
+                crate::i18n::message("Связано × {linked}", &[format_args!("{linked}")])
             },
             if c.locked { RED } else { CYAN },
         ));
@@ -597,7 +612,7 @@ impl Live {
                     if width < 1120. {
                         "↕"
                     } else {
-                        "По нотам"
+                        crate::tr("По нотам")
                     },
                     self.roll.fit_notes,
                     |v, _, _| v.roll.fit_notes = !v.roll.fit_notes,
@@ -606,7 +621,7 @@ impl Live {
             .child(div().flex_1())
             .child(self.sequence_button(cx, base))
             .child(self.step_button(cx, c, base, at))
-            .child(label("Сетка", MUTED))
+            .child(label(crate::tr("Сетка"), MUTED))
             .child(btn(
                 cx,
                 "grid",

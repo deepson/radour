@@ -40,20 +40,20 @@ impl Dialog {
     }
     fn rescue_label(&self) -> &'static str {
         if self.rescue.working {
-            "Извлекаю…"
+            crate::tr("Извлекаю…")
         } else if self.rescue.done.is_some() {
-            "Показать отчёт"
+            crate::tr("Показать отчёт")
         } else {
-            "Извлечь каналы"
+            crate::tr("Извлечь каналы")
         }
     }
     fn action_label(&self) -> &'static str {
         if self.tab == 2 {
-            "Создать"
+            crate::tr("Создать")
         } else if self.journal().is_some() {
             self.rescue_label()
         } else {
-            "Открыть"
+            crate::tr("Открыть")
         }
     }
 }
@@ -66,10 +66,10 @@ fn age(modified: u64) -> String {
         .as_secs();
     let t = now.saturating_sub(modified);
     match t {
-        0..60 => "только что".into(),
-        60..3600 => format!("{} мин назад", t / 60),
-        3600..86400 => format!("{} ч назад", t / 3600),
-        _ => format!("{} дн назад", t / 86400),
+        0..60 => crate::tr("только что").into(),
+        60..3600 => crate::i18n::message("{} мин назад", &[format_args!("{}", t / 60)]),
+        3600..86400 => crate::i18n::message("{} ч назад", &[format_args!("{}", t / 3600)]),
+        _ => crate::i18n::message("{} дн назад", &[format_args!("{}", t / 86400)]),
     }
 }
 impl Dialog {
@@ -102,17 +102,17 @@ impl Dialog {
             .overflow_hidden()
             .child(
                 pack()
-                    .child(label("Название снимка", MUTED).flex_1())
-                    .child(label("Копия", MUTED).w(px(76.)))
-                    .child(label("Изменён", MUTED).w(px(100.))),
+                    .child(label(crate::tr("Название снимка"), MUTED).flex_1())
+                    .child(label(crate::tr("Копия"), MUTED).w(px(76.)))
+                    .child(label(crate::tr("Изменён"), MUTED).w(px(100.))),
             );
         if self.rows.is_empty() {
             list = list.child(
                 label(
                     if self.scanning {
-                        "Обновляю список…"
+                        crate::tr("Обновляю список…")
                     } else {
-                        "Нет закрытых сессий в папке рабочих копий"
+                        crate::tr("Нет закрытых сессий в папке рабочих копий")
                     },
                     INK,
                 )
@@ -166,7 +166,13 @@ impl Dialog {
                 .text_center()
                 .mb_2(),
         );
-        for (i, name) in ["Недавние", "Открыть", "Создать"].iter().enumerate()
+        for (i, name) in [
+            crate::tr("Недавние"),
+            crate::tr("Открыть"),
+            crate::tr("Создать"),
+        ]
+        .iter()
+        .enumerate()
         {
             tabs = tabs.child(
                 tool(
@@ -192,7 +198,7 @@ impl Dialog {
                     .as_ref()
                     .and_then(|p| p.file_name())
                     .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or("Снимок Ardour (.ardour)".into());
+                    .unwrap_or(crate::tr("Снимок Ardour (.ardour)").into());
                 let journal = self.journal().is_some();
                 let destination = self
                     .rescue
@@ -200,13 +206,14 @@ impl Dialog {
                     .as_deref()
                     .or_else(|| v.path.as_deref().and_then(|p| startup::output(p).ok()));
                 let details = match &self.rescue.done {
-                    Some((_, saved, total)) => {
-                        format!("Сохранено каналов {saved} из {total}. Проверьте длину файлов.")
-                    }
+                    Some((_, saved, total)) => crate::i18n::message(
+                        "Сохранено каналов {saved} из {total}. Проверьте длину файлов.",
+                        &[format_args!("{saved}"), format_args!("{total}")],
+                    ),
                     None if journal => {
-                        "Для закрытой копии сессии. Каналы сохранятся отдельно.".into()
+                        crate::tr("Для закрытой копии сессии. Каналы сохранятся отдельно.").into()
                     }
-                    _ => "Или перетащите сюда .ardour либо журнал capture.json".into(),
+                    _ => crate::tr("Или перетащите сюда .ardour либо журнал capture.json").into(),
                 };
                 stack()
                     .h(px(213.))
@@ -218,7 +225,7 @@ impl Dialog {
                     .child(tool(
                         cx,
                         "startup-choose",
-                        "Обзор файлов…",
+                        crate::tr("Обзор файлов…"),
                         false,
                         |v, _, cx| v.pick_session(cx),
                     ))
@@ -231,7 +238,7 @@ impl Dialog {
                                 .child(tool(
                                     cx,
                                     "rescue-folder",
-                                    "Куда…",
+                                    crate::tr("Куда…"),
                                     false,
                                     |v, _, cx| v.pick_rescue_folder(cx),
                                 ))
@@ -251,7 +258,7 @@ impl Dialog {
                     })
                     .child(
                         label(
-                            "Открывайте сохранённые сессии из доверенного источника",
+                            crate::tr("Открывайте сохранённые сессии из доверенного источника"),
                             MUTED,
                         )
                         .text_size(px(11.)),
@@ -287,32 +294,36 @@ impl Dialog {
                             .flex_1()
                             .bg(dialog_style::entry(BLACK))
                             .child(
-                                label("  Пустая сессия", INK)
+                                label(crate::tr("  Пустая сессия"), INK)
                                     .font_weight(FontWeight::MEDIUM)
                                     .py_1()
                                     .bg(dialog_style::selected(0x48839b)),
                             )
                             .child(
                                 label(
-                                    "  Мастер стерео   ·   48 кГц   ·   120 BPM   ·   4/4",
+                                    crate::tr(
+                                        "  Мастер стерео   ·   48 кГц   ·   120 BPM   ·   4/4",
+                                    ),
                                     MUTED,
                                 )
                                 .mt_2(),
                             )
                             .child(label(
-                                "  Ctrl+Shift+N    Добавить дорожки, шины или инструменты",
+                                crate::tr(
+                                    "  Ctrl+Shift+N    Добавить дорожки, шины или инструменты",
+                                ),
                                 MUTED,
                             ))
                             .child(label(
-                                "  Ctrl+I                 Импортировать аудио или MIDI",
+                                crate::tr("  Ctrl+I                 Импортировать аудио или MIDI"),
                                 MUTED,
                             )),
                     )
-                    .child(label("Шкала времени     Аудио", INK))
-                    .child(label("Папка рабочих копий   ·   exports", MUTED))
+                    .child(label(crate::tr("Шкала времени     Аудио"), INK))
+                    .child(label(crate::tr("Папка рабочих копий   ·   exports"), MUTED))
                     .child(
                         pack()
-                            .child(label("Название сессии", INK).mr_2())
+                            .child(label(crate::tr("Название сессии"), INK).mr_2())
                             .child(input),
                     )
             }
@@ -321,18 +332,18 @@ impl Dialog {
             self.error.as_str()
         } else if self.journal().is_some() {
             if self.rescue.working {
-                "Извлекаю каналы в фоне. Дождитесь отчёта."
+                crate::tr("Извлекаю каналы в фоне. Дождитесь отчёта.")
             } else if self.rescue.done.is_some() {
-                "Проверьте report.json. Сверьте каналы с исходным дублем перед импортом."
+                crate::tr("Проверьте report.json. Сверьте каналы с исходным дублем перед импортом.")
             } else {
-                "До извлечения закройте исходную сессию. Журнал и исходники сохранятся."
+                crate::tr("До извлечения закройте исходную сессию. Журнал и исходники сохранятся.")
             }
         } else if self.tab == 2 && !startup::valid_name(&self.name) {
-            "Укажите имя до 80 символов без расширения и разделителей пути"
+            crate::tr("Укажите имя до 80 символов без расширения и разделителей пути")
         } else if self.tab == 2 {
-            "Откроется в отдельном окне"
+            crate::tr("Откроется в отдельном окне")
         } else {
-            "Рабочая копия откроется в отдельном окне. Исходная сессия сохранится."
+            crate::tr("Рабочая копия откроется в отдельном окне. Исходная сессия сохранится.")
         };
         let can_run = self.source().is_some() || (self.journal().is_some() && !self.rescue.working);
         let offset = v.dialog_offset(586., 286., true);
@@ -342,7 +353,11 @@ impl Dialog {
             .top(offset.y)
             .child(v.dialog_title(
                 cx,
-                ["Недавние сессии", "Открыть сессию", "Новая сессия"][self.tab],
+                [
+                    crate::tr("Недавние сессии"),
+                    crate::tr("Открыть сессию"),
+                    crate::tr("Новая сессия"),
+                ][self.tab],
                 |v| v.session_dialog = None,
             ))
             .w(px(586.))
@@ -375,11 +390,11 @@ impl Dialog {
                         cx,
                         "startup-cancel",
                         if self.rescue.working {
-                            "В фон"
+                            crate::tr("В фон")
                         } else if self.rescue.done.is_some() {
-                            "Закрыть"
+                            crate::tr("Закрыть")
                         } else {
-                            "Отменить"
+                            crate::tr("Отмена")
                         },
                         false,
                         |v, _, _| v.session_dialog = None,
@@ -426,7 +441,7 @@ impl Dialog {
         {
             self.file = Some(file.clone())
         } else {
-            self.error = "Выберите один снимок .ardour или журнал записи".into()
+            self.error = crate::tr("Выберите один снимок .ardour или журнал записи").into()
         }
     }
 }
@@ -495,7 +510,7 @@ impl Live {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Выбрать снимок или журнал записи".into()),
+            prompt: Some(crate::tr("Выбрать снимок или журнал записи").into()),
         });
         cx.spawn(async move |this, cx| {
             let result = choice.await;
@@ -506,7 +521,11 @@ impl Live {
                     match result {
                         Ok(Ok(Some(files))) => d.select_file(&files),
                         Ok(Ok(None)) => (),
-                        _ => d.error = "Окно выбора недоступно. Перетащите снимок в диалог".into(),
+                        _ => {
+                            d.error =
+                                crate::tr("Окно выбора недоступно. Перетащите снимок в диалог")
+                                    .into()
+                        }
                     }
                     cx.notify()
                 }
@@ -526,7 +545,7 @@ impl Live {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Сохранить каналы здесь".into()),
+            prompt: Some(crate::tr("Сохранить каналы здесь").into()),
         });
         cx.spawn(async move |this, cx| {
             let picked = choice.await;
@@ -543,7 +562,7 @@ impl Live {
                             d.rescue.done = None;
                         }
                         Ok(Ok(None)) => (),
-                        _ => d.error = "Окно выбора папки недоступно".into(),
+                        _ => d.error = crate::tr("Окно выбора папки недоступно").into(),
                     }
                     cx.notify()
                 }
@@ -596,11 +615,18 @@ impl Live {
                         cx.notify();
                     } else {
                         v.status = match result {
-                            Ok((dir, saved, total)) => format!(
+                            Ok((dir, saved, total)) => crate::i18n::message(
                                 "Каналы {saved} из {total} · отчёт в {}",
-                                dir.join("report.json").display()
+                                &[
+                                    format_args!("{saved}"),
+                                    format_args!("{total}"),
+                                    format_args!("{}", dir.join("report.json").display()),
+                                ],
                             ),
-                            Err(e) => format!("Ошибка извлечения · {e}"),
+                            Err(e) => crate::i18n::message(
+                                "Ошибка извлечения · {e}",
+                                &[format_args!("{e}")],
+                            ),
                         };
                         cx.notify()
                     }

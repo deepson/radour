@@ -48,8 +48,8 @@ impl Live {
         let mode = match settings.zone {
             Some("lower") => "MPE↓",
             Some(_) => "MPE↑",
-            None if settings.solo => "Один",
-            None => "Кан.",
+            None if settings.solo => crate::tr("Один"),
+            None => crate::tr("Кан."),
         };
         let select = btn(
             cx,
@@ -114,13 +114,13 @@ impl Live {
                 v.roll.channels.open = false;
                 cx.notify();
             }))
-            .child(pack().child(label("Каналы нот", GOLD).flex_1()).child(tool(
-                cx,
-                "channel-close",
-                "×",
-                false,
-                |v, _, _| v.roll.channels.open = false,
-            )));
+            .child(
+                pack()
+                    .child(label(crate::tr("Каналы нот"), GOLD).flex_1())
+                    .child(tool(cx, "channel-close", "×", false, |v, _, _| {
+                        v.roll.channels.open = false
+                    })),
+            );
         for row in 0..4 {
             let mut line = pack();
             for i in row * 4..row * 4 + 4 {
@@ -152,7 +152,7 @@ impl Live {
                         tool(
                             cx,
                             "member-solo",
-                            "Только этот канал",
+                            crate::tr("Только этот канал"),
                             settings.solo,
                             |v, _, _| {
                                 v.roll.channels.solo = !v.roll.channels.solo;
@@ -169,7 +169,7 @@ impl Live {
                         tool(
                             cx,
                             "member-color",
-                            "Цвет по каналу",
+                            crate::tr("Цвет по каналу"),
                             settings.color,
                             |v, _, _| v.roll.channels.color = !v.roll.channels.color,
                         )
@@ -182,7 +182,10 @@ impl Live {
                         tool(
                             cx,
                             "member-pick",
-                            format!("Выбрать ноты · {}", channel + 1),
+                            crate::i18n::message(
+                                "Выбрать ноты · {}",
+                                &[format_args!("{}", channel + 1)],
+                            ),
                             false,
                             |v, _, _| {
                                 if let Some(c) = v.state.as_deref().and_then(|s| v.roll.clip(s)) {
@@ -203,7 +206,10 @@ impl Live {
                         tool(
                             cx,
                             "member-change",
-                            format!("Перенести на {}", channel + 1),
+                            crate::i18n::message(
+                                "Перенести на {}",
+                                &[format_args!("{}", channel + 1)],
+                            ),
                             false,
                             |v, _, _| {
                                 let Some(c) = v.state.as_deref().and_then(|s| v.roll.clip(s))
@@ -212,7 +218,7 @@ impl Live {
                                 };
                                 let src = v.roll.picked(c);
                                 if src.is_empty() {
-                                    v.status = "Сначала выделите ноты".into();
+                                    v.status = crate::tr("Сначала выделите ноты").into();
                                     return;
                                 }
                                 let mut dst = src.clone();
@@ -226,12 +232,12 @@ impl Live {
                         .flex_1(),
                     ),
             )
-            .child(label("Переносить с нотой события MPE", GOLD));
+            .child(label(crate::tr("Переносить с нотой события MPE"), GOLD));
         let mut zones = pack();
         for (i, (zone, title)) in [
-            (None, "Выкл."),
-            (Some("lower"), "Нижняя"),
-            (Some("upper"), "Верхняя"),
+            (None, crate::tr("Выкл.")),
+            (Some("lower"), crate::tr("Нижняя")),
+            (Some("upper"), crate::tr("Верхняя")),
         ]
         .into_iter()
         .enumerate()
@@ -251,9 +257,9 @@ impl Live {
             panel.child(zones).child(
                 label(
                     match settings.zone {
-                        Some("lower") => "Каналы 2–16 · один голос на канал",
-                        Some(_) => "Каналы 1–15 · один голос на канал",
-                        None => "Бендер, давление и CC74 остаются на месте",
+                        Some("lower") => crate::tr("Каналы 2–16 · один голос на канал"),
+                        Some(_) => crate::tr("Каналы 1–15 · один голос на канал"),
+                        None => crate::tr("Бендер, давление и CC74 остаются на месте"),
                     },
                     MUTED,
                 )

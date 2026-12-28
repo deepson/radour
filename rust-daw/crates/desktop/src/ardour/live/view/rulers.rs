@@ -60,7 +60,7 @@ impl Grid {
         )
     }
     fn label(self) -> &'static str {
-        GRIDS.iter().find(|r| r.0 == self).unwrap().1
+        crate::tr(GRIDS.iter().find(|r| r.0 == self).unwrap().1)
     }
 }
 pub(super) const PANELS: [(&str, &str); 13] = [
@@ -388,7 +388,7 @@ pub(super) struct Floating {
 impl Live {
     pub(super) fn repeat_dialog(&mut self) {
         if self.region_address().is_none() && self.audio_range().is_none() {
-            self.status = "Выберите аудиообласти или диапазон со звуком".into();
+            self.status = crate::tr("Выберите аудиообласти или диапазон со звуком").into();
             return;
         }
         let p = self
@@ -438,7 +438,7 @@ impl Live {
                     .h(px(25.))
                     .px_2()
                     .items_center()
-                    .child(label("Количество копий", INK).flex_1())
+                    .child(label(crate::tr("Количество копий"), INK).flex_1())
                     .child(
                         label(format!("{}▏", f.text), if valid { INK } else { 0xff8888 })
                             .bg(if f.replace {
@@ -466,9 +466,13 @@ impl Live {
                     .items_center()
                     .gap_1()
                     .child(
-                        btn(cx, "cancel-repeat", "Отменить", false, |v, _, _| {
-                            v.floating = None
-                        })
+                        btn(
+                            cx,
+                            "cancel-repeat",
+                            crate::tr("Отмена"),
+                            false,
+                            |v, _, _| v.floating = None,
+                        )
                         .h(px(21.))
                         .flex_1(),
                     )
@@ -476,7 +480,7 @@ impl Live {
                         btn(
                             cx,
                             "apply-repeat",
-                            "Продублировать",
+                            crate::tr("Продублировать"),
                             false,
                             |v, _, _| v.apply_repeat(),
                         )
@@ -502,11 +506,11 @@ impl Live {
             return;
         }
         let Some((_, r, h)) = self.active_clip() else {
-            self.status = "Выберите аудиорегион".into();
+            self.status = crate::tr("Выберите аудиорегион").into();
             return;
         };
         if self.edit.objects().len() > 1 {
-            self.status = "Сначала выберите один регион".into();
+            self.status = crate::tr("Сначала выберите один регион").into();
             return;
         }
         let pos = point(self.menu_at.x + px(32.), self.menu_at.y + px(20.));
@@ -563,7 +567,7 @@ impl Live {
     pub(super) fn start_set(&mut self, scope: &str, mode: &'static str) {
         let tracks = self.take_tracks(scope);
         if tracks.is_empty() {
-            self.status = "Для плейлиста нужна аудио- или MIDI-дорожка".into();
+            self.status = crate::tr("Для плейлиста нужна аудио- или MIDI-дорожка").into();
             return;
         }
         let Some(s) = self.state.as_ref() else { return };
@@ -581,11 +585,14 @@ impl Live {
             .filter(|r| tracks.contains(&r.id))
             .collect::<Vec<_>>();
         let mut rows = Vec::new();
-        for (verb, mode, key) in [("Новый", "new", "'"), ("Копия", "copy", ";")] {
+        for (verb, mode, key) in [
+            (crate::tr("Новый"), "new", "'"),
+            (crate::tr("Копия"), "copy", ";"),
+        ] {
             for (group, scope, modifiers) in [
-                ("все дорожки", "all", "Ctrl+"),
-                ("готовые к записи", "armed", "Ctrl+Alt+"),
-                ("выбранные", "selected", ""),
+                (crate::tr("все дорожки"), "all", "Ctrl+"),
+                (crate::tr("готовые к записи"), "armed", "Ctrl+Alt+"),
+                (crate::tr("выбранные"), "selected", ""),
             ] {
                 let on = !self.take_tracks(scope).is_empty();
                 rows.push(
@@ -641,7 +648,10 @@ impl Live {
                 );
             };
             add(
-                format!("Первые плейлисты  ·  {}", tracks.len()),
+                crate::i18n::message(
+                    "Первые плейлисты  ·  {}",
+                    &[format_args!("{}", tracks.len())],
+                ),
                 "first",
                 "",
                 strips
@@ -718,10 +728,10 @@ impl Live {
             ));
         }
         for (caption, mode) in [
-            ("Переименовать…", "rename"),
-            ("Создать плейлист…", "new"),
-            ("Скопировать плейлист…", "copy"),
-            ("Очистить текущий", "clear"),
+            (crate::tr("Переименовать…"), "rename"),
+            (crate::tr("Создать плейлист…"), "new"),
+            (crate::tr("Скопировать плейлист…"), "copy"),
+            (crate::tr("Очистить текущий"), "clear"),
         ] {
             rows.push((
                 caption.to_owned(),
@@ -782,14 +792,14 @@ impl Live {
             return;
         };
         if !s.snap.session.transport.stopped || s.punch.is_some() {
-            self.status = "Остановите транспорт перед заморозкой или разморозкой".into();
+            self.status = crate::tr("Остановите транспорт перед заморозкой или разморозкой").into();
             return;
         }
         let enabled = !r.frozen;
         self.status = if enabled {
-            "Заморозка дорожки…"
+            crate::tr("Заморозка дорожки…")
         } else {
-            "Возвращаю исходный плейлист…"
+            crate::tr("Возвращаю исходный плейлист…")
         }
         .into();
         self.send(Action::Console(
@@ -932,7 +942,7 @@ impl Live {
         let label = match clock_mode {
             Clock::Timecode => axis.timecode(at),
             Clock::Samples => at.to_string(),
-            Clock::Seconds => format!("{} с", at / axis.rate),
+            Clock::Seconds => crate::i18n::message("{} с", &[format_args!("{}", at / axis.rate)]),
             _ => format!("{:02}:{:02}", at / axis.rate / 60, at / axis.rate % 60),
         };
         (at, label)
@@ -1027,7 +1037,7 @@ impl Live {
                 cx,
                 "snap",
                 if w > 1460. {
-                    "Прилипание"
+                    crate::tr("Прилипание")
                 } else {
                     "⛶"
                 },
@@ -1073,9 +1083,9 @@ impl Live {
     pub(super) fn begin_add(&mut self, frame: i64, range: bool, pos: Point<Pixels>) {
         if let Some((a, b)) = self.add_bounds(frame, range) {
             let label = if range {
-                "Диапазон"
+                crate::tr("Диапазон")
             } else {
-                "Метка"
+                crate::tr("Метка")
             };
             let n = self.state.as_ref().map_or(0, |s| {
                 if range {
@@ -1554,7 +1564,7 @@ impl Live {
                         self.send(Action::Seek(t));
                         return true;
                     }
-                    self.status = "Введите позицию в сэмплах внутри сессии".into();
+                    self.status = crate::tr("Введите позицию в сэмплах внутри сессии").into();
                 }
                 _ => (),
             }
@@ -1630,24 +1640,27 @@ impl Live {
                     )
                 };
                 if let Some(send) = current {
-                    entry("До фейдера", !send.post, assign("pre"));
-                    entry("После фейдера", send.post, assign("post"));
-                    entry("Убрать посыл", false, assign("remove"));
+                    entry(crate::tr("До фейдера"), !send.post, assign("pre"));
+                    entry(crate::tr("После фейдера"), send.post, assign("post"));
+                    entry(crate::tr("Убрать посыл"), false, assign("remove"));
                 } else if source.is_none() {
                     entry(
-                        "Назначить выбранным дорожкам (до фейдера)",
+                        crate::tr("Назначить выбранным дорожкам (до фейдера)"),
                         false,
                         assign("pre"),
                     );
                     entry(
-                        "Назначить выбранным дорожкам (после фейдера)",
+                        crate::tr("Назначить выбранным дорожкам (после фейдера)"),
                         false,
                         assign("post"),
                     );
                     for (label, mode) in [
-                        ("Скопировать фейдеры дорожек и шин в посылы", "copy"),
-                        ("Установить посылы на −∞ дБ", "silent"),
-                        ("Установить посылы на 0 дБ", "unity"),
+                        (
+                            crate::tr("Скопировать фейдеры дорожек и шин в посылы"),
+                            "copy",
+                        ),
+                        (crate::tr("Установить посылы на −∞ дБ"), "silent"),
+                        (crate::tr("Установить посылы на 0 дБ"), "unity"),
                     ] {
                         entry(
                             label,
@@ -1674,23 +1687,23 @@ impl Live {
                 };
                 if *solo {
                     entry(
-                        "Изолировать соло",
+                        crate::tr("Изолировать соло"),
                         r.isolate,
                         Choice::Console(
                             json!({"op":"console.isolate","route":id,"enabled":!r.isolate}),
                         ),
                     );
                     entry(
-                        "Заблокировать соло",
+                        crate::tr("Заблокировать соло"),
                         r.safe,
                         Choice::Console(json!({"op":"console.safe","route":id,"enabled":!r.safe})),
                     );
                 } else {
                     for (title, name, bit) in [
-                        ("Посылы префейдера", "pre", 1),
-                        ("Посылы постфейдера", "post", 2),
-                        ("Контрольные выходы", "listen", 4),
-                        ("Главные выходы", "main", 8),
+                        (crate::tr("Посылы префейдера"), "pre", 1),
+                        (crate::tr("Посылы постфейдера"), "post", 2),
+                        (crate::tr("Контрольные выходы"), "listen", 4),
+                        (crate::tr("Главные выходы"), "main", 8),
                         ("Surround Send", "surround", 16),
                     ] {
                         let on = r.mute_points & bit != 0;
@@ -1715,51 +1728,56 @@ impl Live {
             Popup::TimeFx(panel) => return panel.render(self, cx, f),
             Popup::Pins(panel) => return panel.render(self, cx),
             Popup::Bundles(panel) => return panel.render(self, cx),
-            Popup::Alias(..) => input = Some("Подпись · очистить для сброса".into()),
-            Popup::ClipTags(_) => input = Some("Метки области".into()),
+            Popup::Alias(..) => input = Some(crate::tr("Подпись · очистить для сброса").into()),
+            Popup::ClipTags(_) => input = Some(crate::tr("Метки области").into()),
             Popup::MidiRegion(at) => {
                 use midi_region::Command::*;
                 let Some(c) = self.active_midi() else {
                     return div();
                 };
                 let mut item = |title, tick, cmd| entry(title, tick, Choice::Midi(cmd, *at));
-                item("Открыть в piano roll", false, Roll);
+                item(crate::tr("Открыть в piano roll"), false, Roll);
                 if !c.locked {
-                    item("Переименовать…    Alt+9", false, Rename);
-                    item("Заглушить    M", c.muted, Mute);
-                    item("Непрозрачная область", c.opaque, Opacity);
-                    item("Закрепить позицию", c.position_locked, Lock);
+                    item(crate::tr("Переименовать…    Alt+9"), false, Rename);
+                    item(crate::tr("Заглушить    M"), c.muted, Mute);
+                    item(crate::tr("Непрозрачная область"), c.opaque, Opacity);
+                    item(crate::tr("Закрепить позицию"), c.position_locked, Lock);
                     if !c.position_locked {
                         if c.frame < *at && *at < c.end_frame {
-                            item("Разрезать здесь    S", false, Split);
-                            item("Обрезать начало    J", false, Left);
-                            item("Обрезать конец    K", false, Right);
+                            item(crate::tr("Разрезать здесь    S"), false, Split);
+                            item(crate::tr("Обрезать начало    J"), false, Left);
+                            item(crate::tr("Обрезать конец    K"), false, Right);
                         }
-                        item("Независимая копия    Ctrl+D", false, Duplicate);
-                        item("Связанный повтор    Ctrl+Shift+D", false, Link);
-                        item("Удалить    Delete", false, Delete);
+                        item(crate::tr("Независимая копия    Ctrl+D"), false, Duplicate);
+                        item(crate::tr("Связанный повтор    Ctrl+Shift+D"), false, Link);
+                        item(crate::tr("Удалить    Delete"), false, Delete);
                     }
                 }
                 entry(
-                    "Прослушать    H",
+                    crate::tr("Прослушать    H"),
                     false,
                     Choice::Audition(c.frame, c.end_frame),
                 );
                 entry(
-                    "Масштаб по области",
+                    crate::tr("Масштаб по области"),
                     false,
                     Choice::ZoomRange(c.frame, c.end_frame),
                 );
             }
-            Popup::ClipName(_) => input = Some("Название области".into()),
-            Popup::MixName(n, _) => input = Some(format!("Название сцены микшера · {n}")),
+            Popup::ClipName(_) => input = Some(crate::tr("Название области").into()),
+            Popup::MixName(n, _) => {
+                input = Some(crate::i18n::message(
+                    "Название сцены микшера · {n}",
+                    &[format_args!("{n}")],
+                ))
+            }
             Popup::MixMenu(n) => {
-                entry("Сохранить", false, Choice::Mix(*n, 0));
+                entry(crate::tr("Сохранить"), false, Choice::Mix(*n, 0));
                 if self.stored_mix(*n) {
-                    entry("Очистить", false, Choice::Mix(*n, 1));
-                    entry("Переименовать", false, Choice::Mix(*n, 2));
+                    entry(crate::tr("Очистить"), false, Choice::Mix(*n, 1));
+                    entry(crate::tr("Переименовать"), false, Choice::Mix(*n, 2));
                     entry(
-                        "Восстановить в выбранных дорожках",
+                        crate::tr("Восстановить в выбранных дорожках"),
                         false,
                         Choice::Mix(*n, 3),
                     );
@@ -1768,15 +1786,20 @@ impl Live {
             Popup::LayerView(id) => {
                 let stacked = self.views.tracks.stacked(id);
                 entry(
-                    "Перекрывают друг друга",
+                    crate::tr("Перекрывают друг друга"),
                     !stacked,
                     Choice::Track(id.clone(), 10),
                 );
-                entry("В стопке", stacked, Choice::Track(id.clone(), 11));
+                entry(
+                    crate::tr("В стопке"),
+                    stacked,
+                    Choice::Track(id.clone(), 11),
+                );
             }
             Popup::Height(id) => {
                 let current = self.views.tracks.height(id);
                 for (i, (caption, n)) in strip_info::HEIGHTS.iter().enumerate() {
+                    let caption = crate::tr(caption);
                     entry(
                         caption,
                         current.unwrap_or(0) == *n,
@@ -1793,42 +1816,46 @@ impl Live {
                     .and_then(|s| s.music.console.iter().find(|r| r.id == *id).map(|r| (s, r)))
                 {
                     let mut add = |name, i| entry(name, false, Choice::Track(id.clone(), i));
-                    add("Цвет…", 12);
-                    add("Комментарии…", 13);
-                    add("Входы…", 1);
-                    add("Выходы…", 2);
+                    add(crate::tr("Цвет…"), 12);
+                    add(crate::tr("Комментарии…"), 13);
+                    add(crate::tr("Входы…"), 1);
+                    add(crate::tr("Выходы…"), 2);
                     if !r.master {
-                        add("Высота                ▸", 6);
+                        add(crate::tr("Высота                ▸"), 6);
                     }
                     if s.model.tracks.iter().any(|t| t.id == *id) {
-                        add("Слои                   ▸", 9);
+                        add(crate::tr("Слои                   ▸"), 9);
                     }
                     if !r.playlists.is_empty() {
-                        add("Плейлист…", 8);
+                        add(crate::tr("Плейлист…"), 8);
                     }
                     if s.shapes.lanes.contains_key(id) {
-                        add("Автоматизация фейдера", 5);
+                        add(crate::tr("Автоматизация фейдера"), 5);
                     }
-                    add("Добавить плагин…", 3);
-                    add("Цепочка обработки", 4);
-                    add("Переименовать…", 0);
+                    add(crate::tr("Добавить плагин…"), 3);
+                    add(crate::tr("Цепочка обработки"), 4);
+                    add(crate::tr("Переименовать…"), 0);
                     if !r.master {
-                        add("Поднять      Ctrl+↑", 14);
-                        add("Опустить     Ctrl+↓", 15);
-                        add("Группа…", 16);
-                        add("Скрыть дорожку", 7);
-                        add("Продублировать…", 17);
-                        entry("Активно", r.active, Choice::Track(id.clone(), 18));
-                        entry("Удалить…", false, Choice::Track(id.clone(), 19));
+                        add(crate::tr("Поднять      Ctrl+↑"), 14);
+                        add(crate::tr("Опустить     Ctrl+↓"), 15);
+                        add(crate::tr("Группа…"), 16);
+                        add(crate::tr("Скрыть дорожку"), 7);
+                        add(crate::tr("Продублировать…"), 17);
+                        entry(
+                            crate::tr("Активно"),
+                            r.active,
+                            Choice::Track(id.clone(), 18),
+                        );
+                        entry(crate::tr("Удалить…"), false, Choice::Track(id.clone(), 19));
                         if !r.midi_track
                             && !r.bus
                             && (r.frozen || r.playlists.iter().any(|p| p.active && p.regions > 0))
                         {
                             entry(
                                 if r.frozen {
-                                    "Разморозить"
+                                    crate::tr("Разморозить")
                                 } else {
-                                    "Заморозить"
+                                    crate::tr("Заморозить")
                                 },
                                 false,
                                 Choice::Track(id.clone(), 26),
@@ -1838,36 +1865,84 @@ impl Live {
                 }
             }
             Popup::Selection(a, b) => {
-                entry("В начало выделения", false, Choice::Seek(*a));
-                entry("В конец выделения", false, Choice::Seek(*b));
-                entry("Приблизить выделение", false, Choice::ZoomRange(*a, *b));
+                entry(crate::tr("В начало выделения"), false, Choice::Seek(*a));
+                entry(crate::tr("В конец выделения"), false, Choice::Seek(*b));
+                entry(
+                    crate::tr("Приблизить выделение"),
+                    false,
+                    Choice::ZoomRange(*a, *b),
+                );
                 if !self.edit.is_automation() {
                     if !self.audio_lanes().is_empty() {
-                        entry("Анализ громкости…", false, Choice::Measure);
-                        entry("Спектральный анализ…", false, Choice::Spectrum);
+                        entry(crate::tr("Анализ громкости…"), false, Choice::Measure);
+                        entry(crate::tr("Спектральный анализ…"), false, Choice::Spectrum);
                     }
                     entry(
-                        "Анализ и нормализация мастера…",
+                        crate::tr("Анализ и нормализация мастера…"),
                         false,
                         Choice::AnalyzeMaster,
                     );
                 }
-                entry("Добавить диапазон…", false, Choice::Add(*a, true));
-                entry("Снять выделение", false, Choice::ClearRange);
+                entry(
+                    crate::tr("Добавить диапазон…"),
+                    false,
+                    Choice::Add(*a, true),
+                );
+                entry(crate::tr("Снять выделение"), false, Choice::ClearRange);
                 if self.audio_range().is_some() {
-                    entry("Разрезать все слои   S", false, Choice::Interval("split"));
-                    entry("Заглушить все слои", false, Choice::Interval("mute"));
-                    entry("Вернуть звук всех слоёв", false, Choice::Interval("unmute"));
-                    entry("Очистить все слои   Del", false, Choice::Interval("delete"));
-                    entry("Копировать аудио   Ctrl+C", false, Choice::CopyAudio(false));
-                    entry("Вырезать аудио   Ctrl+X", false, Choice::CopyAudio(true));
+                    entry(
+                        crate::tr("Разрезать все слои   S"),
+                        false,
+                        Choice::Interval("split"),
+                    );
+                    entry(
+                        crate::tr("Заглушить все слои"),
+                        false,
+                        Choice::Interval("mute"),
+                    );
+                    entry(
+                        crate::tr("Вернуть звук всех слоёв"),
+                        false,
+                        Choice::Interval("unmute"),
+                    );
+                    entry(
+                        crate::tr("Очистить все слои   Del"),
+                        false,
+                        Choice::Interval("delete"),
+                    );
+                    entry(
+                        crate::tr("Копировать аудио   Ctrl+C"),
+                        false,
+                        Choice::CopyAudio(false),
+                    );
+                    entry(
+                        crate::tr("Вырезать аудио   Ctrl+X"),
+                        false,
+                        Choice::CopyAudio(true),
+                    );
                 }
                 if !self.audio_lanes().is_empty() {
-                    entry("Вставить время", false, Choice::Time("insert"));
-                    entry("Удалить время со сдвигом", false, Choice::Time("delete"));
-                    entry("Переход по выделению   /", false, Choice::Time("fade"));
-                    entry("Дублировать   Ctrl+D", false, Choice::Time("repeat"));
-                    entry("Продублировать…   Alt+D", false, Choice::Time("copies"));
+                    entry(crate::tr("Вставить время"), false, Choice::Time("insert"));
+                    entry(
+                        crate::tr("Удалить время со сдвигом"),
+                        false,
+                        Choice::Time("delete"),
+                    );
+                    entry(
+                        crate::tr("Переход по выделению   /"),
+                        false,
+                        Choice::Time("fade"),
+                    );
+                    entry(
+                        crate::tr("Дублировать   Ctrl+D"),
+                        false,
+                        Choice::Time("repeat"),
+                    );
+                    entry(
+                        crate::tr("Продублировать…   Alt+D"),
+                        false,
+                        Choice::Time("copies"),
+                    );
                 }
                 if self.edit.is_automation()
                     || self
@@ -1875,44 +1950,65 @@ impl Live {
                         .is_some_and(|(_, r, _)| r.start <= *a && *b <= r.start + r.length)
                 {
                     for (mode, label) in [
-                        ("copy", "Копировать огибающую"),
-                        ("cut", "Вырезать огибающую"),
-                        ("delete", "Удалить точки на участке"),
-                        ("paste", "Вставить огибающую в начало"),
+                        ("copy", crate::tr("Копировать огибающую")),
+                        ("cut", crate::tr("Вырезать огибающую")),
+                        ("delete", crate::tr("Удалить точки на участке")),
+                        ("paste", crate::tr("Вставить огибающую в начало")),
                     ] {
                         entry(label, false, Choice::Splice(mode));
                     }
                 }
                 if self.audio_range().is_some() && self.edit.spans().len() == 1 {
                     entry(
-                        "Объединить…   Alt+Shift+C",
+                        crate::tr("Объединить…   Alt+Shift+C"),
                         false,
                         Choice::Bounce(true, false),
                     );
                     entry(
-                        "Объединить с обработкой…",
+                        crate::tr("Объединить с обработкой…"),
                         false,
                         Choice::Bounce(true, true),
                     );
-                    entry("Свести…", false, Choice::Bounce(false, false));
-                    entry("Свести с обработкой…", false, Choice::Bounce(false, true));
+                    entry(crate::tr("Свести…"), false, Choice::Bounce(false, false));
+                    entry(
+                        crate::tr("Свести с обработкой…"),
+                        false,
+                        Choice::Bounce(false, true),
+                    );
                 }
-                entry("Экспортировать диапазон…", false, Choice::Time("export"));
-                entry("Воспроизвести   Alt+Пробел", false, Choice::Time("once"));
-                entry("Задать петлю   ]", false, Choice::Time("set_loop"));
-                entry("Границы врезки   [", false, Choice::Time("set_punch"));
+                entry(
+                    crate::tr("Экспортировать диапазон…"),
+                    false,
+                    Choice::Time("export"),
+                );
+                entry(
+                    crate::tr("Воспроизвести   Alt+Пробел"),
+                    false,
+                    Choice::Time("once"),
+                );
+                entry(
+                    crate::tr("Задать петлю   ]"),
+                    false,
+                    Choice::Time("set_loop"),
+                );
+                entry(
+                    crate::tr("Границы врезки   ["),
+                    false,
+                    Choice::Time("set_punch"),
+                );
             }
             Popup::Fade(input) => {
                 entry(
                     if self.fade_enabled(*input) {
-                        "Отключить фейд"
+                        crate::tr("Отключить фейд")
                     } else {
-                        "Включить фейд"
+                        crate::tr("Включить фейд")
                     },
                     false,
                     Choice::Fade(*input, edit::PRESETS.len()),
                 );
                 for (i, (id, title)) in edit::PRESETS.iter().enumerate().skip(1) {
+                    let title = crate::tr(title);
                     entry(
                         title,
                         self.edit.status()["fade"] == *id,
@@ -1921,9 +2017,9 @@ impl Live {
                 }
                 entry(
                     if *input {
-                        "Кроссфейд слева · Shift+I"
+                        crate::tr("Кроссфейд слева · Shift+I")
                     } else {
-                        "Кроссфейд справа · Shift+U"
+                        crate::tr("Кроссфейд справа · Shift+U")
                     },
                     false,
                     Choice::Fade(*input, 0),
@@ -1943,52 +2039,56 @@ impl Live {
                 };
                 if *scope {
                     for (title, action) in [
-                        ("Выбрано", "ripple"),
-                        ("Все аудиодорожки", "ripple_audio"),
-                        ("Интервью", "interview"),
+                        (crate::tr("Выбрано"), "ripple"),
+                        (crate::tr("Все аудиодорожки"), "ripple_audio"),
+                        (crate::tr("Интервью"), "interview"),
                     ] {
                         entry(title, key == action, Choice::EditMode(action));
                     }
                 } else {
-                    entry("Слайд", key == "slide", Choice::EditMode("slide"));
                     entry(
-                        "Со сдвигом",
+                        crate::tr("Слайд"),
+                        key == "slide",
+                        Choice::EditMode("slide"),
+                    );
+                    entry(
+                        crate::tr("Со сдвигом"),
                         layout.ripple != workspace::Ripple::Off,
                         Choice::EditMode("ripple"),
                     );
-                    entry("Блок", key == "lock", Choice::EditMode("lock"));
+                    entry(crate::tr("Блок"), key == "lock", Choice::EditMode("lock"));
                 }
             }
             Popup::Rows => {
                 for (key, label) in PANELS {
-                    entry(label, t.visible(key), Choice::Panel(key));
+                    entry(crate::tr(label), t.visible(key), Choice::Panel(key));
                 }
             }
             Popup::Grids => {
                 for (g, label) in GRIDS {
                     if !g.musical() || self.state.as_ref().is_some_and(|s| s.music.simple) {
-                        entry(label, t.grid == g, Choice::Grid(g));
+                        entry(crate::tr(label), t.grid == g, Choice::Grid(g));
                     }
                 }
                 entry(
-                    "Уместить всю сессию",
+                    crate::tr("Уместить всю сессию"),
                     t.samples_per_pixel == 0 && self.views.current.zoom == 1,
                     Choice::Fit,
                 );
                 entry(
-                    "1 сэмпл на пиксель",
+                    crate::tr("1 сэмпл на пиксель"),
                     t.samples_per_pixel == 1 && self.views.current.zoom == 1,
                     Choice::Sample,
                 );
             }
             Popup::Mini => {
                 for (seconds, name) in overview::SPANS.into_iter().zip([
-                    "30 с",
-                    "1 мин",
-                    "2 мин",
-                    "5 мин",
-                    "10 мин",
-                    "20 мин",
+                    crate::tr("30 с"),
+                    crate::tr("1 мин"),
+                    crate::tr("2 мин"),
+                    crate::tr("5 мин"),
+                    crate::tr("10 мин"),
+                    crate::tr("20 мин"),
                 ]) {
                     entry(
                         name,
@@ -1997,34 +2097,50 @@ impl Live {
                     );
                 }
             }
-            Popup::Summary => entry("Показать всю сессию", false, Choice::Fit),
+            Popup::Summary => entry(crate::tr("Показать всю сессию"), false, Choice::Fit),
             Popup::Clock(n) => {
                 for (c, label) in CLOCKS {
-                    entry(label, t.clocks[*n] == c, Choice::Clock(*n, c));
+                    entry(crate::tr(label), t.clocks[*n] == c, Choice::Clock(*n, c));
                 }
-                entry("Скопировать в буфер", false, Choice::Copy(f.text.clone()));
-                entry("Перейти к сэмплу…", false, Choice::Locate);
+                entry(
+                    crate::tr("Скопировать в буфер"),
+                    false,
+                    Choice::Copy(f.text.clone()),
+                );
+                entry(crate::tr("Перейти к сэмплу…"), false, Choice::Locate);
             }
             Popup::Location(m, range) => {
-                entry("Перейти к началу", false, Choice::Seek(m.frame));
+                entry(crate::tr("Перейти к началу"), false, Choice::Seek(m.frame));
                 if m.kind == MarkerKind::Section
                     && let Some((a, b)) = self
                         .state
                         .as_ref()
                         .and_then(|s| sections::interval(&s.music, m.frame))
                 {
-                    entry("Выделить часть аранжировки", false, Choice::Section(a, b));
-                    entry("Воспроизвести секцию", false, Choice::Audition(a, b));
-                } else if *range && m.editable {
-                    entry("Выделить время", false, Choice::Section(m.frame, m.end));
                     entry(
-                        "Воспроизвести диапазон",
+                        crate::tr("Выделить часть аранжировки"),
+                        false,
+                        Choice::Section(a, b),
+                    );
+                    entry(
+                        crate::tr("Воспроизвести секцию"),
+                        false,
+                        Choice::Audition(a, b),
+                    );
+                } else if *range && m.editable {
+                    entry(
+                        crate::tr("Выделить время"),
+                        false,
+                        Choice::Section(m.frame, m.end),
+                    );
+                    entry(
+                        crate::tr("Воспроизвести диапазон"),
                         false,
                         Choice::Audition(m.frame, m.end),
                     );
                 }
                 if *range {
-                    entry("Перейти к концу", false, Choice::Seek(m.end));
+                    entry(crate::tr("Перейти к концу"), false, Choice::Seek(m.end));
                 }
                 let special = self
                     .state
@@ -2032,22 +2148,34 @@ impl Live {
                     .and_then(|s| cycle::special(&s.music, m));
                 if let Some(looping) = special {
                     entry(
-                        "Воспроизвести диапазон",
+                        crate::tr("Воспроизвести диапазон"),
                         false,
                         Choice::Audition(m.frame, m.end),
                     );
                     if looping {
-                        entry("Переключить петлю   L", false, Choice::Time("loop"));
+                        entry(
+                            crate::tr("Переключить петлю   L"),
+                            false,
+                            Choice::Time("loop"),
+                        );
                     }
                     entry(
-                        "Выделить регионы",
+                        crate::tr("Выделить регионы"),
                         false,
                         Choice::Time(if looping { "in_loop" } else { "in_punch" }),
                     );
                 } else if m.editable {
-                    entry("Переименовать…", false, Choice::Rename(m.clone()));
-                    entry("К курсору воспроизведения", false, Choice::Move(m.clone()));
-                    entry("Удалить", false, Choice::Remove(m.id.clone()));
+                    entry(
+                        crate::tr("Переименовать…"),
+                        false,
+                        Choice::Rename(m.clone()),
+                    );
+                    entry(
+                        crate::tr("К курсору воспроизведения"),
+                        false,
+                        Choice::Move(m.clone()),
+                    );
+                    entry(crate::tr("Удалить"), false, Choice::Remove(m.id.clone()));
                 }
             }
             Popup::Add(frame, family) => {
@@ -2075,36 +2203,44 @@ impl Live {
                     };
                     entry(
                         if head {
-                            "Копия секции к головке"
+                            crate::tr("Копия секции к головке")
                         } else {
-                            "Копия секции сюда"
+                            crate::tr("Копия секции сюда")
                         },
                         false,
                         command("copy", dest),
                     );
                     entry(
                         if head {
-                            "Перенести секцию к головке"
+                            crate::tr("Перенести секцию к головке")
                         } else {
-                            "Перенести секцию сюда"
+                            crate::tr("Перенести секцию сюда")
                         },
                         false,
                         command("move", dest),
                     );
                     entry(
-                        "Удалить секцию на всех дорожках",
+                        crate::tr("Удалить секцию на всех дорожках"),
                         false,
                         command("delete", 0),
                     );
-                    entry("К началу выделенной секции", false, Choice::Seek(a));
-                    entry("Воспроизвести выделение", false, Choice::Audition(a, b));
+                    entry(
+                        crate::tr("К началу выделенной секции"),
+                        false,
+                        Choice::Seek(a),
+                    );
+                    entry(
+                        crate::tr("Воспроизвести выделение"),
+                        false,
+                        Choice::Audition(a, b),
+                    );
                 }
                 let rows = [
-                    (Position, "Добавить метку…"),
-                    (Section, "Создать маркер аранжировки"),
-                    (Cd, "Маркер дорожки CD"),
-                    (Cue, "Маркер Cue…"),
-                    (Range, "Добавить диапазон…"),
+                    (Position, crate::tr("Добавить метку…")),
+                    (Section, crate::tr("Создать маркер аранжировки")),
+                    (Cd, crate::tr("Маркер дорожки CD")),
+                    (Cue, crate::tr("Маркер Cue…")),
+                    (Range, crate::tr("Добавить диапазон…")),
                 ];
                 for (kind, label) in rows
                     .iter()
@@ -2119,14 +2255,22 @@ impl Live {
                             .as_ref()
                             .and_then(|s| sections::interval(&s.music, *frame))
                     {
-                        entry("Выделить часть аранжировки", false, Choice::Section(a, b));
-                        entry("Воспроизвести секцию", false, Choice::Audition(a, b));
+                        entry(
+                            crate::tr("Выделить часть аранжировки"),
+                            false,
+                            Choice::Section(a, b),
+                        );
+                        entry(
+                            crate::tr("Воспроизвести секцию"),
+                            false,
+                            Choice::Audition(a, b),
+                        );
                     }
                 }
             }
             Popup::Launcher(frame) => {
                 entry(
-                    "Остановить все сцены",
+                    crate::tr("Остановить все сцены"),
                     false,
                     Choice::NewLocation(*frame, MarkerKind::Cue, Some(-1)),
                 );
@@ -2140,23 +2284,28 @@ impl Live {
             }
             Popup::Sets(tracks) => return self.sets_menu(cx, tracks, f),
             Popup::SetName(tracks, mode) => {
-                input = Some(format!(
+                input = Some(crate::i18n::message(
                     "{}  ·  дорожек {}",
-                    if *mode == "copy" {
-                        "Копия плейлистов"
-                    } else {
-                        "Новый плейлист"
-                    },
-                    tracks.len()
+                    &[
+                        format_args!(
+                            "{}",
+                            if *mode == "copy" {
+                                crate::tr("Копия плейлистов")
+                            } else {
+                                crate::tr("Новый плейлист")
+                            }
+                        ),
+                        format_args!("{}", tracks.len()),
+                    ],
                 ))
             }
             Popup::Playlists(route) => return self.playlist_popup(cx, route, f),
             Popup::PlaylistName(_, _, mode) => {
                 input = Some(
                     match *mode {
-                        "rename" => "Переименовать плейлист",
-                        "copy" => "Имя копии плейлиста",
-                        _ => "Имя нового плейлиста",
+                        "rename" => crate::tr("Переименовать плейлист"),
+                        "copy" => crate::tr("Имя копии плейлиста"),
+                        _ => crate::tr("Имя нового плейлиста"),
                     }
                     .to_owned(),
                 )
@@ -2164,23 +2313,26 @@ impl Live {
             Popup::Rename(id) => {
                 input = Some(
                     if vca::number(id).is_some() {
-                        "Название VCA"
+                        crate::tr("Название VCA")
                     } else {
-                        "Название дорожки или шины"
+                        crate::tr("Название дорожки или шины")
                     }
                     .into(),
                 )
             }
             Popup::Name(id, a, b) => {
                 input = Some(if id.is_some() {
-                    "Переименовать".to_string()
+                    crate::tr("Переименовать").to_string()
                 } else if a == b {
-                    format!("Метка · {a}")
+                    crate::i18n::message("Метка · {a}", &[format_args!("{a}")])
                 } else {
-                    format!("Диапазон · {a} … {b}")
+                    crate::i18n::message(
+                        "Диапазон · {a} … {b}",
+                        &[format_args!("{a}"), format_args!("{b}")],
+                    )
                 })
             }
-            Popup::Locate => input = Some("Позиция в сэмплах".into()),
+            Popup::Locate => input = Some(crate::tr("Позиция в сэмплах").into()),
         }
         let select = matches!(f.menu, Popup::Modes(_));
         let track_menu = matches!(
@@ -2261,7 +2413,7 @@ impl Live {
                         .overflow_hidden(),
                 )
                 .child(
-                    label("Enter   Принять         Esc   Отмена", MUTED)
+                    label(crate::tr("Enter   Принять         Esc   Отмена"), MUTED)
                         .text_size(px(11.))
                         .h(px(23.)),
                 );
@@ -2642,7 +2794,7 @@ impl Live {
         {
             let (key, name) =
                 if key == "minutes" && !t.samples && scale.span < i64::from(session.rate) / 4 {
-                    ("samples", "Сэмплы")
+                    ("samples", crate::tr("Сэмплы"))
                 } else {
                     (key, name)
                 };
@@ -2655,7 +2807,7 @@ impl Live {
                 .flex_none()
                 .pr(px(4.))
                 .child(
-                    label(name, if modern { c.sub } else { 0xcacaca })
+                    label(crate::tr(name), if modern { c.sub } else { 0xcacaca })
                         .text_right()
                         .flex_1()
                         .text_size(px(10.5))
@@ -2771,9 +2923,10 @@ impl Live {
                         Some(Gesture::Flag(d)) if d.session_end => d.bounds.1,
                         _ => end,
                     };
-                    for (at, label, rev) in
-                        [(s.music.origin, "Начало", false), (end, "Конец", true)]
-                    {
+                    for (at, label, rev) in [
+                        (s.music.origin, crate::tr("Начало"), false),
+                        (end, crate::tr("Конец"), true),
+                    ] {
                         let x = scale.x(at);
                         if x >= 0. && x <= scale.width {
                             row = row.child(
@@ -2960,7 +3113,8 @@ impl Live {
             } else if key == "beats" && !axis.simple {
                 row = row.child(tick_label(
                     1.,
-                    "Переменный темп или размер · используйте часы Такты:Доли".to_string(),
+                    crate::tr("Переменный темп или размер · используйте часы Такты:Доли")
+                        .to_string(),
                     1.,
                 ));
             } else {
@@ -3171,7 +3325,10 @@ impl Live {
                 self.begin_add(d.frame, true, pos);
             }
         } else if a < b {
-            let title = format!("Диапазон {}", s.music.ranges.len() + 1);
+            let title = crate::i18n::message(
+                "Диапазон {}",
+                &[format_args!("{}", s.music.ranges.len() + 1)],
+            );
             self.float_at(Popup::Name(None, a, b), pos, title);
         }
     }

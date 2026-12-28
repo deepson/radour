@@ -23,9 +23,9 @@ pub(crate) fn start_dispatch(
         let invoke = move |name: &str, args: Value| -> Response {
             let (reply, read) = mpsc::channel();
             if !enqueue((name.into(), args, reply)) {
-                return Err("Окно закрыто".into());
+                return Err(crate::tr("Окно закрыто").into());
             }
-            read.recv().map_err(|_| "Окно закрыто")?
+            read.recv().map_err(|_| crate::tr("Окно закрыто"))?
         };
         if let Some(script) = mode {
             match daw_control::run_lua_with(surface, &script, invoke) {
@@ -67,8 +67,9 @@ impl Editor {
     // Both front ends check their input against the same schema before enqueueing.
     fn dispatch(&mut self, id: &str, a: Value) -> Response {
         let int = |k: &str| {
-            a[k].as_u64()
-                .ok_or_else(|| format!("Нужно целое число · {k}"))
+            a[k].as_u64().ok_or_else(|| {
+                crate::i18n::message("Нужно целое число · {k}", &[format_args!("{k}")])
+            })
         };
         let delta = || a["delta_db"].as_i64().map(|n| n as i16).ok_or("delta_db");
         match id {
@@ -88,7 +89,7 @@ impl Editor {
             "transport.seek" => {
                 let f = int("frame")?;
                 if f > self.p.frames {
-                    return Err("За пределами сессии".into());
+                    return Err(crate::tr("За пределами сессии").into());
                 }
                 self.t.seek(f)
             }
@@ -96,13 +97,13 @@ impl Editor {
             "region.select" => {
                 let i = int("index")?;
                 if i >= self.p.cues.len() as u64 {
-                    return Err("Нет такого региона".into());
+                    return Err(crate::tr("Нет такого региона").into());
                 }
                 self.choose(i as usize)
             }
             "region.gain" => {
                 if self.p.edit.spans.len() >= 10000 {
-                    return Err("Предел правок".into());
+                    return Err(crate::tr("Предел правок").into());
                 }
                 self.act(Action::Focus(Param::Gain));
                 self.act(Action::Level(delta()?))
@@ -129,7 +130,12 @@ impl Editor {
                 let bpm = int("bpm")? as u16;
                 self.change(|e| e.pattern.bpm = bpm)
             }
-            _ => return Err(format!("Неизвестный метод {id}")),
+            _ => {
+                return Err(crate::i18n::message(
+                    "Неизвестный метод {id}",
+                    &[format_args!("{id}")],
+                ));
+            }
         }
         Ok(self.status_json())
     }

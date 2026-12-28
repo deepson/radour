@@ -162,14 +162,14 @@ impl Live {
     ) -> Result<(), String> {
         let fx = self
             .inline_slot(id, key)
-            .ok_or("Нет такой вставки в канале")?;
+            .ok_or(crate::tr("Нет такой вставки в канале"))?;
         if !controls.valid()
             || !controls
                 .ports
                 .iter()
                 .all(|index| fx.controls.iter().any(|p| p.index == *index))
         {
-            return Err("Нет такого регулятора в этой вставке".into());
+            return Err(crate::tr("Нет такого регулятора в этой вставке").into());
         }
         let clear = controls == Controls::default();
         if clear && self.views.tracks.inline(id, key).is_none() {

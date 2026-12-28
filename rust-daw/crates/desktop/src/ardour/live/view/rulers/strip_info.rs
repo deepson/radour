@@ -52,7 +52,7 @@ impl Live {
                         json!({"op":"console.color","route":id,"rgb":value}),
                     ));
                 } else {
-                    self.status = "Введите шесть цифр RGB, например #565695".into();
+                    self.status = crate::tr("Введите шесть цифр RGB, например #565695").into();
                     self.floating = Some(f);
                 }
             }
@@ -110,9 +110,9 @@ impl Live {
                     f.text.push_str(&text)
                 } else {
                     self.status = if note {
-                        "Комментарий до 16 КиБ"
+                        crate::tr("Комментарий до 16 КиБ")
                     } else {
-                        "Нужен цвет в формате #RRGGBB"
+                        crate::tr("Нужен цвет в формате #RRGGBB")
                     }
                     .into();
                 }
@@ -146,9 +146,9 @@ impl Live {
             }))
             .child(label(
                 if color {
-                    "Цвет дорожки"
+                    crate::tr("Цвет дорожки")
                 } else {
-                    "Комментарии"
+                    crate::tr("Комментарии")
                 },
                 INK,
             ));
@@ -210,21 +210,34 @@ impl Live {
                         .child(field.whitespace_normal().w_full()),
                 )
                 .child(
-                    label("Enter   Новая строка    ·    Ctrl+Enter   Сохранить", MUTED)
-                        .text_size(px(11.)),
+                    label(
+                        crate::tr("Enter   Новая строка    ·    Ctrl+Enter   Сохранить"),
+                        MUTED,
+                    )
+                    .text_size(px(11.)),
                 );
         }
         d.child(
             pack()
                 .justify_end()
-                .child(tool(cx, "cancel-info", "Отмена", false, |v, _, _| {
-                    v.floating = None
-                }))
-                .child(tool(cx, "apply-info", "ОК", true, |v, _, _| {
-                    if let Some(f) = v.floating.take() {
-                        v.commit_info(f)
-                    }
-                })),
+                .child(tool(
+                    cx,
+                    "cancel-info",
+                    crate::tr("Отмена"),
+                    false,
+                    |v, _, _| v.floating = None,
+                ))
+                .child(tool(
+                    cx,
+                    "apply-info",
+                    crate::tr("ОК"),
+                    true,
+                    |v, _, _| {
+                        if let Some(f) = v.floating.take() {
+                            v.commit_info(f)
+                        }
+                    },
+                )),
         )
     }
 }

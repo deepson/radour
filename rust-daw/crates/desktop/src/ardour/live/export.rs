@@ -34,7 +34,7 @@ fn duplicate(from: &Path, to: &Path, top: bool, cancel: &AtomicBool) -> std::io:
     fs::create_dir(to)?;
     for item in fs::read_dir(from)? {
         if cancel.load(Ordering::Acquire) {
-            return Err(std::io::Error::other("Отмена"));
+            return Err(std::io::Error::other(crate::tr("Отмена")));
         }
         let i = item?;
         let name = i.file_name();
@@ -49,20 +49,25 @@ fn duplicate(from: &Path, to: &Path, top: bool, cancel: &AtomicBool) -> std::io:
             // Btrfs this shares data extents, never mutable file identities.
             fs::copy(i.path(), to.join(name))?;
         } else {
-            return Err(std::io::Error::other("Недопустимая ссылка в копии"));
+            return Err(std::io::Error::other(crate::tr(
+                "Недопустимая ссылка в копии",
+            )));
         }
     }
     Ok(())
 }
 
 fn publish(render: &Batch, report: &mut ExportReport) -> DawResult<()> {
-    let name = report.folder.as_ref().ok_or("Нет папки экспорта")?;
+    let name = report
+        .folder
+        .as_ref()
+        .ok_or(crate::tr("Нет папки экспорта"))?;
     if name.starts_with('.') || name.is_empty() || name.contains(['\\', '/']) {
-        return Err("Недопустимое имя папки".into());
+        return Err(crate::tr("Недопустимое имя папки").into());
     }
     let from = render.from.join(name);
     if !from.symlink_metadata()?.is_dir() {
-        return Err("Отсутствует результат экспорта".into());
+        return Err(crate::tr("Отсутствует результат экспорта").into());
     }
     for i in 1..=10000 {
         let leaf = if i == 1 {
@@ -90,7 +95,7 @@ fn publish(render: &Batch, report: &mut ExportReport) -> DawResult<()> {
         report.folder = Some(leaf);
         return Ok(());
     }
-    Err("Нет свободного имени результата".into())
+    Err(crate::tr("Нет свободного имени результата").into())
 }
 
 /// Keep the worker's individual port files private. Publish only the
@@ -100,34 +105,40 @@ fn write_smf(dest: &Path, report: &mut ExportReport, format: u16, ppqn: u16) -> 
         report
             .smf_map
             .take()
-            .ok_or("Движок не вернул карту темпа MIDI")?,
+            .ok_or(crate::tr("Движок не вернул карту темпа MIDI"))?,
     )?;
-    let name = report.folder.as_deref().ok_or("Нет папки MIDI")?;
+    let name = report
+        .folder
+        .as_deref()
+        .ok_or(crate::tr("Нет папки MIDI"))?;
     let component = |s: &str| !s.is_empty() && !s.starts_with('.') && !s.contains(['/', '\\']);
     if !component(name) || report.files.is_empty() || report.files.len() > 32 {
-        return Err("Повреждён список файлов MIDI".into());
+        return Err(crate::tr("Повреждён список файлов MIDI").into());
     }
     let from = dest.join("export").join(name);
     if !from.symlink_metadata()?.is_dir() {
-        return Err("Нет папки MIDI".into());
+        return Err(crate::tr("Нет папки MIDI").into());
     }
     let mut budget = 64 * 1024 * 1024u64;
     let mut files = Vec::new();
     for file in &report.files {
         if !component(file) {
-            return Err("Недопустимый путь MIDI".into());
+            return Err(crate::tr("Недопустимый путь MIDI").into());
         }
         let path = from.join(file);
         let stat = path.symlink_metadata()?;
         if !stat.is_file() || stat.len() > budget {
-            return Err("Размер MIDI превышает 64 МиБ".into());
+            return Err(crate::tr("Размер MIDI превышает 64 МиБ").into());
         }
         budget -= stat.len();
         files.push(fs::read(path)?);
     }
     let data = map.combine(&files, format, ppqn)?;
     // The parent of the disposable session is our fresh TempDir.
-    let output = dest.parent().ok_or("Нет папки экспорта")?.join(".smf");
+    let output = dest
+        .parent()
+        .ok_or(crate::tr("Нет папки экспорта"))?
+        .join(".smf");
     fs::create_dir(&output)?;
     fs::create_dir(output.join(name))?;
     let filename = format!("{name}.mid");
@@ -144,30 +155,32 @@ fn render_job(
     stop: Arc<AtomicBool>,
     progress: SyncSender<ExportReport>,
 ) -> DawResult<(Batch, ExportReport)> {
-    let dir = source.parent().ok_or("Нет папки сессии")?;
+    let dir = source.parent().ok_or(crate::tr("Нет папки сессии"))?;
     let folder = dir.join("export");
     if !folder.try_exists()? {
         fs::create_dir(&folder)?;
     }
     if !folder.symlink_metadata()?.is_dir() {
-        return Err("Проверьте папку export".into());
+        return Err(crate::tr("Проверьте папку export").into());
     }
     let root = tempfile::Builder::new()
         .prefix(".mix-")
         .tempdir_in(&folder)?;
-    let dest = root.path().join(dir.file_name().ok_or("Нет имени сессии")?);
+    let dest = root
+        .path()
+        .join(dir.file_name().ok_or(crate::tr("Нет имени сессии"))?);
     duplicate(dir, &dest, true, &stop)?;
-    let path = dest.join(source.file_name().ok_or("Нет снимка")?);
+    let path = dest.join(source.file_name().ok_or(crate::tr("Нет снимка"))?);
     let mut worker = Engine::render_with_prefix(host, &path, prefix)?;
     if stop.load(Ordering::Acquire) {
-        return Err("Отмена".into());
+        return Err(crate::tr("Отмена").into());
     }
     let smf = plan
         .get("smf_type")
         .and_then(Value::as_u64)
         .zip(plan["ppqn"].as_u64());
     if smf.is_some() && !worker.hello().ops.iter().any(|op| op == "export.smf") {
-        return Err("Для SMF 0 и 1 с картой темпа требуется новый движок".into());
+        return Err(crate::tr("Для SMF 0 и 1 с картой темпа требуется новый движок").into());
     }
     let mut report = worker.start_export(plan)?;
     while report.state == "running" {
@@ -202,14 +215,14 @@ impl Desk {
             || self.render.is_some()
             || s.transport.analysis.as_ref().is_some_and(|x| x.row >= 0)
         {
-            return Err("Сначала остановите транспорт");
+            return Err(crate::tr("Сначала остановите транспорт"));
         }
         let (start, end) = (
             a["start"].as_i64().unwrap_or(-1),
             a["end"].as_i64().unwrap_or(-1),
         );
         if start < 0 || start >= end || end > s.end {
-            return Err("Недопустимый диапазон");
+            return Err(crate::tr("Недопустимый диапазон"));
         }
         if self
             .state
@@ -219,9 +232,9 @@ impl Desk {
             .flat_map(|r| &r.slots)
             .any(|s| s.soundfont_missing)
         {
-            return Err(
+            return Err(crate::tr(
                 "Нет банка SoundFont. Выберите другой SF2 в меню инструмента перед экспортом",
-            );
+            ));
         }
         // The worker reopens the session on the offline backend. A
         // live insert would have no external return there.
@@ -234,7 +247,9 @@ impl Desk {
                 .flat_map(|r| &r.slots)
                 .any(|slot| slot.port_insert.is_some() && slot.enabled)
         {
-            return Err("Запишите живой возврат и выключите внешнюю вставку перед экспортом");
+            return Err(crate::tr(
+                "Запишите живой возврат и выключите внешнюю вставку перед экспортом",
+            ));
         }
         if a["format"] == "analysis" {
             if !self
@@ -244,7 +259,7 @@ impl Desk {
                 .iter()
                 .any(|r| r.master && r.outputs == 2)
             {
-                return Err("Для анализа нужен стереомастер");
+                return Err(crate::tr("Для анализа нужен стереомастер"));
             }
             return Ok(());
         }
@@ -258,24 +273,28 @@ impl Desk {
                 .chars()
                 .any(|c| c.is_control() || "/\\:*?\"<>|".contains(c))
         {
-            return Err("Недопустимое имя экспорта");
+            return Err(crate::tr("Недопустимое имя экспорта"));
         }
-        let routes = a["routes"].as_array().ok_or("Нужен список полос")?;
+        let routes = a["routes"]
+            .as_array()
+            .ok_or(crate::tr("Нужен список полос"))?;
         let midi = a["format"] == "midi";
         if a.get("smf_type").is_some() || a.get("ppqn").is_some() {
             if !midi
                 || !matches!(a["smf_type"].as_u64(), Some(0..=1))
                 || !matches!(a["ppqn"].as_u64(), Some(24..=32767))
             {
-                return Err("Выберите SMF 0 или 1 и разрешение от 24 до 32767 PPQN");
+                return Err(crate::tr(
+                    "Выберите SMF 0 или 1 и разрешение от 24 до 32767 PPQN",
+                ));
             }
             let points = &self.state.music.tempos;
             if points.iter().enumerate().any(|(i, p)| {
                 p.ramp && p.frame < end && points.get(i + 1).is_none_or(|next| next.frame > start)
             }) {
-                return Err(
+                return Err(crate::tr(
                     "Для плавного изменения темпа выберите экспорт по отдельным выходам MIDI",
-                );
+                ));
             }
         }
         if (midi && routes.is_empty())
@@ -292,17 +311,17 @@ impl Desk {
                     })
             })
         {
-            return Err("Проверьте полосы для экспорта");
+            return Err(crate::tr("Проверьте полосы для экспорта"));
         }
         if a["bits"] == 32 && (a["format"] == "flac" || a["dither"] == true) {
-            return Err("Для FLAC или дизеринга выберите 16 или 24 бита");
+            return Err(crate::tr("Для FLAC или дизеринга выберите 16 или 24 бита"));
         }
         Ok(())
     }
     pub(super) fn export_audio(&mut self, plan: Option<Value>) -> DawResult<String> {
         let Some(plan) = plan else {
             self.advance_export(true);
-            return Ok("Экспорт остановлен".into());
+            return Ok(crate::tr("Экспорт остановлен").into());
         };
         self.validate_export(&plan)?;
         // Synchronize MIDI, LV2 state and automation through the native save
@@ -351,11 +370,11 @@ impl Desk {
         self.report = Some(pending);
         self.sync_report();
         Ok(if analysis {
-            "Анализ громкости"
+            crate::tr("Анализ громкости")
         } else if midi {
-            "Экспорт MIDI"
+            crate::tr("Экспорт MIDI")
         } else {
-            "Экспорт аудио"
+            crate::tr("Экспорт аудио")
         }
         .into())
     }
@@ -382,7 +401,7 @@ impl Desk {
             .take()
             .unwrap()
             .join()
-            .unwrap_or_else(|_| Err("Сбой процесса экспорта".into()));
+            .unwrap_or_else(|_| Err(crate::tr("Сбой процесса экспорта").into()));
         if cancel {
             if let Some(report) = &mut self.report {
                 report.state = "cancelled".into();
@@ -394,7 +413,7 @@ impl Desk {
                 if report.state == "finished" {
                     if report.format == "analysis" {
                         if report.measurement.is_none() {
-                            return Err("Нет данных измерителя".to_owned());
+                            return Err(crate::tr("Нет данных измерителя").to_owned());
                         }
                         report.measured_revision = Some(render.source_revision);
                     } else {

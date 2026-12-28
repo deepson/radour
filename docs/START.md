@@ -1,4 +1,4 @@
-# Your first session in Radour 0.4
+# Your first session in Radour 0.4.1
 
 **English** · [Русский](START.ru.md) <!-- languages -->
 
@@ -13,7 +13,7 @@ After installation, run these commands from the repository root.
 tools/release/build-linux.sh --output "${RADOUR_GPUI:-$PWD/local/GPUI}" --smoke
 ```
 
-You should see `Radour 0.4` and a PASS report. The smoke test opens a copy of Base with a test backend and checks the templates, WAV files and video process. It does not record from a physical microphone.
+You should see `Radour 0.4.1` and a PASS report. The smoke test opens a copy of Base with a test backend and checks the templates, WAV files and video process. It does not record from a physical microphone.
 
 ## Record a test take
 

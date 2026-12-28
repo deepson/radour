@@ -22,7 +22,7 @@ pub struct Preview {
 impl Preview {
     pub fn inspect(paths: &[PathBuf], rate: u32, start: i64, end: i64) -> DawResult<Self> {
         if !(1..=16).contains(&paths.len()) {
-            return Err("Выберите от одного до 16 файлов".into());
+            return Err(crate::tr("Выберите от одного до 16 файлов").into());
         }
         let mut result = Self {
             min: u16::MAX,
@@ -37,20 +37,24 @@ impl Preview {
         };
         for path in paths {
             if !supported(path) {
-                return Err("Выберите PCM или FLAC".into());
+                return Err(crate::tr("Выберите PCM или FLAC").into());
             }
             let name = path
                 .file_name()
                 .and_then(|n| n.to_str())
                 .filter(|n| super::super::short_name(n))
-                .ok_or("Нужно короткое имя файла без разделителей пути")?;
-            let source = Source::open(path)
-                .map_err(|_| format!("{name} · нужен обычный локальный файл без ссылок"))?;
+                .ok_or(crate::tr("Нужно короткое имя файла без разделителей пути"))?;
+            let source = Source::open(path).map_err(|_| {
+                crate::i18n::message(
+                    "{name} · нужен обычный локальный файл без ссылок",
+                    &[format_args!("{name}")],
+                )
+            })?;
             let file = source.cursor()?;
             result.budget = result
                 .budget
                 .checked_sub(file.metadata()?.len())
-                .ok_or("Размер партии превышает 2 ГиБ")?;
+                .ok_or(crate::tr("Размер партии превышает 2 ГиБ"))?;
             let mut input = Input::inspect(path, file).map_err(|e| format!("{name} · {e}"))?;
             // A missing or malformed stamp must never invalidate a usable
             // channel preview or ordinary placement at the playhead.
@@ -119,7 +123,7 @@ impl Preview {
             .sources
             .get(index)
             .filter(|(original, _)| original == path)
-            .ok_or("Порядок файлов изменился")?;
+            .ok_or(crate::tr("Порядок файлов изменился"))?;
         let mut input = source.cursor()?;
         input.rewind()?;
         Ok(input)
@@ -127,11 +131,11 @@ impl Preview {
 
     pub fn check(&self, paths: &[PathBuf]) -> DawResult<()> {
         if self.sources.len() != paths.len() {
-            return Err("Набор файлов изменился".into());
+            return Err(crate::tr("Набор файлов изменился").into());
         }
         for ((original, source), path) in self.sources.iter().zip(paths) {
             if path != original {
-                return Err("Порядок файлов изменился".into());
+                return Err(crate::tr("Порядок файлов изменился").into());
             }
             source.check(path)?;
         }
@@ -150,7 +154,7 @@ impl Source {
     fn open(path: &std::path::Path) -> DawResult<Self> {
         let stamp = path.symlink_metadata()?;
         if !stamp.is_file() {
-            return Err("Нужен обычный файл".into());
+            return Err(crate::tr("Нужен обычный файл").into());
         }
         Ok(Self {
             file: std::fs::File::open(path)?,
@@ -163,7 +167,7 @@ impl Source {
     fn check(&self, path: &std::path::Path) -> DawResult<()> {
         let now = path.symlink_metadata()?;
         if !super::super::staging::same_file(&self.stamp, &now) {
-            return Err("Файл изменился. Выберите его заново".into());
+            return Err(crate::tr("Файл изменился. Выберите его заново").into());
         }
         Ok(())
     }

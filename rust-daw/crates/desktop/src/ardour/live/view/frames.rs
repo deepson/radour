@@ -76,7 +76,7 @@ impl Frames {
                     .interval()
                     .map_or_else(|| "—".to_owned(), |[m, p]| format!("{m:.1} / {p:.1}"));
                 Some((
-                    LABELS[i],
+                    crate::tr(LABELS[i]),
                     format!("{median:.1} / {p95:.1}    ·    {period}"),
                 ))
             })

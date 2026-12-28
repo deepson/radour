@@ -57,7 +57,7 @@ impl Dialog {
                 .iter()
                 .any(|&i| super::midi_path(&self.choices[i]))
         {
-            return Some("Выберите отдельно MIDI или аудио");
+            return Some(crate::tr("Выберите отдельно MIDI или аудио"));
         }
         if self.from_drop
             && self.checked.len() > 1
@@ -69,9 +69,9 @@ impl Dialog {
                     .is_some_and(importable)
             })
         {
-            return Some(
+            return Some(crate::tr(
                 "Проверьте форматы и имена файлов в наборе. Допускается до 128 байт на имя",
-            );
+            ));
         }
         if self.quality.is_some()
             && self.pcm()
@@ -79,9 +79,9 @@ impl Dialog {
             && self.channels == Channels::Native
             && self.checked.iter().any(|&i| !pcm_path(&self.choices[i]))
         {
-            return Some(
+            return Some(crate::tr(
                 "Пересчёт в Rust для целого файла доступен для PCM. Выберите Ardour клавишей Q",
-            );
+            ));
         }
         let (min, max, total) = match (&self.audio, &self.width) {
             (Audio::Ready(p), _) => {
@@ -100,26 +100,26 @@ impl Dialog {
                         .filter_map(|i| self.choices.get(*i))
                         .any(|p| !supported(p))
                 {
-                    return Some(
+                    return Some(crate::tr(
                         "Для выбора каналов нужен PCM, FLAC или звук видео. Нажмите 0 для обычного импорта",
-                    );
+                    ));
                 }
                 return None;
             }
         };
         match self.channels {
-            Channels::Native if max > 16 => {
-                Some("Слишком много каналов. Выберите один нужный канал")
-            }
-            Channels::Native if max > 2 && self.target != 2 => Some(
+            Channels::Native if max > 16 => Some(crate::tr(
+                "Слишком много каналов. Выберите один нужный канал",
+            )),
+            Channels::Native if max > 2 && self.target != 2 => Some(crate::tr(
                 "На дорожке до двух каналов. Разделите звук клавишей C или выберите один канал",
-            ),
-            Channels::Split if total > 16 => Some(
+            )),
+            Channels::Split if total > 16 => Some(crate::tr(
                 "После разделения допускается до 16 монофайлов. Уменьшите набор или выберите канал",
-            ),
-            Channels::Mono(c) if c > min => {
-                Some("Выбранного канала нет хотя бы в одном файле. Уменьшите номер")
-            }
+            )),
+            Channels::Mono(c) if c > min => Some(crate::tr(
+                "Выбранного канала нет хотя бы в одном файле. Уменьшите номер",
+            )),
             _ => None,
         }
     }
@@ -156,28 +156,33 @@ impl Dialog {
             _ => None,
         };
         let header = match &self.width {
-            Width::Loading(_) => "Каналы · …".into(),
-            Width::Ready(p) if p.min == p.max => format!("Каналы · {}", p.min),
-            Width::Ready(p) => format!("Каналы · {}–{}", p.min, p.max),
-            _ => "Каналы".to_string(),
+            Width::Loading(_) => crate::tr("Каналы · …").into(),
+            Width::Ready(p) if p.min == p.max => {
+                crate::i18n::message("Каналы · {}", &[format_args!("{}", p.min)])
+            }
+            Width::Ready(p) => crate::i18n::message(
+                "Каналы · {}–{}",
+                &[format_args!("{}", p.min), format_args!("{}", p.max)],
+            ),
+            _ => crate::tr("Каналы").to_string(),
         };
         let mut row = pack().child(label(header, INK).w(px(116.)));
         for (i, title, mode, on) in [
             (
                 0usize,
-                "Как в файле · 0".into(),
+                crate::tr("Как в файле · 0").into(),
                 Channels::Native,
                 self.channels == Channels::Native,
             ),
             (
                 1,
-                "Отдельные моно · C".into(),
+                crate::tr("Отдельные моно · C").into(),
                 Channels::Split,
                 self.channels == Channels::Split,
             ),
             (
                 2,
-                format!("Только канал {}", mono.unwrap_or(1)),
+                crate::i18n::message("Только канал {}", &[format_args!("{}", mono.unwrap_or(1))]),
                 Channels::Mono(mono.unwrap_or(1)),
                 mono.is_some(),
             ),

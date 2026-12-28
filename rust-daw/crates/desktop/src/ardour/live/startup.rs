@@ -31,7 +31,7 @@ pub(crate) fn valid_name(name: &str) -> bool {
 }
 pub(super) fn create(host: &Path, out: &Path, name: &str) -> DawResult<PathBuf> {
     if !valid_name(name) {
-        return Err("Укажите допустимое имя новой сессии".into());
+        return Err(crate::tr("Укажите допустимое имя новой сессии").into());
     }
     let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
@@ -54,14 +54,14 @@ pub(super) fn create(host: &Path, out: &Path, name: &str) -> DawResult<PathBuf> 
     loop {
         if let Some(result) = child.try_wait()? {
             if !result.success() {
-                return Err("libardour не создал сессию".into());
+                return Err(crate::tr("libardour не создал сессию").into());
             }
             break;
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            return Err("Создание сессии заняло больше 30 секунд".into());
+            return Err(crate::tr("Создание сессии заняло больше 30 секунд").into());
         }
         std::thread::sleep(Duration::from_millis(15));
     }
@@ -71,7 +71,7 @@ pub(super) fn create(host: &Path, out: &Path, name: &str) -> DawResult<PathBuf> 
         || empty.recovery
         || !dir.join("interchange").is_dir()
     {
-        return Err("Не подтверждена структура новой сессии".into());
+        return Err(crate::tr("Не подтверждена структура новой сессии").into());
     }
     fs::write(dir.join(MARKER), leaf)?;
     let _ = tmp.keep();
@@ -88,7 +88,7 @@ pub(super) fn output(file: &Path) -> DawResult<&Path> {
                 .and_then(|f| f.to_str())
                 .is_some_and(|s| s.starts_with("dawlab-"))
         })
-        .ok_or_else(|| "Нет папки рабочих копий".into())
+        .ok_or_else(|| crate::tr("Нет папки рабочих копий").into())
 }
 #[derive(Clone, Debug)]
 pub(super) struct Recent {

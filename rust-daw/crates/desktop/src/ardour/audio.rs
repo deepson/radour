@@ -30,7 +30,9 @@ fn read_channels(
             || spec.channels <= src.channel
             || region.offset + region.frames > u64::from(reader.duration())
         {
-            return Err("Частота, канал или длина файла не соответствуют региону".into());
+            return Err(
+                crate::tr("Частота, канал или длина файла не соответствуют региону").into(),
+            );
         }
         reader.seek(region.offset.try_into()?)?;
 
@@ -38,9 +40,9 @@ fn read_channels(
         let first = usize::from(src.channel);
         let mut add = |samples: &mut dyn Iterator<Item = hound::Result<f32>>| -> Result<()> {
             for index in 0..usize::try_from(region.frames)? {
-                let v = samples.next().ok_or("Обрыв WAV")??;
+                let v = samples.next().ok_or(crate::tr("Обрыв WAV"))??;
                 if !v.is_finite() || v.abs() > 32. {
-                    return Err("Некорректный отсчёт".into());
+                    return Err(crate::tr("Некорректный отсчёт").into());
                 }
                 sample(index, v, src.gain);
             }
@@ -116,7 +118,10 @@ impl Audio {
                     continue;
                 }
                 let clip = self.clips[i].as_ref().ok_or_else(|| {
-                    format!("Нет PCM для «{}». Выберите другую дорожку соло", r.name)
+                    crate::i18n::message(
+                        "Нет PCM для «{}». Выберите другую дорожку соло",
+                        &[format_args!("{}", r.name)],
+                    )
                 })?;
                 let start = s.start(r);
                 len = len.max(start + r.frames);
@@ -124,7 +129,9 @@ impl Audio {
             }
         }
         if len == 0 || len > MAX_FRAMES {
-            return Err("Нет звучащих регионов или превышен лимит предпрослушивания".into());
+            return Err(
+                crate::tr("Нет звучащих регионов или превышен лимит предпрослушивания").into(),
+            );
         }
         let mut pcm = vec![0.; len as usize];
         for (start, clip, level) in used {

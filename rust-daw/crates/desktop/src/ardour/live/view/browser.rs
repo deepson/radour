@@ -29,11 +29,11 @@ const TABS: [Tab; 5] = [
 impl Tab {
     fn title(self) -> &'static str {
         match self {
-            Self::Tracks => "Дорожки и шины",
-            Self::Sources => "Источники",
-            Self::Regions => "Области",
-            Self::Groups => "Группы дорожек и шин",
-            Self::Markers => "Области и маркеры",
+            Self::Tracks => crate::tr("Дорожки и шины"),
+            Self::Sources => crate::tr("Источники"),
+            Self::Regions => crate::tr("Области"),
+            Self::Groups => crate::tr("Группы дорожек и шин"),
+            Self::Markers => crate::tr("Области и маркеры"),
         }
     }
 }
@@ -468,14 +468,14 @@ impl Live {
     }
     pub(super) fn set_browser(&mut self, a: &Value) -> Result<(), String> {
         let c = Config {
-            page: serde_json::from_value(a["page"].clone()).map_err(|_| "Список")?,
-            order: serde_json::from_value(a["order"].clone()).map_err(|_| "Порядок")?,
-            descending: a["descending"].as_bool().ok_or("Направление")?,
+            page: serde_json::from_value(a["page"].clone()).map_err(|_| crate::tr("Список"))?,
+            order: serde_json::from_value(a["order"].clone()).map_err(|_| crate::tr("Порядок"))?,
+            descending: a["descending"].as_bool().ok_or(crate::tr("Направление"))?,
         };
         let query = a["query"]
             .as_str()
             .filter(|s| s.chars().count() <= 128 && !s.chars().any(char::is_control))
-            .ok_or("Запрос")?;
+            .ok_or(crate::tr("Запрос"))?;
         self.browser.query = query.to_owned();
         self.browser.typing = false;
         self.change(|p| {
@@ -507,7 +507,7 @@ impl Live {
             .as_ref()
             .is_none_or(|s| at < 0 || item.len > s.snap.session.end - at)
         {
-            self.status = "Область выходит за границы сессии".into();
+            self.status = crate::tr("Область выходит за границы сессии").into();
             return;
         }
         self.send(Action::Clip(
@@ -634,11 +634,13 @@ impl Live {
                             .filter(|c| src.sources.contains(&c.source))
                             .count()
                     };
-                    self.status = format!(
+                    self.status = crate::i18n::message(
                         "{} · {} в плейлистах · {}",
-                        r.name,
-                        uses,
-                        clock(r.len.max(0) as u64, s.model.rate)
+                        &[
+                            format_args!("{}", r.name),
+                            format_args!("{}", uses),
+                            format_args!("{}", clock(r.len.max(0) as u64, s.model.rate)),
+                        ],
                     );
                 }
             }
@@ -740,7 +742,7 @@ impl Live {
         let search: SharedString = if typing {
             format!("{query}│").into()
         } else if query.is_empty() {
-            "Поиск  Ctrl+F".into()
+            crate::tr("Поиск  Ctrl+F").into()
         } else {
             query.into()
         };
@@ -806,7 +808,7 @@ impl Live {
                     .child(
                         label(
                             if p.browser.page == Tab::Tracks {
-                                "Дорожки"
+                                crate::tr("Дорожки")
                             } else {
                                 p.browser.page.title()
                             },
@@ -880,18 +882,18 @@ impl Live {
             );
         }
         menu = menu.child(
-            label("Сортировка", MUTED)
+            label(crate::tr("Сортировка"), MUTED)
                 .h(px(19.))
                 .text_size(px(10.))
                 .px_1()
                 .bg(rgb(0x222222)),
         );
         for (sort, title) in [
-            (Sort::Default, "Порядок Ardour"),
-            (Sort::Name, "Имя"),
-            (Sort::Position, "Начало"),
-            (Sort::Length, "Длина"),
-            (Sort::Tags, "Метки"),
+            (Sort::Default, crate::tr("Порядок Ardour")),
+            (Sort::Name, crate::tr("Имя")),
+            (Sort::Position, crate::tr("Начало")),
+            (Sort::Length, crate::tr("Длина")),
+            (Sort::Tags, crate::tr("Метки")),
         ] {
             if (sort == Sort::Position && !matches!(config.page, Tab::Regions | Tab::Markers))
                 || (sort == Sort::Tags && !matches!(config.page, Tab::Regions | Tab::Sources))
@@ -951,49 +953,49 @@ fn columns(p: Layout) -> Vec<(&'static str, Sort, f32)> {
     let mut cols = match p.browser.page {
         Tab::Tracks => {
             return vec![
-                ("Имя", Sort::Name, w - 128.),
-                ("В", Sort::Default, 17.),
-                ("З", Sort::Default, 17.),
+                (crate::tr("Имя"), Sort::Name, w - 128.),
+                (crate::tr("В"), Sort::Default, 17.),
+                (crate::tr("З"), Sort::Default, 17.),
                 ("RS", Sort::Default, 20.),
-                ("М", Sort::Default, 18.),
-                ("С", Sort::Default, 18.),
-                ("Из", Sort::Default, 19.),
-                ("Бл", Sort::Default, 19.),
+                (crate::tr("М"), Sort::Default, 18.),
+                (crate::tr("С"), Sort::Default, 18.),
+                (crate::tr("Из"), Sort::Default, 19.),
+                (crate::tr("Бл"), Sort::Default, 19.),
             ];
         }
         Tab::Regions => vec![
-            ("Имя", Sort::Name, name),
-            ("# К", Sort::Channels, 25.),
+            (crate::tr("Имя"), Sort::Name, name),
+            (crate::tr("# К"), Sort::Channels, 25.),
             ("# FX", Sort::Effects, 33.),
-            ("Метки", Sort::Tags, core - name - 58.),
+            (crate::tr("Метки"), Sort::Tags, core - name - 58.),
         ],
         Tab::Sources => vec![
-            ("Имя", Sort::Name, name),
-            ("# К", Sort::Channels, 25.),
-            ("Записано для", Sort::Default, core - name - 25.),
+            (crate::tr("Имя"), Sort::Name, name),
+            (crate::tr("# К"), Sort::Channels, 25.),
+            (crate::tr("Записано для"), Sort::Default, core - name - 25.),
         ],
         Tab::Groups => {
             return vec![
-                ("Группа", Sort::Name, w - 97.),
-                ("Каналы", Sort::Channels, 51.),
-                ("Связь", Sort::Default, 46.),
+                (crate::tr("Группа"), Sort::Name, w - 97.),
+                (crate::tr("Каналы"), Sort::Channels, 51.),
+                (crate::tr("Связь"), Sort::Default, 46.),
             ];
         }
         Tab::Markers => {
             return vec![
-                ("Имя", Sort::Name, w - 138.),
-                ("Начало", Sort::Position, 69.),
-                ("Длина", Sort::Length, 69.),
+                (crate::tr("Имя"), Sort::Name, w - 138.),
+                (crate::tr("Начало"), Sort::Position, 69.),
+                (crate::tr("Длина"), Sort::Length, 69.),
             ];
         }
     };
     if extras > 0. {
         if p.browser.page == Tab::Regions {
-            cols.push(("Начало", Sort::Position, 70.));
+            cols.push((crate::tr("Начало"), Sort::Position, 70.));
         } else {
-            cols.push(("Метки", Sort::Tags, 70.));
+            cols.push((crate::tr("Метки"), Sort::Tags, 70.));
         }
-        cols.push(("Длина", Sort::Length, 70.));
+        cols.push((crate::tr("Длина"), Sort::Length, 70.));
     }
     cols
 }
@@ -1055,7 +1057,7 @@ impl Live {
             .overflow_hidden()
             .child(header)
             .when(count == 0, |b| {
-                b.child(label("Нет совпадений", MUTED).p_2())
+                b.child(label(crate::tr("Нет совпадений"), MUTED).p_2())
             })
             .child(list)
     }
@@ -1086,9 +1088,9 @@ impl Live {
         for &(_, key, width) in cols {
             let value = if key == Sort::Default && r.kind == Kind::Group {
                 if s.music.groups.get(r.index)?.active {
-                    "Вкл".into()
+                    crate::tr("Вкл").into()
                 } else {
-                    "Выкл".into()
+                    crate::tr("Выкл").into()
                 }
             } else {
                 r.text(key, rate)

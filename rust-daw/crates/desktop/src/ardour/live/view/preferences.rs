@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! UX-02. Local view preferences, shared with workspace commands and history.
 use super::*;
-const TABS: [&str; 9] = [
+const TABS: [&str; 10] = [
     "Редактор",
     "Волны",
     "Панели",
@@ -11,6 +11,7 @@ const TABS: [&str; 9] = [
     "Реплики",
     "Замер",
     "Оформление",
+    "Язык",
 ];
 
 impl Live {
@@ -70,8 +71,14 @@ impl Live {
         let secondary = if styling { c.sub } else { MUTED };
         let width =
             (self.dimensions.0 - 40.).clamp(410., if matches!(tab, 3 | 6) { 816. } else { 640. });
-        let height = (self.dimensions.1 - 40.)
-            .clamp(265., if matches!(tab, 3 | 6 | 8) { 540. } else { 412. });
+        let height = (self.dimensions.1 - 40.).clamp(
+            265.,
+            if matches!(tab, 3 | 6 | 8 | 9) {
+                540.
+            } else {
+                412.
+            },
+        );
         let mut nav = stack()
             .id("prefs-nav")
             .overflow_y_scroll()
@@ -85,7 +92,11 @@ impl Live {
                 self.panel_tool(
                     cx,
                     ("preferences-tab", i),
-                    *title,
+                    if i == 9 {
+                        format!("{} / EN", crate::tr(title))
+                    } else {
+                        crate::tr(title).to_owned()
+                    },
                     tab == i,
                     move |v, _, _| v.show_preferences(i),
                 )
@@ -140,7 +151,7 @@ impl Live {
                         pack()
                             .h(px(32.))
                             .flex_none()
-                            .child(label("Слежение за головкой", INK).flex_1())
+                            .child(label(crate::tr("Слежение за головкой"), INK).flex_1())
                             .child(self.panel_tool(
                                 cx,
                                 "prefs-follow",
@@ -150,42 +161,42 @@ impl Live {
                             )),
                     )
                     .child(check(
-                        "Сократить анимацию",
+                        crate::tr("Сократить анимацию"),
                         p.reduced,
                         |p| p.reduced = !p.reduced,
                     ))
                     .child(check(
-                        "Точка правки на головке",
+                        crate::tr("Точка правки на головке"),
                         p.edit_at_head,
                         |p| p.edit_at_head = !p.edit_at_head,
                     ))
                     .child(check(
-                        "Прилипание к сетке",
+                        crate::tr("Прилипание к сетке"),
                         p.timing.snap,
                         |p| p.timing.snap = !p.timing.snap,
                     ))
                     .child(check(
-                        "Границы выделения на линейке",
+                        crate::tr("Границы выделения на линейке"),
                         !p.hide_tips,
                         |p| p.hide_tips = !p.hide_tips,
                     ))
                     .child(check(
-                        "Высоты дорожек из сессии",
+                        crate::tr("Высоты дорожек из сессии"),
                         p.timing.heights,
                         |p| p.timing.heights = !p.timing.heights,
                     ))
                     .child(check(
-                        "Показывать автоматизацию при касании",
+                        crate::tr("Показывать автоматизацию при касании"),
                         p.follow_knob,
                         |p| p.follow_knob = !p.follow_knob,
                     ))
                     .child(check(
-                        "Оставлять полосу открытой после правки точек",
+                        crate::tr("Оставлять полосу открытой после правки точек"),
                         p.pin_edited,
                         |p| p.pin_edited = !p.pin_edited,
                     ))
                     .child(check(
-                        "Прежние клавиши Radour",
+                        crate::tr("Прежние клавиши Radour"),
                         p.lab_keys,
                         |p| p.lab_keys = !p.lab_keys,
                     ));
@@ -193,37 +204,41 @@ impl Live {
             1 => {
                 content = content
                     .child(check(
-                        "Учитывать фейды и огибающие",
+                        crate::tr("Учитывать фейды и огибающие"),
                         !p.raw_wave,
                         |p| p.raw_wave = !p.raw_wave,
                     ))
                     .child(check(
-                        "Логарифмический масштаб",
+                        crate::tr("Логарифмический масштаб"),
                         p.log_wave,
                         |p| p.log_wave = !p.log_wave,
                     ))
                     .child(check(
-                        "Среднеквадратический уровень (RMS)",
+                        crate::tr("Среднеквадратический уровень (RMS)"),
                         p.rms,
                         |p| p.rms = !p.rms,
                     ))
-                    .child(check("Волна по модулю", p.rectified, |p| {
-                        p.rectified = !p.rectified
-                    }))
-                    .child(check("Нулевая линия", !p.hide_zero, |p| {
-                        p.hide_zero = !p.hide_zero
-                    }))
                     .child(check(
-                        "Показывать обработку области (Region FX)",
+                        crate::tr("Волна по модулю"),
+                        p.rectified,
+                        |p| p.rectified = !p.rectified,
+                    ))
+                    .child(check(
+                        crate::tr("Нулевая линия"),
+                        !p.hide_zero,
+                        |p| p.hide_zero = !p.hide_zero,
+                    ))
+                    .child(check(
+                        crate::tr("Показывать обработку области (Region FX)"),
                         !p.hide_fx_waves,
                         |p| p.hide_fx_waves = !p.hide_fx_waves,
                     ))
                     .child(
                         label(
                             if p.raw_wave {
-                                "Сначала включите фейды и огибающие для Region FX."
+                                crate::tr("Сначала включите фейды и огибающие для Region FX.")
                             } else {
-                                "Region FX · до 30 с на область, после остановки."
+                                crate::tr("Region FX · до 30 с на область, после остановки.")
                             },
                             MUTED,
                         )
@@ -233,12 +248,12 @@ impl Live {
             2 => {
                 content = content
                     .child(check(
-                        "Панель правки области",
+                        crate::tr("Панель правки области"),
                         p.clip_tools,
                         |p| p.clip_tools = !p.clip_tools,
                     ))
                     .child(check(
-                        "Панель реплик и отступа",
+                        crate::tr("Панель реплик и отступа"),
                         p.cue_tools,
                         |p| {
                             p.cue_tools = !p.cue_tools;
@@ -248,7 +263,7 @@ impl Live {
                         },
                     ))
                     .child(check(
-                        "Реплики на линейке и дорожках",
+                        crate::tr("Реплики на линейке и дорожках"),
                         p.timing.dialogue,
                         |p| {
                             p.timing.dialogue = !p.timing.dialogue;
@@ -258,34 +273,86 @@ impl Live {
                         },
                     ))
                     .child(check(
-                        "Полоса микшера слева",
+                        crate::tr("Полоса микшера слева"),
                         p.strip,
                         |p| p.strip = !p.strip,
                     ))
                     .child(check(
-                        "Мастер в редакторе",
+                        crate::tr("Мастер в редакторе"),
                         p.timing.master,
                         |p| p.timing.master = !p.timing.master,
                     ))
-                    .child(check("Видеолинейка", p.ruler, |p| {
+                    .child(check(crate::tr("Видеолинейка"), p.ruler, |p| {
                         p.ruler = !p.ruler
                     }))
-                    .child(check("Списки редактора", p.regions, |p| {
-                        p.regions = !p.regions
-                    }))
-                    .child(check("Список микшера", p.routes, |p| {
-                        p.routes = !p.routes
-                    }))
                     .child(check(
-                        "Микшер сверху в совмещённом виде",
+                        crate::tr("Списки редактора"),
+                        p.regions,
+                        |p| p.regions = !p.regions,
+                    ))
+                    .child(check(
+                        crate::tr("Список микшера"),
+                        p.routes,
+                        |p| p.routes = !p.routes,
+                    ))
+                    .child(check(
+                        crate::tr("Микшер сверху в совмещённом виде"),
                         p.mixer_top,
                         |p| p.mixer_top = !p.mixer_top,
                     ));
+            }
+            9 => {
+                let langs: Vec<_> = crate::i18n::options().collect();
+                content = content.child(
+                    label(
+                        format!("{} · {}", crate::tr("Язык интерфейса"), crate::i18n::code()),
+                        fg,
+                    )
+                    .my_1(),
+                );
+                for pair in langs.chunks(2) {
+                    let mut row = pack().w_full().h(px(31.)).flex_none().gap_1();
+                    for &(id, name, active) in pair {
+                        row = row.child(
+                            self.panel_tool(
+                                cx,
+                                ("ui-language", id),
+                                if active {
+                                    format!("✓ {name}")
+                                } else {
+                                    name.to_string()
+                                },
+                                active,
+                                move |v, _, cx| {
+                                    match crate::i18n::select(id) {
+                                        Ok(()) => {
+                                            v.language_error = false;
+                                            v.status = crate::tr("Настройка сохранена").to_owned();
+                                            cx.refresh_windows();
+                                        }
+                                        Err(_) => v.language_error = true,
+                                    }
+                                    cx.notify();
+                                },
+                            )
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .truncate(),
+                        );
+                    }
+                    content = content.child(row);
+                }
+                if self.language_error {
+                    content =
+                        content.child(label(crate::tr("Не удалось сохранить выбор языка"), RED));
+                }
             }
             8 => {
                 let mut swatches = pack().mt_1().gap(px(7.)).h(px(64.));
                 for (i, (theme, title)) in cinema::Theme::ALL.into_iter().enumerate() {
                     let c = theme.palette();
+                    let title = crate::tr(title);
                     swatches = swatches.child(
                         stack()
                             .id(("theme", i))
@@ -317,30 +384,33 @@ impl Live {
                     );
                 }
                 content = content
-                    .child(label("Цветовая схема", fg).mt_1())
+                    .child(label(crate::tr("Цветовая схема"), fg).mt_1())
                     .child(swatches);
                 let t = p.tabs;
                 content = content
-                    .child(label("Вкладки в шапке", fg).mt_2())
-                    .child(check("Редактор", t.editor, |p| {
+                    .child(label(crate::tr("Вкладки в шапке"), fg).mt_2())
+                    .child(check(crate::tr("Редактор"), t.editor, |p| {
                         p.tabs.editor = !p.tabs.editor
                     }))
-                    .child(check("Микшер", t.mixer, |p| {
+                    .child(check(crate::tr("Микшер"), t.mixer, |p| {
                         p.tabs.mixer = !p.tabs.mixer
                     }))
-                    .child(check("Рекордер", t.recorder, |p| {
+                    .child(check(crate::tr("Рекордер"), t.recorder, |p| {
                         p.tabs.recorder = !p.tabs.recorder
                     }))
-                    .child(check("Очередь", t.cues, |p| {
+                    .child(check(crate::tr("Очередь"), t.cues, |p| {
                         p.tabs.cues = !p.tabs.cues
                     }))
-                    .child(check("Пианоролл", t.piano, |p| {
+                    .child(check(crate::tr("Пианоролл"), t.piano, |p| {
                         p.tabs.piano = !p.tabs.piano
                     }))
-                    .child(label("Все разделы доступны в меню «Окна».", secondary))
+                    .child(label(
+                        crate::tr("Все разделы доступны в меню «Окна»."),
+                        secondary,
+                    ))
                     .child(
                         check(
-                            "Классическая шапка с полным меню",
+                            crate::tr("Классическая шапка с полным меню"),
                             t.classic,
                             |p| p.tabs.classic = !p.tabs.classic,
                         )
@@ -350,7 +420,7 @@ impl Live {
                         self.panel_tool(
                             cx,
                             "cinema-layout",
-                            "Кино  ·  монитор справа, цепочка снизу",
+                            crate::tr("Кино  ·  монитор справа, цепочка снизу"),
                             false,
                             |v, _, _| v.change(Layout::cinema_layout),
                         )
@@ -369,19 +439,23 @@ impl Live {
                             .text_size(px(21.))
                             .mt_2(),
                     )
-                    .child(label("Независимый форк Ardour", INK))
-                    .child(info("Основа", "Ardour 9.8"))
-                    .child(info("Интерфейс", "Rust + GPUI"))
-                    .child(info("Движок", "libardour"))
-                    .child(info("Лицензия", "GNU GPL v3"))
+                    .child(label(crate::tr("Независимый форк Ardour"), INK))
+                    .child(info(crate::tr("Основа"), "Ardour 9.8"))
+                    .child(info(crate::tr("Интерфейс"), "Rust + GPUI"))
+                    .child(info(crate::tr("Движок"), "libardour"))
+                    .child(info(crate::tr("Лицензия"), "GNU GPL v3"))
                     .child(
-                        label("Спасибо разработчикам Ardour и участникам проекта.", MUTED).mt_2(),
+                        label(
+                            crate::tr("Спасибо разработчикам Ardour и участникам проекта."),
+                            MUTED,
+                        )
+                        .mt_2(),
                     );
                 let rows = self.frames.labels();
                 if !rows.is_empty() {
                     content = content.child(
                         label(
-                            "Подготовка кадра и интервал GPUI, мс · медиана / 95%",
+                            crate::tr("Подготовка кадра и интервал GPUI, мс · медиана / 95%"),
                             MUTED,
                         )
                         .mt_2(),
@@ -413,9 +487,9 @@ impl Live {
                     .child(self.dialog_caption(
                         cx,
                         if tab >= 3 {
-                            TABS[tab]
+                            crate::tr(TABS[tab])
                         } else {
-                            "Параметры"
+                            crate::tr("Параметры")
                         },
                     ))
                     .child(self.dialog_close(cx, |v| v.preferences = None)),
@@ -429,11 +503,11 @@ impl Live {
                     .child(
                         label(
                             if tab == 6 {
-                                "Ctrl+Z для отмены после применения"
+                                crate::tr("Ctrl+Z для отмены после применения")
                             } else if self.block_save {
-                                "Вид не сохранён. Ctrl+0 для сброса"
+                                crate::tr("Вид не сохранён. Ctrl+0 для сброса")
                             } else {
-                                "Изменения вида сохраняются сразу"
+                                crate::tr("Изменения вида сохраняются сразу")
                             },
                             secondary,
                         )
@@ -443,7 +517,7 @@ impl Live {
                     .child(self.panel_tool(
                         cx,
                         "prefs-close",
-                        "Закрыть",
+                        crate::tr("Закрыть"),
                         false,
                         |v, _, _| v.preferences = None,
                     )),

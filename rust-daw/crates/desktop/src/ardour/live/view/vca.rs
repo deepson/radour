@@ -123,22 +123,28 @@ impl Live {
             };
             let id = route.to_owned();
             let name = vca.name.clone();
-            items.push(item("Переименовать…".into(), false).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |v, _, _, cx| {
-                    cx.stop_propagation();
-                    v.rename_vca(&id, &name, pos);
-                    cx.notify()
-                }),
-            ));
+            items.push(
+                item(crate::tr("Переименовать…").into(), false).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |v, _, _, cx| {
+                        cx.stop_propagation();
+                        v.rename_vca(&id, &name, pos);
+                        cx.notify()
+                    }),
+                ),
+            );
             if vca.removable {
                 items.push(apply(
-                    "Удалить VCA".into(),
+                    crate::tr("Удалить VCA").into(),
                     false,
                     json!({"op":"console.vca_remove","number":vca.number}),
                 ));
             } else {
-                items.push(label("VCA используется", MUTED).pl(px(18.)).h(px(20.)));
+                items.push(
+                    label(crate::tr("VCA используется"), MUTED)
+                        .pl(px(18.))
+                        .h(px(20.)),
+                );
             }
         } else {
             let exclude = blocked(vcas, route);
@@ -150,13 +156,17 @@ impl Live {
             }
             if detach {
                 items.push(apply(
-                    "Снять все назначения".into(),
+                    crate::tr("Снять все назначения").into(),
                     false,
                     json!({"op":"console.vca_assign","route":route,"number":0,"enabled":false}),
                 ));
             }
             if items.is_empty() {
-                items.push(label("Нет доступных VCA", MUTED).px_1().h(px(20.)));
+                items.push(
+                    label(crate::tr("Нет доступных VCA"), MUTED)
+                        .px_1()
+                        .h(px(20.)),
+                );
             }
         }
         let width = 183.;
@@ -194,14 +204,14 @@ impl Live {
         let mut switches = pack().h(px(21.));
         for (text, op, on, indirect, tone) in [
             (
-                "М",
+                crate::tr("М"),
                 "console.vca_mute",
                 vca.mute,
                 vca.implicit_mute,
                 0xecd829,
             ),
             (
-                "С",
+                crate::tr("С"),
                 "console.vca_solo",
                 vca.solo,
                 vca.implicit_solo,

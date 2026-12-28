@@ -35,10 +35,10 @@ pub fn host() -> Result<PathBuf> {
     let program = std::env::current_exe()?
         .parent()
         .and_then(|p| p.parent())
-        .ok_or("Нет папки GPUI")?
+        .ok_or(crate::tr("Нет папки GPUI"))?
         .join("host/dawlab-engine");
     if !program.is_file() {
-        return Err("Нет GPUI/host/dawlab-engine".into());
+        return Err(crate::tr("Нет GPUI/host/dawlab-engine").into());
     }
     Ok(program)
 }
@@ -46,14 +46,14 @@ pub fn host() -> Result<PathBuf> {
 pub(super) fn check(snapshot: &Session, actual: &[AudioRegion]) -> Result<()> {
     let by_id: HashMap<_, _> = actual.iter().map(|r| (&r.id, r)).collect();
     if actual.len() != snapshot.regions.len() || by_id.len() != actual.len() {
-        return Err("Различается число регионов GPUI и Ardour".into());
+        return Err(crate::tr("Различается число регионов GPUI и Ardour").into());
     }
     for t in &snapshot.tracks {
         for i in t.regions.clone() {
             let r = &snapshot.regions[i];
             let native = by_id
                 .get(&r.id)
-                .ok_or("Различаются ID регионов GPUI и Ardour")?;
+                .ok_or(crate::tr("Различаются ID регионов GPUI и Ardour"))?;
             if native.track_id != t.id
                 || native.start != snapshot.start(r) as i64
                 || native.length != r.frames as i64
@@ -61,7 +61,11 @@ pub(super) fn check(snapshot: &Session, actual: &[AudioRegion]) -> Result<()> {
                 || native.muted != r.state.muted
                 || (native.gain - r.state.gain).abs() > 1e-6
             {
-                return Err(format!("Различаются параметры региона {}", r.id).into());
+                return Err(crate::i18n::message(
+                    "Различаются параметры региона {}",
+                    &[format_args!("{}", r.id)],
+                )
+                .into());
             }
         }
     }
@@ -82,7 +86,7 @@ fn stage(wav: &Path, staged: &Path, trim: usize) -> Result<()> {
             || spec.bits_per_sample != 32
             || trim >= length
         {
-            return Err("Невозможно выровнять входной WAV".into());
+            return Err(crate::tr("Невозможно выровнять входной WAV").into());
         }
         src.seek(trim.try_into()?)?;
         let mut buffer = io::BufWriter::new(&mut dst);
@@ -91,7 +95,7 @@ fn stage(wav: &Path, staged: &Path, trim: usize) -> Result<()> {
             target.write_sample(v?)?;
         }
         if target.duration() as usize != length - trim {
-            return Err("Обрыв входного WAV".into());
+            return Err(crate::tr("Обрыв входного WAV").into());
         }
         target.finalize()?;
         io::Write::flush(&mut buffer)?;
@@ -113,21 +117,21 @@ pub fn append_aligned(
     trim: usize,
 ) -> Result<Added> {
     if s.recovery {
-        return Err("Есть данные восстановления. Сначала разберите их в Ardour".into());
+        return Err(crate::tr("Есть данные восстановления. Сначала разберите их в Ardour").into());
     }
     if !wav.symlink_metadata()?.is_file() || wav.metadata()?.len() > 256 * 1024 * 1024 {
-        return Err("Нужен локальный WAV без ссылок до 256 МиБ".into());
+        return Err(crate::tr("Нужен локальный WAV без ссылок до 256 МиБ").into());
     }
     let out = out.canonicalize()?;
     if out.starts_with(s.file.parent().unwrap()) {
-        return Err("Папка экспорта внутри сессии".into());
+        return Err(crate::tr("Папка экспорта внутри сессии").into());
     }
     let work = tempfile::Builder::new()
         .prefix("native-")
         .tempdir_in(&out)?;
     let snapshot = copy_session(&s.file, work.path())?;
     if !s.same_file(&snapshot)? {
-        return Err("Исходный снимок изменён".into());
+        return Err(crate::tr("Исходный снимок изменён").into());
     }
     if s.dirty() {
         fs::write(&snapshot, s.patched())?
@@ -141,25 +145,27 @@ pub fn append_aligned(
         || frames == 0
         || frames > 180 * u64::from(s.rate)
     {
-        return Err("Нужен WAV с частотой проекта, 1–2 канала, до 180 секунд".into());
+        return Err(crate::tr("Нужен WAV с частотой проекта, 1–2 канала, до 180 секунд").into());
     }
     drop(source);
     let mut engine = Engine::open_for_import(program, &snapshot)?;
     let before = engine.snapshot()?;
     if at > before.session.end.max(0) as u64 {
-        return Err("Позиция после конца сессии".into());
+        return Err(crate::tr("Позиция после конца сессии").into());
     }
     let original = engine.regions(&before.version)?;
     check(&s, &original)?;
     engine.seek(&before.version, at.try_into()?)?;
     let changed = engine.append_take(&before.version)?;
-    let end = at.checked_add(frames).ok_or("Переполнение позиции дубля")?;
+    let end = at
+        .checked_add(frames)
+        .ok_or(crate::tr("Переполнение позиции дубля"))?;
     if changed.session.start != before.session.start
         || changed.session.end < before.session.end
         || changed.session.end < i64::try_from(end)?
         || (end <= before.session.end as u64 && changed.session.end != before.session.end)
     {
-        return Err("Неверные границы сессии после импорта".into());
+        return Err(crate::tr("Неверные границы сессии после импорта").into());
     }
     let edited = engine.regions(&changed.version)?;
     let ids: HashMap<_, _> = edited.iter().map(|r| (&r.id, r)).collect();
@@ -167,14 +173,14 @@ pub fn append_aligned(
         || edited.len() != original.len() + 1
         || original.iter().any(|r| ids.get(&r.id).copied() != Some(r))
     {
-        return Err("Старые регионы изменились при импорте".into());
+        return Err(crate::tr("Старые регионы изменились при импорте").into());
     }
     let new = edited
         .iter()
         .find(|r| !before.session.tracks.iter().any(|t| t.id == r.track_id))
-        .ok_or("Не найден новый дубль")?;
+        .ok_or(crate::tr("Не найден новый дубль"))?;
     if new.start != at as i64 || new.length != frames as i64 || new.offset != 0 {
-        return Err("Не совпадают границы дубля".into());
+        return Err(crate::tr("Не совпадают границы дубля").into());
     }
     engine.save(&changed.version)?;
     engine.close()?;
@@ -184,23 +190,23 @@ pub fn append_aligned(
     let mut reopened = Engine::open_for_import(program, &snapshot)?;
     let loaded = reopened.snapshot()?;
     if loaded.session.start != changed.session.start || loaded.session.end != changed.session.end {
-        return Err("При повторном открытии изменились границы сессии".into());
+        return Err(crate::tr("При повторном открытии изменились границы сессии").into());
     }
     let observed = reopened.regions(&loaded.version)?;
     check(&session, &observed)?;
     if observed.len() != edited.len() || observed.iter().any(|r| ids.get(&r.id).copied() != Some(r))
     {
-        return Err("Повторное открытие изменило монтаж".into());
+        return Err(crate::tr("Повторное открытие изменило монтаж").into());
     }
     reopened.close()?;
     let index = session
         .regions
         .iter()
         .position(|r| r.id == new.id)
-        .ok_or("Дубль не сохранился")?;
+        .ok_or(crate::tr("Дубль не сохранился"))?;
     let audio = Arc::new(Audio::load(&session));
     if audio.clips[index].is_none() {
-        return Err("Не удалось прочитать PCM дубля".into());
+        return Err(crate::tr("Не удалось прочитать PCM дубля").into());
     }
     let _ = work.keep();
     Ok(Added {

@@ -8,13 +8,13 @@ fn header(rate: u32, frames: u32, at: u64, channels: u16) -> Result<Vec<u8>> {
     let alignment = channels
         .checked_mul(4)
         .filter(|n| (4..=32).contains(n))
-        .ok_or("Недопустимое число каналов")?;
+        .ok_or(crate::tr("Недопустимое число каналов"))?;
     if !(8000..=384000).contains(&rate)
         || frames == 0
         || frames > (u32::MAX - 660) / u32::from(alignment)
         || at > i64::MAX as u64
     {
-        return Err("Недопустимая длина или позиция дубля".into());
+        return Err(crate::tr("Недопустимая длина или позиция дубля").into());
     }
     let bytes = frames * u32::from(alignment);
     let mut out = Vec::with_capacity(668);
@@ -45,7 +45,7 @@ fn header(rate: u32, frames: u32, at: u64, channels: u16) -> Result<Vec<u8>> {
 }
 
 pub fn export(src: &Path, at: u64, rate: u32, raw: usize, trim: usize) -> Result<PathBuf> {
-    let folder = src.parent().ok_or("Нет папки дубля")?;
+    let folder = src.parent().ok_or(crate::tr("Нет папки дубля"))?;
     export_into(src, folder, at, rate, raw, trim)
 }
 
@@ -72,13 +72,13 @@ pub fn export_channels(
 ) -> Result<PathBuf> {
     let channels = u16::try_from(sources.len())?;
     if !(1..=8).contains(&channels) || trim >= raw {
-        return Err("Проверьте длину и каналы дубля".into());
+        return Err(crate::tr("Проверьте длину и каналы дубля").into());
     }
     let mut readers = Vec::new();
     for src in sources {
         let input = crate::ardour::pcm::Reader::recording(src, rate)?;
         if input.mono_length()? != raw {
-            return Err("Не совпадают параметры входного дубля".into());
+            return Err(crate::tr("Не совпадают параметры входного дубля").into());
         }
         readers.push(input);
     }
@@ -94,7 +94,7 @@ pub fn export_channels(
             for reader in &mut readers {
                 let chunk = reader.read(offset as u64)?;
                 if chunk.len() != n || chunk.iter().any(|f| !f.is_finite()) {
-                    return Err("Обрыв или некорректный отсчёт дубля".into());
+                    return Err(crate::tr("Обрыв или некорректный отсчёт дубля").into());
                 }
                 chunks.push(chunk);
             }
@@ -118,7 +118,7 @@ pub fn export_channels(
                 sample_format: hound::SampleFormat::Float,
             })
     {
-        return Err("Ошибка проверки WAV".into());
+        return Err(crate::tr("Ошибка проверки WAV").into());
     }
     drop(check);
     let path = folder.join(format!("Take-{at}.wav"));

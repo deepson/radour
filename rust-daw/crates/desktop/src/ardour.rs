@@ -47,7 +47,7 @@ pub(super) fn run(
         return Ok(());
     }
     if !output.is_dir() {
-        return Err("Нет каталога для копий".into());
+        return Err(crate::tr("Нет каталога для копий").into());
     }
     if input.is_some() {
         if let Some(take::Input::Mic {
@@ -56,31 +56,35 @@ pub(super) fn run(
         }) = &input
         {
             if backend != "pipewire" || !cfg!(target_os = "linux") {
-                return Err("Синхронная запись пока доступна только через PipeWire в Linux".into());
+                return Err(crate::tr(
+                    "Синхронная запись пока доступна только через PipeWire в Linux",
+                )
+                .into());
             }
             if correction.unsigned_abs() > session.rate / 2 {
-                return Err("Поправка задержки должна быть в пределах ±0,5 с".into());
+                return Err(crate::tr("Поправка задержки должна быть в пределах ±0,5 с").into());
             }
         }
         if !input.as_ref().is_some_and(take::Input::bwf) {
             take::host()?;
         }
         if backend == "silent" && matches!(input, Some(take::Input::Mic { .. })) {
-            return Err(
-                "Для микрофона выберите действующее устройство, например --backend pipewire".into(),
-            );
+            return Err(crate::tr(
+                "Для микрофона выберите действующее устройство, например --backend pipewire",
+            )
+            .into());
         }
         if session.recovery {
-            return Err(
-                "Есть файл восстановления. Для монтажа откройте без --mic, --overdub и --take"
-                    .into(),
-            );
+            return Err(crate::tr(
+                "Есть файл восстановления. Для монтажа откройте без --mic, --overdub и --take",
+            )
+            .into());
         }
         if output
             .canonicalize()?
             .starts_with(session.file.parent().unwrap())
         {
-            return Err("Папка экспорта внутри сессии".into());
+            return Err(crate::tr("Папка экспорта внутри сессии").into());
         }
     }
     view::run(session, audio, output, backend, control, input)

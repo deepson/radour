@@ -199,7 +199,7 @@ pub(super) fn run(
                 ..Default::default()
             },
             move |w, cx| {
-                w.set_window_title("Radour · Запись JACK");
+                w.set_window_title(crate::tr("Radour · Запись JACK"));
                 cx.new(|cx: &mut Context<Live>| {
                     let focus = cx.focus_handle();
                     focus.focus(w, cx);
@@ -281,7 +281,7 @@ pub(super) fn run(
                         play_start: PlayStart::Idle,
                         closing: false,
                         failed: false,
-                        status: "Подготовка рабочей копии и графа JACK…".into(),
+                        status: crate::tr("Подготовка рабочей копии и графа JACK…").into(),
                         views: Views::default(),
                         knobs: knobs::Knobs::default(),
                         foldback: foldback::Panel::default(),
@@ -302,6 +302,7 @@ pub(super) fn run(
                         seeking: None,
                         marker_after_seek: MarkerAfterSeek::default(),
                         preferences: None,
+                        language_error: false,
                         manager: None,
                         chain_queue: None,
                         settings: None,
@@ -560,6 +561,7 @@ struct Live {
     seeking: Option<i64>,
     marker_after_seek: MarkerAfterSeek,
     preferences: Option<usize>,
+    language_error: bool,
     manager: Option<plugin_manager::Manager>,
     chain_queue: Option<insert_queue::Queue>,
     settings: Option<settings::Settings>,
@@ -672,8 +674,19 @@ fn btn(
             f(v, w, cx);
             cx.notify()
         }))
-        .child(text.into())
+        // Long localized captions must stay inside fixed-width transport buttons.
+        .overflow_hidden()
+        .child(div().min_w_0().truncate().child(text.into()))
 }
+
+fn monitor_input_initial() -> &'static str {
+    if crate::i18n::code() == "ru" {
+        "В"
+    } else {
+        "I"
+    }
+}
+
 impl Live {
     fn queue_level(&self, revision: u64, edit: serde_json::Value) {
         let mut pending = self.pending_level.lock().unwrap();
@@ -723,34 +736,36 @@ impl Live {
             && !matches!(&cmd, Action::Stop | Action::Play(false) | Action::Close)
             && !matches!(&cmd,Action::Control(v) if v["op"]=="automation.pass_end")
         {
-            self.status = "Идёт запись автоматизации  ·  пробел завершает, Esc отменяет".into();
+            self.status =
+                crate::tr("Идёт запись автоматизации  ·  пробел завершает, Esc отменяет").into();
             return;
         }
         if let Action::Step(step) = cmd
             && self.saving_take.defer(step)
         {
-            self.status = "Перейду к реплике после сохранения дубля · Esc отменяет переход".into();
+            self.status =
+                crate::tr("Перейду к реплике после сохранения дубля · Esc отменяет переход").into();
             return;
         }
         if matches!(cmd, Action::Stop | Action::AbortCapture) && self.saving_take.cancel() {
-            self.status = "Переход отменён · сохраняю дубль".into();
+            self.status = crate::tr("Переход отменён · сохраняю дубль").into();
             return;
         }
         if matches!(cmd, Action::Stop | Action::Play(false)) && self.play_start.request_stop() {
-            self.status = "Остановлю воспроизведение сразу после запуска".into();
+            self.status = crate::tr("Остановлю воспроизведение сразу после запуска").into();
             return;
         }
         if self.arming && matches!(cmd, Action::Stop | Action::AbortCapture) {
             if self.stop_after_arm.is_none() {
                 self.stop_after_arm = Some(cmd);
             }
-            self.status = "Остановлю запись сразу после подготовки дорожки".into();
+            self.status = crate::tr("Остановлю запись сразу после подготовки дорожки").into();
             return;
         }
         if self.state.as_ref().is_some_and(|s| s.punch.is_some())
             && !matches!(cmd, Action::Stop | Action::AbortCapture)
         {
-            self.status = "Идёт запись. Сначала остановите её пробелом".into();
+            self.status = crate::tr("Идёт запись. Сначала остановите её пробелом").into();
             return;
         }
         if self.failed
@@ -859,7 +874,7 @@ impl Live {
             }
             if stopping {
                 self.saving_take = SavingTake::Waiting;
-                self.status = "Сохраняю дубль…".into();
+                self.status = crate::tr("Сохраняю дубль…").into();
             }
             self.seeking = seek;
             if seek.is_some() {
@@ -872,7 +887,7 @@ impl Live {
             }
             if arm {
                 self.arming = true;
-                self.status = "Подготовка входа и дорожки…".into();
+                self.status = crate::tr("Подготовка входа и дорожки…").into();
             }
             self.waiting = true;
         }
@@ -885,12 +900,12 @@ impl Live {
             return false;
         }
         if self.state.as_ref().is_some_and(|s| s.punch.is_some()) {
-            self.status = "Идёт запись. Нажмите пробел, чтобы сохранить дубль".into();
+            self.status = crate::tr("Идёт запись. Нажмите пробел, чтобы сохранить дубль").into();
             return false;
         }
         self.send(Action::Close);
         self.closing = true;
-        self.status = "Проверяю рабочую копию в отдельном процессе libardour…".into();
+        self.status = crate::tr("Проверяю рабочую копию в отдельном процессе libardour…").into();
         false
     }
     fn poll(&mut self, cx: &mut Context<Self>) -> bool {
@@ -984,13 +999,13 @@ impl Live {
             && window.read(cx).is_err()
         {
             self.float = None;
-            self.status = "Видео возвращено в редактор".into();
+            self.status = crate::tr("Видео возвращено в редактор").into();
             cx.notify();
         }
         if let Ok(result) = self.film.try_recv() {
             match result {
                 Ok(video) => self.video = Some(video),
-                Err(e) => self.status = format!("Видео · {e}"),
+                Err(e) => self.status = crate::i18n::message("Видео · {e}", &[format_args!("{e}")]),
             }
             cx.notify();
         }
@@ -1018,7 +1033,7 @@ impl Live {
             let event = match self.rx.try_recv() {
                 Ok(event) => event,
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    Event::Failed("Хост недоступен. Проверьте копию".into())
+                    Event::Failed(crate::tr("Хост недоступен. Проверьте копию").into())
                 }
                 Err(mpsc::TryRecvError::Empty) => return true,
             };
@@ -1326,7 +1341,7 @@ impl Live {
                 }
                 Event::KeyError => {
                     self.keys.failed();
-                    self.status = "Виртуальная клавиатура недоступна".into();
+                    self.status = crate::tr("Виртуальная клавиатура недоступна").into();
                     cx.notify();
                 }
                 Event::Midnam(token, reply) => {
@@ -1358,7 +1373,7 @@ impl Live {
                     self.meter_watch.pending = false;
                     self.meter_watch.failed = !applied;
                     if !applied {
-                        self.status = "Движок не принял настройки индикаторов".into();
+                        self.status = crate::tr("Движок не принял настройки индикаторов").into();
                     }
                     cx.notify();
                 }
@@ -1544,18 +1559,21 @@ impl Live {
                     self.failed = true;
                     self.state = None;
                     self.status = if msg.contains("missing_vst") {
-                        "Нет VST в каталоге. Для Windows VST откройте пустую сессию → Сессия → Плагины и Windows VST… → Найти всё → Активировать профиль".into()
+                        crate::tr("Нет VST в каталоге. Для Windows VST откройте пустую сессию → Сессия → Плагины и Windows VST… → Найти всё → Активировать профиль").into()
                     } else if msg.contains("unsupported_processor") {
-                        "Есть неподдерживаемые плагины. Для этой сессии используйте --box или --overdub --bwf".into()
+                        crate::tr("Есть неподдерживаемые плагины. Для этой сессии используйте --box или --overdub --bwf").into()
                     } else if msg.contains("record_armed") || msg.contains("unsafe_transport") {
-                        "Отключите готовность к записи и внешнюю синхронизацию, сохраните и закройте сессию в Ardour".into()
+                        crate::tr("Отключите готовность к записи и внешнюю синхронизацию, сохраните и закройте сессию в Ardour").into()
                     } else if msg.contains("rate_mismatch") {
-                        "Частота JACK отличается от частоты сессии. Проверьте настройки сервера"
+                        crate::tr("Частота JACK отличается от частоты сессии. Проверьте настройки сервера")
                             .into()
                     } else if msg.contains("no_output") || msg.contains("jack,") {
-                        "Нет стереовыхода JACK. Проверьте PipeWire и соединения".into()
+                        crate::tr("Нет стереовыхода JACK. Проверьте PipeWire и соединения").into()
                     } else {
-                        format!("Проверьте рабочую копию   ·   {msg}")
+                        crate::i18n::message(
+                            "Проверьте рабочую копию   ·   {msg}",
+                            &[format_args!("{msg}")],
+                        )
                     };
                     cx.notify();
                     return false;
@@ -1578,7 +1596,8 @@ impl Live {
                 .position(|p| Some(p) == self.input.as_ref())
                 .map_or(0, |x| (x + 1) % inputs.len());
             self.input = Some(inputs[i].clone());
-            self.status = format!("Вход записи   ·   {}", inputs[i]);
+            self.status =
+                crate::i18n::message("Вход записи   ·   {}", &[format_args!("{}", inputs[i])]);
         }
     }
     fn select_output(&mut self) {
@@ -1675,11 +1694,12 @@ impl Live {
             if loops {
                 let Some(s) = &self.state else { return };
                 if s.music.cycle.is_none() {
-                    self.status = "Выделите фрагмент и нажмите ] для задания петли".into();
+                    self.status =
+                        crate::tr("Выделите фрагмент и нажмите ] для задания петли").into();
                     return;
                 }
                 if s.music.punch_in || s.music.punch_out {
-                    self.status = "Перед циклической записью отключите врезку".into();
+                    self.status = crate::tr("Перед циклической записью отключите врезку").into();
                     return;
                 }
                 self.change(|p| p.timing.set("ranges", true));
@@ -1696,7 +1716,8 @@ impl Live {
                 })
             {
                 self.status =
-                    "Остановите транспорт и отключите врезку и петлю перед предпуском".into();
+                    crate::tr("Остановите транспорт и отключите врезку и петлю перед предпуском")
+                        .into();
                 return;
             }
             if port == "@MIDI" || group.iter().any(|(_, width)| *width == 0) {
@@ -1711,9 +1732,10 @@ impl Live {
                 group,
             ))
         } else {
-            self.status =
-                "Для записи выберите вход дорожки или подключите порт в матрице (Alt+Shift+A)"
-                    .into();
+            self.status = crate::tr(
+                "Для записи выберите вход дорожки или подключите порт в матрице (Alt+Shift+A)",
+            )
+            .into();
         }
     }
     fn jump(&mut self, next: bool) {
@@ -1756,7 +1778,7 @@ impl Live {
             return;
         }
         if k.keystroke.key == "escape" && self.saving_take.cancel() {
-            self.status = "Переход отменён · сохраняю дубль".into();
+            self.status = crate::tr("Переход отменён · сохраняю дубль").into();
             return;
         }
         if k.keystroke.key == "escape" && cx.stop_active_drag(w) {
@@ -1984,9 +2006,9 @@ impl Live {
             .iter()
             .find(|t| t.id == cues.scope)
             .map(|t| t.name.as_str())
-            .unwrap_or("Весь проект");
+            .unwrap_or(crate::tr("Весь проект"));
         let text = if cues.ids.is_empty() {
-            "Нет реплик по фильтру".into()
+            crate::tr("Нет реплик по фильтру").into()
         } else {
             let here = s.snap.session.transport.sample;
             let position = cues
@@ -2021,9 +2043,9 @@ impl Live {
                 cx,
                 "show",
                 if shown {
-                    "Скрыть"
+                    crate::tr("Скрыть")
                 } else {
-                    "Показать"
+                    crate::tr("Показать")
                 },
                 false,
                 move |v, _, _| v.send(Action::Visible(!shown)),
@@ -2031,9 +2053,13 @@ impl Live {
             .child(btn(cx, "prior", "◀", false, |v, _, _| {
                 v.send(Action::Step(-1))
             }))
-            .child(btn(cx, "repeat", "Повтор", false, |v, _, _| {
-                v.send(Action::Step(0))
-            }))
+            .child(btn(
+                cx,
+                "repeat",
+                crate::tr("Повтор"),
+                false,
+                |v, _, _| v.send(Action::Step(0)),
+            ))
             .child(btn(cx, "next-cue", "▶", false, |v, _, _| {
                 v.send(Action::Step(1))
             }))
@@ -2041,14 +2067,17 @@ impl Live {
             .child(btn(
                 cx,
                 "cue-autoplay",
-                "Автовоспр.",
+                crate::tr("Автовоспр."),
                 auto,
                 move |v, _, _| v.send(Action::AutoPlay(!auto)),
             ))
             .child(btn(cx, "lead-dec", "−", false, move |v, _, _| {
                 v.send(Action::Lead(lead.saturating_sub(100)))
             }))
-            .child(label(format!("Отступ {lead} мс"), INK))
+            .child(label(
+                crate::i18n::message("Отступ {lead} мс", &[format_args!("{lead}")]),
+                INK,
+            ))
             .child(btn(cx, "lead-inc", "+", false, move |v, _, _| {
                 v.send(Action::Lead(lead + 100))
             }))

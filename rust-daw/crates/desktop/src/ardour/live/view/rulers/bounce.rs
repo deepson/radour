@@ -23,14 +23,15 @@ impl Live {
     pub(super) fn start_bounce(&mut self, replace: bool, processed: bool) {
         let Some(s) = self.state.as_ref() else { return };
         if self.waiting || s.snap.session.transport.rolling || s.punch.is_some() {
-            self.status = "Перед сведением остановите транспорт".into();
+            self.status = crate::tr("Перед сведением остановите транспорт").into();
             return;
         }
         let tracks = self.audio_lanes();
         let Some((start, end)) = self.audio_range().filter(|(a, b)| {
             b - a >= 64 && self.edit.spans().len() == 1 && (1..=32).contains(&tracks.len())
         }) else {
-            self.status = "Выберите один диапазон от 64 отсчётов на 1–32 аудиодорожках".into();
+            self.status =
+                crate::tr("Выберите один диапазон от 64 отсчётов на 1–32 аудиодорожках").into();
             return;
         };
         let panel = Panel {
@@ -49,9 +50,9 @@ impl Live {
             Popup::Bounce(Box::new(panel)),
             point(at.x - px(168.), at.y - px(81.)),
             if replace {
-                "Объединено"
+                crate::tr("Объединено")
             } else {
-                "Сведение"
+                crate::tr("Сведение")
             }
             .into(),
         );
@@ -73,27 +74,27 @@ impl Live {
             .as_ref()
             .is_none_or(|s| s.snap.version.revision != p.revision)
         {
-            self.status = "Сессия изменилась. Выделите диапазон заново".into();
+            self.status = crate::tr("Сессия изменилась. Выделите диапазон заново").into();
             self.floating = None;
             return;
         }
         let a = json!({"op":"clip.bounce","tracks":p.tracks,"start":p.start,"end":p.end,"name":text.trim(),
             "replace":p.replace,"processed":p.processed});
         self.floating = None;
-        self.status = "Сведение в новые аудиофайлы…".into();
+        self.status = crate::tr("Сведение в новые аудиофайлы…").into();
         self.send(Action::Clip(a));
     }
     pub(super) fn render_bounce(&self, cx: &Context<Self>, f: &Floating, p: &Panel) -> Div {
         let ok = valid(&f.text);
         let warning = p.replace && p.processed;
         let msg = if warning {
-            "Вставки останутся включены и обработают звук повторно."
+            crate::tr("Вставки останутся включены и обработают звук повторно.")
         } else if !ok {
-            "Задайте имя без косых черт, до 128 байт UTF-8."
+            crate::tr("Задайте имя без косых черт, до 128 байт UTF-8.")
         } else if p.replace {
-            "Ctrl+Z вернёт исходные области. Звук останется в списке источников."
+            crate::tr("Ctrl+Z вернёт исходные области. Звук останется в списке источников.")
         } else {
-            "Сведение появится в списке «Источники». Плейлист сохранится."
+            crate::tr("Сведение появится в списке «Источники». Плейлист сохранится.")
         };
         stack()
             .absolute()
@@ -116,7 +117,7 @@ impl Live {
                 row()
                     .w_full()
                     .h(px(23.))
-                    .child(label("Название", INK))
+                    .child(label(crate::tr("Название"), INK))
                     .child(
                         label(format!("{}▏", f.text), if ok { INK } else { RED })
                             .flex_1()
@@ -142,11 +143,13 @@ impl Live {
             )
             .child(
                 label(
-                    format!(
+                    crate::i18n::message(
                         "{}  —  {}     ·     дорожек {}",
-                        clock(p.start as u64, p.rate),
-                        clock(p.end as u64, p.rate),
-                        p.tracks.len()
+                        &[
+                            format_args!("{}", clock(p.start as u64, p.rate)),
+                            format_args!("{}", clock(p.end as u64, p.rate)),
+                            format_args!("{}", p.tracks.len()),
+                        ],
                     ),
                     MUTED,
                 )
@@ -160,7 +163,7 @@ impl Live {
                         tool(
                             cx,
                             "bounce-fx",
-                            "С обработкой",
+                            crate::tr("С обработкой"),
                             p.processed,
                             |v, _, _| {
                                 if let Some(Floating {
@@ -178,7 +181,7 @@ impl Live {
                         tool(
                             cx,
                             "bounce-replace",
-                            "Заменить выделение",
+                            crate::tr("Заменить выделение"),
                             p.replace,
                             |v, _, _| {
                                 if let Some(Floating {
@@ -203,9 +206,13 @@ impl Live {
                     .h(px(23.))
                     .justify_end()
                     .child(
-                        tool(cx, "bounce-cancel", "Отменить", false, |v, _, _| {
-                            v.floating = None
-                        })
+                        tool(
+                            cx,
+                            "bounce-cancel",
+                            crate::tr("Отмена"),
+                            false,
+                            |v, _, _| v.floating = None,
+                        )
                         .w(px(93.)),
                     )
                     .child(
@@ -213,9 +220,9 @@ impl Live {
                             cx,
                             "bounce-confirm",
                             if p.replace {
-                                "Объединить"
+                                crate::tr("Объединить")
                             } else {
-                                "Свести"
+                                crate::tr("Свести")
                             },
                             ok,
                             |v, _, _| v.submit_bounce(),

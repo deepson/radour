@@ -36,7 +36,7 @@ impl Panel {
         width: f32,
     ) -> Stateful<Div> {
         let name = if self.last_preset.is_empty() {
-            "Пресеты".to_owned()
+            crate::tr("Пресеты").to_owned()
         } else {
             let modified = !s.presets.matches(fx, &self.last_preset);
             format!("{}{}", if modified { "* " } else { "" }, self.last_preset)
@@ -136,7 +136,7 @@ impl Live {
                     .iter()
                     .any(|e| e.name.to_lowercase() == input.to_lowercase()))
         {
-            pick.message = "Укажите новое уникальное имя".into();
+            pick.message = crate::tr("Укажите новое уникальное имя").into();
             return;
         }
         let name = match action {
@@ -261,9 +261,9 @@ impl Picker {
                     .child(
                         label(
                             if p.user {
-                                "Мои"
+                                crate::tr("Мои")
                             } else {
-                                "Заводские"
+                                crate::tr("Заводские")
                             },
                             MUTED,
                         )
@@ -299,16 +299,16 @@ impl Picker {
             .id("preset-actions")
             .overflow_x_scroll();
         let mut hint = if writable {
-            "Двойной щелчок или Enter — применить. Ctrl+S — новый пресет."
+            crate::tr("Двойной щелчок или Enter — применить. Ctrl+S — новый пресет.")
         } else {
-            "Библиотека недоступна для записи. Заводские пресеты доступны."
+            crate::tr("Библиотека недоступна для записи. Заводские пресеты доступны.")
         };
         if let Some((action, text)) = &self.form {
             let prompt = match *action {
-                "delete" => "Удалить",
-                "update" => "Перезаписать",
-                "rename" => "Новое имя",
-                _ => "Сохранить как",
+                "delete" => crate::tr("Удалить"),
+                "update" => crate::tr("Перезаписать"),
+                "rename" => crate::tr("Новое имя"),
+                _ => crate::tr("Сохранить как"),
             };
             let input = matches!(*action, "save" | "rename");
             bar = bar
@@ -319,29 +319,29 @@ impl Picker {
                         .min_w_0()
                         .truncate(),
                 )
-                .child(button("confirm", "ОК", true))
-                .child(button("back", "Отмена", false));
+                .child(button("confirm", crate::tr("ОК"), true))
+                .child(button("back", crate::tr("Отмена"), false));
             hint = if input {
-                "До 64 знаков. Enter — сохранить, Esc — отменить."
+                crate::tr("До 64 знаков. Enter — сохранить, Esc — отменить.")
             } else {
-                "Enter — подтвердить изменение пресета. Esc — отменить."
+                crate::tr("Enter — подтвердить изменение пресета. Esc — отменить.")
             };
         } else {
-            bar = bar.child(button("apply", "Применить", true));
+            bar = bar.child(button("apply", crate::tr("Применить"), true));
             if writable {
-                bar = bar.child(button("save", "+ Новый", false));
+                bar = bar.child(button("save", crate::tr("+ Новый"), false));
                 if entries[current].user {
                     bar = bar
-                        .child(button("update", "Обновить", false))
-                        .child(button("rename", "Имя", false))
-                        .child(button("delete", "Удалить", false));
+                        .child(button("update", crate::tr("Обновить"), false))
+                        .child(button("rename", crate::tr("Имя"), false))
+                        .child(button("delete", crate::tr("Удалить"), false));
                 }
                 bar = bar.child(div().flex_1());
                 if bank.history(&fx.uri, false) {
-                    bar = bar.child(button("undo", "Отмена", false))
+                    bar = bar.child(button("undo", crate::tr("Отмена"), false))
                 }
                 if bank.history(&fx.uri, true) {
-                    bar = bar.child(button("redo", "Повтор", false))
+                    bar = bar.child(button("redo", crate::tr("Повтор"), false))
                 }
             }
         }

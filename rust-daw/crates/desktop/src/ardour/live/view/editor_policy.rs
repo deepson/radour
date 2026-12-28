@@ -23,9 +23,9 @@ use Mode::*;
 impl Mode {
     pub(super) fn label(self) -> &'static str {
         match self {
-            Default => "По умолчанию",
-            Native => "Своё окно",
-            Generic => "Регуляторы",
+            Default => crate::tr("По умолчанию"),
+            Native => crate::tr("Своё окно"),
+            Generic => crate::tr("Регуляторы"),
         }
     }
 }
@@ -78,12 +78,12 @@ impl Live {
     pub(super) fn editor_mode(&mut self, args: &Value) -> Result<(), String> {
         let uri = args["uri"]
             .as_str()
-            .ok_or("Укажите URI плагина или пустую строку")?;
-        let mode: Mode =
-            serde_json::from_value(args["mode"].clone()).map_err(|_| "Нет такого режима окна")?;
+            .ok_or(crate::tr("Укажите URI плагина или пустую строку"))?;
+        let mode: Mode = serde_json::from_value(args["mode"].clone())
+            .map_err(|_| crate::tr("Нет такого режима окна"))?;
         let key = if uri.is_empty() {
             if mode == Default {
-                return Err("Задайте тип окна по умолчанию".into());
+                return Err(crate::tr("Задайте тип окна по умолчанию").into());
             }
             None
         } else {
@@ -91,9 +91,9 @@ impl Live {
                 .state
                 .as_ref()
                 .and_then(|s| s.music.effects.iter().find(|e| e.uri == uri))
-                .ok_or("Эффект отсутствует")?;
+                .ok_or(crate::tr("Эффект отсутствует"))?;
             if !effect.format.starts_with("Windows ") && !native_ui::has_module(uri) {
-                return Err("У этой вставки доступны только общие регуляторы".into());
+                return Err(crate::tr("У этой вставки доступны только общие регуляторы").into());
             }
             Some(effect.key)
         };
@@ -139,13 +139,13 @@ impl Live {
             r
         };
         let mut list = content
-            .child(row("Открывать двойным щелчком", None))
+            .child(row(crate::tr("Открывать двойным щелчком"), None))
             .child(
                 label(
                     if native_ui::available() {
-                        "Alt + двойной щелчок открывает регуляторы."
+                        crate::tr("Alt + двойной щелчок открывает регуляторы.")
                     } else {
-                        "Внешние окна отключены. Доступны общие регуляторы."
+                        crate::tr("Внешние окна отключены. Доступны общие регуляторы.")
                     },
                     MUTED,
                 )
@@ -153,7 +153,7 @@ impl Live {
             )
             .child(
                 label(
-                    "У ACE доступны общие регуляторы. Настройки не меняют звук.",
+                    crate::tr("У ACE доступны общие регуляторы. Настройки не меняют звук."),
                     MUTED,
                 )
                 .flex_none(),
@@ -162,18 +162,18 @@ impl Live {
                 pack()
                     .h(px(30.))
                     .flex_none()
-                    .child(label("Отдельные плагины", GOLD).flex_1())
+                    .child(label(crate::tr("Отдельные плагины"), GOLD).flex_1())
                     .child(tool(
                         cx,
                         "prefs-windows",
-                        "Плагины и Windows VST…",
+                        crate::tr("Плагины и Windows VST…"),
                         false,
                         |v, _, _| v.windows_vst(),
                     ))
                     .child(tool(
                         cx,
                         "reset-editor-policy",
-                        "Убрать исключения",
+                        crate::tr("Убрать исключения"),
                         false,
                         |v, _, _| {
                             v.change(|p| {

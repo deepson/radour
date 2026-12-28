@@ -43,15 +43,15 @@ impl Keyboard {
         let keys = self.clone();
         let plugin = self.enabled();
         let hint = if plugin {
-            "Клавиши получает плагин. Нажмите, чтобы вернуть горячие клавиши Radour."
+            crate::tr("Клавиши получает плагин. Нажмите, чтобы вернуть горячие клавиши Radour.")
         } else {
-            "Клавиши получает Radour. Нажмите для ввода текста и сочетаний в плагине."
+            crate::tr("Клавиши получает Radour. Нажмите для ввода текста и сочетаний в плагине.")
         };
         label(
             if plugin {
-                "Клав. FX"
+                crate::tr("Клав. FX")
             } else {
-                "Клав. DAW"
+                crate::tr("Клав. DAW")
             },
             INK,
         )

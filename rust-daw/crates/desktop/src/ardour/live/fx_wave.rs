@@ -23,7 +23,7 @@ impl Request {
             || s.punch.is_some()
             || s.snap.session.transport.exporting()
         {
-            return Err("Состояние сессии изменилось".into());
+            return Err(crate::tr("Состояние сессии изменилось").into());
         }
         let mut builder = tempfile::Builder::new();
         #[cfg(unix)]
@@ -39,7 +39,7 @@ impl Request {
             .path()
             .file_name()
             .and_then(|n| n.to_str())
-            .ok_or("Недоступен кэш волн")?;
+            .ok_or(crate::tr("Недоступен кэш волн"))?;
         let meta = engine.analyze_regions(
             &self.version,
             "clip.fx_wave",
@@ -54,7 +54,7 @@ impl Request {
             || meta["block_size"] != self.block_size
             || !path.symlink_metadata()?.is_file()
         {
-            return Err("Параметры волны изменились".into());
+            return Err(crate::tr("Параметры волны изменились").into());
         }
         let wav = hound::WavReader::open(path)?;
         if wav.spec().sample_format != hound::SampleFormat::Float
@@ -63,7 +63,7 @@ impl Request {
             || wav.spec().sample_rate != s.model.rate
             || u64::from(wav.duration()) != self.frames
         {
-            return Err("Неполная волна FX".into());
+            return Err(crate::tr("Неполная волна FX").into());
         }
         Ok(dir)
     }

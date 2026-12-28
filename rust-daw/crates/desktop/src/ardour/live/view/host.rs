@@ -13,11 +13,20 @@ use daw_control::engine::{NativeAudio, PluginAudio, WindowsAudio};
 
 fn audio_warning(name: &str, a: PluginAudio) -> Option<String> {
     if a.failed > 0 {
-        Some(format!("{name} сбой {}", a.failed))
+        Some(crate::i18n::message(
+            "{name} сбой {}",
+            &[format_args!("{name}"), format_args!("{}", a.failed)],
+        ))
     } else if a.skipped > 0 {
-        Some(format!("{name} обход {}", a.skipped))
+        Some(crate::i18n::message(
+            "{name} обход {}",
+            &[format_args!("{name}"), format_args!("{}", a.skipped)],
+        ))
     } else if a.late > 0 {
-        Some(format!("{name} поздно {}", a.late))
+        Some(crate::i18n::message(
+            "{name} поздно {}",
+            &[format_args!("{name}"), format_args!("{}", a.late)],
+        ))
     } else {
         None
     }
@@ -42,10 +51,12 @@ impl Live {
         let mut hint = String::new();
         for (name, stats) in families {
             if let Some(a) = stats {
-                hint.push_str(&format!("{name} с запуска движка\nПоздних ответов со звуком  {}\nВызовов без обработки  {}\nСейчас отключено мостов  {}\n", a.late, a.skipped, a.failed));
+                hint.push_str(&crate::i18n::message("{name} с запуска движка\nПоздних ответов со звуком  {}\nВызовов без обработки  {}\nСейчас отключено мостов  {}\n", &[format_args!("{name}"),format_args!("{}",a.late),format_args!("{}",a.skipped),format_args!("{}",a.failed)]));
             }
         }
-        hint.push_str("Считаются вызовы всех вставок. Целостность записи проверяйте отдельно.");
+        hint.push_str(crate::tr(
+            "Считаются вызовы всех вставок. Целостность записи проверяйте отдельно.",
+        ));
         let hint: SharedString = hint.into();
         Some(
             label(text, ink)
@@ -110,7 +121,8 @@ impl Settings {
         read().unwrap_or_default()
     }
     pub(super) fn save(&self) -> std::io::Result<()> {
-        let root = directory().ok_or_else(|| std::io::Error::other("Нет каталога настроек"))?;
+        let root =
+            directory().ok_or_else(|| std::io::Error::other(crate::tr("Нет каталога настроек")))?;
         let mut dirs = std::fs::DirBuilder::new();
         dirs.recursive(true);
         #[cfg(unix)]
@@ -189,7 +201,7 @@ impl Screen {
         let dir = tempfile::Builder::new().prefix("dawlab-ui-").tempdir()?;
         let auth = dir.path().join("Xauthority");
         let binary = host_dir()
-            .ok_or_else(|| std::io::Error::other("Отсутствует хост"))?
+            .ok_or_else(|| std::io::Error::other(crate::tr("Отсутствует хост")))?
             .join("dawlab-editor-display");
         let mut child = Command::new(binary)
             .arg(&auth)
@@ -208,9 +220,9 @@ impl Screen {
         {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(std::io::Error::other(
+            return Err(std::io::Error::other(crate::tr(
                 "Нет виртуального экрана плагина (Xvfb)",
-            ));
+            )));
         }
         let (tx, commands) = mpsc::channel::<Packet>();
         std::thread::spawn(move || {
@@ -317,7 +329,7 @@ impl ImageView {
     }
     fn render(&self, w: f32, h: f32, keyboard: Option<Rc<Keyboard>>) -> Div {
         let Some(image) = &self.image else {
-            return div().child(label("Открываю интерфейс…", MUTED));
+            return div().child(label(crate::tr("Открываю интерфейс…"), MUTED));
         };
         let rect = self.bounds.clone();
         let mut surface = div()
@@ -573,7 +585,7 @@ impl Rack {
         let p = self
             .panel(route, slot)
             .filter(|p| !p.closing)
-            .ok_or("Откройте редактор в GPUI")?;
+            .ok_or(crate::tr("Откройте редактор в GPUI"))?;
         p.keys.set(enabled, p.detached);
         Ok(())
     }
@@ -638,7 +650,7 @@ impl Rack {
                 Some(p.keys.clone()),
             ));
         } else {
-            body = body.child(label("Открываю интерфейс…", MUTED));
+            body = body.child(label(crate::tr("Открываю интерфейс…"), MUTED));
         }
         body
     }
@@ -715,13 +727,17 @@ impl Live {
         id: &str,
         detached: bool,
     ) -> Result<(), String> {
-        let slot = self.inline_slot(route, id).ok_or("Вставка недоступна")?;
+        let slot = self
+            .inline_slot(route, id)
+            .ok_or(crate::tr("Вставка недоступна"))?;
         if slot.frozen || !native_ui::supported(slot) {
-            return Err("Нет редактора этой вставки".into());
+            return Err(crate::tr("Нет редактора этой вставки").into());
         }
         let win = slot.windows;
         if win && !self.host.private() {
-            return Err("Выберите встроенный экран Windows и заново откройте сессию".into());
+            return Err(
+                crate::tr("Выберите встроенный экран Windows и заново откройте сессию").into(),
+            );
         }
         if let Some(i) = self.host.panels.iter().position(|p| p.matches(route, id)) {
             let mut p = self.host.panels.remove(i);
@@ -741,7 +757,7 @@ impl Live {
             let windows = if win {
                 Some(
                     id.parse::<u64>()
-                        .map_err(|_| "Нет номера вставки Windows")?,
+                        .map_err(|_| crate::tr("Нет номера вставки Windows"))?,
                 )
             } else {
                 None
@@ -755,9 +771,9 @@ impl Live {
                 >= 8
             {
                 return Err(if win {
-                    "Открыто восемь редакторов Windows"
+                    crate::tr("Открыто восемь редакторов Windows")
                 } else {
-                    "Открыто восемь нативных редакторов"
+                    crate::tr("Открыто восемь нативных редакторов")
                 }
                 .into());
             }
@@ -767,7 +783,7 @@ impl Live {
                     .iter()
                     .any(|e| e.target() == (route, id) && e.pending())
                 {
-                    return Err("Завершите изменение параметра".into());
+                    return Err(crate::tr("Завершите изменение параметра").into());
                 }
                 self.dispatch_editor(route, id, false)?;
             }
@@ -831,7 +847,7 @@ impl Live {
             .state
             .as_ref()
             .and_then(|s| s.music.console.iter().find(|r| r.id == route))
-            .ok_or("Нет канала")?;
+            .ok_or(crate::tr("Нет канала"))?;
         if !open {
             for p in &mut self.host.panels {
                 if p.route == route && !p.detached {
@@ -847,7 +863,7 @@ impl Live {
             .map(|s| s.id.clone())
             .collect::<Vec<_>>();
         if keys.is_empty() {
-            return Err("У этих вставок доступны только регуляторы".into());
+            return Err(crate::tr("У этих вставок доступны только регуляторы").into());
         }
         let total = keys.len();
         let mut skipped = Vec::new();
@@ -861,7 +877,13 @@ impl Live {
         }
         self.host.scroll.set_offset(point(px(0.), px(0.)));
         if !skipped.is_empty() {
-            self.status = format!("Пропущено {} · {}", skipped.len(), skipped[0]);
+            self.status = crate::i18n::message(
+                "Пропущено {} · {}",
+                &[
+                    format_args!("{}", skipped.len()),
+                    format_args!("{}", skipped[0]),
+                ],
+            );
         }
         Ok(())
     }
@@ -897,9 +919,9 @@ impl Live {
             if let Some(slot) = lost {
                 if self.host.lost_slot.as_ref() != Some(&slot.id) {
                     self.host.lost_slot = Some(slot.id.clone());
-                    self.status = format!(
+                    self.status = crate::i18n::message(
                         "Сбой Windows VST «{}». Эффект пропущен. Для восстановления откройте сохранённую копию заново.",
-                        slot.name
+                        &[format_args!("{}", slot.name)],
                     );
                     cx.notify();
                 }
@@ -991,7 +1013,7 @@ impl Live {
                         self.host.panels[i].launch = None;
                     }
                     Err(mpsc::TryRecvError::Empty) => return Ok(true),
-                    _ => return Err("Не удалось открыть встроенный дисплей".into()),
+                    _ => return Err(crate::tr("Не удалось открыть встроенный дисплей").into()),
                 }
             }
             self.dispatch_editor(&route, &id, true)?;
@@ -1023,7 +1045,7 @@ impl Live {
                 .native
                 .as_ref()
                 .or(self.host.windows.as_ref())
-                .ok_or("Нет экрана редактора")?
+                .ok_or(crate::tr("Нет экрана редактора"))?
                 .tx
                 .clone();
             tx.slot = p.windows;
@@ -1054,15 +1076,16 @@ impl Live {
                         Frame::Empty
                             if p.since.elapsed() > Duration::from_secs(12) && v.image.is_none() =>
                         {
-                            return Err(
-                                "Плагин не показал интерфейс. Попробуйте системное окно.".into()
-                            );
+                            return Err(crate::tr(
+                                "Плагин не показал интерфейс. Попробуйте системное окно.",
+                            )
+                            .into());
                         }
                         _ => (),
                     }
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    return Err("Виртуальный экран плагина недоступен".into());
+                    return Err(crate::tr("Виртуальный экран плагина недоступен").into());
                 }
                 Err(mpsc::TryRecvError::Empty) => (),
             }
@@ -1362,7 +1385,8 @@ impl Live {
                     let _ = tx.send((uri, small));
                 }
             });
-            self.status = "Миниатюра для выбора плагинов отправлена в локальный кэш".into();
+            self.status =
+                crate::tr("Миниатюра для выбора плагинов отправлена в локальный кэш").into();
         }
     }
     pub(super) fn scanned_native(&mut self, fx: Vec<daw_control::engine::Effect>) {
@@ -1376,9 +1400,10 @@ impl Live {
         self.host.message = match next.save() {
             Ok(()) => {
                 self.host.settings = next;
-                "Сохранено. Настройки процессов и окон применятся при открытии сессии.".into()
+                crate::tr("Сохранено. Настройки процессов и окон применятся при открытии сессии.")
+                    .into()
             }
-            Err(e) => format!("Настройки не сохранены · {e}"),
+            Err(e) => crate::i18n::message("Настройки не сохранены · {e}", &[format_args!("{e}")]),
         };
     }
     pub(super) fn host_panel(&self, cx: &Context<Self>) -> Div {
@@ -1397,42 +1422,46 @@ impl Live {
             })
             .shadow_lg()
             .gap_2()
-            .child(self.dialog_title(cx, "Хост плагинов", Live::hide_installer));
+            .child(self.dialog_title(cx, crate::tr("Хост плагинов"), Live::hide_installer));
         let row = |name: &'static str| pack().child(label(name, INK).w(px(175.)).flex_none());
         let opts = [
             (
-                "Аудиопотоки Wine",
-                &["Авто · RT", "Обычные"][..],
+                crate::tr("Аудиопотоки Wine"),
+                &[crate::tr("Авто · RT"), crate::tr("Обычные")][..],
                 (!p.realtime) as usize,
             ),
             (
-                "Процессы Windows",
-                &["Отдельно", "По автору", "Общая группа"][..],
+                crate::tr("Процессы Windows"),
+                &[
+                    crate::tr("Отдельно"),
+                    crate::tr("По автору"),
+                    crate::tr("Общая группа"),
+                ][..],
                 p.group as usize,
             ),
             (
-                "Окна плагинов",
-                &["GPUI и «Канал»", "Системные X11"][..],
+                crate::tr("Окна плагинов"),
+                &[crate::tr("GPUI и «Канал»"), crate::tr("Системные X11")][..],
                 p.system as usize,
             ),
             (
-                "Масштаб нативных UI",
-                &["Системный", "100 %", "150 %", "200 %"][..],
+                crate::tr("Масштаб нативных UI"),
+                &[crate::tr("Системный"), "100 %", "150 %", "200 %"][..],
                 p.zoom as usize,
             ),
             (
-                "Частота обновления",
-                &["15 кадров/с", "30 кадров/с"][..],
+                crate::tr("Частота обновления"),
+                &[crate::tr("15 кадров/с"), crate::tr("30 кадров/с")][..],
                 usize::from(p.fps >= 30),
             ),
             (
-                "Миниатюры",
-                &["Выкл.", "Собирать при поиске"][..],
+                crate::tr("Миниатюры"),
+                &[crate::tr("Выкл."), crate::tr("Собирать при поиске")][..],
                 p.thumbnails as usize,
             ),
             (
                 "ACE Reverb",
-                &["В движке", "Отдельный процесс"][..],
+                &[crate::tr("В движке"), crate::tr("Отдельный процесс")][..],
                 p.isolate_reverb as usize,
             ),
         ];
@@ -1461,11 +1490,17 @@ impl Live {
             body = body.child(line);
         }
         for t in [
-            "При сбое плагина останавливается вся его группа.",
-            "В окне добавления можно выделить отдельный процесс для конкретного Windows VST.",
-            "В режиме «Авто» Radour запрашивает приоритет реального времени для аудиопотоков.",
-            "Миниатюры нативных плагинов создаются в отдельном процессе.",
-            "Для Windows VST нажмите «Снимок» в цепочке. Снимок хранится на этом компьютере.",
+            crate::tr("При сбое плагина останавливается вся его группа."),
+            crate::tr(
+                "В окне добавления можно выделить отдельный процесс для конкретного Windows VST.",
+            ),
+            crate::tr(
+                "В режиме «Авто» Radour запрашивает приоритет реального времени для аудиопотоков.",
+            ),
+            crate::tr("Миниатюры нативных плагинов создаются в отдельном процессе."),
+            crate::tr(
+                "Для Windows VST нажмите «Снимок» в цепочке. Снимок хранится на этом компьютере.",
+            ),
         ] {
             body = body.child(label(t, MUTED).text_size(px(12.)).line_height(px(16.)))
         }
@@ -1480,9 +1515,9 @@ impl Live {
                     .child(
                         label(
                             if self.host.private() {
-                                "Окна плагинов в GPUI"
+                                crate::tr("Окна плагинов в GPUI")
                             } else {
-                                "Окна плагинов в системе"
+                                crate::tr("Окна плагинов в системе")
                             },
                             GREEN,
                         )
@@ -1491,7 +1526,7 @@ impl Live {
                     .child(tool(
                         cx,
                         "host-back",
-                        "Поиск и установка",
+                        crate::tr("Поиск и установка"),
                         false,
                         |v, _, _| v.host.details = false,
                     )),

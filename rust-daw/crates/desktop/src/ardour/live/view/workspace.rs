@@ -38,10 +38,10 @@ impl Follow {
     }
     pub fn label(self) -> &'static str {
         match self {
-            Self::Off => "Свободно",
-            Self::Page => "Страницы",
-            Self::Smooth => "Плавно",
-            Self::Fixed => "По центру",
+            Self::Off => crate::tr("Свободно"),
+            Self::Page => crate::tr("Страницы"),
+            Self::Smooth => crate::tr("Плавно"),
+            Self::Fixed => crate::tr("По центру"),
         }
     }
 }
@@ -57,9 +57,9 @@ pub(super) enum Ripple {
 impl Ripple {
     pub fn caption(self) -> &'static str {
         match self {
-            Self::Off | Self::Selected => "Выбрано",
-            Self::Audio => "Все аудио",
-            Self::Interview => "Интервью",
+            Self::Off | Self::Selected => crate::tr("Выбрано"),
+            Self::Audio => crate::tr("Все аудио"),
+            Self::Interview => crate::tr("Интервью"),
         }
     }
     pub fn key(self) -> &'static str {
@@ -423,20 +423,21 @@ impl Layout {
         };
         // Bindings, LV2 policies and meter defaults share this bounded profile.
         if !meta.is_file() || meta.len() > 64 * 1024 {
-            return Err(io::Error::other("Некорректный файл вида"));
+            return Err(io::Error::other(crate::tr("Некорректный файл вида")));
         }
         Self::decode(&std::fs::read(path)?)
             .map(Some)
-            .ok_or_else(|| io::Error::other("Неизвестный формат вида"))
+            .ok_or_else(|| io::Error::other(crate::tr("Неизвестный формат вида")))
     }
     pub fn save(self) -> io::Result<()> {
-        let path = Self::path().ok_or_else(|| io::Error::other("Нет каталога настроек"))?;
+        let path =
+            Self::path().ok_or_else(|| io::Error::other(crate::tr("Нет каталога настроек")))?;
         let parent = path.parent().unwrap();
         std::fs::create_dir_all(parent)?;
         let mut file = tempfile::NamedTempFile::new_in(parent)?;
         let data = serde_json::to_vec_pretty(&self)?;
         if data.len() > 64 * 1024 {
-            return Err(io::Error::other("Настройки превышают 64 КиБ"));
+            return Err(io::Error::other(crate::tr("Настройки превышают 64 КиБ")));
         }
         file.write_all(&data)?;
         file.persist(path)?;
@@ -533,11 +534,11 @@ impl Tracks {
             Err(e) => return Err(e),
         };
         if !meta.is_file() || meta.len() > 1024 * 1024 {
-            return Err(io::Error::other("Файл вида дорожек"));
+            return Err(io::Error::other(crate::tr("Файл вида дорожек")));
         }
         let data: Self = serde_json::from_slice(&std::fs::read(path)?)?;
         if !data.valid() {
-            return Err(io::Error::other("Параметры дорожки"));
+            return Err(io::Error::other(crate::tr("Параметры дорожки")));
         }
         Ok(Some(data))
     }
@@ -562,10 +563,12 @@ impl Tracks {
         let mut f = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
         let bytes = serde_json::to_vec_pretty(self)?;
         if !self.valid() {
-            return Err(io::Error::other("Некорректный вид дорожек"));
+            return Err(io::Error::other(crate::tr("Некорректный вид дорожек")));
         }
         if bytes.len() > 1024 * 1024 {
-            return Err(io::Error::other("Превышен размер файла вида дорожек"));
+            return Err(io::Error::other(crate::tr(
+                "Превышен размер файла вида дорожек",
+            )));
         }
         f.write_all(&bytes)?;
         f.persist(path)?;
@@ -631,7 +634,7 @@ impl Views {
         } else {
             (&mut self.past, &mut self.future)
         };
-        let next = from.pop().ok_or("История вида пуста")?;
+        let next = from.pop().ok_or(crate::tr("История вида пуста"))?;
         to.push(ViewStep {
             layout: std::mem::replace(&mut self.current, next.layout),
             tracks: std::mem::replace(&mut self.tracks, next.tracks),
@@ -802,7 +805,8 @@ impl Live {
             Ok(None) => Tracks::from_session(s),
             Err(_) => {
                 self.views.invalid_tracks = true;
-                self.status = "Не удалось загрузить вид дорожек · Ctrl+0 для сброса".into();
+                self.status =
+                    crate::tr("Не удалось загрузить вид дорожек · Ctrl+0 для сброса").into();
                 Tracks::from_session(s)
             }
         };
@@ -839,14 +843,17 @@ impl Live {
     pub(super) fn save_tracks(&mut self) {
         self.scroll.remeasure();
         if self.views.invalid_tracks {
-            self.status = "Вид дорожек повреждён · Ctrl+0 для сброса".into();
+            self.status = crate::tr("Вид дорожек повреждён · Ctrl+0 для сброса").into();
         } else if let Some(s) = &self.state
             && let Err(e) = self
                 .views
                 .tracks
                 .save(&s.model.file.with_extension("gpui-tracks.json"))
         {
-            self.status = format!("Не удалось сохранить вид дорожек · {e}");
+            self.status = crate::i18n::message(
+                "Не удалось сохранить вид дорожек · {e}",
+                &[format_args!("{e}")],
+            );
         }
     }
     fn reported_lanes(&self) -> std::borrow::Cow<'_, Tracks> {
@@ -1002,10 +1009,13 @@ impl Live {
         }
         self.roll.enabled = self.views.current.page == Page::Piano;
         if self.block_save {
-            self.status =
-                "Настройки вида повреждены. Ctrl+0 для сброса и возобновления сохранения".into();
+            self.status = crate::tr(
+                "Настройки вида повреждены. Ctrl+0 для сброса и возобновления сохранения",
+            )
+            .into();
         } else if let Err(e) = self.views.current.save() {
-            self.status = format!("Не удалось сохранить вид · {e}");
+            self.status =
+                crate::i18n::message("Не удалось сохранить вид · {e}", &[format_args!("{e}")]);
         }
     }
     pub(super) fn change(&mut self, f: impl FnOnce(&mut Layout)) {
@@ -1039,7 +1049,7 @@ impl Live {
     }
     pub(super) fn show(&mut self, page: Page) {
         if page == Page::Piano && self.state.as_ref().is_none_or(|s| s.music.clips.is_empty()) {
-            self.status = "В проекте нет MIDI-регионов".into();
+            self.status = crate::tr("В проекте нет MIDI-регионов").into();
             return;
         }
         let bottom = self.cinema() && page == Page::Split && !self.views.current.mixer_top;
@@ -1131,7 +1141,7 @@ impl Live {
             "ripple" => Ripple::Selected,
             "ripple_audio" => Ripple::Audio,
             "interview" => Ripple::Interview,
-            _ => return Err("Режим монтажа".into()),
+            _ => return Err(crate::tr("Режим монтажа").into()),
         };
         self.change(|p| {
             p.lock_time = mode == "lock";
@@ -1140,7 +1150,7 @@ impl Live {
         Ok(())
     }
     pub(super) fn workspace(&mut self, id: &str, a: Value) -> Result<Value, String> {
-        let s = self.state.as_ref().ok_or("Нет сессии")?;
+        let s = self.state.as_ref().ok_or(crate::tr("Нет сессии"))?;
         let revision = s.snap.version.revision;
         match id {
             "workspace.status" => (),
@@ -1176,21 +1186,24 @@ impl Live {
             "workspace.load_frame" => return self.loads.frame(s),
             "workspace.reset_load" => self
                 .loads
-                .clear(s, a["slot"].as_str().ok_or("Нужен ID вставки")?)?,
+                .clear(s, a["slot"].as_str().ok_or(crate::tr("Нужен ID вставки"))?)?,
             "workspace.big_clock" => self.set_big_clock(
-                serde_json::from_value(a["mode"].clone()).map_err(|_| "Формат счётчика")?,
+                serde_json::from_value(a["mode"].clone())
+                    .map_err(|_| crate::tr("Формат счётчика"))?,
             ),
             "workspace.window" => {
-                let visible = a["visible"].as_bool().ok_or("Состояние окна")?;
+                let visible = a["visible"].as_bool().ok_or(crate::tr("Состояние окна"))?;
                 match a["name"].as_str() {
                     Some("clock") => self.big_clock.visible = visible,
                     Some("transport") => self.transport_pad.visible = visible,
                     Some("locations") => self.locations.visible = visible,
-                    _ => return Err("Нет такого окна".into()),
+                    _ => return Err(crate::tr("Нет такого окна").into()),
                 }
             }
             "workspace.meterbridge" => {
-                self.meterbridge.visible = a["visible"].as_bool().ok_or("Показывать панель?")?
+                self.meterbridge.visible = a["visible"]
+                    .as_bool()
+                    .ok_or(crate::tr("Показывать панель?"))?
             }
             "workspace.region_line" => self.remote_region_line(&a)?,
             "workspace.bindings" => return Ok(self.views.current.bindings.list(revision)),
@@ -1198,18 +1211,19 @@ impl Live {
             "workspace.browser" => self.set_browser(&a)?,
             "workspace.show" => {
                 let page: Page =
-                    serde_json::from_value(a["page"].clone()).map_err(|_| "Нет вида")?;
+                    serde_json::from_value(a["page"].clone()).map_err(|_| crate::tr("Нет вида"))?;
                 if page == Page::Piano && s.music.clips.is_empty() {
-                    return Err("Нет нот".into());
+                    return Err(crate::tr("Нет нот").into());
                 }
                 self.show(page);
             }
             "workspace.nudge" => {
-                let unit = serde_json::from_value(a["unit"].clone()).map_err(|_| "Единица шага")?;
+                let unit = serde_json::from_value(a["unit"].clone())
+                    .map_err(|_| crate::tr("Единица шага"))?;
                 let n = a["samples"]
                     .as_u64()
                     .and_then(|n| u32::try_from(n).ok())
-                    .ok_or("Шаг")?;
+                    .ok_or(crate::tr("Шаг"))?;
                 self.change(|p| {
                     p.timing.nudge = n;
                     p.timing.nudge_unit = unit
@@ -1217,9 +1231,9 @@ impl Live {
             }
             "workspace.grid" => {
                 let grid: rulers::Grid =
-                    serde_json::from_value(a["grid"].clone()).map_err(|_| "Сетка")?;
+                    serde_json::from_value(a["grid"].clone()).map_err(|_| crate::tr("Сетка"))?;
                 if !s.music.simple && grid.musical() {
-                    return Err("Нужна постоянная карта темпа и размера".into());
+                    return Err(crate::tr("Нужна постоянная карта темпа и размера").into());
                 }
                 self.change(|p| {
                     p.timing.grid = grid;
@@ -1230,24 +1244,31 @@ impl Live {
                 let n = a["slot"]
                     .as_u64()
                     .and_then(|n| usize::try_from(n).ok())
-                    .ok_or("Номер вида")?;
-                self.editor_view(n, a["action"].as_str().ok_or("Действие с видом редактора")?)?;
+                    .ok_or(crate::tr("Номер вида"))?;
+                self.editor_view(
+                    n,
+                    a["action"]
+                        .as_str()
+                        .ok_or(crate::tr("Действие с видом редактора"))?,
+                )?;
             }
             "workspace.summary_height" => {
                 let h = a["height"]
                     .as_u64()
                     .filter(|h| (21..=240).contains(h))
-                    .ok_or("Высота обзора от 21 до 240")?;
+                    .ok_or(crate::tr("Высота обзора от 21 до 240"))?;
                 self.change(|p| p.summary_height = h as u16);
             }
             "workspace.foldback_view" => {
                 let route = a["route"]
                     .as_str()
-                    .ok_or("Нужна шина сценических мониторов")?;
+                    .ok_or(crate::tr("Нужна шина сценических мониторов"))?;
                 if !s.music.console.iter().any(|r| r.foldback && r.id == route) {
-                    return Err("Нет такой шины сценических мониторов".into());
+                    return Err(crate::tr("Нет такой шины сценических мониторов").into());
                 }
-                let show = a["enabled"].as_bool().ok_or("Показывать посылы?")?;
+                let show = a["enabled"]
+                    .as_bool()
+                    .ok_or(crate::tr("Показывать посылы?"))?;
                 self.foldback.select(route, show);
             }
             "workspace.mini_timeline" => {
@@ -1255,20 +1276,22 @@ impl Live {
                     .as_u64()
                     .and_then(|n| u32::try_from(n).ok())
                     .filter(|n| overview::SPANS.contains(n))
-                    .ok_or("Интервал навигационной шкалы")?;
+                    .ok_or(crate::tr("Интервал навигационной шкалы"))?;
                 self.change(|p| p.mini_seconds = seconds);
             }
             "workspace.zoom_focus" => {
                 let mode: navigation::Focus = serde_json::from_value(a["mode"].clone())
-                    .map_err(|_| "Фокус масштабирования")?;
+                    .map_err(|_| crate::tr("Фокус масштабирования"))?;
                 self.change(|p| p.zoom_focus = mode);
             }
-            "workspace.navigate" => self.navigate(a["action"].as_str().ok_or("Направление")?)?,
+            "workspace.navigate" => {
+                self.navigate(a["action"].as_str().ok_or(crate::tr("Направление"))?)?
+            }
             "workspace.resolution" => {
                 let n = a["samples"]
                     .as_u64()
                     .filter(|x| *x <= 1048576)
-                    .ok_or("Масштаб")?;
+                    .ok_or(crate::tr("Масштаб"))?;
                 self.change(|p| {
                     p.timing.samples_per_pixel = n as u32;
                     p.zoom = 1;
@@ -1276,20 +1299,21 @@ impl Live {
                 });
             }
             "workspace.theme" => {
-                let theme =
-                    serde_json::from_value(a["theme"].clone()).map_err(|_| "Цветовая схема")?;
+                let theme = serde_json::from_value(a["theme"].clone())
+                    .map_err(|_| crate::tr("Цветовая схема"))?;
                 self.change(|p| p.theme = theme)
             }
             "workspace.clock" => {
-                let mode = serde_json::from_value(a["mode"].clone()).map_err(|_| "Часы")?;
+                let mode =
+                    serde_json::from_value(a["mode"].clone()).map_err(|_| crate::tr("Часы"))?;
                 self.change(|p| p.timing.clocks[usize::from(a["secondary"] == true)] = mode);
             }
             "workspace.panel" => {
-                let panel = a["panel"].as_str().ok_or("Панель")?;
+                let panel = a["panel"].as_str().ok_or(crate::tr("Панель"))?;
                 let mut timing = self.views.current.timing;
                 timing.set(panel, a["enabled"] == true);
                 if !timing.valid() {
-                    return Err("Оставьте хотя бы одну линейку".into());
+                    return Err(crate::tr("Оставьте хотя бы одну линейку").into());
                 }
                 self.change(|p| {
                     p.timing = timing;
@@ -1319,16 +1343,16 @@ impl Live {
                 })
             }
             "workspace.lane" => {
-                let route = a["route"].as_str().ok_or("Нет канала")?;
+                let route = a["route"].as_str().ok_or(crate::tr("Нет канала"))?;
                 if !s.music.console.iter().any(|r| r.id == route && !r.master) {
-                    return Err("Нет такой дорожки".into());
+                    return Err(crate::tr("Нет такой дорожки").into());
                 }
                 let lane: Lane = serde_json::from_value(
                     json!({"height":a["height"],"narrow":a["narrow"],"visible":a["visible"]}),
                 )
-                .map_err(|_| "Вид дорожки")?;
+                .map_err(|_| crate::tr("Вид дорожки"))?;
                 if lane.height != 0 && !(26..=768).contains(&lane.height) {
-                    return Err("Высота от 26 до 768 либо 0".into());
+                    return Err(crate::tr("Высота от 26 до 768 либо 0").into());
                 }
                 self.channel_view(route, |l| {
                     l.height = lane.height;
@@ -1337,14 +1361,14 @@ impl Live {
                 });
             }
             "workspace.layers" => {
-                let route = a["route"].as_str().ok_or("Нет канала")?;
+                let route = a["route"].as_str().ok_or(crate::tr("Нет канала"))?;
                 if !s.model.tracks.iter().any(|t| t.id == route) {
-                    return Err("Нужна звуковая дорожка".into());
+                    return Err(crate::tr("Нужна звуковая дорожка").into());
                 }
                 let stacked = match a["mode"].as_str() {
                     Some("stacked") => true,
                     Some("overlaid") => false,
-                    _ => return Err("Неизвестный вид слоёв".into()),
+                    _ => return Err(crate::tr("Неизвестный вид слоёв").into()),
                 };
                 self.channel_view(route, |l| l.stacked = stacked);
             }
@@ -1365,7 +1389,7 @@ impl Live {
             "workspace.waveform" => {
                 let mag = a["gain"].as_u64().ok_or("gain")?;
                 if !matches!(mag, 1 | 2 | 4 | 8) {
-                    return Err("Масштаб волны 1, 2, 4 или 8".into());
+                    return Err(crate::tr("Масштаб волны 1, 2, 4 или 8").into());
                 }
                 let power = a["zoom_power"]
                     .as_u64()
@@ -1380,8 +1404,8 @@ impl Live {
                 })
             }
             "workspace.follow" => {
-                let mode: Follow =
-                    serde_json::from_value(a["mode"].clone()).map_err(|_| "Неверный режим")?;
+                let mode: Follow = serde_json::from_value(a["mode"].clone())
+                    .map_err(|_| crate::tr("Неверный режим"))?;
                 self.change(|p| {
                     p.follow = mode;
                     p.reduced = a["reduced"] == true;
@@ -1395,7 +1419,7 @@ impl Live {
                 self.views.invalid_tracks = false;
                 self.block_save = false;
                 self.menu = None;
-                self.status = "Стандартный вид".into();
+                self.status = crate::tr("Стандартный вид").into();
                 self.save_view();
                 self.save_tracks();
                 self.camera.reset();
@@ -1413,53 +1437,53 @@ impl Live {
             }
             "workspace.record_lead" => {
                 let lead = serde_json::from_value(a["lead"].clone())
-                    .map_err(|_| "Нет такой длины предпуска")?;
+                    .map_err(|_| crate::tr("Нет такой длины предпуска"))?;
                 self.change(|p| p.record_lead = lead);
             }
             "workspace.record_target" => {
-                let route = a["route"].as_str().ok_or("Канал")?;
+                let route = a["route"].as_str().ok_or(crate::tr("Канал"))?;
                 self.set_take_target(route)?;
             }
             "workspace.record_targets" => {
                 self.set_take_targets(
                     serde_json::from_value(a["tracks"].clone())
-                        .map_err(|_| "Нужен список дорожек")?,
+                        .map_err(|_| crate::tr("Нужен список дорожек"))?,
                 )?;
             }
             "workspace.automation" => {
                 self.automation_set(
-                    a["route"].as_str().ok_or("Канал")?,
-                    a["mode"].as_str().ok_or("Набор полос")?,
+                    a["route"].as_str().ok_or(crate::tr("Канал"))?,
+                    a["mode"].as_str().ok_or(crate::tr("Набор полос"))?,
                 )?;
             }
             "workspace.fx_height" => {
-                let route = a["route"].as_str().ok_or("Канал")?;
+                let route = a["route"].as_str().ok_or(crate::tr("Канал"))?;
                 let key = fx_lane::Endpoint {
-                    slot: a["slot"].as_str().ok_or("Вставка")?.into(),
-                    index: a["index"].as_u64().ok_or("Параметр")? as u32,
+                    slot: a["slot"].as_str().ok_or(crate::tr("Вставка"))?.into(),
+                    index: a["index"].as_u64().ok_or(crate::tr("Параметр"))? as u32,
                 };
                 if !self.shown_lanes(route).contains(&key) {
-                    return Err("Откройте полосу автоматизации".into());
+                    return Err(crate::tr("Откройте полосу автоматизации").into());
                 }
                 let h = a["height"]
                     .as_u64()
                     .filter(|h| (53..=768).contains(h))
-                    .ok_or("Высота от 53 до 768")?;
+                    .ok_or(crate::tr("Высота от 53 до 768"))?;
                 self.channel_view(route, |l| l.set_fx_height(key.storage(), h as u16));
             }
             "workspace.fx_lane" => {
-                let route = a["route"].as_str().ok_or("Канал")?;
+                let route = a["route"].as_str().ok_or(crate::tr("Канал"))?;
                 let key = fx_lane::Endpoint {
-                    slot: a["slot"].as_str().ok_or("Эффект")?.into(),
-                    index: a["index"].as_u64().ok_or("Регулятор")? as u32,
+                    slot: a["slot"].as_str().ok_or(crate::tr("Эффект"))?.into(),
+                    index: a["index"].as_u64().ok_or(crate::tr("Регулятор"))? as u32,
                 };
                 self.show_fx_lane(route, key, a["enabled"] == true)?;
             }
             "workspace.touch_knob" => {
                 self.touched_lane(
-                    a["route"].as_str().ok_or("Канал")?,
-                    a["slot"].as_str().ok_or("Плагин")?,
-                    a["index"].as_u64().ok_or("Регулятор")? as u32,
+                    a["route"].as_str().ok_or(crate::tr("Канал"))?,
+                    a["slot"].as_str().ok_or(crate::tr("Плагин"))?,
+                    a["index"].as_u64().ok_or(crate::tr("Регулятор"))? as u32,
                 )?;
             }
             "workspace.pin_edited" => self.change(|p| p.pin_edited = a["enabled"] == true),
@@ -1479,14 +1503,14 @@ impl Live {
                 self.connections(grid);
             }
             "workspace.track_layout" => {
-                let mode = a["mode"].as_str().ok_or("Нет операции")?;
+                let mode = a["mode"].as_str().ok_or(crate::tr("Нет операции"))?;
                 if !s
                     .music
                     .console
                     .iter()
                     .any(|r| !r.master && self.selected_lane(&r.id))
                 {
-                    return Err("Выберите дорожку или шину".into());
+                    return Err(crate::tr("Выберите дорожку или шину").into());
                 }
                 match mode {
                     "hide" => self.hide_selection(),
@@ -1498,38 +1522,44 @@ impl Live {
                         self.fit_selection()
                     }
                     "reset" => self.track_height(0),
-                    _ => return Err("Проверьте вид редактора и выбранные дорожки".into()),
+                    _ => {
+                        return Err(crate::tr("Проверьте вид редактора и выбранные дорожки").into());
+                    }
                 }
             }
             "workspace.find_route" => self.find_route(
-                a["query"].as_str().ok_or("Имя")?,
-                a["row"].as_u64().ok_or("Строка")? as usize,
-                a["action"].as_str().ok_or("Действие")?,
+                a["query"].as_str().ok_or(crate::tr("Имя"))?,
+                a["row"].as_u64().ok_or(crate::tr("Строка"))? as usize,
+                a["action"].as_str().ok_or(crate::tr("Действие"))?,
             )?,
             "workspace.inline_controls" => self.configure_inline(
-                a["route"].as_str().ok_or("Нет канала")?,
-                a["slot"].as_str().ok_or("Нет вставки")?,
+                a["route"].as_str().ok_or(crate::tr("Нет канала"))?,
+                a["slot"].as_str().ok_or(crate::tr("Нет вставки"))?,
                 inline::Controls {
-                    display: a["display"].as_bool().ok_or("Нет состояния дисплея")?,
+                    display: a["display"]
+                        .as_bool()
+                        .ok_or(crate::tr("Нет состояния дисплея"))?,
                     ports: serde_json::from_value(a["ports"].clone())
-                        .map_err(|_| "Нет списка регуляторов")?,
+                        .map_err(|_| crate::tr("Нет списка регуляторов"))?,
                 },
             )?,
             "workspace.editor_mode" => self.editor_mode(&a)?,
             "workspace.embedded_chain" => {
                 self.show_chain(
-                    a["route"].as_str().ok_or("Канал")?,
-                    a["enabled"].as_bool().ok_or("Нет состояния")?,
+                    a["route"].as_str().ok_or(crate::tr("Канал"))?,
+                    a["enabled"].as_bool().ok_or(crate::tr("Нет состояния"))?,
                 )?;
             }
             "workspace.plugin_keyboard" => self.host.set_keyboard(
-                a["route"].as_str().ok_or("Канал")?,
-                a["slot"].as_str().ok_or("Вставка")?,
-                a["enabled"].as_bool().ok_or("Режим клавиатуры")?,
+                a["route"].as_str().ok_or(crate::tr("Канал"))?,
+                a["slot"].as_str().ok_or(crate::tr("Вставка"))?,
+                a["enabled"]
+                    .as_bool()
+                    .ok_or(crate::tr("Режим клавиатуры"))?,
             )?,
             "workspace.embedded_editor" => {
-                let r = a["route"].as_str().ok_or("Канал")?;
-                let id = a["slot"].as_str().ok_or("Вставка")?;
+                let r = a["route"].as_str().ok_or(crate::tr("Канал"))?;
+                let id = a["slot"].as_str().ok_or(crate::tr("Вставка"))?;
                 if a["enabled"] == true {
                     self.rack_open(r, id, false)?;
                 } else if self.host.is(r, id) {
@@ -1538,19 +1568,19 @@ impl Live {
             }
             "workspace.native_editor" => {
                 self.native_editor(
-                    a["route"].as_str().ok_or("Канал")?,
-                    a["slot"].as_str().ok_or("Вставка")?,
+                    a["route"].as_str().ok_or(crate::tr("Канал"))?,
+                    a["slot"].as_str().ok_or(crate::tr("Вставка"))?,
                     a["enabled"] == true,
                 )?;
             }
             "workspace.plugin" => {
-                let route = a["route"].as_str().ok_or("Канал")?;
-                let slot = a["slot"].as_str().ok_or("Вставка")?;
-                let query = a["query"].as_str().ok_or("Фильтр")?;
+                let route = a["route"].as_str().ok_or(crate::tr("Канал"))?;
+                let slot = a["slot"].as_str().ok_or(crate::tr("Вставка"))?;
+                let query = a["query"].as_str().ok_or(crate::tr("Фильтр"))?;
                 if a["enabled"] == true {
                     self.open_panel(route, slot, query)?;
                 } else if !self.close_panel(route, slot) {
-                    return Err("Эта вставка не открыта".into());
+                    return Err(crate::tr("Эта вставка не открыта").into());
                 }
             }
             "workspace.plugin_manager" => self.configure_manager(&a)?,
@@ -1560,16 +1590,16 @@ impl Live {
                     .effects
                     .iter()
                     .find(|e| e.uri == a["uri"])
-                    .ok_or("Эффект отсутствует")?;
+                    .ok_or(crate::tr("Эффект отсутствует"))?;
                 let key = fx.key;
-                let show = a["enabled"].as_bool().ok_or("Состояние")?;
+                let show = a["enabled"].as_bool().ok_or(crate::tr("Состояние"))?;
                 self.change(|p| p.set_plugin_flag(key, id == "workspace.hidden_plugin", show));
             }
             "workspace.edit_point" => {
                 let head = match a["source"].as_str() {
                     Some("playhead") => true,
                     Some("mouse") => false,
-                    _ => return Err("Точка правки".into()),
+                    _ => return Err(crate::tr("Точка правки").into()),
                 };
                 self.change(|p| p.edit_at_head = head);
             }
@@ -1577,20 +1607,24 @@ impl Live {
                 let lab = match a["profile"].as_str() {
                     Some("lab") => true,
                     Some("ardour") => false,
-                    _ => return Err("Профиль клавиш".into()),
+                    _ => return Err(crate::tr("Профиль клавиш").into()),
                 };
                 self.change(|p| p.lab_keys = lab);
             }
             "workspace.edit_mode" => {
-                self.set_edit_mode(a["mode"].as_str().ok_or("Режим монтажа")?)?;
+                self.set_edit_mode(a["mode"].as_str().ok_or(crate::tr("Режим монтажа"))?)?;
             }
-            "workspace.tool" => self.set_tool(a["mode"].as_str().ok_or("Нет инструмента")?)?,
+            "workspace.tool" => {
+                self.set_tool(a["mode"].as_str().ok_or(crate::tr("Нет инструмента"))?)?
+            }
             "workspace.selection_history" => self.selection_step(a["redo"] == true)?,
             "workspace.selection_action" => {
-                self.select_lanes(a["action"].as_str().ok_or("Нет действия")?)?
+                self.select_lanes(a["action"].as_str().ok_or(crate::tr("Нет действия"))?)?
             }
             "workspace.select_xrun" => {
-                let forward = a["forward"].as_bool().ok_or("Направление перехода")?;
+                let forward = a["forward"]
+                    .as_bool()
+                    .ok_or(crate::tr("Направление перехода"))?;
                 let frame = self.select_xrun(forward)?;
                 return Ok(
                     json!({"revision":revision, "frame":frame, "regions":self.edit.objects()}),
@@ -1598,14 +1632,14 @@ impl Live {
             }
             "workspace.select_objects" => {
                 let ids = serde_json::from_value(a["regions"].clone())
-                    .map_err(|_| "Нужны ID регионов")?;
+                    .map_err(|_| crate::tr("Нужны ID регионов"))?;
                 self.select_objects(ids)?;
             }
             "workspace.cue_tail" => {
                 let n = a["ms"]
                     .as_u64()
                     .filter(|n| *n <= 30000)
-                    .ok_or("Отступ после реплики не более 30 с")?;
+                    .ok_or(crate::tr("Отступ после реплики не более 30 с"))?;
                 self.change(|p| p.cue_tail = n as u32);
             }
             "workspace.cue_select" => {
@@ -1619,12 +1653,12 @@ impl Live {
             )?,
             "workspace.select_ranges" => {
                 if self.gesture.is_some() {
-                    return Err("Завершите жест".into());
+                    return Err(crate::tr("Завершите жест").into());
                 }
-                let tracks: Vec<String> =
-                    serde_json::from_value(a["tracks"].clone()).map_err(|_| "Дорожки")?;
-                let spans: Vec<(i64, i64)> =
-                    serde_json::from_value(a["ranges"].clone()).map_err(|_| "Интервалы")?;
+                let tracks: Vec<String> = serde_json::from_value(a["tracks"].clone())
+                    .map_err(|_| crate::tr("Дорожки"))?;
+                let spans: Vec<(i64, i64)> = serde_json::from_value(a["ranges"].clone())
+                    .map_err(|_| crate::tr("Интервалы"))?;
                 let mut ids = self.lane_ids(s);
                 ids.retain(|id| tracks.contains(id));
                 if ids.len() != tracks.len()
@@ -1636,7 +1670,7 @@ impl Live {
                         .iter()
                         .any(|&(a, b)| a < 0 || b <= a || b > s.snap.session.end)
                 {
-                    return Err("Проверьте границы времени и видимость дорожек".into());
+                    return Err(crate::tr("Проверьте границы времени и видимость дорожек").into());
                 }
                 let previous = (self.selected.clone(), self.edit.clone());
                 self.choose(&ids[0]);
@@ -1646,14 +1680,14 @@ impl Live {
                 self.selection_checkpoint(previous);
             }
             "workspace.range" => {
-                let route = a["route"].as_str().ok_or("Нет канала")?;
+                let route = a["route"].as_str().ok_or(crate::tr("Нет канала"))?;
                 if !s.music.console.iter().any(|r| r.id == route) {
-                    return Err("Неизвестный канал".into());
+                    return Err(crate::tr("Неизвестный канал").into());
                 }
                 let bound = |k: &str| {
                     a[k].as_i64()
                         .filter(|v| (0..=s.snap.session.end).contains(v))
-                        .ok_or("Граница за пределами сессии")
+                        .ok_or(crate::tr("Граница за пределами сессии"))
                 };
                 let (start, end) = (bound("start")?, bound("end")?);
                 let previous = (self.selected.clone(), self.edit.clone());
@@ -1662,13 +1696,13 @@ impl Live {
                 self.selection_checkpoint(previous);
             }
             "workspace.select" => {
-                let route = a["route"].as_str().ok_or("Нет канала")?;
+                let route = a["route"].as_str().ok_or(crate::tr("Нет канала"))?;
                 if !s.music.console.iter().any(|r| r.id == route) {
-                    return Err("Неизвестный канал".into());
+                    return Err(crate::tr("Неизвестный канал").into());
                 }
                 self.choose(route);
             }
-            _ => return Err("Нет команды вида".into()),
+            _ => return Err(crate::tr("Нет команды вида").into()),
         }
         self.refresh_browser();
         let mut info = json!({"revision":revision,"browser":self.browser.status(self.views.current),"layout":self.views.current,"selected":self.selected,"start":self.camera.start,
@@ -1750,6 +1784,7 @@ impl Live {
         info["busy"] = json!(self.waiting);
         info["notice"] = json!(self.status);
         info["session_properties"] = json!(self.settings.as_ref().map(|d| d.status()));
+        info["ui_language"] = json!(crate::i18n::code());
         info["role_editor"] = if self.preferences == Some(6) {
             self.roles.status()
         } else {
@@ -1953,7 +1988,7 @@ impl Live {
                             .region_address()
                             .unwrap_or_else(|| (self.audio_lanes(), Vec::new()));
                         if tracks.is_empty() {
-                            self.status = "Выберите аудиообласть или дорожку".into();
+                            self.status = crate::tr("Выберите аудиообласть или дорожку").into();
                         } else {
                             self.send(Action::Transient(json!({"tracks":tracks,"regions":regions,"forward":key=="right","frame":s.snap.session.transport.sample})));
                         }

@@ -18,7 +18,7 @@ pub(super) fn stage(project: &Path, src: &Path) -> DawResult<String> {
                     .iter()
                     .any(|ext| n.to_ascii_lowercase().ends_with(ext))
         })
-        .ok_or("Выберите SCL или KBM")?;
+        .ok_or(crate::tr("Выберите SCL или KBM"))?;
     let input = fs::File::from(open(
         src,
         OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
@@ -26,25 +26,25 @@ pub(super) fn stage(project: &Path, src: &Path) -> DawResult<String> {
     )?);
     let meta = input.metadata()?;
     if !meta.is_file() || !(1..=16_384).contains(&meta.len()) {
-        return Err("Нужен обычный файл Scala до 16 КиБ".into());
+        return Err(crate::tr("Нужен обычный файл Scala до 16 КиБ").into());
     }
     let dir = project.with_file_name("Import");
     if !dir.try_exists()? {
         fs::create_dir(&dir)?;
     }
     if !dir.symlink_metadata()?.is_dir() {
-        return Err("Папка Import недоступна".into());
+        return Err(crate::tr("Папка Import недоступна").into());
     }
     let dest = dir.join(name);
     if src != dest {
         let mut staged = tempfile::NamedTempFile::new_in(&dir)?;
         if std::io::copy(&mut input.take(meta.len() + 1), &mut staged)? != meta.len() {
-            return Err("Размер файла Scala изменился".into());
+            return Err(crate::tr("Размер файла Scala изменился").into());
         }
         staged.as_file().sync_all()?;
         staged
             .persist_noclobber(dest)
-            .map_err(|_| "В Import уже есть такой файл или папка недоступна")?;
+            .map_err(|_| crate::tr("В Import уже есть такой файл или папка недоступна"))?;
     }
     Ok(name.into())
 }
