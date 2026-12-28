@@ -103,8 +103,8 @@ def build_and_run(args, tmp):
     env = dict(PATH=os.environ["PATH"], HOME=str(tmp), TMPDIR=str(tmp), LC_ALL="C", LD_LIBRARY_PATH=str(tmp),
                XDG_CONFIG_HOME=str(tmp), XDG_CACHE_HOME=str(tmp), XDG_DATA_HOME=str(tmp),
                XDG_RUNTIME_DIR=str(tmp), XDG_STATE_HOME=str(tmp), ARDOUR_NO_PATCHFILES="1",
-               ARDOUR_DLL_PATH=str(build / "libs"), ARDOUR_CONFIG_PATH=f"{base}:{build}:{build}/gtk2_ardour",
-               ARDOUR_DATA_PATH=f"{base}/share:{build}:{build}/gtk2_ardour",
+               ARDOUR_DLL_PATH=str(build / "libs"), ARDOUR_CONFIG_PATH=f"{base}:{build}",
+               ARDOUR_DATA_PATH=f"{base}/share:{build}",
                ARDOUR_BACKEND_PATH=str(build / "libs/backends/dummy"),
                ARDOUR_PANNER_PATH=str(build / "libs/panners"))
     for lib in (build / "libs").rglob("lib*.so"):
@@ -133,8 +133,8 @@ def build_and_run(args, tmp):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-root", type=Path, default=ROOT, help="matching configured and built Ardour checkout")
-    parser.add_argument("--ui-ref", default="daw-lab")
-    parser.add_argument("--lua-ref", default="lab/lua")
+    parser.add_argument("--ui-ref", default="v0.4.1")
+    parser.add_argument("--lua-ref", default="v0.4.1")
     parser.add_argument("--strict", action="store_true", help="exit 2 even for known differences")
     parser.add_argument("--repeat", type=int, default=1)
     options = parser.parse_args()

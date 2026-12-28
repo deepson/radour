@@ -15,7 +15,7 @@ For short videos, you can already time cuts to music, trim clips, save a FilmCra
 
 ## Using the editor window
 
-The **Редактор** (Editor) tab shows a [filmstrip](screens/filmstrip.png) with eight thumbnails of the current range. The editor prepares frames one at a time in the background. Click the strip to move the playhead or the button on the left to open the monitor. When you zoom in and move through the timeline, the filmstrip preview may lag until you stop.
+The **Редактор** (Editor) tab shows a [filmstrip](../../docs/screens/studio.png) with eight thumbnails of the current range. The editor prepares frames one at a time in the background. Click the strip to move the playhead or the button on the left to open the monitor. When you zoom in and move through the timeline, the filmstrip preview may lag until you stop.
 
 Run the commands below from the project root on Linux. Keep `daw-lab` and `daw-video` in the same directory. To build from source, build both packages with a command such as `./dev.sh build --locked -p daw-lab -p daw-video`, then use the executables in the build directory. The `--out` option takes an existing directory. If you omit it, the application writes to the current directory.
 

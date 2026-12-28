@@ -13,7 +13,7 @@ You need Linux x86-64, JACK or PipeWire with JACK support at 48 kHz, FFmpeg on y
 
 This opens a **copy of Studio**. The first clip has six dialogue cues. A short grid clip with three captions follows. The session already contains the audio for the first clip. The second clip has its own soundtrack on the **FilmCraft** stereo track. Its fader, Mute control and routing to the master work just as they do on other tracks.
 
-![Studio tutorial project with two video clips](../../../rust-daw/docs/screens/v1-cut.png)
+![Studio video timeline and monitor](../../../docs/screens/studio.png)
 
 Click ▶ below the monitor to jump to the start of the second clip. Step forward a few frames and click **Разрез** (Split). Place the playhead in the second half, click **←** in the bottom row and check the boundaries of the corresponding regions on the audio track. Click **↶** to restore the original order.
 
@@ -90,8 +90,6 @@ python3 -B tools/lab/engine/test_live_ui.py --tree "$PWD" --fixture "$app/exampl
 ```
 
 If you use a separate Mesa build, pass `--lavapipe` followed by the directory containing its `usr/lib` and `usr/share/vulkan/icd.d/lvp_icd.json`. In the V1 test on Linux, all 80 frames matched the expected result. The test compared sample windows from the preview and the decoded master at frames 0, 24, 25, 39, 40, 64, 65 and 79, covering the start, both sides of all three cuts and the end. All four cues survived reopening and export.
-
-![Verification of four clips and their combined audio](../../../rust-daw/docs/screens/v1-montage.png)
 
 ### V1 limitations
 

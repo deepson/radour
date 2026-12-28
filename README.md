@@ -1,4 +1,4 @@
-# Radour 0.4.1
+# Radour 0.5.0
 
 **English** · [Русский](README.ru.md) <!-- languages -->
 
@@ -6,9 +6,9 @@ Radour is a free digital audio workstation for Linux. It pairs a **Rust and GPUI
 
 [Documentation](docs/README.md) · [First session](docs/START.md) · [Linux build](doc/lab/build-linux.md) · [Routing](docs/ROUTING.md) · [Roadmap](ROADMAP.md) · [Releases](https://github.com/deepson/radour/releases)
 
-![Radour 0.1 on Wayland showing the Studio example with video thumbnails, dialogue cues and a channel strip](docs/release/radour-0.1.png)
+![Radour GPUI editor with the Studio example, subtitles and effects](docs/screens/studio.png)
 
-**[0.4.1 is a source preview for Linux x86-64](docs/release/0.4.1.md).** Start with an example and back up your own sessions before trying them. Session compatibility, hardware coverage and third-party plug-in support are still limited. This release has no universal installer.
+**[Install Radour 0.5.0](docs/INSTALL.md)** · [Linux x86-64 preview](docs/release/0.5.0.md) · [Mixer](docs/screens/mixer.png) · [Automation](docs/screens/editor.png). Start with an example and back up your session folders before using your own material.
 
 ## What you can do
 
@@ -19,14 +19,14 @@ Radour is a free digital audio workstation for Linux. It pairs a **Rust and GPUI
 - Use [Lua scripts or MCP](rust-daw/docs/control.md) over stdio, or try the FilmCraft editing example. See [studio workflows](docs/WORKFLOWS.md) for practical steps.
 - [Export a saved playlist](rust-daw/docs/playlist-render.md) to WAV in Rust without starting the audio server or running plug-ins. Use `--analyze-strip` and `--render-strip` for a track, or `--analyze-mix` and `--render-mix` for a bus or master. The supported signal path includes trim, polarity, fader, mute, pan, and gain and pan automation. Use the editor to export sessions with plug-in processing.
 
-The classic GTK editor is still available. The [GPUI client](rust-daw/README.md) and the [Rust engine](ROADMAP.md) are in development. The [optional Windows VST2/VST3 host](doc/lab/build-linux.md#windows-vst-host) builds separately from this fork and verified dependency archives. The source distribution excludes Wine and Proton binaries, proprietary plug-ins and earlier DAW Lab bundles.
+The [Rust/GPUI desktop](rust-daw/README.md) is the only supported editor. Its classic layout is a preference. Live sessions still use the forked libardour engine. The [Rust engine](ROADMAP.md) covers a growing set of offline tasks. Build the [Windows VST host](doc/lab/build-linux.md#windows-vst-host) separately. Wine, Proton and proprietary plugins are excluded.
 
 ## Build and install
 
 You need Git with SHA-256 repository support, Bash, C++17, Python 3.10+, [rustup](https://rustup.rs/) and internet access for the first build. These commands target Ubuntu 24.04 with Universe enabled. See the [Linux guide](doc/lab/build-linux.md) for other distributions, install paths and rebuilds.
 
 ```bash
-# From an unpacked source archive, start inside radour-0.4.1 and skip the next two lines.
+# From an unpacked source archive, start inside radour-0.5.0 and skip the next two lines.
 git clone https://github.com/deepson/radour.git
 cd radour
 sudo apt-get update
@@ -38,32 +38,36 @@ JOBS=2 tools/release/build-linux.sh
 tools/release/build-linux.sh --smoke
 ```
 
-The clone tracks the current main branch. The build installs both clients under `local/`. Only system package installation needs administrator privileges. The script protects an existing `local/GPUI` by default. To move the GPUI installation, copy that entire directory, including the bundled Ardour libraries and data. For Windows VST, also move the prepared Wine directory alongside it. GTK and the command-line tools depend on their installation prefix.
+The build installs GPUI and the engine under `local/`. It protects an existing `local/GPUI`. For a system installation from source, run `./install.sh` as your ordinary account after installing the dependencies. See [installation and removal](docs/INSTALL.md) for the `.run`, Debian, Arch and RPM options.
 
 ## Start a session
 
 Use Wayland or X11, a GPUI-compatible graphics driver and an active JACK server or PipeWire with JACK support. Set the sample rate to 48 kHz for the examples.
 
 ```bash
-./run.sh --gpui --cinema
+./run.sh --cinema
 ```
 
 | Command | Opens |
 | --- | --- |
-| `./run.sh --gpui --workspace` | Studio editor with your usual profile |
-| `./run.sh --gpui --music` | Instruments and MIDI example |
-| `./run.sh --gpui --cut` | Two-clip video example |
-| `./run.sh --gpui --new "Demo"` | A new session |
-| `./run.sh --gpui --ardour "/path/Project.ardour" --live` | Working copy of a compatible session |
-| `./run.sh` | Classic GTK client from the local installation |
+| `./run.sh --workspace` | Studio editor with your usual profile |
+| `./run.sh --music` | Instruments and MIDI example |
+| `./run.sh --cut` | Two-clip video example |
+| `./run.sh --new "Demo"` | A new session |
+| `./run.sh --ardour "/path/Project.ardour" --live` | Working copy of a compatible session |
+| `./run.sh` | Empty live session in GPUI |
 
 **Back up the entire session folder**, including `interchange/`. Git ignores working copies in `local/GPUI/exports/`. Save them elsewhere before cleaning, moving or removing your installation. The executables retain the names `daw-lab`, `daw-control` and `daw-video` for compatibility.
 
+Installed sessions normally live under `~/.local/share/radour/exports/`.
+
 ## Interface language
 
-In the GPUI workspace, press **Ctrl+Alt+P**, then **←** from the first tab. Choose [one of 21 languages](docs/release/0.4.1.md) or **System language** under **Language / EN**. The editor switches immediately and saves the choice in the current profile. If the system language is unavailable, the editor uses English.
+New profiles follow the system language and fall back to English.
 
-To launch in English without changing your preference, run `RADOUR_LANGUAGE=en ./run.sh --gpui --workspace`. The `--cinema` demo uses a separate profile. These are preview translations. The classic GTK client and third-party plugin editors manage their own languages.
+In the GPUI workspace, press **Ctrl+Alt+P**, then **←** from the first tab. Choose [one of 21 languages](docs/release/0.5.0.md) or **System language** under **Language / EN**. The editor switches immediately and saves the choice in the current profile. If the system language is unavailable, the editor uses English.
+
+To launch in English without changing your preference, run `RADOUR_LANGUAGE=en ./run.sh --workspace`. The `--cinema` demo uses a separate profile. These are preview translations. Third-party plugin editors manage their own languages.
 
 ## Test and contribute
 
@@ -78,7 +82,7 @@ The quick check covers versions, task dependencies, formatting, C++ cue tests an
 For Rust-only work, install the [minimal Linux dependencies](tools/release/linux/ci-ubuntu.txt) and the toolchain above, then run `rust-daw/dev.sh build --workspace --locked`. A live session also needs the libardour host.
 
 - [Architecture](docs/ARCHITECTURE.md) · [Contribution rules](AGENTS.md) · [Roadmap](ROADMAP.md)
-- [CI for main and pull requests](.github/workflows/ci.yml) · [Manual Linux build](.github/workflows/linux.yml) · [Release procedure](docs/RELEASING.md)
+- [CI for main and pull requests](.github/workflows/ci.yml) · [Linux packages](.github/workflows/linux.yml) · [Release procedure](docs/RELEASING.md)
 - Open [index.html](index.html) locally for the searchable offline manual. Historical reports and detailed engineering references are in Russian and may use earlier names or test environments.
 
 ## Credits and license

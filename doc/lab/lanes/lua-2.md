@@ -23,7 +23,7 @@
 
 ## Почему Ctrl+Z не включён
 
-В [привязках Lua](../../../libs/ardour/luabindings.cc) доступны добавление и удаление Locations. [Добавление диапазона](../../../libs/ardour/location.cc) само по себе не регистрирует команду в истории. [Редактор](../../../gtk2_ardour/editor_ops.cc) сохраняет два снимка Locations и передаёт `MementoCommand<Locations>`. Создание такой команды для Locations из Lua не открыто. Обёртка из `begin_reversible_command` и `commit_reversible_command(nil)` оставляет пустую транзакцию. Это отдельно воспроизводит контрольный опыт в тесте.
+В [привязках Lua](../../../libs/ardour/luabindings.cc) доступны добавление и удаление Locations. [Добавление диапазона](../../../libs/ardour/location.cc) само по себе не регистрирует команду в истории. [Редактор](https://github.com/deepson/radour/blob/v0.4.1/gtk2_ardour/editor_ops.cc) сохраняет два снимка Locations и передаёт `MementoCommand<Locations>`. Создание такой команды для Locations из Lua не открыто. Обёртка из `begin_reversible_command` и `commit_reversible_command(nil)` оставляет пустую транзакцию. Это отдельно воспроизводит контрольный опыт в тесте.
 
 Скрипт не вмешивается в штатную историю. Штатный Undo другой правки маркеров может восстановить прежний снимок всего списка. Для общего Ctrl+Z и Redo нужна отдельная нативная команда с двумя снимками и проверкой записи. Изменения продакшн C++ в этот этап не входили.
 

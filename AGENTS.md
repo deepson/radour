@@ -2,7 +2,7 @@
 
 **English** · [Русский](AGENTS.ru.md) <!-- languages -->
 
-Radour is a general-purpose DAW and an independent fork of Ardour. The Rust/GPUI client controls libardour in a separate process during live sessions. The tree also includes the GTK client and isolated experiments. The names `daw-lab`, `DAWLab` and `dawlab-*` occur in paths, profiles, ports and the ABI. Check compatibility before renaming them.
+Radour is a general-purpose DAW and an independent fork of Ardour. The Rust/GPUI client controls libardour in a separate process during live sessions. GPUI is the only desktop. Retain the C++ engine until Rust passes the same tests. The names `daw-lab`, `DAWLab` and `dawlab-*` occur in paths, profiles, ports and the ABI. Check compatibility before renaming them.
 
 ## Start in a new clone
 
@@ -27,7 +27,6 @@ For a rebuild, pass a fresh directory via `--output` and use the same path for v
 |---|---|
 | Rust, time model, MIDI, processing, GPUI, Lua and MCP | [rust-daw](rust-daw/AGENTS.md) |
 | Audio graph, capture, transport and session persistence | [libardour](libs/ardour/AGENTS.md) |
-| Native editor and shortcuts | [GTK](gtk2_ardour/AGENTS.md) |
 | Client IPC, plug-ins, bridge, test rigs and measurements | [tools/lab](tools/lab/AGENTS.md) |
 | Reports and plans | [doc/lab](doc/lab/AGENTS.md) |
 | Public packaging scripts and CI | [tools/release](tools/release/AGENTS.md) |

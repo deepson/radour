@@ -3767,10 +3767,10 @@ def test_window():
                     click(205,440)
                     shot("settings-view")
                     assert view()["preferences"]==0
-                    click(712,417)
+                    click(623,353)
                     shot("settings-panels")
                     assert view()["preferences"]==2
-                    click(880,365)
+                    click(792,301)
                     assert view()["layout"]["clip_tools"]
                     key("Escape")
                     assert view()["preferences"] is None
@@ -3836,10 +3836,10 @@ def test_window():
                     assert invoke("workspace.editor_mode",uri=uri+"missing",mode="generic")["isError"]
                     assert view()["editor_mode"]["default"]=="native"
                     control(True);key("p",alt=True);control(False)
-                    click(714,527)
+                    click(626,463)
                     shot("editor-policy")
                     assert view()["preferences"]==5
-                    click(1222,365)
+                    click(1288,301)
                     assert view()["editor_mode"]["default"]=="generic",view()["editor_mode"]
                     key("Escape")
                     double(62,443)
@@ -7769,10 +7769,10 @@ def test_window():
                     click(120,39)
                     click(205,440)
                     assert view()["preferences"]==0
-                    click(706,576)
+                    click(618,512)
                     shot("meter-settings")
                     assert view()["preferences"]==7,view()["preferences"]
-                    click(1120,398)
+                    click(1032,334)
                     shot("meter-settings-list")
                     key("End")
                     key("Return")
@@ -9448,7 +9448,7 @@ def test_window():
                     control(True); control(True,b"Alt_L");key("p"); control(False,b"Alt_L");control(False)
                     key("Down");shot("fx-option")
                     assert view()["preferences"]==1
-                    click(805,522)
+                    click(804,458)
                     assert not view()["fx_waves"]["enabled"]
                     key("Escape")
                     time.sleep(.25)
@@ -18612,7 +18612,7 @@ def run():
                     "--ro-bind",args.host.resolve().parent,"/workspace/local/GPUI/host",
                     "--ro-bind",root/fixture,"/workspace/local/GPUI/examples/"+fixture,
                     "--bind",root/"exports","/workspace/local/GPUI/exports",
-                    "--setenv","LAUNCHER","1"]
+                    "--setenv","RADOUR_DATA_HOME","/test","--setenv","LAUNCHER","1"]
         # Exercise the previous kit without a system index as well as both formats together.
         if args.launcher and not args.lsp_vst and (args.host.resolve().parent/"vst3").is_dir():
             cmd+=["--tmpfs","/workspace/local/GPUI/host/vst3"]

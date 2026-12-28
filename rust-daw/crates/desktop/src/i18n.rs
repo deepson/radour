@@ -234,6 +234,13 @@ mod tests {
             )
         });
         assert_eq!(LANGUAGES[selected].code, "de");
+        assert_eq!(system_locale(|_| None), ENGLISH);
+        assert_eq!(system_locale(|_| Some("  ".into())), ENGLISH);
+        for (locale, expected) in [("ja_JP.UTF-8", "ja"), ("C.UTF-8", "en"), ("xx", "en")] {
+            let selected =
+                system_locale(|name| Some(if name == "LC_ALL" { locale } else { "ru" }.into()));
+            assert_eq!(LANGUAGES[selected].code, expected);
+        }
         assert_eq!(choice("auto\n"), Some(AUTO));
         assert_eq!(choice("../../en"), None);
     }

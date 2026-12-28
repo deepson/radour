@@ -7,7 +7,7 @@ probe="$(mktemp -d)"
 trap 'rm -rf -- "$probe"' EXIT
 rust="${1:-rust-daw/target/release/libdaw_cues.a}"
 read -r -a glib <<< "$(pkg-config --cflags --libs glib-2.0)"
-"${CXX:-c++}" -std=c++17 -O1 -Wall -Wextra -Werror -Igtk2_ardour tools/lab/test_cue_export.cc \
+"${CXX:-c++}" -std=c++17 -O1 -Wall -Wextra -Werror -Ilibs/ardour tools/lab/test_cue_export.cc \
     "${glib[@]}" "$rust" -ldl -lpthread -lm -o "$probe/check"
 env -i HOME="$probe" LC_ALL=C.UTF-8 G_DEBUG=fatal-warnings "$probe/check" "$probe"
 python3 -IB - "$probe" <<'PY'

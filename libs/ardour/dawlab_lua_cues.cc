@@ -16,7 +16,7 @@
 #include "ardour/session.h"
 #include "ardour/session_handle.h"
 
-#include "../../gtk2_ardour/dub_navigation.h"
+#include "dub_navigation.h"
 
 using namespace ARDOUR;
 

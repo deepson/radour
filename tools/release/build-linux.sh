@@ -5,7 +5,7 @@ set -euo pipefail
 
 usage() {
     cat <<'HELP'
-Radour 0.4.1 · Linux x86-64
+Radour 0.5.0 · Linux x86-64
   tools/release/build-linux.sh [--output DIR] [--winhost-sources DIR]
   tools/release/build-linux.sh --tree DIR [--studio DIR] [--output DIR]
   tools/release/build-linux.sh --check
@@ -99,7 +99,7 @@ if (( ${#missing[@]} )); then
     printf 'Missing %s\n' "${missing[@]}" >&2
     fail 'see doc/lab/build-linux.md'
 fi
-# Waf does not probe all headers used directly by the engine or the GTK client.
+# Waf does not probe all headers used directly by the engine or its helpers.
 g++ -std=c++17 -x c++ -fsyntax-only - <<'CPP'
 #include <boost/version.hpp>
 #include <boost/ptr_container/ptr_list.hpp>

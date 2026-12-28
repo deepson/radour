@@ -11,7 +11,7 @@ export CARGO_TARGET_DIR
 CARGO_TARGET_DIR=$(realpath -m "${CARGO_TARGET_DIR:-$PWD/rust-daw/target}")
 version=$(cat VERSION)
 [[ $version =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
-for script in run.sh tools/release/*.sh tools/release/linux/*.sh tools/lab/build.sh; do
+for script in run.sh install.sh tools/release/aur/*.sh tools/release/*.sh tools/release/linux/*.sh tools/lab/build.sh; do
     bash -n "$script"
 done
 sh -n rust-daw/dev.sh
@@ -19,6 +19,7 @@ python3 -B rust-daw/tools/verify.py
 python3 -B tools/lab/check_book.py
 python3 -B tools/release/check-locales.py
 python3 -B tools/lab/distribution/test_audit.py
+python3 -B tools/release/linux/test_launcher.py
 python3 -B tools/release/linux/test_music_template.py
 python3 -B tools/release/linux/test_wine_kit.py
 python3 -B tools/release/linux/test_engine_runtime.py

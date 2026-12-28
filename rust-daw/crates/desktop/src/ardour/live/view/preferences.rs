@@ -69,16 +69,10 @@ impl Live {
         let styling = self.cinema();
         let fg = if styling { c.text } else { INK };
         let secondary = if styling { c.sub } else { MUTED };
-        let width =
-            (self.dimensions.0 - 40.).clamp(410., if matches!(tab, 3 | 6) { 816. } else { 640. });
-        let height = (self.dimensions.1 - 40.).clamp(
-            265.,
-            if matches!(tab, 3 | 6 | 8 | 9) {
-                540.
-            } else {
-                412.
-            },
-        );
+        // UX-02. Keep both tab targets and the dragged dialog origin stable.
+        // Match the largest page. Lists remain scrollable on compact displays.
+        let width = (self.dimensions.0 - 40.).clamp(410., 816.);
+        let height = (self.dimensions.1 - 40.).clamp(265., 540.);
         let mut nav = stack()
             .id("prefs-nav")
             .overflow_y_scroll()

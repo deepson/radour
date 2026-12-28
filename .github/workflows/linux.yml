@@ -1,5 +1,9 @@
 name: Full Linux source build
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['VERSION', '.github/workflows/linux.yml', 'tools/release/**']
 permissions:
   contents: read
 jobs:
@@ -8,7 +12,7 @@ jobs:
     timeout-minutes: 240
     env:
       RUSTUP_TOOLCHAIN: "1.100.1"
-      JOBS: "2"
+      JOBS: "3"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -18,6 +22,31 @@ jobs:
           sudo apt-get update
           xargs -a tools/release/linux/ubuntu-24.04.txt sudo apt-get install -y --no-install-recommends
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - run: tools/release/build-linux.sh --check
-      - run: tools/release/build-linux.sh
-      - run: tools/release/build-linux.sh --smoke
+      - name: Build and verify the desktop and engine
+        shell: bash
+        run: |
+          tools/release/build-linux.sh --check 2>&1 | tee "$RUNNER_TEMP/radour.log"
+          tools/release/build-linux.sh 2>&1 | tee "$RUNNER_TEMP/radour.log"
+          tools/release/build-linux.sh --smoke 2>&1 | tee "$RUNNER_TEMP/radour.log"
+      - name: Create packages with corresponding sources and validate both installations
+        shell: bash
+        run: |
+          tools/release/source.sh 2>&1 | tee "$RUNNER_TEMP/radour.log"
+          tools/release/package-linux.sh --deb --with-sources 2>&1 | tee "$RUNNER_TEMP/radour.log"
+          bash tools/release/linux/test-installer.sh dist/*.run --extract-only
+          dpkg-deb --extract dist/*.deb "$RUNNER_TEMP/deb"
+          test "$("$RUNNER_TEMP/deb/opt/radour/run.sh" --version)" = "Radour $(cat VERSION)"
+          sudo apt-get -s install ./dist/*.deb
+          tools/release/aur/prepare.sh
+          mv dist/aur/PKGBUILD dist/
+          (cd dist && sha256sum PKGBUILD > PKGBUILD.sha256 && sha256sum --strict -c ./*.sha256)
+      - name: Summarize failed build
+        if: failure()
+        run: python3 -B tools/release/ci-errors.py "$RUNNER_TEMP/radour.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: radour-${{ github.sha }}
+          path: dist/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 10

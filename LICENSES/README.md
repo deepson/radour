@@ -4,7 +4,9 @@
 
 **The combined program is distributed under the [GNU GPL version 3](../LICENSE).** The source release also includes standalone components and materials. Each retains its own stated terms. The name of a license text file, such as `GPL-2.0-only.txt`, identifies the version of the document. The copyright holder’s notice in the code determines whether a later version may be used.
 
-**Notice of modifications.** From 17 to 27 December 2026, the developers of Radour, formerly DAW Lab, modified [Ardour 9.8](https://github.com/Ardour/ardour/tree/22ed8656c2533e325322ff11831448e5123e0d4b). The changes affect session handling and recording, the GTK editor, plugin handling, subtitles, automation, loading and saving. The developers added a Rust client with GPUI, a libardour adapter, control tools, a modified Windows VST bridge, and test and build scripts. [CREDITS.md](../CREDITS.md) lists the original authors and identifies where their work was ported. This is an independent fork. GPLv3 §§15–17 set out the warranty terms.
+**Notice of modifications.** From 17 to 28 December 2026, the developers of Radour, formerly DAW Lab, modified [Ardour 9.8](https://github.com/Ardour/ardour/tree/22ed8656c2533e325322ff11831448e5123e0d4b). The changes affect session handling and recording, the GTK editor, plugin handling, subtitles, automation, loading and saving. The developers added a Rust client with GPUI, a libardour adapter, control tools, a modified Windows VST bridge, and test and build scripts. [CREDITS.md](../CREDITS.md) lists the original authors and identifies where their work was ported. This is an independent fork. GPLv3 §§15–17 set out the warranty terms.
+
+In 0.5.0 GPUI replaces the legacy GTK application. The original interface, translations and fonts remain credited as historical sources. The C++ engine and separate plugin helpers still ship.
 
 ## How license versions were chosen
 

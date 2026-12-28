@@ -19,6 +19,7 @@ CHAPTERS = [
     ('In the studio', 'В студии', [
         ('start', f'Radour {VERSION}', f'Radour {VERSION}', 'README.md'),
         ('guide', 'Documentation', 'Документация', 'docs/README.md'),
+        ('install', 'Install Radour', 'Установка Radour', 'docs/INSTALL.md'),
         ('quick', 'First session', 'Первая сессия', 'docs/START.md'),
         ('live', 'Recording', 'Запись', 'doc/lab/lanes/gpui-live.md'),
         ('music', 'Music and MIDI', 'Музыка и MIDI', 'doc/lab/lanes/gpui-music.md'),
@@ -56,6 +57,7 @@ CHAPTERS = [
     ]),
     ('Releases and credits', 'Выпуски и авторы', [
         ('release', f'Changes in {VERSION}', f'Изменения {VERSION}', f'docs/release/{VERSION}.md'),
+        ('v041', 'Release 0.4.1', 'Выпуск 0.4.1', 'docs/release/0.4.1.md'),
         ('v04', 'Release 0.4', 'Выпуск 0.4', 'docs/release/0.4.md'),
         ('v03', 'Release 0.3', 'Выпуск 0.3', 'docs/release/0.3.md'),
         ('v02', 'Release 0.2', 'Выпуск 0.2', 'docs/release/0.2.md'),

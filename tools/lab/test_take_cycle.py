@@ -229,8 +229,8 @@ def main():
         for phase in ("record", "reopen"):
             env = profile(work / phase)
             env.update(LD_LIBRARY_PATH=directory, ARDOUR_DLL_PATH=str(libs),
-                       ARDOUR_CONFIG_PATH=f"{ROOT}:{build}:{build}/gtk2_ardour",
-                       ARDOUR_DATA_PATH=f"{ROOT}/share:{build}:{build}/gtk2_ardour",
+                       ARDOUR_CONFIG_PATH=f"{ROOT}:{build}",
+                       ARDOUR_DATA_PATH=f"{ROOT}/share:{build}",
                        ARDOUR_BACKEND_PATH=str(libs / "backends/dummy"),
                        ARDOUR_PANNER_PATH=str(libs / "panners"))
             subprocess.run([work / "probe", phase, str(count)], cwd=work, env=env,

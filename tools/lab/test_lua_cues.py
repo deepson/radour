@@ -60,8 +60,8 @@ with tempfile.TemporaryDirectory(prefix="dawlab-lua-") as work:
     env = dict(PATH=os.environ["PATH"], HOME=work, TMPDIR=work, LC_ALL="C", LD_LIBRARY_PATH=work,
                XDG_CONFIG_HOME=work, XDG_CACHE_HOME=work, XDG_DATA_HOME=work, XDG_RUNTIME_DIR=work,
                ARDOUR_NO_PATCHFILES="1", ARDOUR_DLL_PATH=str(build / "libs"),
-               ARDOUR_CONFIG_PATH=f"{root}:{build}:{build}/gtk2_ardour",
-               ARDOUR_DATA_PATH=f"{root}/share:{build}:{build}/gtk2_ardour",
+               ARDOUR_CONFIG_PATH=f"{root}:{build}",
+               ARDOUR_DATA_PATH=f"{root}/share:{build}",
                ARDOUR_BACKEND_PATH=str(build / "libs/backends/dummy"),
                ARDOUR_PANNER_PATH=str(build / "libs/panners"))
     test = tmp / "test_lua_cues"

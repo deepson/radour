@@ -58,8 +58,8 @@ def compile_test(tmp, env, ardour, sanitize):
             if not target.exists():
                 target.symlink_to(lib.resolve())
         env.update(LD_LIBRARY_PATH=str(tmp), ARDOUR_DLL_PATH=str(build / "libs"),
-                   ARDOUR_CONFIG_PATH=f"{ROOT}:{build}:{build}/gtk2_ardour",
-                   ARDOUR_DATA_PATH=f"{ROOT}/share:{build}:{build}/gtk2_ardour",
+                   ARDOUR_CONFIG_PATH=f"{ROOT}:{build}",
+                   ARDOUR_DATA_PATH=f"{ROOT}/share:{build}",
                    ARDOUR_BACKEND_PATH=str(build / "libs/backends/dummy"),
                    ARDOUR_PANNER_PATH=str(build / "libs/panners"))
     binary = tmp / "guard"

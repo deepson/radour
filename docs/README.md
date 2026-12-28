@@ -8,6 +8,7 @@ Choose a task below or open [the offline handbook](../index.html) from a local c
 
 | I want to… | Read |
 | --- | --- |
+| Install, update or uninstall Radour | [Linux packages](INSTALL.md) |
 | Build Radour and install optional plug-in support | [Building on Linux](../doc/lab/build-linux.md) |
 | Try a safe example, play, record and save | [First session](START.md) |
 | Work with dialogue, music, video, plug-ins and scripts | [Studio workflows](WORKFLOWS.md) |
@@ -27,7 +28,7 @@ Choose a task below or open [the offline handbook](../index.html) from a local c
 
 ## Releases
 
-[0.4.1](release/0.4.1.md) · [0.4](release/0.4.md) · [0.3](release/0.3.md) · [0.2](release/0.2.md) · [0.1](release/0.1.md)
+[0.5.0](release/0.5.0.md) · [0.4.1](release/0.4.1.md) · [0.4](release/0.4.md) · [0.3](release/0.3.md) · [0.2](release/0.2.md) · [0.1](release/0.1.md)
 
 ## Reference archive
 

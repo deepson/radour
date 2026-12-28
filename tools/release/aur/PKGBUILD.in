@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Generate a release-specific PKGBUILD using tools/release/aur/prepare.sh.
+pkgname=radour
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc="Digital audio workstation with a Rust/GPUI editor and a local session engine"
+arch=('x86_64')
+url="https://github.com/deepson/radour"
+license=('GPL-3.0-only')
+depends=(alsa-lib aubio cairo cairomm curl dbus ffmpeg fftw flac fontconfig freetype2
+         gcc-libs glib2 glibmm jack libarchive liblo liblrdf libogg libpng libpulse
+         libsamplerate libsndfile libusb libx11 libxcb libxcomposite libxi libxkbcommon
+         libxkbcommon-x11 libxml2 libxrandr libxtst lilv lv2 openssl pango pangomm
+         pipewire python readline rubberband serd sord sratom taglib vamp-plugin-sdk
+         vulkan-icd-loader wayland zlib zstd)
+makedepends=(boost clang cmake git nlohmann-json rustup)
+optdepends=('xorg-server-xvfb: embedded plug-in editors' 'gtk2: GTK2 LV2 editor helper'
+            'pipewire-jack: use PipeWire as the JACK server' 'noto-fonts: UI glyphs')
+options=('!strip' '!debug' '!lto')
+source=("$url/releases/download/v$pkgver/$pkgname-$pkgver-source.tar.gz")
+sha256sums=('@SHA256@')
+
+prepare() {
+    cd "$pkgname-$pkgver"
+    export RUSTUP_TOOLCHAIN=1.100.1
+    cargo fetch --locked --target x86_64-unknown-linux-gnu --manifest-path rust-daw/Cargo.toml
+}
+
+build() {
+    cd "$pkgname-$pkgver"
+    export RUSTUP_TOOLCHAIN=1.100.1 CARGO_NET_OFFLINE=true
+    JOBS=${JOBS:-2} bash tools/release/build-linux.sh
+}
+
+check() {
+    cd "$pkgname-$pkgver"
+    bash tools/release/build-linux.sh --smoke
+}
+
+package() {
+    cd "$pkgname-$pkgver"
+    python3 -B tools/release/linux/stage.py local/GPUI "$pkgdir/opt/radour"
+    install -d "$pkgdir/usr/bin"
+    ln -s /opt/radour/run.sh "$pkgdir/usr/bin/radour"
+    install -Dm644 tools/release/linux/radour.desktop "$pkgdir/usr/share/applications/radour.desktop"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

@@ -1,6 +1,6 @@
 # D2. Локальные прокси видеомонитора
 
-База `626851d`, включая окно четырёх кадров `0702a6d`. Реализация `cd248c5`, тесты `ff39bae`. Изменения ограничены [монитором](../../../gtk2_ardour/lab_monitor.cc), его [модулем прокси](../../../gtk2_ardour/lab_monitor_proxy.h), [стендом](../../../tools/lab/monitor/proxy_test.cc), [генератором](../../../tools/lab/monitor/proxy_test.py) и этим документом.
+База `626851d`, включая окно четырёх кадров `0702a6d`. Реализация `cd248c5`, тесты `ff39bae`. Изменения ограничены [монитором](https://github.com/deepson/radour/blob/v0.4.1/gtk2_ardour/lab_monitor.cc), его [модулем прокси](https://github.com/deepson/radour/blob/v0.4.1/gtk2_ardour/lab_monitor_proxy.h), [стендом](../../../tools/lab/monitor/proxy_test.cc), [генератором](../../../tools/lab/monitor/proxy_test.py) и этим документом.
 
 ## Как пользоваться
 

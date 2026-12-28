@@ -61,8 +61,8 @@ def main():
                    XDG_CONFIG_HOME=work, XDG_CACHE_HOME=work, XDG_DATA_HOME=work,
                    LD_LIBRARY_PATH=os.pathsep.join(sorted(paths)),
                    ARDOUR_NO_PATCHFILES="1",
-                   ARDOUR_CONFIG_PATH=f"{root}:{build}:{build}/gtk2_ardour",
-                   ARDOUR_DATA_PATH=f"{root}/share:{build}:{build}/gtk2_ardour",
+                   ARDOUR_CONFIG_PATH=f"{root}:{build}",
+                   ARDOUR_DATA_PATH=f"{root}/share:{build}",
                    ARDOUR_BACKEND_PATH=str(libs / "backends/dummy"),
                    ARDOUR_PANNER_PATH=str(libs / "panners"), LV2_PATH=str(tmp / "empty"),
                    LADSPA_PATH=work, VST_PATH=work, VST3_PATH=work)

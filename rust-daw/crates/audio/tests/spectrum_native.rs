@@ -19,7 +19,7 @@ fn compile(exe: &Path) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let source = |file: &str| fs::read_to_string(root.join(file)).unwrap();
     let dsp = source("libs/ardour/ardour/dsp_filter.h");
-    let gtk = source("gtk2_ardour/fft_result.cc");
+    let gtk = source("rust-daw/crates/audio/tests/ardour-reference/fft_result.cc");
     // Omit GUI plumbing and JSON serialization. Use the actual planner
     // options, windows, power calculations, quantizer and perceptual filter.
     let driver = DRIVER
@@ -34,7 +34,7 @@ fn compile(exe: &Path) {
         .replace(
             "/*GRAPH*/",
             section(
-                &source("gtk2_ardour/fft_graph.cc"),
+                &source("rust-daw/crates/audio/tests/ardour-reference/fft_graph.cc"),
                 "// Hanning window",
                 "_logScale =",
             ),
@@ -42,7 +42,7 @@ fn compile(exe: &Path) {
         .replace(
             "/*RESULT*/",
             section(
-                &source("gtk2_ardour/fft_result.h"),
+                &source("rust-daw/crates/audio/tests/ardour-reference/fft_result.h"),
                 "class FFTResult\n",
                 "#endif",
             ),

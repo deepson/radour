@@ -1,4 +1,4 @@
-# Building and installing Radour 0.4.1 on Linux
+# Building and installing Radour 0.5.0 on Linux
 
 **English** · [Русский](build-linux.ru.md) <!-- languages -->
 
@@ -29,7 +29,7 @@ On other distributions, look for these dependencies.
 - ALSA, JACK, PipeWire and SPA, libsndfile, libsamplerate, FFTW3f, Vamp, aubio, Rubber Band, liblo, TagLib, FLAC, and Ogg.
 - LV2 1.18.6 or later for Octet, plus Lilv, Serd, Sord, and Sratom.
 - GLib and glibmm 2.4, libxml2, Boost 1.68+, nlohmann/json (`nlohmann-json3-dev` on Ubuntu), Cairo and cairomm, Pango and pangomm, libarchive, curl, Wayland, XKB, and X11 with XTest and XComposite. The separate GTK2 helper requires GTK2. The virtual display for plugins requires Xvfb.
-- For the sample library tests, install the `flac` utility alongside libFLAC. The demo video requires FFmpeg and ffprobe. The legacy GTK client’s video monitor also requires headers for libavformat 62+, libavcodec 62+, libavutil 60+, libswscale 9+, and libass 0.17+. If that Waf option is unavailable, the GPUI video process still builds separately with FilmCraft.
+- The sample library tests use `flac`. The video examples use FFmpeg and ffprobe. The optional GTK2 helper runs legacy plugin UIs in a separate process.
 
 ## First installation
 
@@ -43,12 +43,12 @@ The script builds the Rust subtitle library, runs the [Waf build](../../tools/la
 | Directory | Contents |
 |---|---|
 | `build/` and `share/` | Libraries and data needed to build and run the development host |
-| `local/Studio/` | GTK compatibility client, CLI, and Ardour 9.8 support files |
+| `local/Studio/` | Engine staging area, CLI and Ardour 9.8 support files |
 | `local/GPUI/` | Radour, the video process, host, Octet, examples, and launcher |
 | `local/GPUI/exports/` | New working copies of user sessions and exported files |
 | `rust-daw/target/` | Default Cargo build artifacts and the static subtitle library for Waf |
 
-**Keep working copies separate when moving or cleaning up the project.** In a GPUI 0.4.1 installation, `host/lib` contains copies of the Waf libraries, and `host/ardour` holds configuration, data, plugins, backends, and panner modules. Manual builds made with `tools/lab/engine/build.py` without the installer retain references to the development tree. GTK and the CLI depend on the installation prefix. When moving your work, save entire session folders with their media files and keep separate copies of any linked external media. Git ignores `local/`.
+**Keep working copies separate when moving or cleaning up the project.** In a GPUI 0.5.0 installation, `host/lib` contains copies of the Waf libraries, and `host/ardour` holds configuration, data, plugins, backends, and panner modules. Manual builds made with `tools/lab/engine/build.py` without the installer retain references to the development tree. The CLI depends on the installation prefix. When moving your work, save entire session folders with their media files and keep separate copies of any linked external media. Git ignores `local/`.
 
 After copying, run `(cd local/GPUI && sha256sum --quiet --strict -c SHA256SUMS)` to verify the contents. The manifest covers the executables, examples, host, and launcher as installed. Check sessions in `exports/`, profile changes, and the external Wine kit separately. The bundled checksums help detect damage during transfer. Verify the origin of the files before running them.
 
@@ -86,22 +86,22 @@ After startup, open Windows VST in **Параметры** (Settings), select a W
 
 ## Running Radour
 
-Live mode requires Wayland or X11, a graphics driver compatible with GPUI, and a running JACK server or PipeWire with JACK support. The server sample rate must match the session rate, which is 48 kHz for the examples. To use PipeWire’s JACK support for this launch only, run `pw-jack ./run.sh --gpui --cinema`. Select an output in the routing matrix.
+Live mode requires Wayland or X11, a graphics driver compatible with GPUI, and a running JACK server or PipeWire with JACK support. The server sample rate must match the session rate, which is 48 kHz for the examples. To use PipeWire’s JACK support for this launch only, run `pw-jack ./run.sh --cinema`. Select an output in the routing matrix.
 
 ```bash
-./run.sh --gpui --cinema
-./run.sh --gpui --music
-./run.sh --gpui --example --live
-./run.sh --gpui --version
+./run.sh --cinema
+./run.sh --music
+./run.sh --example --live
+./run.sh --version
 ```
 
-If you have several builds, set `RADOUR_GPUI` to the absolute path of the GPUI directory containing `start.sh`, `bin`, and `host`. This variable applies to `--gpui`, `--video-export`, `--music-wav`, and `--music-editor`. If the installation is incomplete, the launcher stops and explains what is missing. With the variable unset, it searches `local/GPUI` and the directory alongside the repository as usual. Set the Studio path separately with `PREFIX`.
+Set `RADOUR_GPUI` to an absolute path for another GPUI kit. `./run.sh` opens a blank live session. See [system installation](../../docs/INSTALL.md) for a packaged build.
 
 Run the examples one at a time. Before opening an existing session, back it up and close other editors. Create a directory for new copies outside the original session folder. Replace the session file path in this example.
 
 ```bash
 mkdir -p "$HOME/RadourSessions"
-./run.sh --gpui --ardour "/путь/к/сессии.ardour" --live --out "$HOME/RadourSessions"
+./run.sh --ardour "/путь/к/сессии.ardour" --live --out "$HOME/RadourSessions"
 ```
 
 See the [editor guide](lanes/gpui-workspaces.md) and [music guide](lanes/gpui-music.md) for keyboard shortcuts and limitations.

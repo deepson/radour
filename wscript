@@ -343,7 +343,6 @@ out = 'build'
 
 children = [
         # patched 3rd party libs
-        'libs/clearlooks-newer',
         'libs/zita-resampler',
         'libs/zita-convolver',
         'libs/staffpad',
@@ -356,14 +355,7 @@ children = [
         'libs/vamp-plugins',
         'libs/vamp-pyin',
         'libs/aaf',
-        # ytk/
-        'libs/tk/ztk',
-        'libs/tk/ydk-pixbuf',
-        'libs/tk/ydk',
-        'libs/tk/ytk',
-        'libs/tk/ztkmm',
-        'libs/tk/ydkmm',
-        'libs/tk/ytkmm',
+        # LV2 loader used by libardour
         'libs/tk/suil',
         # core ardour libraries
         'libs/pbd',
@@ -371,16 +363,11 @@ children = [
         'libs/midi++2',
         'libs/evoral',
         'libs/ctrl-interface',
-        'libs/surfaces',
         'libs/panners',
         'libs/backends',
         'libs/temporal',
         'libs/ardour',
-        'libs/gtkmm2ext',
         'libs/audiographer',
-        'libs/canvas',
-        'libs/widgets',
-        'libs/waveview',
         # plugins
         'libs/plugins/reasonablesynth.lv2',
         'libs/plugins/a-comp.lv2',
@@ -400,10 +387,7 @@ children = [
         'share/plugin_metadata',
         'share/scripts',
         'share/us2400',
-        'share/web_surfaces',
-        # frontends
-        'gtk2_ardour',
-        'headless',
+        # CLI session tools for examples and interoperability tests
         'luasession',
         'session_utils',
         # shared helper binaries (plugin-scanner, exec-wrapper)
@@ -414,10 +398,7 @@ children = [
 ]
 
 i18n_children = [
-        'gtk2_ardour',
         'libs/ardour',
-        'libs/gtkmm2ext',
-        'libs/tk/ytk',
 ]
 
 def set_compiler_flags (conf,opt):
@@ -779,8 +760,7 @@ int main() { return 0; }''',
         ('-DBOOST_SYSTEM_NO_DEPRECATED', '-D_ISOC9X_SOURCE',
          '-D_LARGEFILE64_SOURCE', '-D_FILE_OFFSET_BITS=64'))
     cxx_flags.extend(
-        ('-D__STDC_LIMIT_MACROS', '-D__STDC_FORMAT_MACROS',
-         '-DCANVAS_DEBUG'))
+        ('-D__STDC_LIMIT_MACROS', '-D__STDC_FORMAT_MACROS'))
 
     # Do not use Boost.System library
     cxx_flags.append('-DBOOST_ERROR_CODE_HEADER_ONLY')
@@ -820,16 +800,6 @@ int main() { return 0; }''',
     conf.env.append_value('CXXFLAGS', cxx_flags)
     conf.env.append_value('LINKFLAGS', linker_flags)
 
-def create_resource_file(name):
-    try:
-        text = 'IDI_ICON1 ICON DISCARDABLE "icons/' + name + '.ico"\n'
-        o = open('gtk2_ardour/windows_icon.rc', 'w')
-        o.write(text)
-        o.close()
-    except IOError:
-        print('Could not open gtk2_ardour/windows_icon.rc for writing\n')
-        sys.exit(-1)
-
 #----------------------------------------------------------------
 
 # Waf stages
@@ -855,7 +825,7 @@ def options(opt):
     opt.add_option('--debug-symbols', action='store_true', default=False, dest='debug_symbols',
                     help='Add debug-symbols to optimized builds')
     opt.add_option('--depstack-root', type='string', default='~', dest='depstack_root',
-                    help='Directory/folder where dependency stack trees (gtk, a3) can be found (defaults to ~)')
+                    help='Directory/folder where dependency stack trees (a3) can be found (defaults to ~)')
     opt.add_option('--dist-target', type='string', default='auto', dest='dist_target',
                     help='Specify the target for cross-compiling [auto,none,x86,i386,i686,x86_64,tiger,leopard,mingw,msvc]')
     opt.add_option('--no-dr-mingw', action='store_true', default=False, dest='no_drmingw',
@@ -863,13 +833,11 @@ def options(opt):
     opt.add_option('--no-fpu-optimization', action='store_true', default=False, dest='no_fpu_optimization',
                     help='Build without runtime checked assembler code')
     opt.add_option('--exports-hidden', action='store_true', default=False, dest='exports_hidden')
-    opt.add_option('--freedesktop', action='store_true', default=False, dest='freedesktop',
-                    help='Build MIME type and .desktop files as per freedesktop.org standards (will be placed in build/gtk2_ardour)')
     opt.add_option('--freebie', action='store_true', default=False, dest='freebie',
                     help='Build a version suitable for distribution as a zero-cost binary')
     opt.add_option('--profile', action='store_true', default=False, dest='profile',
                     help='Compile for use with profiling tools requiring a frame pointer')
-    opt.add_option('--gtk-debug', action='store_true', default=False, dest='gdebug',
+    opt.add_option('--glib-debug', action='store_true', default=False, dest='gdebug',
                     help='Enable g/ytk debug mode (G_ENABLE_DEBUG)')
     opt.add_option('--gprofile', action='store_true', default=False, dest='gprofile',
                     help='Compile for use with gprofile')
@@ -885,10 +853,6 @@ def options(opt):
                     help='Do not ignore CFLAGS/CXXFLAGS environment vars')
     opt.add_option('--luadoc', action='store_true', default=False, dest='luadoc',
                     help='Compile Tool to dump LuaBindings (needs C++11)')
-    opt.add_option('--canvasui', action='store_true', default=False, dest='canvasui',
-                    help='Compile libcanvas test GUI')
-    opt.add_option('--beatbox', action='store_true', default=False, dest='beatbox',
-                    help='Compile beatbox test app')
     opt.add_option('--lv2dir', type='string', help="install destination for builtin LV2 bundles [Default: LIBDIR/lv2]")
     opt.add_option('--no-lxvst', action='store_true', default=False, dest='no_lxvst',
                     help='Compile without support for linuxVST plugins')
@@ -908,8 +872,6 @@ def options(opt):
                     help='Raise a floating point exception if a denormal is detected')
     opt.add_option('--test', action='store_true', default=False, dest='build_tests',
                     help="Build unit tests")
-    opt.add_option('--run-tests', action='store_true', default=False, dest='run_tests',
-                    help="Run tests after build")
     opt.add_option('--single-tests', action='store_true', default=False, dest='single_tests',
                     help="Build a single executable for each unit test")
     opt.add_option('--maschine', action='store_true', default=False, dest='maschine',
@@ -984,18 +946,6 @@ def configure(conf):
         conf.env['CFLAGS'] = []
         conf.env['CXXFLAGS'] = []
 
-    # freedesktop translations needs itstool > 1.0.3 (-j option)
-    if Options.options.freedesktop:
-        output = subprocess.Popen("itstool --version", shell=True, stderr=subprocess.DEVNULL, stdout=subprocess.PIPE).communicate()[0].splitlines()
-        o = output[0].decode('utf-8')
-        itstool = o.split(' ')[0]
-        version = o.split(' ')[1].split('.')
-        # use  distutils.version.StrictVersion  or something python to check >= 1.0.4
-        # but first make sure that all build-hosts (incl. OSX-10.5/PPC) have that python lib.
-        # lazy approach: just use major version 2.X.X
-        if itstool != "itstool" or version[0] < "2":
-            conf.fatal("--freedesktop requires itstool > 2.0.0 to translate files.")
-
     conf.env['PROGRAM_NAME'] = Options.options.program_name or 'Ardour'
 
     conf.env['VERSION'] = VERSION
@@ -1012,26 +962,15 @@ def configure(conf):
     #
 
     pkg_config_path = os.getenv('PKG_CONFIG_PATH')
-    user_gtk_root = os.path.expanduser (Options.options.depstack_root + '/gtk/inst')
 
     if os.getenv('DEPSTACK_ROOT') is not None and os.path.exists (os.getenv('DEPSTACK_ROOT') + '/lib'):
         conf.env['DEPSTACK_REV'] = get_depstack_rev (os.getenv('DEPSTACK_ROOT') + '/lib')
-    elif pkg_config_path is not None and pkg_config_path.find (user_gtk_root) >= 0:
-        # told to search user_gtk_root
-        prefinclude = ''.join ([ '-I', user_gtk_root + '/include'])
-        preflib = ''.join ([ '-L', user_gtk_root + '/lib'])
-        conf.env.append_value('CFLAGS', [ prefinclude ])
-        conf.env.append_value('CXXFLAGS',  [prefinclude ])
-        conf.env.append_value('LINKFLAGS', [ preflib ])
-        autowaf.display_msg(conf, 'Will build against private GTK dependency stack in ' + user_gtk_root, 'yes')
-        conf.env['DEPSTACK_REV'] = get_depstack_rev (user_gtk_root)
     else:
-        autowaf.display_msg(conf, 'Will build against private GTK dependency stack', 'no')
         conf.env['DEPSTACK_REV'] = '-system-'
 
     if sys.platform == 'darwin':
         conf.define ('NEED_INTL', 1)
-        autowaf.display_msg(conf, 'Will use explicit linkage against libintl in ' + user_gtk_root, 'yes')
+        autowaf.display_msg(conf, 'Will use explicit linkage against libintl', 'yes')
     else:
         # libintl is part of the system, so use it
         autowaf.display_msg(conf, 'Will rely on libintl built into libc', 'yes')
@@ -1117,14 +1056,6 @@ def configure(conf):
             conf.env.append_value('LINKFLAGS_AUDIOUNITS', ['-framework', 'Carbon'])
         else:
             print ('No Carbon support available for this build\n')
-
-    if Options.options.canvasui:
-        conf.env['CANVASTESTUI'] = True
-        conf.define ('CANVASTESTUI', 1)
-
-    if Options.options.beatbox:
-        conf.env['BEATBOX'] = True
-        conf.define ('BEATBOX', 1)
 
     if Options.options.luadoc:
         conf.env['LUABINDINGDOC'] = True
@@ -1323,8 +1254,6 @@ int main () { __int128 x = 0; return 0; }
         conf.env.append_value('CFLAGS', "-DCOMPILER_INT128_SUPPORT")
 
 
-    # always use localized gtk2
-    conf.define('YTK', 1)
     conf.define('HAVE_SUIL', 1)
 
     # Tell everyone that this is a waf build
@@ -1357,8 +1286,6 @@ int main () { __int128 x = 0; return 0; }
         conf.env['PHONE_HOME'] = True
     if not opts.no_fpu_optimization:
         conf.env['FPU_OPTIMIZATION'] = True
-    if opts.freedesktop:
-        conf.env['FREEDESKTOP'] = True
     if not opts.no_nls:
         conf.define('ENABLE_NLS', 1)
         conf.env['ENABLE_NLS'] = True
@@ -1367,7 +1294,6 @@ int main () { __int128 x = 0; return 0; }
         conf.env['ENABLE_NLS'] = False
     if opts.build_tests:
         conf.env['BUILD_TESTS'] = True
-        conf.env['RUN_TESTS'] = opts.run_tests
     if opts.single_tests:
         conf.env['SINGLE_TESTS'] = opts.single_tests
     if not opts.no_windows_vst:
@@ -1543,8 +1469,6 @@ const char* const ardour_config_info = "\\n\\
     write_config_text('Aubio',                 conf.is_defined('HAVE_AUBIO'))
     write_config_text('AudioUnits',            conf.is_defined('AUDIOUNIT_SUPPORT'))
     write_config_text('Build target',          conf.env['build_target'])
-    write_config_text('Canvas Test UI',        conf.is_defined('CANVASTESTUI'))
-    write_config_text('Beatbox test app',      conf.is_defined('BEATBOX'))
     write_config_text('CoreAudio',             conf.is_defined('HAVE_COREAUDIO'))
     write_config_text('Debug RT allocations',  conf.is_defined('DEBUG_RT_ALLOC'))
     write_config_text('Debug Symbols',         conf.is_defined('debug_symbols') or conf.env['DEBUG'])
@@ -1555,7 +1479,6 @@ const char* const ardour_config_info = "\\n\\
     write_config_text('FPU AVX512F support',   conf.is_defined('FPU_AVX512F_SUPPORT'))
     write_config_text('FPU AVX/FMA support',   conf.is_defined('FPU_AVX_FMA_SUPPORT'))
     write_config_text('Futex Semaphore',       conf.is_defined('USE_FUTEX_SEMAPHORE'))
-    write_config_text('Freedesktop files',     opts.freedesktop)
     write_config_text('G_ENABLE_DEBUG',        opts.gdebug or conf.env['DEBUG'])
     write_config_text('I/O Priority Set',      conf.is_defined('HAVE_IOPRIO'))
     write_config_text('Libjack linking',       conf.env['libjack_link'])
@@ -1604,9 +1527,6 @@ const char* const ardour_config_info = "\\n\\
     config_text.close ()
     print('')
 
-    if Options.options.dist_target == 'mingw' or Options.options.dist_target == 'msvc':
-        create_resource_file(Options.options.program_name)
-
 def build(bld):
     if bld.is_install:
         set_version (True)
@@ -1620,9 +1540,13 @@ def build(bld):
     if not bld.is_defined('USE_EXTERNAL_LIBS'):
         bld.path.find_dir ('libs/libltc/ltc')
     bld.path.find_dir ('libs/evoral/evoral')
-    bld.path.find_dir ('libs/surfaces/control_protocol/control_protocol')
+    bld.path.find_dir ('libs/ctrl-interface/control_protocol')
     bld.path.find_dir ('libs/temporal/temporal')
-    bld.path.find_dir ('libs/gtkmm2ext/gtkmm2ext')
+    # libardour's Lua bindings use the same Rust parser as GPUI.
+    cue_dir = bld.srcnode.make_node('rust-daw/target/release').abspath()
+    if not os.path.isfile(os.path.join(cue_dir, 'libdaw_cues.a')):
+        bld.fatal('Build Rust library with tools/lab/build.sh first')
+    bld.read_stlib('daw_cues', [cue_dir])
     bld.path.find_dir ('libs/ardour/ardour')
     bld.path.find_dir ('libs/pbd/pbd')
 
@@ -1658,7 +1582,7 @@ def build(bld):
         bld.recurse(i)
 
     if bld.env['build_target'] == 'msvc': #For using .def generator
-        gendef_targets = ['libydk-pixbuf', 'libydk', 'libytk', 'libztkmm', 'libydkmm', 'libytkmm', 'libaaf']
+        gendef_targets = ['libaaf']
         if not Options.options.use_lld:
             gendef_targets += ['libardourvampplugins', 'libardourvamppyin']
 
@@ -1669,16 +1593,10 @@ def build(bld):
             else:
                 tgen.features += ' gendef'
 
-    if bld.is_defined ('BEATBOX'):
-        bld.recurse('tools/bb')
-
     bld.install_files (bld.env['CONFDIR'], 'system_config')
 
     bld.install_files (os.path.join (bld.env['DATADIR'], 'templates'), bld.path.ant_glob ('share/templates/**'), cwd=bld.path.find_dir ('share/templates'), relative_trick=True)
     bld.install_files (os.path.join (bld.env['DATADIR'], 'rdf'), bld.path.ant_glob ('share/rdf/*.n3'))
-
-    if bld.env['RUN_TESTS']:
-        bld.add_post_fun(test)
 
 # The following i18n command implementations need a BuildContext (with .env),
 # and we thus create BuildContext subclasses that define the `cmd` command to
@@ -1714,11 +1632,3 @@ def i18n_mo_func(bld):
 
 def tarball(bld):
     create_stored_revision()
-
-def test(bld):
-    subprocess.call("gtk2_ardour/artest")
-
-def help2man(bld):
-    set_version ()
-    cmd = "help2man -s 1 -N -o ardour.1 -n Ardour --version-string='Ardour %s' gtk2_ardour/ardev" % PROGRAM_VERSION
-    subprocess.call(cmd, shell=True)

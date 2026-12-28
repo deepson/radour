@@ -124,7 +124,7 @@
 #include "ardour/subtitle_command.h"
 #include "ardour/automation_watch.h"
 #include "ardour/butler.h"
-#include "../../../gtk2_ardour/dub_gain.h"
+#include "../../../libs/ardour/dub_gain.h"
 #include "../../../libs/ardour/session_key_state.h"
 
 #include "dawlab_kit.h"
@@ -243,7 +243,7 @@ struct Profile {
 		setenv ("PATH", "/usr/bin:/bin", 1);
 		setenv ("LC_ALL", "C", 1);
 		setenv ("ARDOUR_NO_PATCHFILES", "1", 1);
-		const auto extra = ":" + (root / "build").string () + ":" + (root / "build/gtk2_ardour").string ();
+		const auto extra = ":" + (root / "build").string ();
 		setenv ("ARDOUR_CONFIG_PATH", (root.string () + extra).c_str (), 1);
 		setenv ("ARDOUR_DATA_PATH", ((root / "share").string () + extra).c_str (), 1);
 		setenv ("ARDOUR_BACKEND_PATH", (libs / "backends/dummy").c_str (), 1);

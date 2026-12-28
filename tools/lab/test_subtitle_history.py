@@ -44,8 +44,8 @@ with tempfile.TemporaryDirectory(prefix="subtitle-history-") as work:
     env = dict(os.environ, LD_LIBRARY_PATH=work, HOME=work, XDG_CONFIG_HOME=work,
                XDG_CACHE_HOME=work, XDG_DATA_HOME=work, LC_ALL="C",
                ARDOUR_DLL_PATH=str(root/"build/libs"),
-               ARDOUR_CONFIG_PATH=f"{root}:{root}/build:{root}/build/gtk2_ardour",
-               ARDOUR_DATA_PATH=f"{root}/share:{root}/build:{root}/build/gtk2_ardour",
+               ARDOUR_CONFIG_PATH=f"{root}:{root}/build",
+               ARDOUR_DATA_PATH=f"{root}/share:{root}/build",
                ARDOUR_BACKEND_PATH=str(root/"build/libs/backends/dummy"),
                ARDOUR_PANNER_PATH=str(root/"build/libs/panners"))
     test = tmp / "test_subtitle_history"

@@ -21,6 +21,7 @@ def run_fixture():
     parser.add_argument("--gpui", type=Path, required=True)
     parser.add_argument("--xbin", type=Path, help="Directory with Xvfb (default: bundled host or system PATH)")
     parser.add_argument("--screens", type=Path)
+    parser.add_argument("--documentation", action="store_true", help="English editor and synthetic titles for the handbook")
     parser.add_argument("--engine-root", type=Path, help="Checkout with configured libardour and its share tree")
     opt = parser.parse_args()
     client = opt.gpui.resolve()
@@ -30,7 +31,21 @@ def run_fixture():
         (folder/"runtime").mkdir(0o700)
         config = folder/"home/.config/pipewire/pipewire.conf.d"
         config.mkdir(parents=True)
-        (config/"test.conf").write_text(CONFIG.replace("QUANTUM", "512"))
+        (config/"test.conf").write_text(CONFIG.replace("QUANTUM", "1024" if opt.documentation else "512"))
+        examples = client / "examples"
+        if opt.documentation:
+            examples = folder / "examples"
+            shutil.copytree(client / "examples", examples)
+            names = {"Ника":"Nika", "Ян":"Ian", "Комната":"Room", "Акценты":"Hits", "Этюд":"Etude",
+                     "Сцена":"Scene", "Дубль":"Take", "Финал":"End", "Анна":"Anna",
+                     "Мы готовы?":"Are we ready?", "Ещё секунду!":"One moment!",
+                     "Три, два, один…":"Three, two, one…", "Мотор!":"Action!",
+                     "Первая сцена.":"First scene.", "Первый дубль.":"First take.", "Снято.":"Cut."}
+            for path in [examples/"Studio/Studio.ardour", examples/"Studio.ass"]:
+                text = path.read_text(encoding="utf-8")
+                for name, title in names.items():
+                    text = text.replace(name, title)
+                path.write_text(text, encoding="utf-8")
         cmd = ["bwrap", "--die-with-parent", "--unshare-net", "--unshare-pid", "--clearenv",
                "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/run"]
         for path in ["/usr", "/etc", "/bin", "/lib", "/lib64", root/"build", root/"share"]:
@@ -38,13 +53,14 @@ def run_fixture():
         # A fresh source build provides ACE and Octet without the optional plugin pack.
         cmd.extend(["--ro-bind-try", client.parent/KIT, "/kit/"+KIT])
         for path, target in [(HERE, "/engine"),
-                             ((opt.xbin or client/"host").resolve(), "/xbin"), (client/"examples", "/examples"),
+                             ((opt.xbin or client/"host").resolve(), "/xbin"), (examples, "/examples"),
                              (client/"host", "/kit/GPUI/host"), (client/"bin", "/kit/GPUI/bin")]:
             cmd.extend(["--ro-bind", path, target])
         cmd.extend(["--bind", folder, "/test", "--setenv", "HOME", "/test/home",
                     "--setenv", "XDG_DATA_HOME", "/test/home/.local/share",
                     "--setenv", "XDG_RUNTIME_DIR", "/test/runtime", "--setenv", "LC_ALL", "C.UTF-8",
                     "--setenv", "PATH", "/xbin:/usr/bin:/bin", "--setenv", "USER", "tester",
+                    "--setenv", "RADOUR_LANGUAGE", "en" if opt.documentation else "ru",
                     "--setenv", "DISPLAY", ":77", "--chdir", "/test", "--",
                     "dbus-run-session", "bash", "-ec",
                     # The private mount and network namespaces also isolate the X sockets.
@@ -184,10 +200,12 @@ def private():
         key("Escape", 1)
         key("Escape", 0)
 
+    english = os.environ["RADOUR_LANGUAGE"] == "en"
+    assert status()["ui_language"] == ("en" if english else "ru")
     initial = layout()
     assert initial['theme'] == 'cinema' and initial['devices']
     assert {k for k, on in initial['tabs'].items() if on} == {'editor', 'mixer'}
-    call('workspace.select', route=channel('Ника')['id'])
+    call('workspace.select', route=channel('Nika' if english else 'Ника')['id'])
     wait(lambda: status()['video_ready'] and status()['thumbnails'] > 0)
     call('transport.seek', frame=122400)
     time.sleep(0.8)
@@ -196,16 +214,27 @@ def private():
     shot('menu')
     input_at(152, 372)
     assert status()['preferences'] == 0
-    esc()
+    # Fixed 816 x 540 panel, 1680 x 945 viewport. The same nav coordinates
+    # must work after every tab, including the keyboard editor and language list.
+    for tab in range(10):
+        input_at(485, 256 + tab * 32)
+        assert status()['preferences'] == tab, (tab, status()['preferences'])
+        if english:
+            shot('settings-' + str(tab))
+    input_at(1227, 220)
+    assert status()['preferences'] is None
+    print('PASS ten stable tabs and close target')
     for mouse, midi in [(1, False), (3, True)]:
-        input_at(1232, 22, mouse)
+        input_at(1273 if english else 1232, 22, mouse)
         assert status()['connections']['midi'] == midi
+        if english and not midi:
+            shot('patchbay')
         esc()
-    input_at(1264, 22)
+    input_at(1305 if english else 1264, 22)
     assert status()['plugin_manager'] is not None
     esc()
     print('PASS menu, preferences, audio and MIDI patchbay, plugin manager')
-    input_at(319, 704)
+    input_at(295, 704)
     assert layout()['page'] == 'split' and (not layout()['devices'])
     shot('dock')
     input_at(230, 625)
@@ -224,14 +253,14 @@ def private():
         assert current() != old, k
         input_at(px, 69)
         assert current() == old, k
-    input_at(1507, 20)
+    input_at(1524, 20)
     assert layout()['page'] == 'mixer'
     shot('mixer')
-    input_at(1410, 23)
+    input_at(1440, 23)
     assert layout()['page'] == 'editor'
     print('PASS dock, editor, mixer, strip, filmstrip, subtitles and monitor')
     # Same automation and camera across all four palettes.
-    voice = channel('Ника')
+    voice = channel('Nika' if english else 'Ника')
     slot = next((p['id'] for p in voice['slots'] if p['kind'] == 'fader'))
     target = dict(route=voice['id'], slot=slot, index=0)
     call('workspace.fx_lane', **target, enabled=True)
@@ -250,11 +279,11 @@ def private():
     assert layout()['theme'] == 'focus'
     call('workspace.panel', panel='video', enabled=True)
     call('workspace.panel', panel='ruler', enabled=True)
-    input_at(1199, 22, 3)
+    input_at(1241 if english else 1199, 22, 3)
     assert status()['preferences'] == 8
-    input_at(850, 306)
+    input_at(768, 306)
     assert layout()['theme'] == 'cinema'
-    input_at(712, 443)
+    input_at(640, 443)
     assert layout()['tabs']['recorder']
     shot('prefs')
     esc()
@@ -267,6 +296,13 @@ def private():
     for tab in ['editor', 'mixer', 'recorder', 'cues', 'piano']:
         call('workspace.panel', panel='tab_' + tab, enabled=True)
     shot('tabs')
+    if english:
+        key('F8', 1)
+        key('F8', 0)
+        if layout()['page'] == 'piano':
+            shot('piano')
+        key('F3', 1)
+        key('F3', 0)
     resize(960, 620)
     shot('compact')
     input_at(126, 23)
@@ -287,9 +323,9 @@ def private():
                 input_at(1157+110, 306+75)
                 assert status()['new_channels'] is None
             elif dialog == 'preferences':
-                drag_title(650, 284, -150, -90)
+                drag_title(650, 220, -150, -90)
                 shot(theme+'-prefs-moved')
-                input_at(1140-150, 284-90)
+                input_at(1227-150, 220-90)
                 assert status()['preferences'] is None
             elif dialog == 'new_session':
                 # Reject an unrelated request rather than replacing an unsaved form.

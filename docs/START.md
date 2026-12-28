@@ -1,4 +1,4 @@
-# Your first session in Radour 0.4.1
+# Your first session in Radour 0.5.0
 
 **English** · [Русский](START.ru.md) <!-- languages -->
 
@@ -9,15 +9,15 @@
 After installation, run these commands from the repository root.
 
 ```bash
-./run.sh --gpui --version
+./run.sh --version
 tools/release/build-linux.sh --output "${RADOUR_GPUI:-$PWD/local/GPUI}" --smoke
 ```
 
-You should see `Radour 0.4.1` and a PASS report. The smoke test opens a copy of Base with a test backend and checks the templates, WAV files and video process. It does not record from a physical microphone.
+You should see `Radour 0.5.0` and a PASS report. The smoke test opens a copy of Base with a test backend and checks the templates, WAV files and video process. It does not record from a physical microphone.
 
 ## Record a test take
 
-1. Start JACK or PipeWire with JACK support at 48 kHz. Run `./run.sh --gpui --cinema`. Connect headphones before recording.
+1. Start JACK or PipeWire with JACK support at 48 kHz. Run `./run.sh --cinema`. Connect headphones before recording.
 2. Use the routing controls in the top bar to select the master output and recording source. Check the levels. When you open a copy, you may need to reassign external ports.
 3. Press **Space** to listen. Use **Alt+←** and **Alt+→** to move between cues. Check how much lead-in you hear before each line. **Автовоспр.** (Auto-play) controls whether playback starts after a jump. **Автовход** (Auto-input) controls input monitoring.
 4. Select a mono track, arm it with **●** and press **Shift+Space** or click the Record button on the transport. Press **Space** to end the take. Check the beginning and end before recording the next one. Before an important recording, test the entire workflow on your system.
@@ -35,7 +35,7 @@ An XRUN during recording or a failed save cancels the jump. Check the warning an
 Use trusted, self-contained Ardour 9.8 sessions in format 7003 with a stereo master and no separate monitor bus. Close the original session in other editors, turn off punch recording and disarm the tracks. Check that the sample rate matches the server. Replace the paths in this example.
 
 ```bash
-./run.sh --gpui --ardour "/path/Project.ardour" --live \
+./run.sh --ardour "/path/Project.ardour" --live \
   --video "/path/episode.mkv" --subs "/path/episode.ass" \
   --speaker '^(Анна|Маша)$' --lead-ms 350
 ```
@@ -47,7 +47,7 @@ The **CC** button on the track controls filtering and highlighting. ASS files ca
 | Symptom | What to check |
 | --- | --- |
 | Radour asks for GPUI after you clone the repository | Run the full Linux build. The Cargo target directory alone does not include the host. |
-| The window opens but there is no sound | Check JACK, the sample rate and the master outputs. With PipeWire, try `pw-jack ./run.sh --gpui --cinema` if needed. |
+| The window opens but there is no sound | Check JACK, the sample rate and the master outputs. With PipeWire, try `pw-jack ./run.sh --cinema` if needed. |
 | Your previous effects are missing | The base installation includes the built-in effects. Git does not transfer your existing plugin collections or Wine prefixes. |
 | A session will not open | Try Base, then check the session format, plugins and media files. Save the error message for diagnostics and remove any personal paths. |
 | The installation directory already exists | Keep `exports` intact. Build in a fresh clone or specify a new directory with `--output` and run its `start.sh`. |
@@ -81,7 +81,7 @@ In GPUI, open another session, such as the Studio tutorial, and press **Ctrl+O**
 To recover from the terminal, close the application and specify one journal in the backup copy. Choose an existing output folder outside the session directory on a disk with enough free space. The paths below are examples.
 
 ```bash
-./run.sh --gpui --recover-take "/mnt/backup/Studio/failed-take-abcdef/capture.json" --out "/mnt/rescue"
+./run.sh --recover-take "/mnt/backup/Studio/failed-take-abcdef/capture.json" --out "/mnt/rescue"
 ```
 
 After a crash, you can specify `.dawlab-recording.json` in place of `failed-take-abcdef/capture.json`. The command runs without a window or an audio server. It creates a new `recovered-…` directory in the output folder with a `report.json` report. In the report, `lane` and `channel` start at 1, `track` identifies the track and `output` gives the relative filename. If a channel fails, its entry includes an `error` field. If some channels are unavailable, the command returns a nonzero exit code and leaves the successfully recovered files in the output folder.

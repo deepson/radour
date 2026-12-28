@@ -60,8 +60,8 @@ def probe(source):
                 env = dict(os.environ, LD_LIBRARY_PATH=work, HOME=profile, XDG_CONFIG_HOME=profile,
                            XDG_CACHE_HOME=profile, XDG_DATA_HOME=profile, XDG_STATE_HOME=profile, LC_ALL="C",
                            ARDOUR_DLL_PATH=str(root/"build/libs"),
-                           ARDOUR_CONFIG_PATH=f"{root}:{root}/build:{root}/build/gtk2_ardour",
-                           ARDOUR_DATA_PATH=f"{root}/share:{root}/build:{root}/build/gtk2_ardour",
+                           ARDOUR_CONFIG_PATH=f"{root}:{root}/build",
+                           ARDOUR_DATA_PATH=f"{root}/share:{root}/build",
                            ARDOUR_BACKEND_PATH=str(root/"build/libs/backends/dummy"),
                            ARDOUR_PANNER_PATH=str(root/"build/libs/panners"))
                 return subprocess.run([test, profile, *arguments], cwd=root, check=True, env=env,

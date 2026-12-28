@@ -588,6 +588,16 @@ impl Live {
         } else {
             fx.alias.clone()
         };
+        // Built-in labels cross the engine boundary in the source language.
+        // Leave parameter names supplied by plug-ins untouched.
+        let title = match (fx.kind.as_str(), key.index) {
+            ("fader", 0) => crate::tr("Фейдер").to_string(),
+            ("fader", 2) => crate::tr("Молча").to_string(),
+            ("fader", 3) => crate::tr("Панорама").to_string(),
+            ("fader", 4) => crate::tr("Ширина").to_string(),
+            (_, 0) if fx.aux.is_some() => crate::tr("Посыл").to_string(),
+            _ => p.label.clone(),
+        };
         let temporary = self.temp_lane(&r.id) == Some(key);
         let route = r.id.clone();
         let k = key.clone();
@@ -611,7 +621,7 @@ impl Live {
         .child(if gain {self.level(cx,r)}else{self.control_bar(cx,&r.id,&key.slot,p,Some((r,fx,preview.map(|d|d.unit))))}))
             .child(pack().child(stack().flex_1().overflow_hidden()
                 .child(label(name,if temporary{hint}else if modern{colors.sub}else{MUTED}).italic().text_size(px(10.)).line_height(px(14.)).truncate())
-                .child(label(p.label.clone(),if modern{colors.text}else{INK}).italic().text_size(px(10.)).line_height(px(14.)).truncate()))
+                .child(label(title.clone(),if modern{colors.text}else{INK}).italic().text_size(px(10.)).line_height(px(14.)).truncate()))
                 .child(if ride_gain{self.gain_lane_mode(cx,r,play).into_any_element()}else if !gain{ self.port_menu_button(cx,port_pass::Target{route:r.id.clone(),slot:key.slot.clone(),index:key.index},Some(play)).into_any_element() }else{self.panel_tool(cx,SharedString::from(format!("mode-{id}")),if play{crate::tr("Чтение")}else{crate::tr("Вручную")},play,{
                     let route=r.id.clone();let key=key.clone();
                     move|v,_,_|{
@@ -677,7 +687,6 @@ impl Live {
             .or_else(|| self.edit.range.filter(|_| self.selected_lane(&r.id)));
         let address =
             json!({"op":"console.curve_values","route":r.id,"slot":key.slot,"index":key.index});
-        let title = p.label.clone();
         let db = fx.aux.is_some() || (fx.kind == "fader" && key.index <= 1);
         let integer = p.integer || p.toggle;
         let limits = (p.min, p.max);

@@ -31,7 +31,7 @@ def compile_probe(build, work, ref):
             path.parent.mkdir(exist_ok=True)
             path.write_bytes(subprocess.check_output(["git", "show", revision + ":" + src]))
 
-    includes = [work, "gtk2_ardour", "libs/ardour/test", "libs", build / "libs"]
+    includes = [work, "libs/ardour", "libs/ardour/test", "libs", build / "libs"]
     for parent in (build / "libs", Path("libs")):
         for folder in (parent, parent / "ctrl-interface"):
             includes.extend(sorted(p for p in folder.iterdir() if p.is_dir()))
@@ -65,8 +65,8 @@ def runtime(build, work):
     return dict(PATH=os.environ["PATH"], LC_ALL="C", LD_LIBRARY_PATH=str(work),
                 ARDOUR_DLL_PATH=str(libs), ARDOUR_BACKEND_PATH=str(libs / "backends/dummy"),
                 ARDOUR_PANNER_PATH=str(libs / "panners"), ARDOUR_NO_PATCHFILES="1",
-                ARDOUR_CONFIG_PATH=f"{root}:{build}:{build}/gtk2_ardour",
-                ARDOUR_DATA_PATH=f"{root}/share:{build}:{build}/gtk2_ardour")
+                ARDOUR_CONFIG_PATH=f"{root}:{build}:{build}/libs/ardour",
+                ARDOUR_DATA_PATH=f"{root}/share:{build}:{build}/libs/ardour")
 
 
 def inspect_history(folder, phase):

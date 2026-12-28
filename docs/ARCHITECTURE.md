@@ -21,7 +21,7 @@ MCP   ─┘         │                   │                              Pipe
 | Audio | [libardour](../libs/ardour/AGENTS.md) manages the live processing graph and disk I/O. The [audio crate](../rust-daw/crates/audio/) supports standalone Rust mode, media processing and experimental implementations. |
 | Subtitles and video | [daw-cues](../rust-daw/crates/cues/), [daw-video](../rust-daw/crates/film/) and the [video documentation](../rust-daw/docs/video.md). The interface between the client and the video process maps audio sample positions to frame times. |
 | Plugins | [Octet](../rust-daw/crates/octet/), the [Windows host](../tools/lab/winhost/) and [its origins](../tools/lab/winhost/ORIGIN). We check the editor window and the DSP execution environment separately. |
-| GTK client | [gtk2_ardour](../gtk2_ardour/) contains the original interface with changes from this fork. It has a separate build process. |
+| Layouts | Modern and classic layouts share the same [GPUI client](../rust-daw/crates/desktop/) and engine. |
 | Research | [collab](../rust-daw/crates/collab/) and [browser](../rust-daw/crates/browser/) are prototypes for future work. |
 
 ## Tracing and testing a command
@@ -29,6 +29,6 @@ MCP   ─┘         │                   │                              Pipe
 1. Find the action in the [registry](../rust-daw/crates/control/src/lib.rs) and its handler in GPUI or the host. For example, `workspace.dialog` changes which window is visible without confirming any input. Check the state with `workspace.status`.
 2. In live mode, keep the version, ID and permission checks in place. Record session edits in the engine’s undo history. Update the editor once the engine confirms the change. Never write files or wait for a UI response on the audio thread.
 3. Test rejection of unsupported operations, Undo, reopening the session and issuing the same command again. If a change affects the sound, compare the PCM data and event timing against the baseline.
-4. To compare GTK and GPUI, use separate copies of the same tutorial session. Match the device settings, effect versions and rendering mode.
+4. Use a separate upstream Ardour installation for comparison. Keep device settings, effects, and render mode identical. Work with independent session copies.
 
 The initial [architecture audit](../rust-daw/docs/architecture-audit.md) and [porting log](../rust-daw/docs/port.md) document the project’s history. See the [roadmap](../ROADMAP.md) for current goals.

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Radour
+GenericName=Digital Audio Workstation
+GenericName[ru]=Цифровая звуковая рабочая станция
+Exec=/opt/radour/run.sh %f
+TryExec=/opt/radour/run.sh
+Icon=/opt/radour/radour.svg
+Terminal=false
+Categories=AudioVideo;Audio;AudioVideoEditing;Midi;Sequencer;
+Keywords=sound;DAW;record;mix;MIDI;Ardour;
+MimeType=application/x-ardour;

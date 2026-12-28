@@ -12,7 +12,7 @@ expected = set(subprocess.check_output(
 required = {"VERSION", "README.md", "AGENTS.md", "CREDITS.md", "LICENSE", "COPYING",
             "LICENSES/README.md", "LICENSES/cargo-linux-x86_64.tsv", "ROADMAP.md",
             "rust-daw/Cargo.lock", "rust-daw/vendor/gpui_platform_linux/Cargo.toml",
-            "tools/release/build-linux.sh", "libs/ardour/session.cc", "waf", "wscript",
+            "tools/release/build-linux.sh", "libs/ardour/session.cc", "install.sh", "tools/release/package-linux.sh", "waf", "wscript",
             "rust-daw/upstream/filmcraft/NOTICE", "tools/lab/winhost/COPYING"}
 # Reviewed upstream test projects and two synthetic routing fixtures.
 fixtures = {
@@ -44,7 +44,7 @@ with tarfile.open(archive, "r|gz") as tar:
                 or path.suffix.lower() in {".exe", ".dll", ".so", ".pfx", ".key", ".msi",
                                           ".sqlite", ".sqlite3", ".pem", ".bundle"}):
             raise SystemExit(f"review private or binary content: {name}")
-        if name in {"waf", "run.sh", "tools/release/build-linux.sh", "tools/release/check.sh"}:
+        if name in {"waf", "run.sh", "install.sh", "tools/release/package-linux.sh", "tools/release/build-linux.sh", "tools/release/check.sh"}:
             if not member.mode & 0o111:
                 raise SystemExit(f"missing executable bit: {name}")
         data = tar.extractfile(member).read()

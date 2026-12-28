@@ -45,39 +45,6 @@ def build(bld):
         obj.defines = defines + ['DAWLAB_SUIL_ORIGIN']
     obj.install_path    = module_dir
 
-    if sys.platform == 'darwin':
-        obj.uselib  += ['DL']
-
-        bld(features     = 'cxx cshlib',
-            source       = 'cocoa_in_gtk2.mm',
-            target       = 'suil_cocoa_in_gtk2',
-            includes     = ['.'],
-            defines      = defines,
-            install_path = module_dir,
-            cflags       = cflags,
-            use          = [ 'libydk', 'libytk' ],
-            uselib       = 'LV2 DL GLIB PANGOCAIRO',
-            linkflags    = ['-framework', 'Cocoa'])
-
-    elif bld.env['build_target'] == 'mingw' or bld.env['build_target'] == 'msvc':
-        bld(features     = 'cxx cxxshlib',
-            source       = 'win_in_gtk2.cpp',
-            target       = 'suil_win_in_gtk2',
-            includes     = ['.'],
-            defines      = defines,
-            install_path = module_dir,
-            cflags       = cflags,
-            use          = 'libytk',
-            uselib       = 'GTK2 LV2 GLIB PANGOCAIRO')
-    else:
-        obj.uselib  += ['DL']
-        bld(features     = 'c cshlib',
-            source       = 'x11_in_gtk2.c',
-            target       = 'suil_x11_in_gtk2',
-            includes     = ['.'],
-            defines      = defines,
-            install_path = module_dir,
-            cflags       = cflags,
-            use          = 'libytk',
-            uselib       = 'X11 LV2 DL GLIB PANGOCAIRO',
-            linkflags    = '-Wl,-z,nodelete')
+    # The GPUI host opens LV2 editors in its own helpers. No GTK embedding module.
+    if bld.env['DEST_OS'] == 'linux':
+        obj.uselib += ['DL']

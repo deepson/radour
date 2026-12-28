@@ -10,9 +10,9 @@ The native editor and the experimental window use different audio engines. These
 - A script checked **standalone processing**, covering the command registry, PCM recording, video splicing and trimming, saving, reopening and MP4 output with two audio options. See the [video section](video.md) for details and limitations.
 - **The experimental DAW** uses its own JSON format, a separate FilmCraft project and synthetic examples. The experimental window still lacks recording in a real libardour session, the full set of mixer tools and an equivalent of Ardour’s plugin host.
 
-![GPUI window with an example project](screens/editor.png)
+![GPUI window with an example project](../../docs/screens/studio.png)
 
-![Piano roll test](screens/piano.png)
+![Piano roll test](../../docs/screens/piano.png)
 
 Run the basic checks from the Rust directory. In the last command, specify the directory containing the built daw-lab and daw-video executables. With a default Cargo setup, this is target/debug.
 

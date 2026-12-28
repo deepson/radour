@@ -6,7 +6,7 @@
 
 - [desktop](crates/desktop/AGENTS.md) ведёт окна GPUI. [control](crates/control/AGENTS.md) отвечает за протоколы и проверку параметров. В режиме `--live` звук обрабатывает [хост libardour](../tools/lab/engine/AGENTS.md).
 - [core](crates/core/AGENTS.md) содержит модель времени, MIDI и пинов. [audio](crates/audio/AGENTS.md) реализует независимые пути воспроизведения, записи и маршрутизации. [octet](crates/octet/AGENTS.md) обслуживает тестовый инструмент.
-- [cues](crates/cues/AGENTS.md) разбирает реплики для Rust и GTK. [film](crates/film/AGENTS.md) связывает FilmCraft с видеорядом, звуком и субтитрами.
+- [cues](crates/cues/AGENTS.md) разбирает реплики для Rust и libardour. [film](crates/film/AGENTS.md) связывает FilmCraft с видеорядом, звуком и субтитрами.
 - [collab](crates/collab/AGENTS.md) описывает редактирование и присутствие в памяти. В постоянный журнал попадают правки. Синхронизация позиции, мониторинг и доставка оригинального PCM остаются отдельными задачами. Ядро сохраняет `no_std` и `forbid(unsafe_code)`. В [browser](crates/browser/AGENTS.md) JS копирует переданные представления UTF-8 до следующей мутации. Сценарий браузера проверяется отдельно от нативной DAW.
 - Патч Linux GPUI задан через `[patch.crates-io]`. Изменения в `vendor` изолируйте, документируйте отличие от оригинала и его лицензию. Фиксируйте версии и ревизии в Cargo.lock вместе с осознанными изменениями манифестов.
 

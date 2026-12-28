@@ -1,4 +1,4 @@
-# Radour 0.4.1 workflows
+# Radour 0.5.0 workflows
 
 **English** · [Русский](WORKFLOWS.ru.md) <!-- languages -->
 
@@ -31,7 +31,7 @@ A cue lead moves the playhead. Recording pre-roll captures audio before the visi
 
 ## Tighten a keyboard part without losing its feel
 
-Run `./run.sh --gpui --music`, select **Keys** and stop playback. **Связано × 8** (Linked × 8) means one source feeds eight repeats. For a variation, make an independent region copy in the main editor first. To start with eight blank bars, use `./run.sh --gpui --music --blank`.
+Run `./run.sh --music`, select **Keys** and stop playback. **Связано × 8** (Linked × 8) means one source feeds eight repeats. For a variation, make an independent region copy in the main editor first. To start with eight blank bars, use `./run.sh --music --blank`.
 
 1. Press **F8** or double-click the MIDI region. Drag right on an empty row to draw a note. **Shift+click** adds or removes individual notes from the selection. **Ctrl+A** includes notes off the current page.
 2. Open **Инспектор → Квантизация** (Inspector → Quantization). Enable only **Начало** (Start), choose 1/16 and set **Порог** (Threshold) to 20 ticks and **Сила** (Strength) to 50%. Leave **Свинг** (Swing) at zero. Press **Q**. Attacks close to the grid stay put. Others move halfway, preserving note lengths.
@@ -41,7 +41,7 @@ Run `./run.sh --gpui --music`, select **Keys** and stop playback. **Связан
 
 ## Check a picture edit against the dialogue
 
-With FFmpeg on your path, run `./run.sh --gpui --cut`. If the monitor is hidden, press **F7**. Stop playback. Use **▶** under the picture to find the second clip, then **Shift+→** to advance a few frames. Click **Разрез** (Split) to cut at the nearest frame boundary. At a join, the right clip is selected.
+With FFmpeg on your path, run `./run.sh --cut`. If the monitor is hidden, press **F7**. Stop playback. Use **▶** under the picture to find the second clip, then **Shift+→** to advance a few frames. Click **Разрез** (Split) to cut at the nearest frame boundary. At a join, the right clip is selected.
 
 Click inside the second half and use the lower **←** to swap it with its neighbour. The playhead stays at the same time. Check both sides of the join. Picture, its own soundtrack and cues move together. Voice takes, music, markers and automation on other tracks stay put. Use **↶** for video undo.
 
@@ -57,7 +57,7 @@ The MP4 export cuts off the stereo master at the end of the last frame. Check re
 
 ## Restore a missing Windows VST
 
-Use a build with bundled Wine. If a missing plug-in prevents a session from opening, use `./run.sh --gpui --workspace` to check the same x86-64 VST2 or VST3 version in Studio. In **Сессия → Плагины и Windows VST…** (Session → Plug-ins and Windows VST), **Другая папка…** (Other folder) expects the Wine prefix containing `system.reg`, `drive_c` and `dosdevices`.
+Use a build with bundled Wine. If a missing plug-in prevents a session from opening, use `./run.sh --workspace` to check the same x86-64 VST2 or VST3 version in Studio. In **Сессия → Плагины и Windows VST…** (Session → Plug-ins and Windows VST), **Другая папка…** (Other folder) expects the Wine prefix containing `system.reg`, `drive_c` and `dosdevices`.
 
 Click **Найти всё** (Find all). A listed file can still fail to load. Close other applications using the prefix and back it up before **Активировать профиль** (Activate profile). Activation runs plug-in code and may update the prefix. Use trusted modules only. Wine can access your Linux files.
 
@@ -67,7 +67,7 @@ Each installation uses one active prefix. Once a Windows plug-in has run, the se
 
 ## Inspect a session with Lua or MCP
 
-Save this one-shot query as UTF-8 `status.lua` and run `./run.sh --gpui --music --lua status.lua`.
+Save this one-shot query as UTF-8 `status.lua` and run `./run.sh --music --lua status.lua`.
 
 ```lua
 return daw.session.status()

@@ -72,7 +72,7 @@ The reference is a Russian-language KDE session at 200% scaling. The window cont
 
 **What we have tested with a mouse.** In a live session window, we switched between Mixer («Микшер»), Cue («Очередь»), and Editor («Редактор»). The position and selected track stayed intact. In a disposable Atelier session, we added tracks, a MIDI instrument, two buses, and LSP, imported a WAV file, and opened the insert menu and Pin Connections. In manual configuration, the second copy appeared with no connections. The sidechain port was set up separately. These are two independent observations. The published screenshots show only synthetic sessions.
 
-[Editor 0.2](screens/editor.png) · [Mixer 0.2](screens/mixer.png) · [Actual Ardour menu](screens/ardour-menu.png) · [Second instance](screens/ardour-instances.png) · [Sidechain input](screens/ardour-sidechain.png)
+[Editor](../../docs/screens/editor.png) · [Mixer](../../docs/screens/mixer.png)
 
 ## 5. Music and studio work
 

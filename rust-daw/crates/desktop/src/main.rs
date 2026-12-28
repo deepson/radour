@@ -25,6 +25,7 @@ struct Setup {
 }
 const VERSION: &str = include_str!("../../../../VERSION");
 const USAGE: &str = "Radour · Rust / GPUI
+  daw-lab                         Radour GPUI · live JACK session
   daw-lab --version
   daw-lab --recover-take JOURNAL --out DIR
   daw-lab --audio-streams FILE
@@ -72,6 +73,16 @@ fn text(p: &Path) -> media::Result<String> {
 }
 fn run() -> media::Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
+    if args.peek().is_none() {
+        return ardour::live::run(
+            ardour::live::Source::Empty("Untitled".to_string()),
+            std::env::current_dir()?,
+            0,
+            None,
+            Default::default(),
+            Default::default(),
+        );
+    }
     if args.peek().and_then(|a| a.to_str()).is_some_and(|a| {
         matches!(
             a,

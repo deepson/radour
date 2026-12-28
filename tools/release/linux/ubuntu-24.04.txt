@@ -1,4 +1,6 @@
-build-essential binutils clang cmake git gettext libclang-dev ninja-build pkg-config python3 python-is-python3
+build-essential
+dpkg-dev
+xz-utils binutils clang cmake git gettext libclang-dev ninja-build pkg-config python3 python-is-python3
 ffmpeg flac libarchive-dev libboost-dev nlohmann-json3-dev libcurl4-openssl-dev libdbus-1-dev libglib2.0-dev libglibmm-2.4-dev
 libasound2-dev libaubio-dev libfftw3-dev libflac-dev libjack-jackd2-dev liblilv-dev liblo-dev liblrdf0-dev
 libogg-dev libpipewire-0.3-dev libpulse-dev librubberband-dev libsamplerate0-dev libserd-dev libsndfile1-dev

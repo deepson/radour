@@ -3,7 +3,7 @@
 // The only data path is a socket inherited on fd 0 with scalar LV2 controls
 // and read-only, relocatable numeric Atom graphics from LSP.
 #include <lv2/ui/ui.h>
-#include "../../../gtk2_ardour/lv2_external_ui.h"
+#include "lv2_external_ui.h"
 #include <lv2/options/options.h>
 #include <lv2/parameters/parameters.h>
 #include <lv2/atom/atom.h>

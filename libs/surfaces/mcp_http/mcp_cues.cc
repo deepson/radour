@@ -15,7 +15,7 @@
 #include "ardour/audio_track.h"
 #include "ardour/session.h"
 
-#include "../../../gtk2_ardour/dub_navigation.h"
+#include "../../ardour/dub_navigation.h"
 
 using namespace ArdourSurface;
 

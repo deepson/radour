@@ -1,6 +1,6 @@
 # D2. Сквозная проверка прокси в видеомониторе
 
-Код тестов `1520e96` поверх `58cf02a`, 17 декабря 2026 года. За основу взят `tools/lab/test_gui_monitor.py` из `daw-lab` (`91b386f`). [Сценарий окна](../../../tools/lab/test_gui_proxy.py) использует существующий [изолированный запуск](../../../tools/lab/test_gui.py). [Автономные проверки](../../../tools/lab/test_gui_proxy_offline.py) используют отдельный [стенд C++](../../../tools/lab/test_gui_proxy_render.cc). Исходники приложения и общей обвязки не менялись.
+Код тестов `1520e96` поверх `58cf02a`, 17 декабря 2026 года. За основу взят `tools/lab/test_gui_monitor.py` из `daw-lab` (`91b386f`). [Сценарий окна](https://github.com/deepson/radour/blob/v0.4.1/tools/lab/test_gui_proxy.py) использует существующий [изолированный запуск](https://github.com/deepson/radour/blob/v0.4.1/tools/lab/test_gui.py). [Автономные проверки](https://github.com/deepson/radour/blob/v0.4.1/tools/lab/test_gui_proxy_offline.py) используют отдельный [стенд C++](https://github.com/deepson/radour/blob/v0.4.1/tools/lab/test_gui_proxy_render.cc). Исходники приложения и общей обвязки не менялись.
 
 **Статус.** Автономные проверки пройдены. Запуск установленной программы, Xvfb и Dummy оставлен интегратору. Результатов GUI в этой поставке нет.
 

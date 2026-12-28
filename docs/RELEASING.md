@@ -1,4 +1,4 @@
-# Releasing Radour from source
+# Releasing Radour
 
 **English** · [Русский](RELEASING.ru.md) <!-- languages -->
 
@@ -30,7 +30,10 @@ The [source archive audit](../tools/release/audit-source.py) compares the file l
 
 ## Publishing as a maintainer
 
-After verifying the selected commit on main, create an annotated tag. Push only the intended tag. Never move a published tag.
+1. Build a fresh kit. On Ubuntu run `tools/release/package-linux.sh --deb --with-sources`. Run `bash tools/release/linux/test-installer.sh dist/*.run` with Bubblewrap to test in a disposable /opt. Add `--extract-only` for an unprivileged archive check.
+2. Run `tools/release/aur/prepare.sh` after creating the source archive. Review the recipe on clean Arch. Test `--rpm` separately on the target RPM distribution. Capture documentation from the tutorial session with `python3 -B tools/lab/engine/test_cinema.py --gpui local/GPUI --documentation --screens /tmp/radour-en`. Use the English UI for both manuals.
+3. Push the reviewed commit to main. Wait for [Linux checks](../.github/workflows/ci.yml) and [Full Linux source build](../.github/workflows/linux.yml) on that exact revision. If packaging did not trigger or the ten-day artifact has expired, dispatch the build manually on main.
+4. After verifying contents, rights and availability of matching sources, create a new tag. Keep existing tags intact.
 
 ```bash
 version=$(cat VERSION)
@@ -38,15 +41,4 @@ git tag -a "v$version" -m "Radour $version"
 git push origin "refs/tags/v$version"
 ```
 
-The [Radour source release](../.github/workflows/release.yml) workflow verifies the tag, runs a short test suite, checks the archive contents, creates a GitHub prerelease, and attaches the source archive and its SHA-256 checksum. If automation is unavailable, check manually whether the release and its assets are present. If the release is missing, you can create it with GitHub CLI after the local checks pass in a trusted clone with the corresponding tag checked out.
-
-```bash
-version=$(cat VERSION)
-test "$(git rev-parse HEAD)" = "$(git rev-parse "v$version^{commit}")"
-tools/release/source.sh
-gh release create "v$version" --verify-tag --prerelease --title "Radour $version" \
-  --notes-file "docs/release/$version.md" \
-  "dist/radour-$version-source.tar.gz" "dist/radour-$version-source.tar.gz.sha256"
-```
-
-Check the public tag and release pages, download the attached archive, and verify the checksum again. For an offline transfer, use `git bundle create radour.bundle main "v$version"` and `git clone -b main radour.bundle radour`. To install dependencies offline, prepare a cache in advance.
+The [release job](../.github/workflows/release.yml) verifies the revision, compares Git archives and checksums, and attaches the packages, Arch recipe and two source archives to the prerelease. Download the assets and verify the checksums. For offline Cargo resolution unpack the dependency archive separately and copy `cargo/vendor` and `cargo/.cargo/config.toml` into the project root as `vendor` and `.cargo/config.toml`. Run the build from the root with `CARGO_NET_OFFLINE=true`.

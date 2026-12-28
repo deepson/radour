@@ -1,4 +1,4 @@
-# Выпуск из исходников
+# Выпуск Radour
 
 [English](RELEASING.md) · **Русский** <!-- languages -->
 
@@ -26,11 +26,14 @@ tar -xzf "dist/radour-$version-source.tar.gz" -C "$dest"
 (cd "$dest/radour-$version" && tools/release/check.sh --quick && tools/release/build-linux.sh --check)
 ```
 
-[Проверка состава](../tools/release/audit-source.py) сверяет список файлов с деревом и выявляет некоторые опасные вложения. Вручную просмотрите новые медиа, пути, примеры, историю коммитов и права на ресурсы. Для бинарных выпусков потребуется отдельная ведомость и доступ к соответствующим исходникам.
+[Проверка состава](../tools/release/audit-source.py) сверяет список файлов с деревом и выявляет некоторые опасные вложения. Вручную просмотрите новые медиа, пути, примеры, историю коммитов и права на ресурсы.
 
 ## Публикация сопровождающим
 
-После проверки выбранного коммита в main создайте аннотированный тег. Публикуйте только нужный тег. Опубликованные теги не перемещайте.
+1. Соберите чистый комплект. Для локальной проверки в Ubuntu выполните `tools/release/package-linux.sh --deb --with-sources`. Проверьте `bash tools/release/linux/test-installer.sh dist/*.run` в среде с Bubblewrap. Установщик использует временный каталог /opt внутри изолированной среды. Для проверки архива без установки добавьте `--extract-only`.
+2. Выполните `tools/release/aur/prepare.sh` после создания исходного архива. Проверьте рецепт в чистом Arch. Отдельно запускайте `--rpm` на целевом RPM-дистрибутиве. Снимки справки получайте из учебного проекта через `python3 -B tools/lab/engine/test_cinema.py --gpui local/GPUI --documentation --screens /tmp/radour-en`. Используйте английскую локаль для обоих языков справки.
+3. Отправьте проверенный коммит в main. Дождитесь [Linux checks](../.github/workflows/ci.yml) и [Full Linux source build](../.github/workflows/linux.yml) для этой же ревизии. Если сборка пакетов не запустилась или срок хранения файлов истёк, запустите её на main вручную. Срок хранения составляет десять дней.
+4. После проверки состава, прав и доступности соответствующих исходников поставьте новый тег. Существующие теги сохраняйте.
 
 ```bash
 version=$(cat VERSION)
@@ -38,15 +41,4 @@ git tag -a "v$version" -m "Radour $version"
 git push origin "refs/tags/v$version"
 ```
 
-[Radour source release](../.github/workflows/release.yml) проверяет тег, краткую серию тестов и состав архива, создаёт предварительный GitHub Release и добавляет исходники с SHA-256. Если автоматизация недоступна, проверьте наличие релиза и загруженных файлов вручную. После успешной локальной проверки в доверенном клоне соответствующего тега можно создать отсутствующий выпуск с помощью GitHub CLI.
-
-```bash
-version=$(cat VERSION)
-test "$(git rev-parse HEAD)" = "$(git rev-parse "v$version^{commit}")"
-tools/release/source.sh
-gh release create "v$version" --verify-tag --prerelease --title "Radour $version" \
-  --notes-file "docs/release/$version.md" \
-  "dist/radour-$version-source.tar.gz" "dist/radour-$version-source.tar.gz.sha256"
-```
-
-Проверьте публичную страницу тега и релиза, скачайте приложенный архив и повторите проверку контрольной суммы. Резервный перенос без сети возможен через `git bundle create radour.bundle main "v$version"` и `git clone -b main radour.bundle radour`. Для установки зависимостей без сети потребуется заранее подготовленный кэш.
+[Публикация](../.github/workflows/release.yml) проверяет ревизию, сравнивает архив Git и суммы, прикладывает к предварительному выпуску пакеты, рецепт Arch и два архива исходников. Скачайте вложения и перепроверьте суммы. Для автономной сборки распакуйте архив зависимостей в отдельную папку, скопируйте `cargo/vendor` и `cargo/.cargo/config.toml` в корень проекта как `vendor` и `.cargo/config.toml`. Запускайте сборку из корня с `CARGO_NET_OFFLINE=true`.

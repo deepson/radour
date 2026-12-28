@@ -16,7 +16,7 @@ python3 -IB tools/lab/distribution/test_start_windows.py
 python3 -IB tools/lab/distribution/test_start_windows.py --work "$SCRATCH" --studio "$STUDIO"
 ```
 
-Проверяются два стартера. Первый берётся из [Git](../../../tools/lab/start.sh). Второй строит [assemble.py](../../../tools/lab/distribution/assemble.py) с относительной ссылкой `bin/ardour9`. С параметром `--studio` тест сверяет эту ссылку и байты четырёх исполняемых скриптов в поставке. Временная установка получает копии только после сверки. Команды в исходной поставке не выполняются.
+Проверяются два стартера. Первый берётся из [Git](https://github.com/deepson/radour/blob/v0.4.1/tools/lab/start.sh). Второй строит [assemble.py](../../../tools/lab/distribution/assemble.py) с относительной ссылкой `bin/ardour9`. С параметром `--studio` тест сверяет эту ссылку и байты четырёх исполняемых скриптов в поставке. Временная установка получает копии только после сверки. Команды в исходной поставке не выполняются.
 
 [Тест](../../../tools/lab/distribution/test_start_windows.py) создаёт собственные HOME, XDG-каталоги, префикс, два синтетических файла форматов VST2 и VST3 и обёртки. Контроллер имитируется при подготовке. Штатные `dawlab-remember-windows`, `dawlab-launch-windows` и статическая проверка `dawlab-windows-vst status` работают во временной установке. Исполняемый файл Studio заменён приёмником PID, аргументов и окружения. Wine, Windows EXE, DAW, графический интерфейс и звуковые устройства не запускаются. Пользовательские сессии и префиксы не нужны.
 
