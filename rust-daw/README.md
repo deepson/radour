@@ -8,7 +8,7 @@ Radour is the working name of an independent, free, open-source reimplementation
 
 **Radour 0.5.0** · [Build from source](../doc/lab/build-linux.md) · [Roadmap](../ROADMAP.md) · [Palettes and dialogs](../doc/lab/lanes/gpui-workspaces.md) · [Next steps](../doc/lab/next-three.md). Once the project is installed, run `./run.sh --cinema` from the root of the Git repository. Cargo package names and paths to older profiles are unchanged.
 
-**Prototype as of December 18, 2026.** This directory contains a working experimental editor for Linux x86-64, Rust sources and code for new modules in the Ardour 9.8 fork. The editor and the fork currently build separately. We’ve ported the fader calculations to the editor and are still testing the pin mapping code separately in the core. The [.ardour editing mode](../doc/lab/lanes/gpui-timeline.md) opens real audio regions and saves changes to a separate project. With a local build, run `./run.sh --example` from the root of the fork. Dry mono audio is available. A [separate libardour client](../doc/lab/lanes/gpui-native.md) tests transport and faders. On Linux with PipeWire, run `./run.sh --example --overdub` to record over a backing track or `./run.sh --example --mic` to record without accompaniment. Click the button in the window to enable input. We’ve tested a virtual PipeWire source. Physical devices remain untested.
+Run `./run.sh` from the project root to open the GPUI editor. Live sessions use a separate libardour process. This directory also contains a standalone Rust example for testing new components. [One installation](../docs/INSTALL.md) covers normal use.
 
 The [live editor](../doc/lab/lanes/gpui-workspaces.md#чтение-волны) now displays channels separately down to individual samples. Hold Ctrl and scroll to zoom the timeline. Drag the bottom edge of a track header to change the track height. Reading PCM on Linux requires libsndfile.
 
@@ -22,7 +22,7 @@ In [JACK recording mode](../doc/lab/lanes/gpui-live.md), the GPUI client uses th
 
 [Specification](docs/spec.md) · [Plan](docs/plan.md) · [All scenarios](docs/parity.md) · [Team backlog](docs/backlog.en.csv) · [Fork](docs/fork.md) · [Name and licenses](docs/heritage.md)
 
-![Editor, mixer, video and effects in the M3 tutorial session](https://github.com/deepson/radour/blob/v0.4.1/rust-daw/docs/screens/m3-split.png)
+![GPUI editor with automation and a docked effects chain](../docs/screens/editor.png)
 
 ## Get started in a minute
 

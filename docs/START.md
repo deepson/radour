@@ -6,7 +6,7 @@
 
 ## Check the installation without an audio interface
 
-After installation, run these commands from the repository root.
+For an [installed package](INSTALL.md) run `radour --version`. Use `radour` in place of `./run.sh` in the examples below. For a source build, run the additional smoke test from the Git root.
 
 ```bash
 ./run.sh --version

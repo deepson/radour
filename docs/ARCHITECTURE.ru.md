@@ -1,4 +1,4 @@
-# Устройство Radour 0.2
+# Устройство Radour 0.5.0
 
 [English](ARCHITECTURE.md) · **Русский** <!-- languages -->
 

@@ -1,4 +1,4 @@
-# Radour 0.2 architecture
+# Radour 0.5.0 architecture
 
 **English** · [Русский](ARCHITECTURE.ru.md) <!-- languages -->
 

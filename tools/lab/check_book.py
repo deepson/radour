@@ -30,6 +30,11 @@ def verify_tables():
 def verify_chapters():
     book = (ROOT / 'index.html').read_text(encoding='utf-8')
     require('<html lang="en">' in book, 'default language')
+    # Both languages use the same local captures made with --documentation.
+    # An archived GitHub link is not an offline image.
+    for src in re.findall(r'<img\b[^>]*\bsrc="([^"]+)"', book):
+        require(re.fullmatch(r'docs/screens/[a-z0-9_-]+\.png', src) and
+                (ROOT / src).is_file(), f'expected English offline screenshot: {src}')
     pairs = {ROOT / path: slug for _, _, group in CHAPTERS for slug, _, _, path in group}
     for base in (ROOT / 'docs', ROOT / DOCS):
         for path in base.rglob('*.md'):

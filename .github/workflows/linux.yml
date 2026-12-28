@@ -3,7 +3,10 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['VERSION', '.github/workflows/linux.yml', 'tools/release/**']
+    paths: ['VERSION', '.github/workflows/linux.yml', 'tools/release/**', 'docs/release/**']
+concurrency:
+  group: linux-studio-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
