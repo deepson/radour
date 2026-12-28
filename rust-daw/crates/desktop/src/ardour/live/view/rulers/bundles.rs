@@ -41,6 +41,28 @@ struct Groups {
     items: Vec<Group>,
 }
 
+// A helper started by another thread can inherit the open file description
+// until exec. Release the lock at the end of the edit, even on a stale read.
+struct GroupLock(std::fs::File);
+impl GroupLock {
+    fn acquire(parent: &Path) -> io::Result<Self> {
+        let guard = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(parent.join("port-groups-v1.lock"))?;
+        guard
+            .try_lock()
+            .map_err(|_| io::Error::other(crate::tr("Группы открыты в другом окне")))?;
+        Ok(Self(guard))
+    }
+}
+impl Drop for GroupLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 impl Groups {
     fn path() -> io::Result<PathBuf> {
         crate::ui::layout::config_path()
@@ -115,14 +137,7 @@ impl Groups {
         tmp.write_all(&data)?;
         tmp.as_file().sync_all()?;
         // Never overwrite another editor's changes with a stale list.
-        let guard = std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(false)
-            .open(parent.join("port-groups-v1.lock"))?;
-        guard
-            .try_lock()
-            .map_err(|_| io::Error::other(crate::tr("Группы открыты в другом окне")))?;
+        let _lock = GroupLock::acquire(parent)?;
         if *self != Self::read(path)? {
             return Err(io::Error::other(crate::tr(
                 "Группы изменены в другой сессии. Откройте список заново",
@@ -588,7 +603,7 @@ impl Panel {
 
 #[cfg(test)]
 mod tests {
-    use super::{Group, Groups, MAX_FILE};
+    use super::{Group, GroupLock, Groups, MAX_FILE};
     fn set(input: bool) -> Group {
         let side = if input { "capture" } else { "playback" };
         Group {
@@ -631,14 +646,28 @@ mod tests {
         let mut a = Groups::default();
         a.edit(&path, &set(false), false, false).unwrap();
         let before = a.clone();
-        let guard = std::fs::File::create(temp.path().join("port-groups-v1.lock")).unwrap();
-        guard.try_lock().unwrap();
+        let guard = GroupLock::acquire(temp.path()).unwrap();
         assert!(a.edit(&path, &set(true), false, false).is_err());
         assert_eq!(a, before);
         assert_eq!(Groups::read(&path).unwrap(), before);
         drop(guard);
         a.edit(&path, &set(true), false, false).unwrap();
         assert_eq!(Groups::read(&path).unwrap().items.len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn releasing_the_edit_lock_does_not_wait_for_a_duplicate_descriptor() {
+        let temp = tempfile::tempdir().unwrap();
+        let guard = GroupLock::acquire(temp.path()).unwrap();
+        // Keep a duplicate alive just as a concurrent fork would before exec.
+        let inherited = guard.0.try_clone().unwrap();
+        assert!(GroupLock::acquire(temp.path()).is_err());
+        drop(guard);
+        let next = GroupLock::acquire(temp.path()).unwrap();
+        drop(inherited);
+        assert!(GroupLock::acquire(temp.path()).is_err());
+        drop(next);
     }
 
     #[test]

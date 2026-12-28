@@ -8974,6 +8974,8 @@ gh release create &quot;v$version&quot; --verify-tag --prerelease --title &quot;
 </tbody>
 </table></div>
 <p>For a one-off English launch, use <code>RADOUR_LANGUAGE=en ./run.sh --gpui --workspace</code>. The app checks the override, the profile, then the first nonempty value of <code>LC_ALL</code>, <code>LC_MESSAGES</code> and <code>LANG</code>. English is the fallback. The setting is independent of session files and keyboard layouts.</p>
+<h2 id="s-saving-port-groups">Saving port groups</h2>
+<p>A second edit to a JACK port group could fail with a spurious file-busy error when a helper process inherited the lock. The editor now unlocks the file explicitly at the end of each operation. It still rejects conflicting writes from another window.</p>
 <h2 id="s-scope-and-testing">Scope and testing</h2>
 <ul>
 <li>Each of the 20 new catalogs has 3,752 entries. Russian remains the source language. Menus, editing tools, the mixer, preferences, dialogs and status messages use embedded catalogs. No translation service is needed.</li>
@@ -18606,6 +18608,8 @@ gh release create &quot;v$version&quot; --verify-tag --prerelease --title &quot;
 </tbody>
 </table></div>
 <p>Чтобы один раз запустить редактор по-русски, выполните <code>RADOUR_LANGUAGE=ru ./run.sh --gpui --workspace</code>. При запуске программа проверяет переменную окружения, сохранённый выбор, затем первую непустую переменную из <code>LC_ALL</code>, <code>LC_MESSAGES</code> и <code>LANG</code>. Если язык системы не поддерживается, откроется английский интерфейс. Настройка не зависит от файлов сессии и раскладки клавиатуры.</p>
+<h2 id="s-сохранение-групп-портов">Сохранение групп портов</h2>
+<p>Исправили ложное сообщение о занятом файле при двух последовательных изменениях группы портов JACK. Если между ними запускался вспомогательный процесс, он мог ненадолго удерживать блокировку. Теперь редактор явно снимает её при выходе из операции. Проверка конфликтующих изменений из разных окон сохранена.</p>
 <h2 id="s-что-переведено-и-проверено">Что переведено и проверено</h2>
 <ul>
 <li>В каждом из 20 новых каталогов по 3 752 строки. Русский остаётся исходным языком. Меню, инструменты редактора, микшер, настройки, диалоги и строка состояния используют встроенные переводы. Интернет для этого не нужен.</li>
